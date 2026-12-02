@@ -1,0 +1,151 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>ONE CORE AI — Безопасность этапов 1–2, CI и аудит зависимостей</title>
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="topbar-inner">
+        <a class="brand-link" href="index.html">
+          <img
+            class="brand-logo"
+            src="../../public/onecore-ai-logo.svg"
+            onerror="this.onerror=null;this.src='../../public/onecore-ai-logo.png';"
+            alt="Логотип ONE CORE AI"
+          />
+        </a>
+        <nav class="nav-links" aria-label="Разделы официального документа">
+          <a href="index.html">01 · Обзор</a>
+          <a href="strengths.html">02 · Сильные стороны</a>
+          <a href="architecture.html">03 · Архитектура</a>
+          <a href="security-deps.html" class="active">04 · Безопасность и аудит</a>
+          <a href="roadmap.html">05 · Дорожная карта</a>
+        </nav>
+        <button class="print-btn" type="button" onclick="window.print()">Печать / PDF</button>
+      </div>
+    </header>
+
+    <main class="page-shell">
+      <section class="doc-hero">
+        <p class="kicker">04 / БЕЗОПАСНОСТЬ ЭТАПОВ 1–2, ПРОВЕРКИ CI И АУДИТ ЗАВИСИМОСТЕЙ</p>
+        <h1>Защита исполнения и аудит зависимостей</h1>
+        <p class="deck">
+          Фактически подтверждённые меры укрепления безопасности этапов 1–2, исправление проверки кодировки CI и прозрачный отчёт по транзитивной цепочке <span class="mono">cross-spawn</span>.
+        </p>
+      </section>
+
+      <section>
+        <h2>Результаты этапов 1–2 по безопасности и стабильности</h2>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Контроль</th>
+                <th>Модуль в коде</th>
+                <th>Подтверждённое поведение</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>Целостность подтверждений GOD</td>
+                <td><span class="mono">server/orchestration/godModeGuard.ts</span><br><span class="mono">server/app.ts</span></td>
+                <td><span class="mono">executeConfirmedCriticalAction</span> исполняет исключительно записи из серверного хранилища <span class="mono">pendingConfirmations</span>. Клиентские fallback-параметры удалены; неизвестный ID возвращает HTTP 400. Удаление файла дополнительно проверяет <span class="mono">assertProjectToolAllowed(projectId, 'write_file')</span>.</td>
+              </tr>
+              <tr>
+                <td>Изоляция токена от дочерних процессов</td>
+                <td><span class="mono">server/projectAgent.ts</span></td>
+                <td>Перед запуском shell в <span class="mono">execProjectCommand</span> выполняется <span class="mono">delete childEnv.ONECORE_API_TOKEN</span>. Для <span class="mono">GodPro</span> в <span class="mono">execSystemCommandDirect</span> осознанно сохраняется системный <span class="mono">process.env</span>.</td>
+              </tr>
+              <tr>
+                <td>Завершение дерева процессов</td>
+                <td><span class="mono">server/projectAgent.ts</span></td>
+                <td>При отмене или таймауте дочерняя группа завершается целиком (<span class="mono">detached: !isWin</span>, <span class="mono">process.kill(-pid)</span> на POSIX и <span class="mono">taskkill /PID &lt;pid&gt; /T</span> на Windows) с эскалацией <span class="mono">SIGTERM → SIGKILL</span> (<span class="mono">/F</span>) через 1.5 секунды.</td>
+              </tr>
+              <tr>
+                <td>Защита путей и allowlist инструментов</td>
+                <td><span class="mono">server/projectAgent.ts</span><br><span class="mono">server/permissionManager.ts</span></td>
+                <td>Канонизация корня проекта, блокировка абсолютных путей, <span class="mono">..</span>, символических ссылок, зарезервированных имён Windows и ADS; проверка <span class="mono">read_file</span>, <span class="mono">write_file</span>, <span class="mono">run_command</span>, <span class="mono">git</span>, <span class="mono">search_code</span>.</td>
+              </tr>
+              <tr>
+                <td>Кодировка и ложноположительный фильтр</td>
+                <td><span class="mono">scripts/check-encoding.mjs</span></td>
+                <td>Добавлено исключение <span class="mono">knownValidCyrillicWords = new Set(['БЕРЁТЕ'])</span> для корректной заглавной кириллицы в предупреждении <span class="mono">GodPro</span> без ослабления поиска битых последовательностей UTF-8.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section>
+        <h2>Фактические проверки среды (2026-12-02)</h2>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Команда</th>
+                <th>Результат</th>
+                <th>Детали наблюдения</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><span class="mono">npm run check:encoding</span></td>
+                <td><span class="status-label status-ok">Пройдено</span></td>
+                <td>Исходные файлы, документация и новые HTML-документы прошли проверку без BOM и битой кириллицы.</td>
+              </tr>
+              <tr>
+                <td><span class="mono">npm run lint</span> (<span class="mono">tsc --noEmit</span>)</td>
+                <td><span class="status-label status-ok">Пройдено</span></td>
+                <td>Ошибок типизации TypeScript 7.0.2 не выявлено.</td>
+              </tr>
+              <tr>
+                <td><span class="mono">npm test</span></td>
+                <td><span class="status-label status-ok">103 / 103</span></td>
+                <td>Все 103 интеграционных теста пройдены (0 сбоев), включая тест на отклонение подделанного <span class="mono">confirmationId</span>, 3-этапный <span class="mono">GodPro</span> и восстановление контекста.</td>
+              </tr>
+              <tr>
+                <td><span class="mono">npm run build</span></td>
+                <td><span class="status-label status-ok">Пройдено</span></td>
+                <td>Успешная сборка клиента (<span class="mono">vite v8.4.1</span> → <span class="mono">dist/index.html</span>) и бэкенда (<span class="mono">esbuild</span> → <span class="mono">dist/backend.cjs</span>).</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section>
+        <h2>Аудит зависимостей и правило по vite-plugin-pwa</h2>
+        <div class="notice-box">
+          <h3>Политика версионирования PWA-плагина</h3>
+          <p>
+            В <span class="mono">package.json</span> пакет <span class="mono">vite-plugin-pwa</span> строго удерживается на версии <span class="mono">^2.0.0</span> (<span class="mono">2.0.0</span> в lock-файле). Откат на <span class="mono">1.1.0</span> запрещён из-за совместимости с <span class="mono">vite ^8.3.0</span>.
+          </p>
+        </div>
+        <ul class="clean-list">
+          <li>
+            <strong>Транзитивная цепочка:</strong> <span class="mono">vite-plugin-pwa@2.0.0 → workbox-build@7.4.1 → glob@11.1.0 → foreground-child@3.3.1 → cross-spawn</span> (объявлен диапазон <span class="mono">^7.0.6</span>).
+          </li>
+          <li>
+            <strong>Наблюдение в текущем рабочем окружении AI Studio:</strong> файл <span class="mono">package-lock.json</span> (указанный для GitHub-ветки <span class="mono">main</span>) отсутствует в скопированном дереве файлов; присутствует <span class="mono">bun.lock</span>, где пакет уже разрешён до <span class="mono">cross-spawn@7.1.2</span>.
+          </li>
+          <li>
+            <strong>Что требуется выполнить в локальном терминале / CI с <span class="mono">npm</span>:</strong> при наличии <span class="mono">package-lock.json</span> обновить транзитивное разрешение <span class="mono">cross-spawn@7.0.6 → &gt;=7.1.0</span> (без понижения <span class="mono">vite-plugin-pwa</span>), проверить статус <span class="mono">Moderate</span>-зависимостей в dev/build-цепочке (<span class="mono">storybook</span> / <span class="mono">vitest</span> / <span class="mono">workbox-build</span>) командой <span class="mono">npm audit</span> и подтвердить сборку в CI.
+          </li>
+        </ul>
+      </section>
+
+      <nav class="doc-pager" aria-label="Навигация по страницам">
+        <a href="architecture.html">← Назад: 03 · Архитектура и таблица реальности</a>
+        <a href="roadmap.html">Далее: 05 · Дорожная карта →</a>
+      </nav>
+
+      <footer class="doc-footer">
+        <span>ONE CORE AI · Официальный документ проекта</span>
+        <span>Автор и идеолог: Александр Пикман · Актуализация: 2026-12-02</span>
+      </footer>
+    </main>
+  </body>
+</html>

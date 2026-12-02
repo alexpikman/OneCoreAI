@@ -26,6 +26,7 @@ If implementation diverges from an architecture contract, record and investigate
 
 | Area | Purpose | Start here |
 |---|---|---|
+| Official Dossier | Multi-page HTML overview, reality table, security audit, and roadmap | [Official HTML Dossier](official/index.html) |
 | Governance | Rules for AI-assisted engineering and Project Agent behavior | [AI Working Rules](governance/AI_WORKING_RULES.md) |
 | Project | Current state, future work, completed milestone history | [Project records](project/README.md) |
 | Architecture | Technical structure, lifecycle, security, implementation evidence, tests | [Architecture index](architecture/README.md) |

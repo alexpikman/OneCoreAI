@@ -1,0 +1,157 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>ONE CORE AI — Архитектура и таблица реальности</title>
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="topbar-inner">
+        <a class="brand-link" href="index.html">
+          <img
+            class="brand-logo"
+            src="../../public/onecore-ai-logo.svg"
+            onerror="this.onerror=null;this.src='../../public/onecore-ai-logo.png';"
+            alt="Логотип ONE CORE AI"
+          />
+        </a>
+        <nav class="nav-links" aria-label="Разделы официального документа">
+          <a href="index.html">01 · Обзор</a>
+          <a href="strengths.html">02 · Сильные стороны</a>
+          <a href="architecture.html" class="active">03 · Архитектура</a>
+          <a href="security-deps.html">04 · Безопасность и аудит</a>
+          <a href="roadmap.html">05 · Дорожная карта</a>
+        </nav>
+        <button class="print-btn" type="button" onclick="window.print()">Печать / PDF</button>
+      </div>
+    </header>
+
+    <main class="page-shell">
+      <section class="doc-hero">
+        <p class="kicker">03 / СИСТЕМНАЯ АРХИТЕКТУРА И ВЕРИФИКАЦИЯ РЕАЛЬНОСТИ</p>
+        <h1>Архитектура и таблица реальности</h1>
+        <p class="deck">
+          Сопоставление целевых концепций из <span class="mono">docs/architecture/</span> и <span class="mono">docs/intelligence-architecture/</span> с фактически реализованным кодом на ветке <span class="mono">main</span>.
+        </p>
+      </section>
+
+      <section>
+        <h2>Многоуровневый контур системы</h2>
+        <div class="card-grid">
+          <article class="card">
+            <div class="card-index">Уровень 1 · Клиент и UI</div>
+            <h3>React 19 + Zustand 5 + Tauri 2</h3>
+            <p>
+              Единая навигация (<span class="mono">src/data/appNavigation.ts</span>), рабочая станция чата (<span class="mono">CenterAgentPane</span>), настройки токенов (<span class="mono">SystemTokensView</span>), живая карта процессов и отдельное приложение <span class="mono">OneCore Designer</span>.
+            </p>
+          </article>
+          <article class="card">
+            <div class="card-index">Уровень 2 · Локальный API-шлюз</div>
+            <h3>Express (<span class="mono">server/app.ts</span>)</h3>
+            <p>
+              Проверка loopback Host/Origin/Fetch Metadata, 12-часовые Bearer-сессии (нативный 256-бит токен в packaged Tauri), реестр операций (<span class="mono">operationRegistry.ts</span>) и SSE-поток журнала (<span class="mono">agentJournal.ts</span>).
+            </p>
+          </article>
+          <article class="card">
+            <div class="card-index">Уровень 3 · Оркестрация</div>
+            <h3>General Agent &amp; Team Orchestrator</h3>
+            <p>
+              Главный агент (<span class="mono">agentOrchestrator.ts</span>) с инструментами и субагентами, защита <span class="mono">godModeGuard.ts</span>, а также командный срез <span class="mono">teamOrchestrator.ts</span> с проверкой JSON-схем <span class="mono">contractValidator.ts</span>.
+            </p>
+          </article>
+          <article class="card">
+            <div class="card-index">Уровень 4 · Исполнители и данные</div>
+            <h3>Runtimes, Vault и файловая система</h3>
+            <p>
+              <span class="mono">llamaCppRuntime.ts</span>, <span class="mono">projectAgent.ts</span> (безопасные файловые операции, Git, изолированные подпроцессы), <span class="mono">vault.ts</span>, <span class="mono">tokenHistory.ts</span> и каталог <span class="mono">~/.onecoreai</span>.
+            </p>
+          </article>
+        </div>
+      </section>
+
+      <section>
+        <h2>Таблица реальности: «Замысел / Спецификация» vs «Фактическое состояние»</h2>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Направление</th>
+                <th>Замысел / Спецификация</th>
+                <th>Фактическое состояние в коде</th>
+                <th>Статус</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>Модели полномочий и субагенты</td>
+                <td>Общий агент без навязанной роли в проектах + создание субагентов + защита краха и GodPro.</td>
+                <td>Реализовано в <span class="mono">agentOrchestrator.ts</span>, <span class="mono">godModeGuard.ts</span>, <span class="mono">GodProWarningModal.tsx</span>: Standard/GOD/GodPro, 6 стоп-правил, кастомные субагенты с <span class="mono">write_file</span>.</td>
+                <td><span class="status-label status-ok">Реализовано</span></td>
+              </tr>
+              <tr>
+                <td>Подтверждение критических действий (GOD)</td>
+                <td>Сервер хранит ожидающие подтверждения и не доверяет параметрам подтверждения с клиента.</td>
+                <td><span class="mono">executeConfirmedCriticalAction</span> исполняет строго записи из серверного <span class="mono">pendingConfirmations</span>; неизвестный ID отклоняется (HTTP 400).</td>
+                <td><span class="status-label status-ok">Реализовано</span></td>
+              </tr>
+              <tr>
+                <td>Бюджет токенов и контекст</td>
+                <td>Реальная телеметрия скорости/контекста, пороги 75/90/95%, настройка <span class="mono">n_ctx</span> и история токенов.</td>
+                <td><span class="mono">SystemTokensView</span>, <span class="mono">tokenHistory.ts</span>, <span class="mono">ContextBudgetModal</span>, перехват <span class="mono">exceed_context_size_error</span> и автосжатие покрыты тестами #102–103.</td>
+                <td><span class="status-label status-ok">Реализовано</span></td>
+              </tr>
+              <tr>
+                <td>Мультиагентная команда (<span class="mono">Intelligence Library</span>)</td>
+                <td>Manager/Dispatcher/Workers, Playbooks, Skill ingestion quarantine, Policy deny-overrides, откат.</td>
+                <td>Реализован срез <span class="mono">teamOrchestrator.ts</span> (handoff/worker-result валидация, <span class="mono">contextBuilder</span>); полный Skill-конвейер, Playbook-движок и откат остаются целевой архитектурой.</td>
+                <td><span class="status-label status-partial">Частично</span></td>
+              </tr>
+              <tr>
+                <td>Одноразовые Approval Tickets</td>
+                <td>3-фазный криптографический билет (<span class="mono">APPROVAL_REQUIRED</span>), привязанный к сессии, маршруту и хэшу payload.</td>
+                <td>Для общих side-effect маршрутов (<span class="mono">PUT /file</span>, <span class="mono">exec</span>, <span class="mono">git</span>) пока используется клиентский флаг <span class="mono">approved: true</span> / <span class="mono">X-OneCore-Approval</span>.</td>
+                <td><span class="status-label status-planned">Запланировано</span></td>
+              </tr>
+              <tr>
+                <td>Сессионная аутентификация API</td>
+                <td>Полная процесс-аутентификация во всех режимах (packaged Tauri, dev-браузер, debug).</td>
+                <td>Packaged Tauri получает 256-бит токен из Rust IPC; режим разработки в браузере пока доверяет <span class="mono">Origin</span> на <span class="mono">/api/auth/session</span>.</td>
+                <td><span class="status-label status-partial">Частично</span></td>
+              </tr>
+              <tr>
+                <td>Гибридная песочница и SSH/Docker</td>
+                <td>Изоляция исполнения уровня контейнеров/ОС и прозрачная маршрутизация в удалённые SSH/Docker.</td>
+                <td>Локальный <span class="mono">execProjectCommand</span> изолирует токен и дерево процессов; <span class="mono">/env ssh</span> и <span class="mono">/env docker</span> пока не имеют реальных удалённых исполнителей команд.</td>
+                <td><span class="status-label status-partial">Частично</span></td>
+              </tr>
+              <tr>
+                <td>Внешний OpenAI-совместимый API-шлюз</td>
+                <td>Серверные маршруты <span class="mono">/v1/models</span> и <span class="mono">/v1/chat/completions</span> с внешними API-ключами и квотами.</td>
+                <td>Присутствует экран в UI и чертёж в <span class="mono">architectureBlueprint.ts</span>; сами Express-маршруты <span class="mono">/v1/*</span> на бэкенде ещё не реализованы.</td>
+                <td><span class="status-label status-planned">Запланировано</span></td>
+              </tr>
+              <tr>
+                <td>Оптимистическая блокировка файлов</td>
+                <td>Проверка SHA-256 отпечатка перед записью и ответ HTTP 409 при устаревшем диффе.</td>
+                <td>Есть защита путей (<span class="mono">safeResolveInside</span>), <span class="mono">/undo</span>-журнал и <span class="mono">verificationGate</span>; сравнение SHA-256 до записи пока отсутствует.</td>
+                <td><span class="status-label status-planned">Запланировано</span></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <nav class="doc-pager" aria-label="Навигация по страницам">
+        <a href="strengths.html">← Назад: 02 · Сильные стороны</a>
+        <a href="security-deps.html">Далее: 04 · Безопасность этапов 1–2 и аудит зависимостей →</a>
+      </nav>
+
+      <footer class="doc-footer">
+        <span>ONE CORE AI · Официальный документ проекта</span>
+        <span>Автор и идеолог: Александр Пикман · Актуализация: 2026-12-02</span>
+      </footer>
+    </main>
+  </body>
+</html>
