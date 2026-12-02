@@ -542,6 +542,7 @@ export async function execProjectCommand(
     const child = spawn(shellBin, shellArgs, {
       cwd,
       env: childEnv,
+      detached: !isWin,
       stdio: ['ignore', 'pipe', 'pipe'],
     });
 
@@ -549,25 +550,56 @@ export async function execProjectCommand(
     let stderr = '';
     let timedOut = false;
     let cancelled = false;
-    const onAbort = () => {
-      cancelled = true;
+    let escalationTimer: NodeJS.Timeout | undefined;
+
+    const terminateProcessTree = (force = false) => {
+      const pid = child.pid;
+      if (!pid) {
+        try {
+          child.kill(force ? 'SIGKILL' : 'SIGTERM');
+        } catch {
+          // ignore
+        }
+        return;
+      }
+
+      if (isWin) {
+        execFile('taskkill', ['/PID', String(pid), '/T', ...(force ? ['/F'] : [])], () => undefined);
+        if (!force && !escalationTimer) {
+          escalationTimer = setTimeout(() => terminateProcessTree(true), 1500);
+        }
+        return;
+      }
+
       try {
-        child.kill();
+        process.kill(-pid, force ? 'SIGKILL' : 'SIGTERM');
       } catch {
-        // ignore
+        try {
+          child.kill(force ? 'SIGKILL' : 'SIGTERM');
+        } catch {
+          // ignore
+        }
+      }
+      if (!force && !escalationTimer) {
+        escalationTimer = setTimeout(() => terminateProcessTree(true), 1500);
       }
     };
+
+    const onAbort = () => {
+      cancelled = true;
+      terminateProcessTree();
+    };
     signal?.addEventListener('abort', onAbort, { once: true });
-    if (signal?.aborted) onAbort();
 
     const timer = setTimeout(() => {
       timedOut = true;
-      try {
-        child.kill('SIGTERM');
-      } catch {
-        // ignore
-      }
+      terminateProcessTree();
     }, timeoutMs);
+
+    if (signal?.aborted) onAbort();
+    child.once('spawn', () => {
+      if (cancelled || timedOut) terminateProcessTree();
+    });
 
     child.stdout?.on('data', (chunk: Buffer) => {
       if (stdout.length < 128 * 1024) stdout += chunk.toString('utf-8');
@@ -578,6 +610,7 @@ export async function execProjectCommand(
 
     child.on('error', (err) => {
       clearTimeout(timer);
+      if (escalationTimer) clearTimeout(escalationTimer);
       signal?.removeEventListener('abort', onAbort);
       const result: ExecCommandResult = {
         command,
@@ -604,6 +637,7 @@ export async function execProjectCommand(
 
     child.on('close', (code) => {
       clearTimeout(timer);
+      if (escalationTimer) clearTimeout(escalationTimer);
       signal?.removeEventListener('abort', onAbort);
       const exitCode = timedOut ? 124 : cancelled ? 130 : code ?? 1;
       const result: ExecCommandResult = {
