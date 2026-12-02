@@ -1,0 +1,879 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://onecore.ai/schemas/playbook.v1.schema.json",
+  "title": "ONE CORE AI Playbook v1 (Draft)",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "id",
+    "version",
+    "name",
+    "description",
+    "status",
+    "intent",
+    "entry_phase_id",
+    "inputs",
+    "context_requirements",
+    "phases",
+    "decision_points",
+    "escalation",
+    "observability",
+    "budgets"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": 1
+    },
+    "id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 120
+    },
+    "version": {
+      "$ref": "#/$defs/semver"
+    },
+    "name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200
+    },
+    "description": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 4000
+    },
+    "status": {
+      "enum": [
+        "draft",
+        "review",
+        "approved",
+        "deprecated"
+      ]
+    },
+    "intent": {
+      "$ref": "#/$defs/versionedRef"
+    },
+    "entry_phase_id": {
+      "$ref": "#/$defs/id"
+    },
+    "inputs": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/inputSpec"
+      },
+      "maxItems": 100
+    },
+    "context_requirements": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/contextRequirement"
+      },
+      "maxItems": 100
+    },
+    "phases": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "$ref": "#/$defs/phase"
+      },
+      "maxItems": 200
+    },
+    "decision_points": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/decisionPoint"
+      },
+      "maxItems": 100
+    },
+    "escalation": {
+      "$ref": "#/$defs/escalationPolicy"
+    },
+    "observability": {
+      "$ref": "#/$defs/observabilitySpec"
+    },
+    "budgets": {
+      "$ref": "#/$defs/budgetSpec"
+    },
+    "metadata": {
+      "$ref": "#/$defs/metadata"
+    }
+  },
+  "$defs": {
+    "id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 120,
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]*$"
+    },
+    "semver": {
+      "type": "string",
+      "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$"
+    },
+    "refString": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 120
+    },
+    "stringList": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/refString"
+      },
+      "uniqueItems": true,
+      "maxItems": 100
+    },
+    "versionedRef": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "version"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "version": {
+          "$ref": "#/$defs/semver"
+        }
+      }
+    },
+    "inputSpec": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "type",
+        "required",
+        "description",
+        "schema_ref"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "type": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "required": {
+          "type": "boolean"
+        },
+        "description": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1000
+        },
+        "schema_ref": {
+          "$ref": "#/$defs/versionedRef"
+        },
+        "default_value": {}
+      }
+    },
+    "contextRequirement": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "source",
+        "path",
+        "required",
+        "description",
+        "on_missing"
+      ],
+      "properties": {
+        "source": {
+          "enum": [
+            "artifacts",
+            "context",
+            "budgets"
+          ]
+        },
+        "path": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        },
+        "required": {
+          "type": "boolean"
+        },
+        "description": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1000
+        },
+        "on_missing": {
+          "enum": [
+            "block",
+            "escalate",
+            "continue"
+          ]
+        }
+      }
+    },
+    "operand": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "path"
+          ],
+          "properties": {
+            "path": {
+              "$ref": "#/$defs/path"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "value"
+          ],
+          "properties": {
+            "value": {}
+          }
+        }
+      ]
+    },
+    "path": {
+      "type": "string",
+      "pattern": "^(artifacts|context|budgets)\\.[A-Za-z0-9_-]+(\\.[A-Za-z0-9_-]+)*$"
+    },
+    "expression": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "op",
+            "left",
+            "right"
+          ],
+          "properties": {
+            "op": {
+              "enum": [
+                "eq",
+                "neq",
+                "gt",
+                "gte",
+                "lt",
+                "lte"
+              ]
+            },
+            "left": {
+              "$ref": "#/$defs/operand"
+            },
+            "right": {
+              "$ref": "#/$defs/operand"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "op",
+            "args"
+          ],
+          "properties": {
+            "op": {
+              "enum": [
+                "and",
+                "or"
+              ]
+            },
+            "args": {
+              "type": "array",
+              "minItems": 2,
+              "items": {
+                "$ref": "#/$defs/expression"
+              }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "op",
+            "arg"
+          ],
+          "properties": {
+            "op": {
+              "const": "not"
+            },
+            "arg": {
+              "$ref": "#/$defs/expression"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "op",
+            "value",
+            "set"
+          ],
+          "properties": {
+            "op": {
+              "const": "in"
+            },
+            "value": {
+              "$ref": "#/$defs/operand"
+            },
+            "set": {
+              "$ref": "#/$defs/operand"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "op",
+            "path"
+          ],
+          "properties": {
+            "op": {
+              "const": "exists"
+            },
+            "path": {
+              "$ref": "#/$defs/path"
+            }
+          }
+        }
+      ]
+    },
+    "terminalState": {
+      "enum": [
+        "completed",
+        "failed",
+        "blocked",
+        "cancelled",
+        "escalated"
+      ]
+    },
+    "transition": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "when",
+        "target"
+      ],
+      "properties": {
+        "when": {
+          "oneOf": [
+            {
+              "const": "always"
+            },
+            {
+              "$ref": "#/$defs/expression"
+            }
+          ]
+        },
+        "target": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/id"
+            },
+            {
+              "$ref": "#/$defs/terminalState"
+            }
+          ]
+        }
+      }
+    },
+    "failureTransition": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "target"
+      ],
+      "properties": {
+        "target": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/id"
+            },
+            {
+              "$ref": "#/$defs/terminalState"
+            }
+          ]
+        },
+        "reason": {
+          "type": "string",
+          "maxLength": 1000
+        }
+      }
+    },
+    "outputSpec": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "schema_ref",
+        "required",
+        "description"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "schema_ref": {
+          "$ref": "#/$defs/versionedRef"
+        },
+        "required": {
+          "type": "boolean"
+        },
+        "description": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1000
+        }
+      }
+    },
+    "budgetSpec": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "max_phases",
+        "max_tool_calls",
+        "max_tokens",
+        "max_duration_ms",
+        "max_retries"
+      ],
+      "properties": {
+        "max_phases": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "max_tool_calls": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "max_tokens": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "max_duration_ms": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "max_retries": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    },
+    "phase": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "name",
+        "activity_type",
+        "required_competencies",
+        "selection",
+        "role",
+        "mode",
+        "skills",
+        "required_tools",
+        "required_capabilities",
+        "read_only",
+        "expected_outputs"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "activity_type": {
+          "enum": [
+            "analysis",
+            "execution",
+            "verification"
+          ]
+        },
+        "required_competencies": {
+          "$ref": "#/$defs/stringList"
+        },
+        "selection": {
+          "enum": [
+            "fixed",
+            "agent_choice",
+            "system_choice"
+          ]
+        },
+        "fixed_specialization": {
+          "$ref": "#/$defs/refString"
+        },
+        "allowed_specializations": {
+          "$ref": "#/$defs/stringList"
+        },
+        "role": {
+          "$ref": "#/$defs/refString"
+        },
+        "mode": {
+          "$ref": "#/$defs/refString"
+        },
+        "skills": {
+          "$ref": "#/$defs/stringList"
+        },
+        "required_tools": {
+          "$ref": "#/$defs/stringList"
+        },
+        "required_capabilities": {
+          "$ref": "#/$defs/stringList"
+        },
+        "read_only": {
+          "type": "boolean"
+        },
+        "entry_condition": {
+          "$ref": "#/$defs/expression"
+        },
+        "exit_condition": {
+          "$ref": "#/$defs/expression"
+        },
+        "next": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/id"
+            },
+            {
+              "$ref": "#/$defs/terminalState"
+            }
+          ]
+        },
+        "transitions": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/transition"
+          },
+          "maxItems": 100
+        },
+        "on_failure": {
+          "$ref": "#/$defs/failureTransition"
+        },
+        "expected_outputs": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/outputSpec"
+          },
+          "maxItems": 100
+        },
+        "budgets_override": {
+          "$ref": "#/$defs/budgetSpec"
+        },
+        "retry_limit": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "allOf": [
+        {
+          "oneOf": [
+            {
+              "required": [
+                "next"
+              ],
+              "not": {
+                "required": [
+                  "transitions"
+                ]
+              }
+            },
+            {
+              "required": [
+                "transitions"
+              ],
+              "not": {
+                "required": [
+                  "next"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "if": {
+            "properties": {
+              "selection": {
+                "const": "fixed"
+              }
+            },
+            "required": [
+              "selection"
+            ]
+          },
+          "then": {
+            "required": [
+              "fixed_specialization"
+            ],
+            "not": {
+              "required": [
+                "allowed_specializations"
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "selection": {
+                "const": "agent_choice"
+              }
+            },
+            "required": [
+              "selection"
+            ]
+          },
+          "then": {
+            "not": {
+              "required": [
+                "fixed_specialization"
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "selection": {
+                "const": "system_choice"
+              }
+            },
+            "required": [
+              "selection"
+            ]
+          },
+          "then": {
+            "required": [
+              "allowed_specializations"
+            ],
+            "properties": {
+              "allowed_specializations": {
+                "minItems": 1
+              }
+            },
+            "not": {
+              "required": [
+                "fixed_specialization"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "decisionOption": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "description"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "description": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1000
+        }
+      }
+    },
+    "decisionPoint": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "phase_id",
+        "description",
+        "options"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "phase_id": {
+          "$ref": "#/$defs/id"
+        },
+        "description": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1000
+        },
+        "options": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/decisionOption"
+          },
+          "maxItems": 50
+        },
+        "default_option_id": {
+          "$ref": "#/$defs/id"
+        }
+      }
+    },
+    "escalationPolicy": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "enabled",
+        "triggers",
+        "target",
+        "channel",
+        "timeout_ms",
+        "on_no_response",
+        "resume_options"
+      ],
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "triggers": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "maxItems": 50
+        },
+        "target": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "channel": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "timeout_ms": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "on_no_response": {
+          "enum": [
+            "blocked",
+            "failed",
+            "cancelled"
+          ]
+        },
+        "resume_options": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "resume",
+              "restart",
+              "terminate"
+            ]
+          },
+          "uniqueItems": true
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "enabled": {
+                "const": true
+              }
+            },
+            "required": [
+              "enabled"
+            ]
+          },
+          "then": {
+            "properties": {
+              "triggers": {
+                "minItems": 1
+              }
+            }
+          }
+        }
+      ]
+    },
+    "observabilitySpec": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "level",
+        "events",
+        "include_artifact_refs",
+        "include_expression_results",
+        "retention_days"
+      ],
+      "properties": {
+        "level": {
+          "enum": [
+            "minimal",
+            "standard",
+            "verbose"
+          ]
+        },
+        "events": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 120
+          },
+          "uniqueItems": true
+        },
+        "include_artifact_refs": {
+          "type": "boolean"
+        },
+        "include_expression_results": {
+          "type": "boolean"
+        },
+        "retention_days": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    },
+    "metadata": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "author": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "tags": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 80
+          },
+          "uniqueItems": true,
+          "maxItems": 50
+        },
+        "compatibility": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 120
+          },
+          "uniqueItems": true,
+          "maxItems": 50
+        }
+      }
+    }
+  }
+}
