@@ -4957,4 +4957,388 @@ test('GodProWarningModal renders 3 bilingual RU+EN stages, no-paste control phra
   assert.match(modesSrc, /DEVELOPER LIABILITY WAIVER/);
 });
 
+test('General Agent creates a file-writing subagent in Standard ACT mode and delegates real-time file creation on disk', async () => {
+  const projectDir = fs.mkdtempSync(path.join(os.tmpdir(), 'onecore-subagent-write-'));
+  fs.writeFileSync(path.join(projectDir, 'README.md'), '# Subagent Write Test\n', 'utf-8');
+
+  const projectResponse = await jsonReq<{ ok: boolean; project: { id: string } }>('/api/projects', {
+    method: 'POST',
+    body: JSON.stringify({
+      name: 'Subagent File Write Integration',
+      folderSource: 'local',
+      folderPath: projectDir,
+    }),
+  });
+  assert.equal(projectResponse.status, 201);
+  const projectId = projectResponse.data.project.id;
+
+  let mainCallStep = 0;
+  let subagentCallStep = 0;
+  const subagentToolNames: string[][] = [];
+
+  const providerServer = http.createServer((req, res) => {
+    let body = '';
+    req.setEncoding('utf8');
+    req.on('data', (chunk) => { body += chunk; });
+    req.on('end', () => {
+      const request = JSON.parse(body) as {
+        messages: Array<{ role: string; content: string | null }>;
+        tools?: Array<{ function: { name: string } }>;
+      };
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+
+      const isSubagentTurn = request.messages.some(
+        (m) => m.role === 'system' && (m.content ?? '').includes('Кастомный субагент:'),
+      );
+      if (isSubagentTurn) {
+        subagentCallStep += 1;
+        subagentToolNames.push((request.tools ?? []).map((t) => t.function.name));
+        if (subagentCallStep === 1) {
+          res.end(JSON.stringify({
+            choices: [{
+              message: {
+                content: null,
+                tool_calls: [{
+                  id: 'sub-write-1',
+                  type: 'function',
+                  function: {
+                    name: 'write_project_file',
+                    arguments: JSON.stringify({
+                      path: 'src/generated.ts',
+                      content: 'export function greet(): string { return "hello"; }\n',
+                    }),
+                  },
+                }],
+              },
+            }],
+          }));
+          return;
+        }
+        res.end(JSON.stringify({
+          choices: [{
+            message: {
+              content: 'Файл src/generated.ts создан и сохранён.',
+            },
+          }],
+        }));
+        return;
+      }
+
+      mainCallStep += 1;
+      if (mainCallStep === 1) {
+        res.end(JSON.stringify({
+          choices: [{
+            message: {
+              content: null,
+              tool_calls: [{
+                id: 'main-create-sub-1',
+                type: 'function',
+                function: {
+                  name: 'create_custom_subagent',
+                  arguments: JSON.stringify({
+                    name: 'FileSaver',
+                    purpose: 'Создаёт и сохраняет файлы кода в проекте',
+                    instructions: 'Создай запрошенный файл через write_project_file.',
+                    allowedCapabilities: ['list_files', 'read_file', 'write_file'],
+                    readOnly: false,
+                  }),
+                },
+              }],
+            },
+          }],
+        }));
+      } else if (mainCallStep === 2) {
+        res.end(JSON.stringify({
+          choices: [{
+            message: {
+              content: null,
+              tool_calls: [{
+                id: 'main-delegate-sub-1',
+                type: 'function',
+                function: {
+                  name: 'delegate_subagent_task',
+                  arguments: JSON.stringify({
+                    subagentIdOrName: 'FileSaver',
+                    objective: 'Создай файл src/generated.ts с функцией greet()',
+                  }),
+                },
+              }],
+            },
+          }],
+        }));
+      } else {
+        res.end(JSON.stringify({
+          choices: [{
+            message: {
+              content: 'Готово: субагент FileSaver создал и сохранил src/generated.ts в проекте.',
+            },
+          }],
+        }));
+      }
+    });
+  });
+
+  await new Promise<void>((resolve) => providerServer.listen(0, '127.0.0.1', resolve));
+  const address = providerServer.address();
+  if (!address || typeof address === 'string') throw new Error('Mock provider failed to bind');
+
+  try {
+    await configureTestProvider('subagent-write-test', `http://127.0.0.1:${address.port}/v1`);
+    const result = await jsonReq<{
+      ok: boolean;
+      content: string;
+      writtenFiles: string[];
+      openedFiles: string[];
+      createdSubagents: Array<{ id: string; name: string; readOnly: boolean; allowedCapabilities: string[] }>;
+    }>('/api/agents/chat', {
+      method: 'POST',
+      headers: {
+        'X-OneCore-Operation-Id': 'subagent-write-op-1',
+      },
+      body: JSON.stringify({
+        projectId,
+        mode: 'act',
+        authorityMode: 'standard',
+        provider: {
+          providerId: 'subagent-write-test',
+          model: 'mock-subagent-model',
+        },
+        messages: [{ role: 'user', content: 'Создай файл src/generated.ts с функцией greet' }],
+      }),
+    });
+
+    assert.equal(result.status, 200);
+    assert.equal(result.data.ok, true);
+    assert.ok(result.data.writtenFiles.includes('src/generated.ts'));
+    assert.ok(result.data.openedFiles.includes('src/generated.ts'));
+    assert.equal(result.data.createdSubagents.length, 1);
+    assert.equal(result.data.createdSubagents[0].readOnly, false);
+    assert.ok(result.data.createdSubagents[0].allowedCapabilities.includes('write_file'));
+
+    assert.ok(subagentToolNames.length >= 1);
+    assert.ok(subagentToolNames[0].includes('write_project_file'));
+    assert.equal(subagentToolNames[0].includes('run_project_command'), false);
+    assert.equal(subagentToolNames[0].includes('delete_project_file'), false);
+
+    const writtenPath = path.join(projectDir, 'src', 'generated.ts');
+    assert.equal(fs.existsSync(writtenPath), true);
+    assert.equal(fs.readFileSync(writtenPath, 'utf-8'), 'export function greet(): string { return "hello"; }\n');
+
+    const subagentEvents = readAgentJournal(5000).filter(
+      (ev) => ev.category === 'subagent' && ev.projectId === projectId,
+    );
+    assert.ok(subagentEvents.some((ev) => ev.title.includes('FileSaver')));
+  } finally {
+    await new Promise<void>((resolve, reject) =>
+      providerServer.close((error) => (error ? reject(error) : resolve())),
+    );
+    await jsonReq(`/api/projects/${encodeURIComponent(projectId)}`, { method: 'DELETE' });
+    fs.rmSync(projectDir, { recursive: true, force: true });
+  }
+});
+
+test('Permissions Library enforces perm-subagent-exec deny and perm-fs-write ask in Standard ACT mode', async () => {
+  const initialSettingsRes = await jsonReq<{ ok: boolean; settings: Record<string, unknown> }>('/api/settings');
+  assert.equal(initialSettingsRes.status, 200);
+  const originalSettings = initialSettingsRes.data.settings;
+
+  const projectDir = fs.mkdtempSync(path.join(os.tmpdir(), 'onecore-perm-library-'));
+  fs.writeFileSync(path.join(projectDir, 'note.txt'), 'initial\n', 'utf-8');
+
+  const projectResponse = await jsonReq<{ ok: boolean; project: { id: string } }>('/api/projects', {
+    method: 'POST',
+    body: JSON.stringify({
+      name: 'Permissions Enforcement Test',
+      folderSource: 'local',
+      folderPath: projectDir,
+    }),
+  });
+  assert.equal(projectResponse.status, 201);
+  const projectId = projectResponse.data.project.id;
+
+  const observedToolSets: string[][] = [];
+  let phase: 'deny-subagents' | 'ask-write' = 'deny-subagents';
+  let askStep = 0;
+
+  const providerServer = http.createServer((req, res) => {
+    let body = '';
+    req.setEncoding('utf8');
+    req.on('data', (chunk) => { body += chunk; });
+    req.on('end', () => {
+      const request = JSON.parse(body) as {
+        tools?: Array<{ function: { name: string } }>;
+      };
+      observedToolSets.push((request.tools ?? []).map((t) => t.function.name));
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+
+      if (phase === 'deny-subagents') {
+        res.end(JSON.stringify({
+          choices: [{ message: { content: 'Субагенты отключены политикой.' } }],
+        }));
+        return;
+      }
+
+      askStep += 1;
+      if (askStep === 1) {
+        res.end(JSON.stringify({
+          choices: [{
+            message: {
+              content: null,
+              tool_calls: [{
+                id: 'ask-write-1',
+                type: 'function',
+                function: {
+                  name: 'write_project_file',
+                  arguments: JSON.stringify({ path: 'asked.txt', content: 'confirmed-content\n' }),
+                },
+              }],
+            },
+          }],
+        }));
+      } else {
+        res.end(JSON.stringify({
+          choices: [{ message: { content: 'Ожидаю подтверждения записи asked.txt.' } }],
+        }));
+      }
+    });
+  });
+
+  await new Promise<void>((resolve) => providerServer.listen(0, '127.0.0.1', resolve));
+  const address = providerServer.address();
+  if (!address || typeof address === 'string') throw new Error('Mock provider failed to bind');
+
+  const savePermissions = async (rules: Array<{ id: string; category: string; scope: string; policy: string; description: string }>) => {
+    const res = await jsonReq<{ ok: boolean }>('/api/settings', {
+      method: 'PUT',
+      body: JSON.stringify({
+        settings: {
+          appNavigationWidth: 260,
+          appSettings: { cloudFallbackKey: '' },
+          githubAccess: { tokenInput: '' },
+          freeProviders: [{
+            id: 'perm-test-provider',
+            name: 'perm-test-provider',
+            baseUrl: `http://127.0.0.1:${address.port}/v1`,
+            apiKey: '',
+          }],
+          gateways: [],
+          permissions: rules,
+        },
+      }),
+    });
+    assert.equal(res.status, 200);
+  };
+
+  try {
+    // Case 1: perm-subagent-exec = deny hides create_custom_subagent & delegate_subagent_task
+    await savePermissions([
+      { id: 'perm-subagent-exec', category: 'Оркестрация', scope: 'subagent.*', policy: 'deny', description: 'deny test' },
+      { id: 'perm-fs-write', category: 'Файловая система', scope: 'project.write', policy: 'allow', description: 'allow test' },
+    ]);
+
+    const denyRes = await jsonReq<{ ok: boolean }>('/api/agents/chat', {
+      method: 'POST',
+      body: JSON.stringify({
+        projectId,
+        mode: 'act',
+        authorityMode: 'standard',
+        provider: { providerId: 'perm-test-provider', model: 'mock-perm-model' },
+        messages: [{ role: 'user', content: 'Создай субагента' }],
+      }),
+    });
+    assert.equal(denyRes.status, 200);
+    assert.ok(observedToolSets.length >= 1);
+    assert.equal(observedToolSets[0].includes('create_custom_subagent'), false);
+    assert.equal(observedToolSets[0].includes('delegate_subagent_task'), false);
+    assert.equal(observedToolSets[0].includes('write_project_file'), true);
+
+    // Case 2: perm-fs-write = ask pauses write_project_file until confirmed
+    phase = 'ask-write';
+    await savePermissions([
+      { id: 'perm-subagent-exec', category: 'Оркестрация', scope: 'subagent.*', policy: 'allow', description: 'allow test' },
+      { id: 'perm-fs-write', category: 'Файловая система', scope: 'project.write', policy: 'ask', description: 'ask test' },
+    ]);
+
+    const askRes = await jsonReq<{
+      ok: boolean;
+      pendingConfirmations: Array<{ id: string; toolName: string; ruleId: string; status: string }>;
+    }>('/api/agents/chat', {
+      method: 'POST',
+      body: JSON.stringify({
+        projectId,
+        mode: 'act',
+        authorityMode: 'standard',
+        provider: { providerId: 'perm-test-provider', model: 'mock-perm-model' },
+        messages: [{ role: 'user', content: 'Создай asked.txt' }],
+      }),
+    });
+    assert.equal(askRes.status, 200);
+    assert.equal(askRes.data.pendingConfirmations.length, 1);
+    assert.equal(askRes.data.pendingConfirmations[0].toolName, 'write_project_file');
+    assert.equal(askRes.data.pendingConfirmations[0].ruleId, 'perm-fs-write');
+    assert.equal(fs.existsSync(path.join(projectDir, 'asked.txt')), false);
+
+    const confirmRes = await jsonReq<{ ok: boolean; status: string }>('/api/agents/god-confirm', {
+      method: 'POST',
+      headers: { 'X-OneCore-Approval': 'user-confirmed' },
+      body: JSON.stringify({
+        confirmationId: askRes.data.pendingConfirmations[0].id,
+        decision: 'confirm',
+        approved: true,
+      }),
+    });
+    assert.equal(confirmRes.status, 200);
+    assert.equal(confirmRes.data.status, 'confirmed');
+    assert.equal(fs.readFileSync(path.join(projectDir, 'asked.txt'), 'utf-8'), 'confirmed-content\n');
+  } finally {
+    await jsonReq('/api/settings', {
+      method: 'PUT',
+      body: JSON.stringify({ settings: originalSettings }),
+    });
+    await new Promise<void>((resolve, reject) =>
+      providerServer.close((error) => (error ? reject(error) : resolve())),
+    );
+    await jsonReq(`/api/projects/${encodeURIComponent(projectId)}`, { method: 'DELETE' });
+    fs.rmSync(projectDir, { recursive: true, force: true });
+  }
+});
+
+test('Chat composer UI, Permissions Library rules, and instruction conflict audit match contract', () => {
+  const composerSrc = fs.readFileSync(
+    path.join(process.cwd(), 'src', 'components', 'workstation', 'CenterAgentPane.tsx'),
+    'utf-8',
+  );
+  const rulesSrc = fs.readFileSync(
+    path.join(process.cwd(), 'src', 'data', 'rolesAndRules.ts'),
+    'utf-8',
+  );
+  const instructionsPageSrc = fs.readFileSync(
+    path.join(process.cwd(), 'src', 'pages', 'ai-resources', 'GeneralAgentInstructionsPage.tsx'),
+    'utf-8',
+  );
+  const storeSrc = fs.readFileSync(
+    path.join(process.cwd(), 'src', 'store', 'useOneCoreStore.ts'),
+    'utf-8',
+  );
+
+  // Composer: Paperclip attachment + Telegram paper-airplane SVG, no Globe/Terminal buttons
+  assert.match(composerSrc, /Paperclip/);
+  assert.match(composerSrc, /type="file"/);
+  assert.match(composerSrc, /M21\.94 3\.46/);
+  assert.equal(/\bGlobe\b/.test(composerSrc), false);
+  assert.equal(/\bTerminal\b/.test(composerSrc), false);
+
+  // Permissions Library & non-conflicting rules
+  assert.match(rulesSrc, /id:\s*'perm-subagent-exec'/);
+  assert.match(rulesSrc, /category:\s*'Оркестрация'/);
+  assert.equal(/только после явного подтверждения Checkpoint/.test(rulesSrc), false);
+
+  // Custom subagent UI includes write_file capability
+  assert.match(instructionsPageSrc, /'write_file'/);
+
+  // Store skips conflicting legacy proposal rules when General Tool Runtime is active and supports attachments
+  assert.match(storeSrc, /attachments\?: ChatAttachment\[\]/);
+  assert.match(storeSrc, /useGeneralToolRuntime\s*\?\s*\[\]\s*:\s*\[PROJECT_AGENT_INSTRUCTIONS\]/);
+});
+
 

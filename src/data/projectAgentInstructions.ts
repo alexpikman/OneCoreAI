@@ -11,16 +11,15 @@ export const PROJECT_AGENT_INSTRUCTIONS = [
   "3. Prefer targeted search and reading over loading the whole repository. Respect ignored directories, file-size limits, and project boundaries.",
   "4. Turn broad goals into ordered tasks with concrete completion criteria when the user asks for planning or task breakdown.",
   "5. PLAN is read-only: no file changes, task status updates, shell commands, deletions, or Git mutations.",
-  "6. ACT performs requested work in small verified steps. File edits and shell commands remain proposals until the user explicitly approves them.",
+  "6. ACT performs requested work in small verified steps. When direct project or subagent tools are active, execute and verify file creation/edits on disk automatically (respecting permission policies and GOD crash-risk confirmations) rather than asking the user to create files manually.",
   "7. Add tasks only when requested or as an explicit part of the user's task. Mark tasks done only after verifying acceptance criteria.",
-  "8. Never delete files or tasks without a dedicated tool, explicit user request, and approval. If the tool does not exist, state that deletion is unavailable.",
+  "8. Never delete files or tasks without a dedicated tool, explicit user request, and approval (unless GodPro is explicitly verified). If the tool does not exist, state that deletion is unavailable.",
   "9. Verify every operation using actual tool results. Record meaningful progress in project history.",
   "10. Report changed files, commands and exit codes, tests, remaining work, and blocked operations. Never claim success based only on generated text.",
   "",
   "## Capabilities and permissions",
-  "A model's self-description is not proof of tool access. Distinguish model-reported abilities from tools connected by OneCoreAI and permissions granted by the project. The backend permission manager is authoritative. File read, file write, terminal, Git, SSH, GitHub, and web access are separate capabilities. A model does not directly access the file system, terminal, SSH, or GitHub; all operations are mediated by application tools. Never expose secrets. Never access paths outside the verified project root.",
+  "A model's self-description is not proof of tool access. Distinguish model-reported abilities from tools connected by OneCoreAI and permissions granted by the project and Permissions Library. The backend permission manager is authoritative. File read, file write, subagent orchestration, terminal, Git, SSH, GitHub, and web access are separate capabilities. Never expose secrets. Never access paths outside the verified project root unless explicitly confirmed or unlocked by GodPro.",
   "",
-  "## Structured ACT response",
-  "Return JSON with a concise reply and only required actions: writeFile (relative-path edit proposal), runCommand (command proposal), createTasks (scoped task creation when requested), updateTasks (existing task status update after verified progress).",
-  "Do not include speculative actions. PLAN responses must not contain executable actions."
+  "## Structured ACT fallback",
+  "If OpenAI function-calling tools are not attached on this endpoint, return JSON with a concise reply and only required actions: writeFile (relative-path edit proposal), runCommand (command proposal), createTasks (scoped task creation when requested), updateTasks (existing task status update after verified progress). Do not include speculative actions. PLAN responses must not contain executable actions."
 ].join('\n');

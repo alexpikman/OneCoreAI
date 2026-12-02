@@ -38,6 +38,7 @@ import type {
   AppUpdateRelease,
   AppSettings,
   AppTab,
+  ChatAttachment,
   ChatSession,
   ChatVisibilitySettings,
   NavigationVisibilitySettings,
@@ -395,7 +396,12 @@ interface OneCoreStore {
 
   sendPrompt: (
     prompt: string,
-    options?: { skipUserMessage?: boolean; sessionId?: string; mode?: AgentMode },
+    options?: {
+      skipUserMessage?: boolean;
+      sessionId?: string;
+      mode?: AgentMode;
+      attachments?: ChatAttachment[];
+    },
   ) => Promise<void>;
   cancelActiveChat: () => void;
   resumePendingProjectPrompt: () => Promise<void>;
@@ -1447,7 +1453,15 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
         },
         activeRoleId: saved.activeRoleId,
         enabledRoleIds: [],
-        permissions: saved.permissions,
+        permissions: (() => {
+          const savedRules = Array.isArray(saved.permissions) ? saved.permissions : [];
+          const savedById = new Map(savedRules.map((rule) => [rule.id, rule]));
+          const mergedDefaults = INITIAL_PERMISSIONS.map((defRule) => savedById.get(defRule.id) ?? defRule);
+          const customSaved = savedRules.filter(
+            (rule) => !INITIAL_PERMISSIONS.some((defRule) => defRule.id === rule.id),
+          );
+          return [...mergedDefaults, ...customSaved];
+        })(),
         directives: saved.directives?.some((directive) => directive.id === 'dir-general-agent')
           ? saved.directives
           : [...INITIAL_DIRECTIVES.filter((directive) => directive.id === 'dir-general-agent'), ...(saved.directives ?? [])],
@@ -2045,8 +2059,27 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
   },
 
   sendPrompt: async (prompt, options) => {
-    const trimmed = prompt.trim();
-    if (!trimmed) return;
+    const rawTrimmed = prompt.trim();
+    const attachments = options?.attachments ?? [];
+    if (!rawTrimmed && attachments.length === 0) return;
+
+    const trimmed =
+      rawTrimmed ||
+      `Проанализируй прикреплённые файлы: ${attachments.map((file) => file.name).join(', ')}`;
+    const attachmentContextBlock = attachments.length > 0
+      ? `\n\n### Прикреплённые файлы (${attachments.length})\n` +
+        attachments
+          .map((file) =>
+            file.isBinary
+              ? `- ${file.name} (${file.size} байт, бинарный файл: ${file.mimeType || 'unknown'})`
+              : `#### ${file.name} (${file.size} байт)\n\`\`\`\n${file.content.slice(0, 24000)}\n\`\`\``,
+          )
+          .join('\n\n')
+      : '';
+    const promptWithAttachments = `${trimmed}${attachmentContextBlock}`;
+    const userAttachmentMeta = attachments.length > 0
+      ? attachments.map(({ name, size, mimeType }) => ({ name, size, mimeType }))
+      : undefined;
 
     const state = get();
     if (state.serverStatus === 'generating') return;
@@ -2119,7 +2152,18 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
                 )
               : [
                   ...sess.messages,
-                  ...(options?.skipUserMessage ? [] : [{ id: `msg-u-${Date.now()}`, role: 'user' as const, mode, timestamp: nowTime(), content: trimmed }]),
+                  ...(options?.skipUserMessage
+                    ? []
+                    : [
+                        {
+                          id: `msg-u-${Date.now()}`,
+                          role: 'user' as const,
+                          mode,
+                          timestamp: nowTime(),
+                          content: trimmed,
+                          attachments: userAttachmentMeta,
+                        },
+                      ]),
                   finalMessage,
                 ],
           };
@@ -2139,7 +2183,18 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
           updatedAt: 'Сейчас',
           messages: [
             ...sess.messages,
-            ...(options?.skipUserMessage ? [] : [{ id: userMessageId, role: 'user' as const, mode, timestamp, content: trimmed }]),
+            ...(options?.skipUserMessage
+              ? []
+              : [
+                  {
+                    id: userMessageId,
+                    role: 'user' as const,
+                    mode,
+                    timestamp,
+                    content: trimmed,
+                    attachments: userAttachmentMeta,
+                  },
+                ]),
             { id: assistantStreamMessageId!, operationId: metadata.operationId, role: 'assistant' as const, mode, roleId: metadata.roleId, roleName: metadata.roleName, modelName: metadata.modelName, timestamp, content: '', isStreaming: true },
           ],
         } : sess),
@@ -2374,7 +2429,19 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
       state.modelSource === 'llama-server' && localModel ? localModel.filename : activeProvider.selectedModel;
     const activeSkills = state.skills.filter((sk) => sk.enabled);
     const activeProj = state.projects.find((p) => p.id === state.activeProjectId);
-    const estimatedContextTokens = state.files.filter((file) => file.inContext).reduce((sum, file) => sum + file.tokensEstimate, 0) + (state.includeProjectTree ? 180 : 0) + (state.includeTerminalOutput ? 120 : 0) + Math.ceil(trimmed.length / 4);
+    const authorityMode: GeneralAgentAuthorityMode = state.generalAgentConfig.authorityMode ?? 'god';
+    const useGeneralToolRuntime =
+      !trimmed.startsWith('/') &&
+      route.kind !== 'browser' &&
+      (
+        (Boolean(activeProj) && (route.kind === 'chat' || route.kind === 'project')) ||
+        (authorityMode === 'god-pro' && (!activeProj || route.kind !== 'terminal'))
+      );
+    const estimatedContextTokens =
+      state.files.filter((file) => file.inContext).reduce((sum, file) => sum + file.tokensEstimate, 0) +
+      (state.includeProjectTree ? 180 : 0) +
+      (state.includeTerminalOutput ? 120 : 0) +
+      Math.ceil(promptWithAttachments.length / 4);
 
     const systemContext = [
       enabledRoles.length > 0
@@ -2390,17 +2457,17 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
       state.directives.filter((directive) => directive.enabled).map((directive) => `## Правило: ${directive.title}\n${directive.instruction}`).join('\n\n'),
       activeProj
         ? [
-            PROJECT_AGENT_INSTRUCTIONS,
+            ...(useGeneralToolRuntime ? [] : [PROJECT_AGENT_INSTRUCTIONS]),
             `## Активный проект: ${activeProj.name}`,
             `Описание: ${activeProj.description || 'не задано'}`,
             `Рабочая папка: ${activeProj.folderPath}`,
             `Источник проекта: ${activeProj.folderSource}`,
-            `Разрешённые инструменты: ${activeProj.allowedTools?.join(', ') || 'read_file, write_file, run_command, git, search_code (наследуемые разрешения)'}`,
+            `Разрешённые инструменты проекта: ${activeProj.allowedTools?.join(', ') || 'read_file, write_file, run_command, git, search_code (наследуемые разрешения)'}`,
             `План: ${state.projectWorkspace.plan?.content ?? 'не создан'}`,
             `Прогресс плана: ${state.projectWorkspace.plan?.progress ?? 0}%`,
             `Задачи: ${state.projectWorkspace.tasks.slice(0, 30).map((task) => `- [${task.status}] ${task.id}: ${task.title} — ${task.description}`).join('\n') || 'нет задач'}`,
             `Файлы проекта: ${state.files.map((file) => file.path).slice(0, 100).join(', ') || 'список файлов ещё не загружен'}`,
-            'Если вопрос относится к этому проекту, опирайся на эти метаданные. Для анализа содержимого или изменений файлов направляй запрос через проектный маршрут и не утверждай, что читал файлы, пока их содержимое не получено.',
+            'Опирайся на реальные инструменты чтения/записи и делегирования субагентам. Не утверждай о действии без результата инструмента.',
           ].join('\n')
         : '',
       state.memoryDocs.map((m) => `### ${m.filename}\n${m.content}`).join('\n\n'),
@@ -2410,8 +2477,6 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
     ]
       .filter(Boolean)
       .join('\n\n');
-
-    const authorityMode: GeneralAgentAuthorityMode = state.generalAgentConfig.authorityMode ?? 'god';
 
     if (!activeProj && (route.kind === 'project' || route.kind === 'terminal') && authorityMode !== 'god-pro') {
       set({ pendingProjectPrompt: { prompt: trimmed, sessionId, mode } });
@@ -2481,19 +2546,12 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
     publishAgentJournalEvent('running');
 
     try {
-      const useGeneralToolRuntime =
-        !trimmed.startsWith('/') &&
-        route.kind !== 'browser' &&
-        (
-          (Boolean(activeProj) && (route.kind === 'chat' || route.kind === 'project')) ||
-          (authorityMode === 'god-pro' && (!activeProj || route.kind !== 'terminal'))
-        );
       if (activeProj && (route.kind === 'project' || route.kind === 'terminal') && !useGeneralToolRuntime) {
         const res = await fetch(`/api/projects/${encodeURIComponent(activeProj.id)}/task`, {
           method: 'POST',
           headers: operationHeaders,
           body: JSON.stringify({
-            prompt: trimmed,
+            prompt: promptWithAttachments,
             mode,
             approved: trimmed === '/undo',
             provider: {
@@ -2607,9 +2665,9 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
         const toolRuntimeInstruction = authorityMode === 'god-pro'
           ? `Ты — Общий агент ONE CORE AI в максимальном неограниченном режиме GodPro (без навязанной роли). ${activeProj ? `Активный проект: «${activeProj.name}» (${activeProj.folderPath}).` : 'Можно работать даже без выбранного проекта.'} Используй реальные function tools (open_project_file, read_project_file, list_project_files, search_project_code, write_project_file, delete_project_file, run_project_command, run_project_git, create_custom_subagent, delegate_subagent_task, list_directory, read_any_file, write_any_file, delete_any_file, exec_system_command).`
           : authorityMode === 'god'
-            ? `Ты — Общий агент ONE CORE AI в режиме GOD («Бог проекта», без навязанной роли). Подключён проект «${activeProj?.name}». У тебя есть полный доступ к открытию и чтению файлов (open_project_file, read_project_file, list_project_files, search_project_code), созданию кастомных субагентов с правами и задачами (create_custom_subagent, delegate_subagent_task), а также к write_project_file, delete_project_file, run_project_command и run_project_git. Опасные действия, угрожающие крахом (удаление, терминал, секреты/ключевые конфиги, мутирующий git, пути вне проекта), система автоматически ставит на паузу и ждёт подтверждения пользователя. Не имитируй вызовы инструментов текстом.`
+            ? `Ты — Общий агент ONE CORE AI в режиме GOD («Бог проекта», без навязанной роли). Подключён проект «${activeProj?.name}». У тебя есть полный доступ к открытию и чтению файлов (open_project_file, read_project_file, list_project_files, search_project_code), созданию кастомных субагентов с правами и задачами (create_custom_subagent, delegate_subagent_task), а также в режиме ACT к write_project_file, delete_project_file, run_project_command и run_project_git. Если нужно создать и сохранить файл с кодом, выполни это автоматически через write_project_file или через созданного субагента (capabilities: ["list_files", "read_file", "write_file"], readOnly: false), не предлагая пользователю создавать файл вручную. Опасные действия, угрожающие крахом (удаление, терминал, секреты/ключевые конфиги, мутирующий git, пути вне проекта), система автоматически ставит на паузу и ждёт подтверждения пользователя. Не имитируй вызовы инструментов текстом.`
             : useProjectTools
-              ? `Ты — общий агент ONE CORE AI. Подключён проект «${activeProj?.name}». Используй реальные function tools (${mode === 'act' ? 'open_project_file, read_project_file, list_project_files, search_project_code' : 'list_project_files, read_project_file, search_project_code'}). Дождись реальных результатов инструментов перед выводами.`
+              ? `Ты — общий агент ONE CORE AI в режиме Standard (${mode.toUpperCase()}). Подключён проект «${activeProj?.name}». Используй реальные function tools (${mode === 'act' ? 'open_project_file, read_project_file, list_project_files, search_project_code, write_project_file, create_custom_subagent, delegate_subagent_task, run_project_command, run_project_git в рамках Библиотеки разрешений' : 'list_project_files, read_project_file, search_project_code'}). В ACT создавай и сохраняй файлы автоматически через write_project_file или через профильного субагента с write_file (readOnly: false). Дождись реальных результатов инструментов перед выводами.`
               : 'Ты — общий агент ONE CORE AI. В этой ветке нет подключённого проекта: не утверждай, что читал или изменял файлы и запускал команды. Если задача требует рабочего каталога, попроси выбрать проект.';
 
         const requestMessages = [
@@ -2618,7 +2676,7 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
             content: `${systemContext}\n\n${toolRuntimeInstruction}`,
           },
           ...history,
-          { role: 'user' as const, content: trimmed },
+          { role: 'user' as const, content: promptWithAttachments },
         ];
         const resp = await fetch(useProjectTools ? '/api/agents/chat' : '/api/providers/chat', {
           method: 'POST',
@@ -2658,6 +2716,7 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
             content?: string;
             readFiles?: string[];
             openedFiles?: string[];
+            writtenFiles?: string[];
             pendingConfirmations?: CriticalActionConfirmationRequest[];
             createdSubagents?: CustomSubagentBlueprint[];
             toolCalls?: number;
@@ -2680,19 +2739,20 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
             });
             void get().saveSettings();
           }
+          const combinedOpened = Array.from(new Set([...(result.openedFiles ?? []), ...(result.writtenFiles ?? [])]));
           pushReply(result.content, {
             roleName: authorityMode === 'god-pro' ? 'Общий агент (GodPro)' : authorityMode === 'god' ? 'Общий агент (GOD)' : 'Общий агент',
             roleId: activeRole.id,
             modelName: providerModel,
             providerLabel: `${activeProvider.name} · ${providerModel}`,
             readFiles: result.readFiles ?? [],
-            openedFiles: result.openedFiles ?? [],
+            openedFiles: combinedOpened,
             criticalConfirmations: result.pendingConfirmations ?? [],
             tokenUsage: {
               promptTokens: null,
               completionTokens: null,
               totalTokens: null,
-              estimatedPromptTokens: history.reduce((sum, message) => sum + Math.ceil(message.content.length / 4), Math.ceil(trimmed.length / 4)),
+              estimatedPromptTokens: history.reduce((sum, message) => sum + Math.ceil(message.content.length / 4), Math.ceil(promptWithAttachments.length / 4)),
               source: 'estimate',
               recordedAt: new Date().toISOString(),
             },
@@ -2702,8 +2762,8 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
               get().refreshProjectFiles(activeProj.id),
               get().refreshProjectLogs(activeProj.id),
             ]);
-            if (Array.isArray(result.openedFiles) && result.openedFiles.length > 0) {
-              void get().selectFile(result.openedFiles[0], true, {
+            if (combinedOpened.length > 0) {
+              void get().selectFile(combinedOpened[0], true, {
                 operationId: agentOperationId,
                 messageId: agentMessageId ?? undefined,
                 sessionId,

@@ -8,7 +8,7 @@ import { useOneCoreStore } from '../../store/useOneCoreStore';
 import type { GeneralAgentAuthorityMode } from '../../types/onecore';
 import { cn } from '../../utils/cn';
 
-const AVAILABLE_CAPABILITIES = ['list_files', 'read_file', 'search_code', 'read_knowledge'] as const;
+const AVAILABLE_CAPABILITIES = ['list_files', 'read_file', 'search_code', 'read_knowledge', 'write_file'] as const;
 
 export const GeneralAgentInstructionsPage: React.FC = () => {
   const {
@@ -349,10 +349,20 @@ export const GeneralAgentInstructionsPage: React.FC = () => {
               >
                 <div className="flex items-start justify-between gap-2">
                   <div>
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
                       <span className="font-semibold text-zinc-900 dark:text-zinc-100">{item.name}</span>
                       <span className="rounded bg-zinc-200/70 px-1.5 py-0.5 font-mono text-[10px] text-zinc-700 dark:bg-zinc-800 dark:text-zinc-300">
                         {item.createdBy === 'general-agent' ? 'создан агентом' : 'создан вручную'}
+                      </span>
+                      <span
+                        className={cn(
+                          'rounded px-1.5 py-0.5 font-mono text-[10px]',
+                          item.readOnly
+                            ? 'bg-zinc-200/60 text-zinc-600 dark:bg-zinc-800 dark:text-zinc-400'
+                            : 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300',
+                        )}
+                      >
+                        {item.readOnly ? 'read-only' : 'запись файлов'}
                       </span>
                     </div>
                     <p className="mt-1 text-[11px] text-zinc-600 dark:text-zinc-400">{item.purpose}</p>

@@ -2,27 +2,23 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   Activity,
   AlertCircle,
-  ArrowUp,
   BookmarkPlus,
   Bot,
   CheckCircle2,
   Check,
   Copy,
-  ChevronDown,
   Eye,
   FileText,
   Flame,
   FolderOpen,
-  Globe,
-  History,
+  Paperclip,
   Radio,
-  RotateCcw,
   ShieldAlert,
   Square,
   Save,
   ShieldCheck,
-  Terminal,
   UserCheck,
+  X,
 } from 'lucide-react';
 import { ONECORE_SLASH_COMMANDS } from '../../data/oneCoreSeed';
 import { useOneCoreStore } from '../../store/useOneCoreStore';
@@ -33,7 +29,7 @@ import { GitDiffViewer } from '../agent/GitDiffViewer';
 import { MarkdownLite } from '../agent/MarkdownLite';
 import { TerminalBlock } from '../agent/TerminalBlock';
 import { ModelMascot } from '../agent/ModelMascot';
-import type { AgentJournalEvent } from '../../types/onecore';
+import type { AgentJournalEvent, ChatAttachment } from '../../types/onecore';
 
 const QUICK_PROMPTS = [
   '/search function',
@@ -96,6 +92,7 @@ export const CenterAgentPane: React.FC = () => {
 
   const tokens = getUiTokens(uiStyle);
   const [input, setInput] = useState('');
+  const [attachments, setAttachments] = useState<ChatAttachment[]>([]);
   const [editingFile, setEditingFile] = useState(false);
   const [fileDraft, setFileDraft] = useState('');
   const [copiedMessageId, setCopiedMessageId] = useState<string | null>(null);
@@ -105,6 +102,7 @@ export const CenterAgentPane: React.FC = () => {
   const streamEndRef = useRef<HTMLDivElement>(null);
   const chatScrollRef = useRef<HTMLDivElement>(null);
   const chatNavigatorRef = useRef<HTMLElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
   const [activeChatMessageIndex, setActiveChatMessageIndex] = useState(0);
 
   const activeProject = projects.find((p) => p.id === activeProjectId) ?? null;
@@ -235,11 +233,48 @@ export const CenterAgentPane: React.FC = () => {
       ?.scrollIntoView({ block: 'nearest' });
   }, [activeChatMessageIndex]);
 
+  const handleFilesSelected = async (event: React.ChangeEvent<HTMLInputElement>) => {
+    const fileList = Array.from(event.target.files ?? []).slice(0, 5);
+    event.target.value = '';
+    if (fileList.length === 0) return;
+
+    const loaded = await Promise.all(
+      fileList.map(async (file): Promise<ChatAttachment> => {
+        const isLikelyBinary =
+          file.size > 256 * 1024 ||
+          /^(image|audio|video|application\/(zip|pdf|octet-stream))/i.test(file.type);
+        if (isLikelyBinary) {
+          return {
+            id: `att-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+            name: file.name,
+            size: file.size,
+            mimeType: file.type || 'application/octet-stream',
+            content: '',
+            isBinary: true,
+          };
+        }
+        const text = await file.text();
+        const hasNullByte = text.includes('\u0000');
+        return {
+          id: `att-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+          name: file.name,
+          size: file.size,
+          mimeType: file.type || 'text/plain',
+          content: hasNullByte ? '' : text.slice(0, 24000),
+          isBinary: hasNullByte,
+        };
+      }),
+    );
+
+    setAttachments((prev) => [...prev, ...loaded].slice(0, 5));
+  };
+
   const handleSubmit = (e?: React.FormEvent) => {
     e?.preventDefault();
-    if (!input.trim() || serverStatus === 'generating') return;
-    void sendPrompt(input);
+    if ((!input.trim() && attachments.length === 0) || serverStatus === 'generating') return;
+    void sendPrompt(input, { attachments });
     setInput('');
+    setAttachments([]);
   };
 
   const handleSaveEditedFile = async () => {
@@ -730,6 +765,23 @@ export const CenterAgentPane: React.FC = () => {
                   </div>
                 )}
 
+                {msg.attachments && msg.attachments.length > 0 && (
+                  <div className="mb-2.5 flex flex-wrap gap-1.5">
+                    {msg.attachments.map((att, idx) => (
+                      <span
+                        key={`${att.name}-${idx}`}
+                        className="inline-flex items-center gap-1 rounded-md border border-blue-200/80 bg-blue-50/70 px-2 py-0.5 font-mono text-[11px] text-blue-700 dark:border-blue-800/70 dark:bg-blue-950/30 dark:text-blue-300"
+                      >
+                        <Paperclip className="h-3 w-3 shrink-0" />
+                        <span>{att.name}</span>
+                        <span className="text-[10px] opacity-70">
+                          ({Math.max(1, Math.round(att.size / 1024))} KB)
+                        </span>
+                      </span>
+                    ))}
+                  </div>
+                )}
+
                 <MarkdownLite content={msg.content} />
 
                 {msg.webSources && msg.webSources.length > 0 && (
@@ -964,45 +1016,94 @@ export const CenterAgentPane: React.FC = () => {
             </div>
           )}
 
-          <div className={cn('flex items-end gap-2 border border-zinc-200 bg-white p-2 transition-colors focus-within:border-blue-500 dark:border-zinc-700/80 dark:bg-zinc-950', tokens.cardRadius)}>
-            <div className="flex shrink-0 items-center gap-1 pb-1"><button type="button" onClick={() => setInput((value) => value.startsWith('/web ') ? value : `/web ${value}`)} title="Браузер: поиск и чтение веб-страниц" aria-label="Браузер" className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-zinc-500 transition hover:bg-blue-50 hover:text-blue-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/70 dark:hover:bg-blue-500/10"><Globe className="h-4 w-4" /></button><button type="button" onClick={() => setInput((value) => value.startsWith('/run ') ? value : `/run ${value}`)} title="Терминал: подготовить команду проекта" aria-label="Терминал" className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-zinc-500 transition hover:bg-emerald-50 hover:text-emerald-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/70 dark:hover:bg-emerald-500/10"><Terminal className="h-4 w-4" /></button></div>
-            <textarea
-              rows={2}
-              disabled={serverStatus === 'generating'}
-              value={input}
-              onChange={(e) => setInput(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' && !e.shiftKey) {
-                  e.preventDefault();
-                  handleSubmit();
-                }
-              }}
-              placeholder={
-                activeProject
-                  ? 'Спросите что угодно или поручите задачу проекту...'
-                  : 'Напишите сообщение или задачу — проект нужен только для работы с файлами...'
-              }
-              className="flex-1 resize-none bg-transparent text-sm text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 focus:outline-none px-1.5 py-1"
-            />
-            {canCancelActiveChat ? (
+          <div className={cn('border border-zinc-200 bg-white p-2 transition-colors focus-within:border-blue-500 dark:border-zinc-700/80 dark:bg-zinc-950', tokens.cardRadius)}>
+            {attachments.length > 0 && (
+              <div className="mb-2 flex flex-wrap items-center gap-1.5 px-1">
+                {attachments.map((att) => (
+                  <span
+                    key={att.id}
+                    className="inline-flex items-center gap-1.5 rounded-md border border-zinc-200 bg-zinc-50 px-2 py-1 text-[11px] font-mono text-zinc-700 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200"
+                  >
+                    <Paperclip className="h-3 w-3 text-blue-500 shrink-0" />
+                    <span className="max-w-[180px] truncate">{att.name}</span>
+                    <button
+                      type="button"
+                      onClick={() => setAttachments((prev) => prev.filter((item) => item.id !== att.id))}
+                      aria-label={`Удалить вложение ${att.name}`}
+                      className="rounded p-0.5 text-zinc-400 hover:bg-zinc-200/70 hover:text-zinc-700 dark:hover:bg-zinc-800 dark:hover:text-zinc-200"
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  </span>
+                ))}
+              </div>
+            )}
+            <div className="flex items-end gap-2">
+              <input
+                ref={fileInputRef}
+                type="file"
+                multiple
+                onChange={(e) => void handleFilesSelected(e)}
+                aria-label="Выбрать файлы для прикрепления"
+                className="hidden"
+              />
               <button
                 type="button"
-                onClick={cancelActiveChat}
-                className={cn('h-9 px-3.5 text-xs font-medium inline-flex items-center gap-1.5 transition-colors shrink-0 whitespace-nowrap border border-rose-200 bg-rose-50 text-rose-700 hover:bg-rose-100 dark:border-rose-900/60 dark:bg-rose-950/30 dark:text-rose-300 dark:hover:bg-rose-950/50', tokens.inputRadius)}
+                disabled={serverStatus === 'generating'}
+                onClick={() => fileInputRef.current?.click()}
+                title="Прикрепить файлы"
+                aria-label="Прикрепить файлы"
+                className="mb-0.5 inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-zinc-500 transition hover:bg-zinc-100 hover:text-blue-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/70 disabled:opacity-45 dark:hover:bg-zinc-800/80 dark:hover:text-blue-400"
               >
-                <Square className="w-3.5 h-3.5" />
-                <span>Остановить</span>
+                <Paperclip className="h-4 w-4" />
               </button>
-            ) : (
-              <button
-                type="submit"
-                disabled={!input.trim() || serverStatus === 'generating'}
-                className={cn('h-9 px-3.5 disabled:opacity-45 disabled:pointer-events-none text-xs font-medium inline-flex items-center gap-1.5 transition-colors shrink-0 whitespace-nowrap', tokens.inputRadius, tokens.accentButton)}
-              >
-                <span>Отправить</span>
-                <ArrowUp className="w-3.5 h-3.5" />
-              </button>
-            )}
+              <textarea
+                rows={2}
+                disabled={serverStatus === 'generating'}
+                value={input}
+                onChange={(e) => setInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && !e.shiftKey) {
+                    e.preventDefault();
+                    handleSubmit();
+                  }
+                }}
+                placeholder={
+                  activeProject
+                    ? 'Спросите что угодно или поручите задачу проекту...'
+                    : 'Напишите сообщение или задачу — проект нужен только для работы с файлами...'
+                }
+                className="flex-1 resize-none bg-transparent text-sm text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 focus:outline-none px-1.5 py-1"
+              />
+              {canCancelActiveChat ? (
+                <button
+                  type="button"
+                  onClick={cancelActiveChat}
+                  className={cn('h-9 px-3.5 text-xs font-medium inline-flex items-center gap-1.5 transition-colors shrink-0 whitespace-nowrap border border-rose-200 bg-rose-50 text-rose-700 hover:bg-rose-100 dark:border-rose-900/60 dark:bg-rose-950/30 dark:text-rose-300 dark:hover:bg-rose-950/50', tokens.inputRadius)}
+                >
+                  <Square className="w-3.5 h-3.5" />
+                  <span>Остановить</span>
+                </button>
+              ) : (
+                <button
+                  type="submit"
+                  disabled={(!input.trim() && attachments.length === 0) || serverStatus === 'generating'}
+                  aria-label="Отправить сообщение"
+                  title="Отправить"
+                  className={cn('h-9 px-3.5 disabled:opacity-45 disabled:pointer-events-none text-xs font-medium inline-flex items-center gap-1.5 transition-colors shrink-0 whitespace-nowrap', tokens.inputRadius, tokens.accentButton)}
+                >
+                  <span>Отправить</span>
+                  <svg
+                    viewBox="0 0 24 24"
+                    className="h-4 w-4 shrink-0"
+                    fill="currentColor"
+                    aria-hidden="true"
+                  >
+                    <path d="M21.94 3.46a1.1 1.1 0 0 0-1.13-.18L2.64 10.61a1.08 1.08 0 0 0 .06 2.02l4.72 1.56 1.85 5.44a1.05 1.05 0 0 0 1.8.36l2.63-2.96 4.46 3.31a1.1 1.1 0 0 0 1.72-.66l2.36-15.13a1.1 1.1 0 0 0-.3-1.09ZM9.85 13.73l8.67-6.95-6.77 7.82-.32 3.37-1.58-4.24Z" />
+                  </svg>
+                </button>
+              )}
+            </div>
           </div>
         </div>
       </form>

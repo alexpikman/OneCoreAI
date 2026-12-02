@@ -23,9 +23,12 @@ import {
   workerFragmentDeduplicationCache,
   type ProvisionedWorkerContext,
 } from './orchestration/contextBuilder';
+import { INITIAL_PERMISSIONS } from '../src/data/rolesAndRules';
 import {
   createPendingCriticalConfirmation,
+  ENV_SECRET_PATH_RE,
   evaluateCriticalActionRisk,
+  isOutsideProjectPath,
 } from './orchestration/godModeGuard';
 import { getProjectById } from './projectsManager';
 import { verifyFileRemoved } from './verificationGate';
@@ -33,6 +36,8 @@ import type {
   CriticalActionConfirmationRequest,
   CustomSubagentBlueprint,
   GeneralAgentAuthorityMode,
+  PermissionPolicy,
+  PermissionRule,
 } from '../src/types/onecore';
 
 type ChatMessage = {
@@ -75,18 +80,57 @@ type AgentTool = {
 
 const MAX_FILE_CONTENT_CHARS = 24000;
 
+type EffectivePermissionPolicies = {
+  fsRead: PermissionPolicy;
+  fsWrite: PermissionPolicy;
+  subagentExec: PermissionPolicy;
+  shellExec: PermissionPolicy;
+  secEnv: PermissionPolicy;
+  secOutside: PermissionPolicy;
+};
+
+function resolveEffectivePermissions(rawPermissions?: PermissionRule[]): EffectivePermissionPolicies {
+  const map = new Map<string, PermissionPolicy>();
+  for (const rule of INITIAL_PERMISSIONS) {
+    map.set(rule.id, rule.policy);
+  }
+  if (Array.isArray(rawPermissions)) {
+    for (const rule of rawPermissions) {
+      if (
+        rule &&
+        typeof rule.id === 'string' &&
+        (rule.policy === 'allow' || rule.policy === 'ask' || rule.policy === 'deny')
+      ) {
+        map.set(rule.id, rule.policy);
+      }
+    }
+  }
+  return {
+    fsRead: map.get('perm-fs-read') ?? 'allow',
+    fsWrite: map.get('perm-fs-write') ?? 'allow',
+    subagentExec: map.get('perm-subagent-exec') ?? 'allow',
+    shellExec: map.get('perm-shell-exec') ?? 'ask',
+    secEnv: map.get('perm-sec-env') ?? 'deny',
+    secOutside: map.get('perm-sec-outside') ?? 'deny',
+  };
+}
+
 function buildTools(options: {
   projectId: string;
   knowledgeRoot?: string;
   mode: 'plan' | 'act';
   authorityMode: GeneralAgentAuthorityMode;
+  permissions: EffectivePermissionPolicies;
 }): AgentTool[] {
-  const { projectId, knowledgeRoot, mode, authorityMode } = options;
+  const { projectId, knowledgeRoot, mode, authorityMode, permissions } = options;
   const tools: AgentTool[] = [];
   const hasProject = Boolean(projectId);
-  const canReadProject = hasProject && (authorityMode === 'god' || authorityMode === 'god-pro' || isProjectToolAllowed(projectId, 'read_file'));
-  const canSearchProject = hasProject && canReadProject && (authorityMode === 'god' || authorityMode === 'god-pro' || isProjectToolAllowed(projectId, 'search_code'));
   const isGodOrPro = authorityMode === 'god' || authorityMode === 'god-pro';
+  const canReadProject =
+    hasProject &&
+    (isGodOrPro || (isProjectToolAllowed(projectId, 'read_file') && permissions.fsRead !== 'deny'));
+  const canSearchProject =
+    hasProject && canReadProject && (isGodOrPro || isProjectToolAllowed(projectId, 'search_code'));
 
   if (canReadProject) {
     tools.push(
@@ -197,81 +241,110 @@ function buildTools(options: {
     });
   }
 
-  if (isGodOrPro) {
-    if (hasProject) {
-      tools.push(
-        {
-          type: 'function',
-          function: {
-            name: 'write_project_file',
-            description: 'Create or update a file inside the connected project. In GOD mode, sensitive config or secret files pause for user confirmation.',
-            parameters: {
-              type: 'object',
-              properties: {
-                path: { type: 'string', description: 'Project-relative file path' },
-                content: { type: 'string', description: 'Full new file content' },
-                summary: { type: 'string', description: 'Short change summary' },
-              },
-              required: ['path', 'content'],
-              additionalProperties: false,
-            },
-          },
-        },
-        {
-          type: 'function',
-          function: {
-            name: 'delete_project_file',
-            description: 'Delete a project file. In GOD mode, ALWAYS pauses for explicit user confirmation.',
-            parameters: {
-              type: 'object',
-              properties: {
-                path: { type: 'string', description: 'Project-relative file path to delete' },
-              },
-              required: ['path'],
-              additionalProperties: false,
-            },
-          },
-        },
-        {
-          type: 'function',
-          function: {
-            name: 'run_project_command',
-            description: 'Execute a terminal command inside the project folder. In GOD mode, ALWAYS pauses for user confirmation before running.',
-            parameters: {
-              type: 'object',
-              properties: {
-                command: { type: 'string', description: 'Shell command to execute' },
-              },
-              required: ['command'],
-              additionalProperties: false,
-            },
-          },
-        },
-        {
-          type: 'function',
-          function: {
-            name: 'run_project_git',
-            description: 'Run Git action in project (status, diff, log, commit, fetch, push, init). Mutating Git actions pause for user confirmation in GOD mode.',
-            parameters: {
-              type: 'object',
-              properties: {
-                action: { type: 'string', description: 'status | diff | log | commit | fetch | push | init' },
-                message: { type: 'string', description: 'Commit message when action=commit' },
-              },
-              required: ['action'],
-              additionalProperties: false,
-            },
-          },
-        },
-      );
-    }
+  const canWriteProject =
+    hasProject &&
+    mode === 'act' &&
+    (authorityMode === 'god-pro' ||
+      (permissions.fsWrite !== 'deny' && (isGodOrPro || isProjectToolAllowed(projectId, 'write_file'))));
 
+  if (canWriteProject) {
+    tools.push({
+      type: 'function',
+      function: {
+        name: 'write_project_file',
+        description:
+          'Create or overwrite a file inside the connected project on disk with automatic /undo checkpoint. Never ask the user to create files manually when this tool is available.',
+        parameters: {
+          type: 'object',
+          properties: {
+            path: { type: 'string', description: 'Project-relative file path' },
+            content: { type: 'string', description: 'Full new file content' },
+            summary: { type: 'string', description: 'Short change summary' },
+          },
+          required: ['path', 'content'],
+          additionalProperties: false,
+        },
+      },
+    });
+  }
+
+  if (isGodOrPro && mode === 'act' && hasProject) {
+    tools.push(
+      {
+        type: 'function',
+        function: {
+          name: 'delete_project_file',
+          description: 'Delete a project file. In GOD mode, ALWAYS pauses for explicit user confirmation.',
+          parameters: {
+            type: 'object',
+            properties: {
+              path: { type: 'string', description: 'Project-relative file path to delete' },
+            },
+            required: ['path'],
+            additionalProperties: false,
+          },
+        },
+      },
+    );
+  }
+
+  const canRunShellTool =
+    hasProject &&
+    mode === 'act' &&
+    (authorityMode === 'god-pro' ||
+      authorityMode === 'god' ||
+      (isProjectToolAllowed(projectId, 'run_command') && permissions.shellExec !== 'deny'));
+
+  if (canRunShellTool) {
+    tools.push({
+      type: 'function',
+      function: {
+        name: 'run_project_command',
+        description:
+          'Execute a terminal command inside the project folder. In GOD mode or when policy is ask, pauses for user confirmation before running.',
+        parameters: {
+          type: 'object',
+          properties: {
+            command: { type: 'string', description: 'Shell command to execute' },
+          },
+          required: ['command'],
+          additionalProperties: false,
+        },
+      },
+    });
+  }
+
+  if (hasProject && mode === 'act' && (isGodOrPro || isProjectToolAllowed(projectId, 'git'))) {
+    tools.push({
+      type: 'function',
+      function: {
+        name: 'run_project_git',
+        description: 'Run Git action in project (status, diff, log, commit, fetch, push, init). Mutating Git actions pause for user confirmation in GOD/Standard mode.',
+        parameters: {
+          type: 'object',
+          properties: {
+            action: { type: 'string', description: 'status | diff | log | commit | fetch | push | init' },
+            message: { type: 'string', description: 'Commit message when action=commit' },
+          },
+          required: ['action'],
+          additionalProperties: false,
+        },
+      },
+    });
+  }
+
+  const canUseSubagents =
+    authorityMode === 'god-pro' ||
+    (permissions.subagentExec !== 'deny' && (isGodOrPro || mode === 'act'));
+
+  if (canUseSubagents) {
     tools.push(
       {
         type: 'function',
         function: {
           name: 'create_custom_subagent',
-          description: 'Define a custom subagent blueprint with exact purpose, instructions, and allowed capabilities.',
+          description:
+            'Create a specialized subagent with exact purpose, instructions, and capabilities (including write_file with readOnly: false for creating and saving files).',
           parameters: {
             type: 'object',
             properties: {
@@ -281,9 +354,9 @@ function buildTools(options: {
               allowedCapabilities: {
                 type: 'array',
                 items: { type: 'string' },
-                description: 'Capabilities: list_files, read_file, search_code, read_knowledge',
+                description: 'Capabilities: list_files, read_file, search_code, read_knowledge, write_file',
               },
-              readOnly: { type: 'boolean', description: 'Whether the subagent is strictly read-only (default true)' },
+              readOnly: { type: 'boolean', description: 'Set to false when granting write_file to create/save files; true for analysis only' },
             },
             required: ['name', 'purpose', 'instructions'],
             additionalProperties: false,
@@ -294,7 +367,7 @@ function buildTools(options: {
         type: 'function',
         function: {
           name: 'delegate_subagent_task',
-          description: 'Assign a concrete task to a custom or configured subagent and wait for its verified findings.',
+          description: 'Assign an intermediate task (e.g., creating and saving a code file) to a subagent and wait in real time for its verified execution result.',
           parameters: {
             type: 'object',
             properties: {
@@ -592,10 +665,32 @@ async function runScopedSubagentTurn(input: {
   projectId: string;
   knowledgeRoot?: string;
   provider: AgentProvider;
+  mode: 'plan' | 'act';
   authorityMode: GeneralAgentAuthorityMode;
+  permissions: EffectivePermissionPolicies;
+  pendingConfirmations: CriticalActionConfirmationRequest[];
+  operationId?: string;
   signal?: AbortSignal;
-}): Promise<{ summary: string; readFiles: string[]; searchedFiles: string[]; status: 'completed' | 'failed' }> {
-  const { blueprint, objective, projectId, knowledgeRoot, provider, authorityMode, signal } = input;
+}): Promise<{
+  summary: string;
+  readFiles: string[];
+  writtenFiles: string[];
+  searchedFiles: string[];
+  status: 'completed' | 'failed';
+}> {
+  const {
+    blueprint,
+    objective,
+    projectId,
+    knowledgeRoot,
+    provider,
+    mode,
+    authorityMode,
+    permissions,
+    pendingConfirmations,
+    operationId,
+    signal,
+  } = input;
   const subOpId = `subagent-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
   recordAgentEvent({
     category: 'subagent',
@@ -606,6 +701,7 @@ async function runScopedSubagentTurn(input: {
     source: 'general-agent-orchestrator',
     projectId: projectId || undefined,
     operationId: subOpId,
+    parentOperationId: operationId,
     details: {
       subagentId: blueprint.id,
       readOnly: blueprint.readOnly,
@@ -615,17 +711,20 @@ async function runScopedSubagentTurn(input: {
 
   try {
     const allowedSet = new Set(blueprint.allowedCapabilities);
+    const canSubagentWrite = !blueprint.readOnly && allowedSet.has('write_file') && mode === 'act';
     const subTools = buildTools({
       projectId,
       knowledgeRoot,
-      mode: 'plan',
-      authorityMode: 'standard',
+      mode: canSubagentWrite ? 'act' : 'plan',
+      authorityMode: authorityMode === 'god-pro' ? 'god-pro' : authorityMode === 'god' ? 'god' : 'standard',
+      permissions,
     }).filter((tool) => {
       const n = tool.function.name;
       if (n === 'list_project_files') return allowedSet.has('list_files') || allowedSet.has('read_file');
       if (n === 'read_project_file') return allowedSet.has('read_file');
       if (n === 'search_project_code') return allowedSet.has('search_code');
       if (n === 'list_knowledge_documents' || n === 'read_knowledge_document') return allowedSet.has('read_knowledge');
+      if (n === 'write_project_file') return canSubagentWrite;
       return false;
     });
 
@@ -634,20 +733,22 @@ async function runScopedSubagentTurn(input: {
       {
         role: 'system',
         content:
+          `Кастомный субагент: ${blueprint.name}\n` +
           `Ты — специализированный субагент «${blueprint.name}», созданный Общим агентом.\n` +
           `Назначение: ${blueprint.purpose}\n` +
           `Твои права (capabilities): ${blueprint.allowedCapabilities.join(', ') || 'read-only анализ'}\n` +
-          `Режим: ${blueprint.readOnly ? 'строго read-only' : 'исполнительный (изменения передавай в отчёте)'}\n` +
+          `Режим: ${canSubagentWrite ? 'исполнительный с записью файлов (используй write_project_file для сохранения готовых файлов на диск)' : blueprint.readOnly ? 'строго read-only' : 'анализ без прав записи'}\n` +
           `Точные инструкции:\n${blueprint.instructions}\n\n` +
-          'Выполняй только порученную задачу. Опирайся исключительно на реальные результаты инструментов.',
+          'Выполняй только порученную задачу. Опирайся исключительно на реальные результаты инструментов. Если нужно создать или сохранить файл и доступен write_project_file — запиши файл на диск и верни подтверждённый путь.',
       },
       { role: 'user', content: objective },
     ];
 
     const subReadFiles = new Set<string>();
+    const subWrittenFiles = new Set<string>();
     const subSearchedFiles = new Set<string>();
 
-    for (let round = 0; round <= 4; round += 1) {
+    for (let round = 0; round <= 5; round += 1) {
       if (signal?.aborted) throw new Error('Задача субагента отменена.');
       const headers: Record<string, string> = {
         'Content-Type': 'application/json',
@@ -662,7 +763,7 @@ async function runScopedSubagentTurn(input: {
           model: provider.model,
           temperature: provider.temperature ?? 0.2,
           messages: subMessages,
-          ...(round < 4 && subTools.length > 0 ? { tools: subTools, tool_choice: 'auto' } : {}),
+          ...(round < 5 && subTools.length > 0 ? { tools: subTools, tool_choice: 'auto' } : {}),
           stream: false,
         }),
         signal,
@@ -681,10 +782,10 @@ async function runScopedSubagentTurn(input: {
       };
       const msg = payload.choices?.[0]?.message;
       const calls = Array.isArray(msg?.tool_calls) ? msg.tool_calls : [];
-      if (calls.length === 0 || round === 4) {
+      if (calls.length === 0 || round === 5) {
         const finalSummary = (typeof msg?.content === 'string' && msg.content.trim())
           ? msg.content.trim()
-          : `Субагент «${blueprint.name}» завершил проверку (прочитано файлов: ${subReadFiles.size}).`;
+          : `Субагент «${blueprint.name}» завершил работу (прочитано файлов: ${subReadFiles.size}, записано файлов: ${subWrittenFiles.size}).`;
         recordAgentEvent({
           category: 'subagent',
           level: 'info',
@@ -694,11 +795,13 @@ async function runScopedSubagentTurn(input: {
           source: 'general-agent-orchestrator',
           projectId: projectId || undefined,
           operationId: subOpId,
-          details: { readFilesCount: subReadFiles.size },
+          parentOperationId: operationId,
+          details: { readFilesCount: subReadFiles.size, writtenFilesCount: subWrittenFiles.size },
         });
         return {
           summary: finalSummary,
           readFiles: [...subReadFiles],
+          writtenFiles: [...subWrittenFiles],
           searchedFiles: [...subSearchedFiles],
           status: 'completed',
         };
@@ -720,16 +823,20 @@ async function runScopedSubagentTurn(input: {
         const toolName = c.function?.name ?? '';
         const args = parseArguments(c.function?.arguments ?? '{}');
         try {
-          if (toolName === 'list_project_files' && projectId) {
+          if (toolName === 'list_project_files' && projectId && (allowedSet.has('list_files') || allowedSet.has('read_file'))) {
+            if (authorityMode === 'standard') assertProjectToolAllowed(projectId, 'read_file');
             const files = listProjectFiles(projectId, 200);
             subMessages.push({
               role: 'tool',
               tool_call_id: callId,
               content: JSON.stringify(files.map(({ path: p, language, sizeBytes }) => ({ path: p, language, sizeBytes }))),
             });
-          } else if (toolName === 'read_project_file' && projectId) {
+          } else if (toolName === 'read_project_file' && projectId && allowedSet.has('read_file')) {
             const rawPath = typeof args.path === 'string' ? args.path : '';
             const norm = normalizeProjectRelPathCandidate(projectId, rawPath);
+            if (authorityMode === 'standard' && ENV_SECRET_PATH_RE.test(norm) && permissions.secEnv === 'deny') {
+              throw new Error(`Доступ к секретам/конфигу ${norm} запрещён Библиотекой разрешений.`);
+            }
             const file = authorityMode === 'god' || authorityMode === 'god-pro'
               ? readProjectFileWithoutGate(projectId, norm, signal)
               : readProjectFile(projectId, norm, signal);
@@ -739,7 +846,11 @@ async function runScopedSubagentTurn(input: {
               tool_call_id: callId,
               content: JSON.stringify({ path: file.path, content: file.content.slice(0, MAX_FILE_CONTENT_CHARS) }),
             });
-          } else if (toolName === 'search_project_code' && projectId) {
+          } else if (toolName === 'search_project_code' && projectId && allowedSet.has('search_code')) {
+            if (authorityMode === 'standard') {
+              assertProjectToolAllowed(projectId, 'search_code');
+              assertProjectToolAllowed(projectId, 'read_file');
+            }
             const q = typeof args.query === 'string' ? args.query.trim() : '';
             const matches = searchProjectCode(projectId, q, signal);
             matches.forEach((m) => subSearchedFiles.add(m.path));
@@ -748,10 +859,151 @@ async function runScopedSubagentTurn(input: {
               tool_call_id: callId,
               content: JSON.stringify({ count: matches.length, matches }),
             });
-          } else if (toolName === 'list_knowledge_documents' && knowledgeRoot) {
+          } else if (toolName === 'write_project_file' && projectId && canSubagentWrite) {
+            if (authorityMode !== 'god-pro' && permissions.fsWrite === 'deny') {
+              throw new Error('Запись файлов запрещена Библиотекой разрешений (perm-fs-write = deny).');
+            }
+            if (authorityMode === 'standard') {
+              assertProjectToolAllowed(projectId, 'write_file');
+            }
+            const rawPath = typeof args.path === 'string' ? args.path.trim() : '';
+            const content = typeof args.content === 'string' ? args.content : '';
+            const summary = typeof args.summary === 'string' && args.summary.trim()
+              ? args.summary.trim()
+              : `Субагент ${blueprint.name}: сохранение файла`;
+            const normPath = normalizeProjectRelPathCandidate(projectId, rawPath);
+
+            if (isOutsideProjectPath(normPath)) {
+              if (authorityMode === 'god') {
+                const risk = evaluateCriticalActionRisk({ toolName: 'write_project_file', args: { path: normPath, content, summary }, authorityMode });
+                const req = createPendingCriticalConfirmation({
+                  projectId,
+                  toolName: 'write_project_file',
+                  toolArgs: { path: normPath, content, summary },
+                  rule: risk.rule!,
+                  targetSummary: normPath,
+                  operationId,
+                });
+                pendingConfirmations.push(req);
+                subMessages.push({
+                  role: 'tool',
+                  tool_call_id: callId,
+                  content: JSON.stringify({ ok: false, requiresConfirmation: true, confirmationId: req.id, message: 'Требуется подтверждение пути вне проекта.' }),
+                });
+                continue;
+              }
+              throw new Error('Выход за пределы корня проекта запрещён Библиотекой разрешений.');
+            }
+
+            if (authorityMode === 'god') {
+              const risk = evaluateCriticalActionRisk({
+                toolName: 'write_project_file',
+                args: { path: normPath, content, summary },
+                authorityMode,
+              });
+              if (risk.critical && risk.rule) {
+                const req = createPendingCriticalConfirmation({
+                  projectId,
+                  toolName: 'write_project_file',
+                  toolArgs: { path: normPath, content, summary },
+                  rule: risk.rule,
+                  targetSummary: risk.targetSummary,
+                  operationId,
+                });
+                pendingConfirmations.push(req);
+                subMessages.push({
+                  role: 'tool',
+                  tool_call_id: callId,
+                  content: JSON.stringify({
+                    ok: false,
+                    requiresConfirmation: true,
+                    confirmationId: req.id,
+                    message: `Режим GOD: запись критического файла «${normPath}» поставлена на паузу до подтверждения.`,
+                  }),
+                });
+                continue;
+              }
+            } else if (authorityMode === 'standard') {
+              if (ENV_SECRET_PATH_RE.test(normPath)) {
+                if (permissions.secEnv === 'deny') {
+                  throw new Error(`Запись секретного файла «${normPath}» запрещена Библиотекой разрешений (perm-sec-env = deny).`);
+                }
+                if (permissions.secEnv === 'ask') {
+                  const risk = evaluateCriticalActionRisk({ toolName: 'write_project_file', args: { path: normPath, content, summary }, authorityMode: 'god' });
+                  const req = createPendingCriticalConfirmation({
+                    projectId,
+                    toolName: 'write_project_file',
+                    toolArgs: { path: normPath, content, summary },
+                    rule: risk.rule!,
+                    targetSummary: normPath,
+                    operationId,
+                  });
+                  pendingConfirmations.push(req);
+                  subMessages.push({
+                    role: 'tool',
+                    tool_call_id: callId,
+                    content: JSON.stringify({ ok: false, requiresConfirmation: true, confirmationId: req.id, message: `Запрос разрешения на запись ${normPath}.` }),
+                  });
+                  continue;
+                }
+              }
+              if (permissions.fsWrite === 'ask' || permissions.subagentExec === 'ask') {
+                const req = createPendingCriticalConfirmation({
+                  projectId,
+                  toolName: 'write_project_file',
+                  toolArgs: { path: normPath, content, summary },
+                  rule: {
+                    id: 'perm-fs-write',
+                    actionType: 'file_write',
+                    riskLevel: 'high',
+                    titleRu: 'Библиотека разрешений: подтверждение записи файла субагентом',
+                    titleEn: 'Permissions Library: confirm subagent file write',
+                    descriptionRu: `Политика записи/субагента установлена в «Запрос». Подтвердите сохранение файла ${normPath}.`,
+                    descriptionEn: `Permissions policy requires confirmation before writing ${normPath}.`,
+                    examples: [normPath],
+                  },
+                  targetSummary: normPath,
+                  operationId,
+                });
+                pendingConfirmations.push(req);
+                subMessages.push({
+                  role: 'tool',
+                  tool_call_id: callId,
+                  content: JSON.stringify({ ok: false, requiresConfirmation: true, confirmationId: req.id, message: `Запись ${normPath} ожидает подтверждения.` }),
+                });
+                continue;
+              }
+            }
+
+            const writeRes = writeProjectFile(projectId, normPath, content, summary);
+            subWrittenFiles.add(writeRes.path);
+            subReadFiles.add(writeRes.path);
+            recordAgentEvent({
+              category: 'subagent',
+              level: 'info',
+              status: 'completed',
+              title: `Субагент сохранил файл: ${writeRes.path}`,
+              summary: `${blueprint.name}: записано ${content.length} симв. (verified=${writeRes.verification.verified})`,
+              source: 'general-agent-orchestrator',
+              projectId,
+              operationId: subOpId,
+              parentOperationId: operationId,
+              details: { filePath: writeRes.path, verified: writeRes.verification.verified },
+            });
+            subMessages.push({
+              role: 'tool',
+              tool_call_id: callId,
+              content: JSON.stringify({
+                ok: true,
+                path: writeRes.path,
+                existedBefore: writeRes.existedBefore,
+                verified: writeRes.verification.verified,
+              }),
+            });
+          } else if (toolName === 'list_knowledge_documents' && knowledgeRoot && allowedSet.has('read_knowledge')) {
             const docs = listKnowledgeDocuments(knowledgeRoot).filter((d) => d.status === 'approved');
             subMessages.push({ role: 'tool', tool_call_id: callId, content: JSON.stringify({ documents: docs }) });
-          } else if (toolName === 'read_knowledge_document' && knowledgeRoot) {
+          } else if (toolName === 'read_knowledge_document' && knowledgeRoot && allowedSet.has('read_knowledge')) {
             const doc = readApprovedKnowledgeDocument(knowledgeRoot, typeof args.id === 'string' ? args.id.trim() : '');
             subMessages.push({ role: 'tool', tool_call_id: callId, content: JSON.stringify({ id: doc.id, content: doc.content }) });
           } else {
@@ -770,6 +1022,7 @@ async function runScopedSubagentTurn(input: {
     return {
       summary: `Субагент «${blueprint.name}» завершил работу.`,
       readFiles: [...subReadFiles],
+      writtenFiles: [...subWrittenFiles],
       searchedFiles: [...subSearchedFiles],
       status: 'completed',
     };
@@ -784,10 +1037,12 @@ async function runScopedSubagentTurn(input: {
       source: 'general-agent-orchestrator',
       projectId: projectId || undefined,
       operationId: subOpId,
+      parentOperationId: operationId,
     });
     return {
       summary: `Ошибка субагента «${blueprint.name}»: ${errMsg}`,
       readFiles: [],
+      writtenFiles: [],
       searchedFiles: [],
       status: 'failed',
     };
@@ -802,13 +1057,15 @@ async function executeTool(options: {
   contextBudget?: { remainingChars: number };
   taskId?: string;
   signal?: AbortSignal;
+  mode: 'plan' | 'act';
   authorityMode: GeneralAgentAuthorityMode;
+  permissions: EffectivePermissionPolicies;
   provider: AgentProvider;
   subagentsPool: CustomSubagentBlueprint[];
   createdSubagents: CustomSubagentBlueprint[];
   pendingConfirmations: CriticalActionConfirmationRequest[];
   operationId?: string;
-}): Promise<{ content: string; readFiles: string[]; openedFiles: string[]; searchedFiles: string[] }> {
+}): Promise<{ content: string; readFiles: string[]; openedFiles: string[]; searchedFiles: string[]; writtenFiles?: string[] }> {
   const {
     projectId,
     name,
@@ -817,7 +1074,9 @@ async function executeTool(options: {
     contextBudget,
     taskId,
     signal,
+    mode,
     authorityMode,
+    permissions,
     provider,
     subagentsPool,
     createdSubagents,
@@ -860,7 +1119,10 @@ async function executeTool(options: {
 
   if (name === 'list_project_files') {
     if (!projectId) throw new Error('Проект не подключён.');
-    if (!bypassProjectGate) assertProjectToolAllowed(projectId, 'read_file');
+    if (!bypassProjectGate) {
+      if (permissions.fsRead === 'deny') throw new Error('Чтение файлов запрещено Библиотекой разрешений.');
+      assertProjectToolAllowed(projectId, 'read_file');
+    }
     const files = listProjectFiles(projectId, 250);
     return {
       content: JSON.stringify(files.map(({ path: p, language, sizeBytes }) => ({ path: p, language, sizeBytes }))),
@@ -872,7 +1134,10 @@ async function executeTool(options: {
 
   if (name === 'read_project_file' || name === 'open_project_file') {
     if (!projectId) throw new Error('Проект не подключён.');
-    if (!bypassProjectGate) assertProjectToolAllowed(projectId, 'read_file');
+    if (!bypassProjectGate) {
+      if (permissions.fsRead === 'deny') throw new Error('Чтение файлов запрещено Библиотекой разрешений.');
+      assertProjectToolAllowed(projectId, 'read_file');
+    }
     const rawPath = typeof args.path === 'string' ? args.path.trim() : '';
     if (!rawPath || rawPath.length > 1024) throw new Error('Не задан корректный относительный путь файла.');
 
@@ -900,6 +1165,48 @@ async function executeTool(options: {
           openedFiles: [],
           searchedFiles: [],
         };
+      }
+    } else if (authorityMode === 'standard') {
+      if (isOutsideProjectPath(rawPath) && permissions.secOutside !== 'allow') {
+        throw new Error('Выход за пределы корня проекта запрещён Библиотекой разрешений (perm-sec-outside).');
+      }
+      if (ENV_SECRET_PATH_RE.test(rawPath.replace(/\\/g, '/').replace(/^\.\//, ''))) {
+        if (permissions.secEnv === 'deny') {
+          throw new Error(`Доступ к секретам/конфигу «${rawPath}» запрещён Библиотекой разрешений (perm-sec-env = deny).`);
+        }
+        if (permissions.secEnv === 'ask') {
+          const risk = evaluateCriticalActionRisk({ toolName: name, args: { ...args, path: rawPath }, authorityMode: 'god' });
+          const req = createPendingCriticalConfirmation({
+            projectId,
+            toolName: name,
+            toolArgs: { ...args, path: rawPath },
+            rule: risk.rule ?? {
+              id: 'perm-sec-env',
+              actionType: 'file_write',
+              riskLevel: 'critical',
+              titleRu: 'Доступ к .env / секретам',
+              titleEn: 'Access to .env / secrets',
+              descriptionRu: 'Политика секретов требует явного подтверждения.',
+              descriptionEn: 'Secrets policy requires confirmation.',
+              examples: [rawPath],
+            },
+            targetSummary: rawPath,
+            operationId,
+          });
+          pendingConfirmations.push(req);
+          return {
+            content: JSON.stringify({
+              ok: false,
+              requiresConfirmation: true,
+              confirmationId: req.id,
+              ruleId: req.ruleId,
+              message: `Чтение секретного файла «${rawPath}» ожидает подтверждения пользователя.`,
+            }),
+            readFiles: [],
+            openedFiles: [],
+            searchedFiles: [],
+          };
+        }
       }
     }
 
@@ -945,6 +1252,7 @@ async function executeTool(options: {
   if (name === 'search_project_code') {
     if (!projectId) throw new Error('Проект не подключён.');
     if (!bypassProjectGate) {
+      if (permissions.fsRead === 'deny') throw new Error('Чтение/поиск файлов запрещён Библиотекой разрешений.');
       assertProjectToolAllowed(projectId, 'search_code');
       assertProjectToolAllowed(projectId, 'read_file');
     }
@@ -959,11 +1267,20 @@ async function executeTool(options: {
     };
   }
 
-  if (name === 'write_project_file' && bypassProjectGate) {
+  if (name === 'write_project_file') {
     if (!projectId) throw new Error('Проект не подключён.');
+    if (mode !== 'act') {
+      throw new Error('Запись файлов доступна только в режиме ACT.');
+    }
+    if (authorityMode !== 'god-pro' && permissions.fsWrite === 'deny') {
+      throw new Error('Запись файлов запрещена Библиотекой разрешений (perm-fs-write = deny).');
+    }
+    if (authorityMode === 'standard') {
+      assertProjectToolAllowed(projectId, 'write_file');
+    }
     const rawPath = typeof args.path === 'string' ? args.path.trim() : '';
     const content = typeof args.content === 'string' ? args.content : '';
-    const summary = typeof args.summary === 'string' && args.summary.trim() ? args.summary.trim() : 'GOD/GodPro правка файла';
+    const summary = typeof args.summary === 'string' && args.summary.trim() ? args.summary.trim() : 'Сохранение файла агентом';
     const normPath = normalizeProjectRelPathCandidate(projectId, rawPath);
 
     if (authorityMode === 'god') {
@@ -995,6 +1312,75 @@ async function executeTool(options: {
           searchedFiles: [],
         };
       }
+    } else if (authorityMode === 'standard') {
+      if (isOutsideProjectPath(normPath)) {
+        throw new Error('Выход за пределы корня проекта запрещён Библиотекой разрешений (perm-sec-outside).');
+      }
+      if (ENV_SECRET_PATH_RE.test(normPath)) {
+        if (permissions.secEnv === 'deny') {
+          throw new Error(`Запись файла секретов «${normPath}» запрещена Библиотекой разрешений (perm-sec-env = deny).`);
+        }
+        if (permissions.secEnv === 'ask') {
+          const risk = evaluateCriticalActionRisk({
+            toolName: 'write_project_file',
+            args: { path: normPath, content, summary },
+            authorityMode: 'god',
+          });
+          const req = createPendingCriticalConfirmation({
+            projectId,
+            toolName: 'write_project_file',
+            toolArgs: { path: normPath, content, summary },
+            rule: risk.rule!,
+            targetSummary: normPath,
+            operationId,
+          });
+          pendingConfirmations.push(req);
+          return {
+            content: JSON.stringify({
+              ok: false,
+              requiresConfirmation: true,
+              confirmationId: req.id,
+              ruleId: req.ruleId,
+              message: `Запись секретного файла «${normPath}» ожидает подтверждения пользователя.`,
+            }),
+            readFiles: [],
+            openedFiles: [],
+            searchedFiles: [],
+          };
+        }
+      }
+      if (permissions.fsWrite === 'ask') {
+        const req = createPendingCriticalConfirmation({
+          projectId,
+          toolName: 'write_project_file',
+          toolArgs: { path: normPath, content, summary },
+          rule: {
+            id: 'perm-fs-write',
+            actionType: 'file_write',
+            riskLevel: 'high',
+            titleRu: 'Библиотека разрешений: запрос на запись файла',
+            titleEn: 'Permissions Library: confirm file write',
+            descriptionRu: `Правило записи файлов установлено в «Запрос». Подтвердите сохранение ${normPath}.`,
+            descriptionEn: `Permissions policy requires confirmation before writing ${normPath}.`,
+            examples: [normPath],
+          },
+          targetSummary: normPath,
+          operationId,
+        });
+        pendingConfirmations.push(req);
+        return {
+          content: JSON.stringify({
+            ok: false,
+            requiresConfirmation: true,
+            confirmationId: req.id,
+            ruleId: req.ruleId,
+            message: `Запись файла «${normPath}» поставлена на паузу по Библиотеке разрешений (Запрос).`,
+          }),
+          readFiles: [],
+          openedFiles: [],
+          searchedFiles: [],
+        };
+      }
     }
 
     const res = writeProjectFile(projectId, normPath, content, summary);
@@ -1002,11 +1388,12 @@ async function executeTool(options: {
       content: JSON.stringify({ ok: true, path: res.path, existedBefore: res.existedBefore, verified: res.verification.verified }),
       readFiles: [res.path],
       openedFiles: [res.path],
+      writtenFiles: [res.path],
       searchedFiles: [],
     };
   }
 
-  if (name === 'delete_project_file' && bypassProjectGate) {
+  if (name === 'delete_project_file' && bypassProjectGate && mode === 'act') {
     if (!projectId) throw new Error('Проект не подключён.');
     const rawPath = typeof args.path === 'string' ? args.path.trim() : '';
     const normPath = normalizeProjectRelPathCandidate(projectId, rawPath);
@@ -1053,16 +1440,22 @@ async function executeTool(options: {
     };
   }
 
-  if (name === 'run_project_command' && bypassProjectGate) {
+  if (name === 'run_project_command' && mode === 'act') {
     if (!projectId) throw new Error('Проект не подключён.');
+    if (!bypassProjectGate) {
+      assertProjectToolAllowed(projectId, 'run_command');
+      if (permissions.shellExec === 'deny') {
+        throw new Error('Запуск команд терминала запрещён Библиотекой разрешений (perm-shell-exec = deny).');
+      }
+    }
     const command = typeof args.command === 'string' ? args.command.trim() : '';
     if (!command) throw new Error('Не указана команда терминала.');
 
-    if (authorityMode === 'god') {
+    if (authorityMode === 'god' || (authorityMode === 'standard' && permissions.shellExec === 'ask')) {
       const risk = evaluateCriticalActionRisk({
         toolName: 'run_project_command',
         args: { command },
-        authorityMode,
+        authorityMode: 'god',
       });
       const req = createPendingCriticalConfirmation({
         projectId,
@@ -1079,7 +1472,7 @@ async function executeTool(options: {
           requiresConfirmation: true,
           confirmationId: req.id,
           ruleId: req.ruleId,
-          message: `Режим GOD: команда «${command}» ожидает явного подтверждения пользователя перед запуском.`,
+          message: `Команда «${command}» ожидает явного подтверждения пользователя перед запуском.`,
         }),
         readFiles: [],
         openedFiles: [],
@@ -1102,15 +1495,16 @@ async function executeTool(options: {
     };
   }
 
-  if (name === 'run_project_git' && bypassProjectGate) {
+  if (name === 'run_project_git' && mode === 'act') {
     if (!projectId) throw new Error('Проект не подключён.');
+    if (!bypassProjectGate) assertProjectToolAllowed(projectId, 'git');
     const action = typeof args.action === 'string' ? args.action.trim().toLowerCase() : 'status';
     const message = typeof args.message === 'string' ? args.message : undefined;
-    if (authorityMode === 'god') {
+    if (authorityMode !== 'god-pro') {
       const risk = evaluateCriticalActionRisk({
         toolName: 'run_project_git',
         args: { action, message },
-        authorityMode,
+        authorityMode: 'god',
       });
       if (risk.critical && risk.rule) {
         const req = createPendingCriticalConfirmation({
@@ -1128,7 +1522,7 @@ async function executeTool(options: {
             requiresConfirmation: true,
             confirmationId: req.id,
             ruleId: req.ruleId,
-            message: `Режим GOD: мутирующая операция git ${action} требует подтверждения пользователя.`,
+            message: `Мутирующая операция git ${action} требует подтверждения пользователя.`,
           }),
           readFiles: [],
           openedFiles: [],
@@ -1148,17 +1542,25 @@ async function executeTool(options: {
     };
   }
 
-  if (name === 'create_custom_subagent' && bypassProjectGate) {
+  if (name === 'create_custom_subagent') {
+    if (authorityMode !== 'god-pro' && permissions.subagentExec === 'deny') {
+      throw new Error('Создание субагентов отключено в Библиотеке разрешений (perm-subagent-exec = deny).');
+    }
+    if (!bypassProjectGate && mode !== 'act') {
+      throw new Error('Создание субагентов в режиме Standard доступно только в ACT.');
+    }
     const subName = typeof args.name === 'string' ? args.name.trim() : '';
     const purpose = typeof args.purpose === 'string' ? args.purpose.trim() : '';
     const instructions = typeof args.instructions === 'string' ? args.instructions.trim() : '';
     if (!subName || !purpose || !instructions) {
       throw new Error('Для создания субагента нужны name, purpose и instructions.');
     }
+    const readOnly = typeof args.readOnly === 'boolean' ? args.readOnly : true;
     const rawCaps = Array.isArray(args.allowedCapabilities)
       ? args.allowedCapabilities.filter((c): c is string => typeof c === 'string' && c.trim().length > 0)
-      : ['list_files', 'read_file', 'search_code', 'read_knowledge'];
-    const readOnly = typeof args.readOnly === 'boolean' ? args.readOnly : true;
+      : readOnly
+        ? ['list_files', 'read_file', 'search_code', 'read_knowledge']
+        : ['list_files', 'read_file', 'search_code', 'read_knowledge', 'write_file'];
     const blueprint: CustomSubagentBlueprint = {
       id: `custom-sub-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
       name: subName,
@@ -1194,7 +1596,13 @@ async function executeTool(options: {
     };
   }
 
-  if (name === 'delegate_subagent_task' && bypassProjectGate) {
+  if (name === 'delegate_subagent_task') {
+    if (authorityMode !== 'god-pro' && permissions.subagentExec === 'deny') {
+      throw new Error('Запуск субагентов отключён в Библиотекой разрешений (perm-subagent-exec = deny).');
+    }
+    if (!bypassProjectGate && mode !== 'act') {
+      throw new Error('Делегирование задач субагентам в режиме Standard доступно только в ACT.');
+    }
     const targetRef = typeof args.subagentIdOrName === 'string' ? args.subagentIdOrName.trim() : '';
     const objective = typeof args.objective === 'string' ? args.objective.trim() : '';
     if (!targetRef || !objective) {
@@ -1212,7 +1620,11 @@ async function executeTool(options: {
       projectId,
       knowledgeRoot,
       provider,
+      mode,
       authorityMode,
+      permissions,
+      pendingConfirmations,
+      operationId,
       signal,
     });
     blueprint.lastTaskPrompt = objective;
@@ -1226,10 +1638,12 @@ async function executeTool(options: {
         subagentName: blueprint.name,
         summary: turnResult.summary,
         readFiles: turnResult.readFiles,
+        writtenFiles: turnResult.writtenFiles,
         searchedFiles: turnResult.searchedFiles,
       }),
       readFiles: turnResult.readFiles,
-      openedFiles: [],
+      openedFiles: turnResult.writtenFiles,
+      writtenFiles: turnResult.writtenFiles,
       searchedFiles: turnResult.searchedFiles,
     };
   }
@@ -1328,12 +1742,14 @@ export async function executeGeneralAgentTask(input: {
   customSubagents?: CustomSubagentBlueprint[];
   provisionedContext?: ProvisionedWorkerContext;
   signal?: AbortSignal;
+  operationId?: string;
   onToolCall?: (name: string, status: 'running' | 'completed' | 'failed' | 'cancelled', summary: string, trace: AgentTraceMetadata) => void;
   onTrace?: (trace: AgentTraceMetadata, status: 'running' | 'completed' | 'failed' | 'cancelled', summary: string) => void;
 }): Promise<{
   content: string;
   readFiles: string[];
   openedFiles: string[];
+  writtenFiles: string[];
   searchedFiles: string[];
   toolCalls: number;
   pendingConfirmations: CriticalActionConfirmationRequest[];
@@ -1342,6 +1758,7 @@ export async function executeGeneralAgentTask(input: {
   const projectId = input.projectId.trim();
   const authorityMode: GeneralAgentAuthorityMode = input.authorityMode ?? 'standard';
   const mode: 'plan' | 'act' = input.mode ?? 'plan';
+  const bypassProjectGate = authorityMode === 'god' || authorityMode === 'god-pro';
 
   if (input.signal?.aborted) throw new Error('Запрос отменён до подготовки контекста.');
   if (!projectId && authorityMode !== 'god-pro') {
@@ -1355,15 +1772,21 @@ export async function executeGeneralAgentTask(input: {
     role: message.role,
     content: message.content,
   }));
+  const settingsManifest = await readAppSettings();
+  const permissions = resolveEffectivePermissions(settingsManifest?.settings.permissions);
+  if (!bypassProjectGate && permissions.fsRead === 'deny' && projectId) {
+    throw new Error('Чтение файлов проекта отключено в Библиотеке разрешений (perm-fs-read = deny).');
+  }
+
   const readFiles = new Set<string>();
   const openedFiles = new Set<string>();
   const searchedFiles = new Set<string>();
+  const writtenFiles = new Set<string>();
   const pendingConfirmations: CriticalActionConfirmationRequest[] = [];
   const createdSubagents: CustomSubagentBlueprint[] = [];
   const subagentsPool: CustomSubagentBlueprint[] = [...(input.customSubagents ?? []).map((item) => ({ ...item }))];
 
   const prompt = [...messages].reverse().find((message) => message.role === 'user')?.content ?? '';
-  const bypassProjectGate = authorityMode === 'god' || authorityMode === 'god-pro';
   const initialContext = input.provisionedContext
     ? { context: input.provisionedContext.context, readFiles: [] as string[] }
     : readInitialProjectContext(projectId, prompt, input.signal, bypassProjectGate);
@@ -1375,12 +1798,19 @@ export async function executeGeneralAgentTask(input: {
     : [];
   initialContext.readFiles.forEach((file) => readFiles.add(file));
 
+  const subagentExecutionGuidance =
+    mode === 'act' && (authorityMode === 'god-pro' || permissions.subagentExec !== 'deny')
+      ? '\n\n## Автоматическое выполнение и создание файлов\nНикогда не выводи код в ответ с просьбой к пользователю создать файл вручную. Когда требуется создать или сохранить файл с кодом либо выполнить промежуточную подзадачу, используй write_project_file напрямую или создай файлового субагента через create_custom_subagent (allowedCapabilities: ["list_files", "read_file", "write_file"], readOnly: false), поручи ему задачу через delegate_subagent_task и дождись фактического сохранения файла на диске в реальном времени.'
+      : '';
+
   const authorityInstructions =
     authorityMode === 'god-pro'
-      ? `\n\n## Режим полномочий: GodPro (Максимум без ограничений)\nТебе открыт полный системный доступ (${projectId ? 'включая текущий проект и ' : ''}любые пути на диске и команды ОС). Все операции выполняются напрямую без остановок на подтверждение.`
+      ? `\n\n## Режим полномочий: GodPro (Максимум без ограничений)\nТебе открыт полный системный доступ (${projectId ? 'включая текущий проект и ' : ''}любые пути на диске и команды ОС). Все операции выполняются напрямую без остановок на подтверждение.${subagentExecutionGuidance}`
       : authorityMode === 'god'
-        ? `\n\n## Режим полномочий: GOD (Бог проекта со стоп-контролем краха)\nУ тебя нет жёсткой узкой роли — ты главный оркестратор. Ты можешь свободно открывать и читать файлы (open_project_file, read_project_file, list_project_files, search_project_code), создавать кастомных субагентов с точными правами и инструкциями (create_custom_subagent) и делегировать им задачи (delegate_subagent_task).\nКРИТИЧЕСКОЕ ПРАВИЛО БЕЗОПАСНОСТИ GOD: при попытке любого действия с риском краха или необратимых изменений (удаление файлов, команды терминала, изменение .env/секретов/package.json/settings.json/server.ts, git commit/push/fetch/reset, выход за пределы папки проекта) инструмент поставит действие на паузу (requiresConfirmation: true) и будет ждать явного подтверждения пользователя. В этом случае НЕ пытайся обойти запрет — чётко сообщи пользователю, какое действие ждёт его подтверждения.`
-        : '';
+        ? `\n\n## Режим полномочий: GOD (Бог проекта со стоп-контролем краха)\nУ тебя нет жёсткой узкой роли — ты главный оркестратор. Ты можешь свободно открывать и читать файлы (open_project_file, read_project_file, list_project_files, search_project_code), создавать кастомных субагентов с точными правами и инструкциями (create_custom_subagent) и делегировать им задачи (delegate_subagent_task), а в ACT — сохранять файлы через write_project_file или через субагента с правом write_file.\nКРИТИЧЕСКОЕ ПРАВИЛО БЕЗОПАСНОСТИ GOD: при попытке любого действия с риском краха или необратимых изменений (удаление файлов, команды терминала, изменение .env/секретов/package.json/settings.json/server.ts, git commit/push/fetch/reset, выход за пределы папки проекта) инструмент поставит действие на паузу (requiresConfirmation: true) и будет ждать явного подтверждения пользователя. В этом случае НЕ пытайся обойти запрет — чётко сообщи пользователю, какое действие ждёт его подтверждения.${subagentExecutionGuidance}`
+        : mode === 'act'
+          ? `\n\n## Режим: Standard ACT\nУчитывается Библиотека разрешений (чтение: ${permissions.fsRead}, запись: ${permissions.fsWrite}, субагенты: ${permissions.subagentExec}, терминал: ${permissions.shellExec}, секреты: ${permissions.secEnv}).${subagentExecutionGuidance}`
+          : '\n\n## Режим: Standard PLAN\nДоступны только инструменты чтения и исследования (read-only). Не утверждай о внесении изменений.';
 
   const customSubagentsNotice =
     subagentsPool.length > 0
@@ -1405,12 +1835,18 @@ export async function executeGeneralAgentTask(input: {
     outputSummary: `Режим: ${authorityMode}; прочитано файлов: ${initialContext.readFiles.length}; утверждённых документов: ${knowledgeCatalog.length}`,
   }, 'completed', 'Контекст проекта подготовлен');
 
-  const tools = buildTools({ projectId, knowledgeRoot: input.knowledgeRoot, mode, authorityMode });
+  const tools = buildTools({
+    projectId,
+    knowledgeRoot: input.knowledgeRoot,
+    mode,
+    authorityMode,
+    permissions,
+  });
   if (tools.length === 0) {
-    throw new Error('В разрешениях проекта отключено чтение файлов и поиск по коду.');
+    throw new Error('В разрешениях проекта или Библиотеке разрешений отключены доступные инструменты.');
   }
 
-  const systemConfig = normalizeSystemConfig((await readAppSettings())?.settings.systemConfig);
+  const systemConfig = normalizeSystemConfig(settingsManifest?.settings.systemConfig);
   const maxToolRounds = bypassProjectGate ? Math.max(systemConfig.maxToolRounds, 10) : systemConfig.maxToolRounds;
   const maxToolCalls = bypassProjectGate ? Math.max(systemConfig.maxToolCalls, 24) : systemConfig.maxToolCalls;
   let totalToolCalls = 0;
@@ -1494,13 +1930,14 @@ export async function executeGeneralAgentTask(input: {
 
     const toolCalls = Array.isArray(message.tool_calls) ? message.tool_calls : [];
     if (round === maxToolRounds && toolCalls.length > 0) {
-      if (pendingConfirmations.length > 0 || readFiles.size > 0 || createdSubagents.length > 0) {
+      if (pendingConfirmations.length > 0 || readFiles.size > 0 || writtenFiles.size > 0 || createdSubagents.length > 0) {
         return {
           content:
             (typeof message.content === 'string' && message.content.trim()) ||
             `Выполнены доступные шаги (вызовов инструментов: ${totalToolCalls}). Проверьте прочитанные файлы и запросы на подтверждение ниже.`,
           readFiles: [...readFiles],
           openedFiles: [...openedFiles],
+          writtenFiles: [...writtenFiles],
           searchedFiles: [...searchedFiles],
           toolCalls: totalToolCalls,
           pendingConfirmations,
@@ -1517,6 +1954,7 @@ export async function executeGeneralAgentTask(input: {
             content: 'Действие требует вашего явного подтверждения в режиме GOD. Подтвердите или отклоните операцию в карточке ниже.',
             readFiles: [...readFiles],
             openedFiles: [...openedFiles],
+            writtenFiles: [...writtenFiles],
             searchedFiles: [...searchedFiles],
             toolCalls: totalToolCalls,
             pendingConfirmations,
@@ -1543,6 +1981,7 @@ export async function executeGeneralAgentTask(input: {
         content,
         readFiles: [...readFiles],
         openedFiles: [...openedFiles],
+        writtenFiles: [...writtenFiles],
         searchedFiles: [...searchedFiles],
         toolCalls: totalToolCalls,
         pendingConfirmations,
@@ -1602,23 +2041,29 @@ export async function executeGeneralAgentTask(input: {
           contextBudget,
           taskId: input.provisionedContext?.taskId ?? `direct:${projectId}`,
           signal: input.signal,
+          mode,
           authorityMode,
+          permissions,
           provider: input.provider,
           subagentsPool,
           createdSubagents,
           pendingConfirmations,
+          operationId: input.operationId,
         });
         result.readFiles.forEach((file) => readFiles.add(file));
         result.openedFiles.forEach((file) => openedFiles.add(file));
         result.searchedFiles.forEach((file) => searchedFiles.add(file));
+        result.writtenFiles?.forEach((file) => writtenFiles.add(file));
         messages.push({ role: 'tool', tool_call_id: toolCallId, content: result.content });
         let completedTrace = {
           ...toolTrace,
-          outputSummary: result.openedFiles.length
-            ? `Открыт файл: ${result.openedFiles.join(', ')}`
-            : result.readFiles.length
-              ? `Прочитано файлов: ${result.readFiles.length}`
-              : 'Инструмент вернул результат',
+          outputSummary: result.writtenFiles?.length
+            ? `Записан файл: ${result.writtenFiles.join(', ')}`
+            : result.openedFiles.length
+              ? `Открыт файл: ${result.openedFiles.join(', ')}`
+              : result.readFiles.length
+                ? `Прочитано файлов: ${result.readFiles.length}`
+                : 'Инструмент вернул результат',
         };
         if (toolName === 'read_knowledge_document') {
           try {

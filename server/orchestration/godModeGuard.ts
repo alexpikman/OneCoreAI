@@ -26,14 +26,17 @@ const pendingConfirmations = new Map<string, CriticalActionConfirmationRequest &
 const DESTRUCTIVE_SHELL_RE =
   /(?:\brm\s+-[a-z]*r|\bformat(?:\.com|\s+[a-z]:|\s|$)|\bdiskpart\b|\bmkfs\b|\bdd\s+if=|\bshutdown\b|\breboot\b|\bpoweroff\b|\bhalt\b|\bdel\s+\/[sfq]|\brmdir\s+\/s|\bremove-item\b[^\n]*-recurse|\breg\s+(?:delete|add)\b|\bsudo\b|\bsu\s+-|\bkillall\b|\bpkill\b|\btaskkill\b|\bchown\b|\bchmod\s+777|\btruncate\s+-s\s+0|:\(\)\s*\{\s*:\|\:&\s*\}\s*;)/i;
 
-const SENSITIVE_CONFIG_PATH_RE =
+export const ENV_SECRET_PATH_RE =
+  /(?:^|\/)(?:\.env(?:\.[^/]+)?|[^/]+\.(?:pem|key|pfx|p12|crt)|secrets?\.(?:json|ya?ml|toml))$/i;
+
+export const SENSITIVE_CONFIG_PATH_RE =
   /(?:^|\/)(?:\.env(?:\.[^/]+)?|[^/]+\.(?:pem|key|pfx|p12|crt)|settings\.json|package\.json|package-lock\.json|pnpm-lock\.yaml|yarn\.lock|cargo\.toml|tsconfig\.json|server\.ts|tauri\.conf\.json|vite\.config\.[jt]s|firestore\.rules)$/i;
 
 function findRule(ruleId: string): CriticalGodModeRule {
   return CRITICAL_GOD_MODE_RULES.find((rule) => rule.id === ruleId) ?? CRITICAL_GOD_MODE_RULES[0];
 }
 
-function isOutsideProjectPath(rawPath: string): boolean {
+export function isOutsideProjectPath(rawPath: string): boolean {
   const trimmed = rawPath.trim();
   if (!trimmed) return false;
   if (

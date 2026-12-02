@@ -601,7 +601,7 @@ export interface GeneralAgentConfig {
 
 export interface PermissionRule {
   id: string;
-  category: 'Файловая система' | 'Терминал' | 'Сеть и модели' | 'Безопасность';
+  category: 'Файловая система' | 'Терминал' | 'Сеть и модели' | 'Безопасность' | 'Оркестрация';
   title: string;
   description: string;
   policy: PermissionPolicy;
@@ -670,6 +670,15 @@ export interface CommandProposal {
   canDiagnose?: boolean;
 }
 
+export interface ChatAttachment {
+  id: string;
+  name: string;
+  size: number;
+  mimeType: string;
+  content: string;
+  isBinary?: boolean;
+}
+
 export interface AgentMessage {
   id: string;
   operationId?: string;
@@ -681,6 +690,7 @@ export interface AgentMessage {
   modelName?: string;
   timestamp: string;
   content: string;
+  attachments?: Array<{ name: string; size: number; mimeType?: string }>;
   readFiles?: string[];
   openedFiles?: string[];
   webSources?: Array<{ title: string; url: string }>;
