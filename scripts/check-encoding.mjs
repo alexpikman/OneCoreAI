@@ -16,6 +16,15 @@ const mojibakePatterns = [
   new RegExp(String.fromCharCode(0x412, 0xB7), 'u'),
 ];
 const failures = [];
+const knownValidCyrillicWords = new Set(['БЕРЁТЕ']);
+
+function isKnownValidCyrillicWord(content, index, length) {
+  let start = index;
+  let end = index + length;
+  while (start > 0 && /[А-Яа-яЁё]/u.test(content[start - 1])) start -= 1;
+  while (end < content.length && /[А-Яа-яЁё]/u.test(content[end])) end += 1;
+  return knownValidCyrillicWords.has(content.slice(start, end));
+}
 
 function inspectFile(filePath) {
   const relativePath = path.relative(repositoryRoot, filePath).split(path.sep).join('/');
@@ -28,7 +37,19 @@ function inspectFile(filePath) {
     failures.push(`${relativePath}: replacement character found; file may contain invalid UTF-8`);
   }
   for (const pattern of mojibakePatterns) {
-    if (pattern.test(content)) {
+    const scanPattern = new RegExp(pattern.source, `${pattern.flags}g`);
+    let suspiciousMatch = null;
+    for (const match of content.matchAll(scanPattern)) {
+      if (
+        pattern === mojibakePatterns[0] &&
+        isKnownValidCyrillicWord(content, match.index, match[0].length)
+      ) {
+        continue;
+      }
+      suspiciousMatch = match;
+      break;
+    }
+    if (suspiciousMatch) {
       failures.push(`${relativePath}: probable mojibake matched ${pattern}`);
       break;
     }
