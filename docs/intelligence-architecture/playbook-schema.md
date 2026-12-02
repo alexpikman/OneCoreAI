@@ -141,9 +141,9 @@ JSON Schema проверяет локальную структуру и усло
 ### 6.2 Ошибки и точки ожидания
 
 Для каждой точки ожидания реализация обязана определять исходы:
-- `timeout`: по истечении положительного `timeout_ms` ожидание прекращается; выбирается заданный timeout-переход либо детерминированный отказ/эскалация. Бесконечное ожидание без timeout запрещено.
-- `cancel`: внешний `AbortSignal`/отмена через `OperationRegistry` прекращает ожидание и дочерние операции; итоговое состояние — `cancelled`, если отмена не была преобразована в уже зафиксированный терминальный результат.
-- `revoked`: отзыв разрешения, контекста или доступа немедленно прекращает зависимое действие; повторный запрос к отозванному ресурсу запрещён. Итог — `blocked` либо `escalated` по явно заданной политике, но не `completed`.
+- `timeout`: по истечении положительного `timeout_ms` из WaitPolicy ожидание прекращается и применяется `on_timeout`. Бесконечное ожидание без timeout запрещено.
+- `cancel`: внешний `AbortSignal`/отмена через `OperationRegistry` прекращает ожидание и дочерние операции; применяется `on_cancel=cancelled`.
+- `revoked`: отзыв разрешения, контекста или доступа немедленно прекращает зависимое действие; повторный запрос к отозванному ресурсу запрещён и применяется `on_revoked`.
 
 При гонке событий применяется первое атомарно зафиксированное терминальное событие. После терминального состояния новые переходы и побочные эффекты не запускаются.
 
@@ -167,7 +167,11 @@ Expression — закрытая рекурсивная структура. Ра�
 - `phase_id: PhaseId` — required;
 - `description: string` — required;
 - `options: DecisionOption[]` — required, non-empty;
-- `default_option_id: string` — optional.
+- `default_option_id: string` — optional;
+- `awaits_external_input: boolean` — required;
+- `wait_policy: WaitPolicy` — required, если awaits_external_input=true; запрещён, если false.
+
+WaitPolicy — закрытый объект: `timeout_ms: integer >= 1`, `on_timeout: enum("blocked", "failed", "escalated")`, `on_cancel: const "cancelled"`, `on_revoked: enum("blocked", "escalated")`. Истечение timeout_ms запускает on_timeout; внешний AbortSignal/OperationRegistry запускает on_cancel и прекращает дочерние операции; отзыв разрешения, контекста или доступа запускает on_revoked и запрещает повторный доступ к отозванному ресурсу. Первое атомарно зафиксированное терминальное событие выигрывает гонку.
 
 DecisionOption — закрытый объект `{ id: string, description: string }`; ID вариантов уникальны в пределах точки. Если задан default_option_id, он обязан ссылаться на существующий вариант.
 
