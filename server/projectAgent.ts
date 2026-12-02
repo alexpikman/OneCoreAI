@@ -637,7 +637,6 @@ export async function execProjectCommand(
 
     child.on('close', (code) => {
       clearTimeout(timer);
-      if (escalationTimer) clearTimeout(escalationTimer);
       signal?.removeEventListener('abort', onAbort);
       const exitCode = timedOut ? 124 : cancelled ? 130 : code ?? 1;
       const result: ExecCommandResult = {
