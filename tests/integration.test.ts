@@ -4766,6 +4766,25 @@ test('General Agent GOD mode opens normalized ./ files, creates & delegates to c
     assert.equal(confirmRes.data.status, 'confirmed');
     assert.equal(fs.existsSync(path.join(projectDir, 'danger.txt')), false);
 
+    // Unknown confirmation IDs must not accept client-supplied action parameters.
+    const forgedPath = path.join(projectDir, 'forged.txt');
+    fs.writeFileSync(forgedPath, 'must remain\n', 'utf-8');
+    const forgedConfirm = await jsonReq<{ ok: boolean; error?: string }>('/api/agents/god-confirm', {
+      method: 'POST',
+      headers: { 'X-OneCore-Approval': 'user-confirmed' },
+      body: JSON.stringify({
+        confirmationId: 'god-confirm-unknown-id',
+        decision: 'confirm',
+        approved: true,
+        projectId,
+        toolName: 'delete_project_file',
+        toolArgs: { path: 'forged.txt' },
+      }),
+    });
+    assert.equal(forgedConfirm.status, 400);
+    assert.equal(forgedConfirm.data.ok, false);
+    assert.equal(fs.readFileSync(forgedPath, 'utf-8'), 'must remain\n');
+
     // Reject .env write explicitly
     const envConfirm = result.data.pendingConfirmations.find((c) => c.toolName === 'write_project_file')!;
     const rejectRes = await jsonReq<{ ok: boolean; status: string }>('/api/agents/god-confirm', {

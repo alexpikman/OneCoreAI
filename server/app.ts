@@ -2994,9 +2994,6 @@ export function createApiApp(rootDir: string = process.cwd()): express.Express {
     try {
       const execResult = await executeConfirmedCriticalAction({
         confirmationId,
-        projectId: typeof req.body?.projectId === 'string' ? req.body.projectId : undefined,
-        toolName: typeof req.body?.toolName === 'string' ? req.body.toolName : undefined,
-        toolArgs: req.body?.toolArgs && typeof req.body.toolArgs === 'object' ? (req.body.toolArgs as Record<string, unknown>) : undefined,
         signal: res.locals.operationSignal as AbortSignal | undefined,
       });
       res.json({ ...execResult, status: 'confirmed' });
