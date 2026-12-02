@@ -20,6 +20,7 @@ import {
 } from '../projectAgent';
 import { getProjectById } from '../projectsManager';
 import { verifyFileRemoved } from '../verificationGate';
+import { assertProjectToolAllowed } from '../permissionManager';
 
 const pendingConfirmations = new Map<string, CriticalActionConfirmationRequest & { createdAtMs: number }>();
 
@@ -251,16 +252,17 @@ export async function executeConfirmedCriticalAction(input: {
   commandResult?: Awaited<ReturnType<typeof execProjectCommand>>;
 }> {
   const stored = pendingConfirmations.get(input.confirmationId);
-  if (stored) {
-    pendingConfirmations.delete(input.confirmationId);
-  }
-
-  const projectId = (stored?.projectId || input.projectId || '').trim();
-  const toolName = (stored?.toolName || input.toolName || '').trim();
-  const toolArgs = stored?.toolArgs ?? input.toolArgs ?? {};
-
-  if (!projectId || !toolName) {
+  if (!stored || stored.status !== 'pending') {
     throw new Error('Запрос на подтверждение не найден или уже устарел.');
+  }
+  pendingConfirmations.delete(input.confirmationId);
+
+  const projectId = stored.projectId.trim();
+  const toolName = stored.toolName.trim();
+  const toolArgs = stored.toolArgs;
+
+  if (!projectId || !toolName || !toolArgs || typeof toolArgs !== 'object' || Array.isArray(toolArgs)) {
+    throw new Error('Сохранённый запрос на подтверждение повреждён.');
   }
 
   const project = getProjectById(projectId);
@@ -269,6 +271,7 @@ export async function executeConfirmedCriticalAction(input: {
   }
 
   if (toolName === 'delete_project_file') {
+    assertProjectToolAllowed(projectId, 'write_file');
     const relPath = typeof toolArgs.path === 'string' ? toolArgs.path.trim().replace(/^\.\//, '') : '';
     const full = safeResolveInside(project.folderPath, relPath);
     if (!fs.existsSync(full)) {
