@@ -376,7 +376,7 @@
           ]
         },
         "target": {
-          "oneOf": [
+          "anyOf": [
             {
               "$ref": "#/$defs/id"
             },
@@ -395,7 +395,7 @@
       ],
       "properties": {
         "target": {
-          "oneOf": [
+          "anyOf": [
             {
               "$ref": "#/$defs/id"
             },
@@ -543,7 +543,7 @@
           "$ref": "#/$defs/expression"
         },
         "next": {
-          "oneOf": [
+          "anyOf": [
             {
               "$ref": "#/$defs/id"
             },
