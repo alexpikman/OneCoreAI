@@ -6006,6 +6006,176 @@ test('Voice runtime checks, managed Voice Server lifecycle, and project auto-con
   }
 });
 
+test('Voice audit: deduplication by physical file, Piper/Kokoro engine isolation, /v1/audio/voices, install metadata, redirect hardening, and installed-only profiles', async () => {
+  const initialSettingsRes = await jsonReq<{ ok: boolean; settings: Record<string, unknown> }>('/api/settings');
+  assert.equal(initialSettingsRes.status, 200);
+  const originalSettings = initialSettingsRes.data.settings;
+
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'onecore-voice-audit-'));
+  const kokoroFile = path.join(tempDir, 'kokoro-v1.0-q8.onnx');
+  const piperFile = path.join(tempDir, 'ru_RU-irina-medium.onnx');
+  const piperConfigFile = `${piperFile}.json`;
+  const piperSymlink = path.join(tempDir, 'ru_RU-irina-alias.onnx');
+  fs.writeFileSync(kokoroFile, Buffer.from('KOKORO-WEIGHTS-' + 'K'.repeat(128)));
+  fs.writeFileSync(piperFile, Buffer.from('PIPER-WEIGHTS-' + 'P'.repeat(128)));
+  fs.writeFileSync(piperConfigFile, JSON.stringify({ audio: { sample_rate: 22050 } }));
+  try {
+    fs.symlinkSync(piperFile, piperSymlink);
+  } catch {
+    // Symlink permission may be unavailable on some Windows setups; test still verifies re-import dedup
+  }
+
+  let importedKokoroId = '';
+  let importedPiperId = '';
+  try {
+    // 1. Engine install metadata includes canAutoInstall + installNote
+    const checksRes = await jsonReq<{
+      ok: boolean;
+      install: {
+        piper: { installed: boolean; canAutoInstall: boolean; installNote: string };
+        whisper: { installed: boolean; canAutoInstall: boolean; installNote: string };
+      };
+    }>('/api/voice/runtime/checks');
+    assert.equal(checksRes.status, 200);
+    assert.equal(typeof checksRes.data.install.piper.canAutoInstall, 'boolean');
+    assert.ok(checksRes.data.install.piper.installNote.length > 5);
+    assert.equal(typeof checksRes.data.install.whisper.canAutoInstall, 'boolean');
+    assert.ok(checksRes.data.install.whisper.installNote.length > 5);
+
+    // 2. Import Kokoro ONNX weight -> local-piper probe MUST NOT pick Kokoro model as fallback
+    const kokoroImport = await jsonReq<{ ok: boolean; model: { id: string; engine: string } }>('/api/voice/models/import', {
+      method: 'POST',
+      headers: { 'X-OneCore-Approval': 'user-confirmed' },
+      body: JSON.stringify({
+        approved: true,
+        kind: 'tts',
+        engine: 'kokoro-http',
+        filePath: kokoroFile,
+        name: 'Kokoro Test Weight',
+      }),
+    });
+    assert.equal(kokoroImport.status, 200);
+    importedKokoroId = kokoroImport.data.model.id;
+
+    const probePiperWithOnlyKokoro = await jsonReq<{
+      ok: boolean;
+      probe: { tts: { modelReady: boolean; modelPath: string | null } };
+    }>('/api/voice/status/probe', {
+      method: 'POST',
+      body: JSON.stringify({
+        voiceConfig: { ttsProvider: 'local-piper', ttsModelId: '' },
+      }),
+    });
+    assert.equal(probePiperWithOnlyKokoro.status, 200);
+    assert.equal(probePiperWithOnlyKokoro.data.probe.tts.modelReady, false);
+    assert.equal(probePiperWithOnlyKokoro.data.probe.tts.modelPath, null);
+
+    // 3. Import Piper model twice (direct path + symlink if created) -> MUST NOT duplicate in /api/voice/models
+    const piperImport1 = await jsonReq<{ ok: boolean; model: { id: string } }>('/api/voice/models/import', {
+      method: 'POST',
+      headers: { 'X-OneCore-Approval': 'user-confirmed' },
+      body: JSON.stringify({
+        approved: true,
+        kind: 'tts',
+        engine: 'piper',
+        filePath: piperFile,
+        name: 'Irina Piper Primary',
+      }),
+    });
+    assert.equal(piperImport1.status, 200);
+    importedPiperId = piperImport1.data.model.id;
+
+    const secondPath = fs.existsSync(piperSymlink) ? piperSymlink : piperFile;
+    const piperImport2 = await jsonReq<{ ok: boolean; model: { id: string } }>('/api/voice/models/import', {
+      method: 'POST',
+      headers: { 'X-OneCore-Approval': 'user-confirmed' },
+      body: JSON.stringify({
+        approved: true,
+        kind: 'tts',
+        engine: 'piper',
+        filePath: secondPath,
+        name: 'Irina Piper Duplicate Attempt',
+      }),
+    });
+    assert.equal(piperImport2.status, 200);
+    assert.equal(piperImport2.data.model.id, importedPiperId);
+
+    const modelsRes = await jsonReq<{ ok: boolean; models: Array<{ id: string; localPath: string }> }>('/api/voice/models');
+    assert.equal(modelsRes.status, 200);
+    const matchingEntries = modelsRes.data.models.filter((m) => m.id === importedPiperId || m.localPath === piperFile);
+    assert.equal(matchingEntries.length, 1, 'Expected canonical deduplication to keep exactly 1 entry for the same physical model');
+
+    // 4. Managed Voice Server exposes /v1/audio/voices with ready Piper voice & does not overwrite saved port on ephemeral 0
+    const startZeroRes = await jsonReq<{
+      ok: boolean;
+      server: { status: string; port: number };
+    }>('/api/voice/server/start', {
+      method: 'POST',
+      headers: { 'X-OneCore-Approval': 'user-confirmed' },
+      body: JSON.stringify({ approved: true, port: 0 }),
+    });
+    assert.equal(startZeroRes.status, 200);
+    assert.equal(startZeroRes.data.server.status, 'ready');
+    const port1 = startZeroRes.data.server.port;
+
+    const voicesResp = await fetch(`http://127.0.0.1:${port1}/v1/audio/voices`);
+    assert.equal(voicesResp.status, 200);
+    const voicesJson = (await voicesResp.json()) as {
+      object: string;
+      voices: Array<{ id: string; engine: string }>;
+    };
+    assert.equal(voicesJson.object, 'list');
+    assert.ok(voicesJson.voices.some((v) => v.id === 'ru_RU-irina-medium' && v.engine === 'piper'));
+
+    const settingsAfterEphemeral = await jsonReq<{
+      ok: boolean;
+      settings: { voiceConfig?: { voiceServerPort?: number } };
+    }>('/api/settings');
+    assert.notEqual(settingsAfterEphemeral.data.settings.voiceConfig?.voiceServerPort, 0);
+
+    // Restarting on a specific ephemeral/non-zero port (pick free port or verify restart path via stop+start)
+    await jsonReq('/api/voice/server/stop', {
+      method: 'POST',
+      headers: { 'X-OneCore-Approval': 'user-confirmed' },
+      body: JSON.stringify({ approved: true }),
+    });
+
+    // 5. Static security & UI audit assertions
+    const voicePageSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'pages', 'settings', 'VoiceSettingsPage.tsx'), 'utf-8');
+    const voiceModelsMgrSrc = fs.readFileSync(path.join(process.cwd(), 'server', 'voiceModelsManager.ts'), 'utf-8');
+    const voiceInstallerSrc = fs.readFileSync(path.join(process.cwd(), 'server', 'voiceInstaller.ts'), 'utf-8');
+    const voiceRuntimeSrc = fs.readFileSync(path.join(process.cwd(), 'server', 'voiceRuntime.ts'), 'utf-8');
+
+    assert.match(voicePageSrc, /availableVoiceProfiles/);
+    assert.match(voicePageSrc, /dedupedLocalModels/);
+    assert.match(voicePageSrc, /handleTtsProviderChange/);
+    assert.match(voicePageSrc, /handleTtsVoiceProfileChange/);
+    assert.match(voiceModelsMgrSrc, /fetchWithValidatedVoiceRedirects/);
+    assert.match(voiceInstallerSrc, /TRUSTED_DOWNLOAD_HOSTS/);
+    assert.match(voiceRuntimeSrc, /fetchWithValidatedServiceRedirects/);
+    assert.doesNotMatch(voiceModelsMgrSrc, /redirect:\s*'follow'/);
+  } finally {
+    if (importedKokoroId) {
+      await jsonReq(`/api/voice/models/${encodeURIComponent(importedKokoroId)}`, {
+        method: 'DELETE',
+        headers: { 'X-OneCore-Approval': 'user-confirmed' },
+        body: JSON.stringify({ approved: true }),
+      }).catch(() => undefined);
+    }
+    if (importedPiperId) {
+      await jsonReq(`/api/voice/models/${encodeURIComponent(importedPiperId)}`, {
+        method: 'DELETE',
+        headers: { 'X-OneCore-Approval': 'user-confirmed' },
+        body: JSON.stringify({ approved: true }),
+      }).catch(() => undefined);
+    }
+    await jsonReq('/api/settings', {
+      method: 'PUT',
+      body: JSON.stringify({ settings: originalSettings }),
+    }).catch(() => undefined);
+    fs.rmSync(tempDir, { recursive: true, force: true });
+  }
+});
 
 
 

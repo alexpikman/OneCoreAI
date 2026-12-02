@@ -5,7 +5,12 @@ import net from 'net';
 import os from 'os';
 import path from 'path';
 import { promisify } from 'util';
-import type { LocalVoiceModel, VoiceRuntimeProbe, VoiceSettingsConfig } from '../src/types/onecore';
+import type {
+  LocalVoiceModel,
+  VoiceEngineAdapterId,
+  VoiceRuntimeProbe,
+  VoiceSettingsConfig,
+} from '../src/types/onecore';
 import { DEFAULT_VOICE_CONFIG, normalizeVoiceConfig } from '../src/data/voiceModelsCatalog';
 import { ensureOneCoreDirs } from './paths';
 import { getVoiceRuntimeSecrets, readAppSettings } from './settingsManager';
@@ -105,6 +110,70 @@ export async function resolveVoiceBinary(
   return { found: false, resolvedPath: null };
 }
 
+function sanitizeRedirectHeaders(
+  headersInit: HeadersInit | undefined,
+  fromOrigin: string,
+  toOrigin: string,
+): Record<string, string> {
+  const result: Record<string, string> = {};
+  if (headersInit) {
+    const headersObj = new Headers(headersInit);
+    headersObj.forEach((value, key) => {
+      if (fromOrigin !== toOrigin && key.toLowerCase() === 'authorization') {
+        return;
+      }
+      result[key] = value;
+    });
+  }
+  return result;
+}
+
+async function fetchWithValidatedServiceRedirects(
+  rawUrl: string,
+  init: RequestInit,
+  maxHops = 4,
+): Promise<Response> {
+  let currentUrl = validateVoiceServiceEndpoint(rawUrl).toString();
+  const method = (init.method || 'GET').toUpperCase();
+  let currentHeaders = sanitizeRedirectHeaders(init.headers, '', '');
+
+  for (let hop = 0; hop <= maxHops; hop++) {
+    const resp = await fetch(currentUrl, {
+      ...init,
+      headers: currentHeaders,
+      redirect: 'manual',
+    });
+
+    if (resp.status >= 300 && resp.status < 400) {
+      const location = resp.headers.get('location');
+      try {
+        await resp.body?.cancel();
+      } catch {
+        // ignore cancel failure
+      }
+      if (method !== 'GET' && method !== 'HEAD') {
+        throw new Error('HTTP-редиректы при передаче аудио запрещены политикой безопасности.');
+      }
+      if (!location || hop === maxHops) {
+        throw new Error('Превышен лимит перенаправлений голосового сервиса.');
+      }
+      const nextRaw = new URL(location, currentUrl).toString();
+      const validatedNext = validateVoiceServiceEndpoint(nextRaw);
+      currentHeaders = sanitizeRedirectHeaders(
+        currentHeaders,
+        new URL(currentUrl).origin,
+        validatedNext.origin,
+      );
+      currentUrl = validatedNext.toString();
+      continue;
+    }
+
+    return resp;
+  }
+
+  throw new Error('Не удалось выполнить запрос к голосовому сервису.');
+}
+
 async function probeHttpEndpoint(
   baseUrl: string,
   apiKey?: string | null,
@@ -126,7 +195,7 @@ async function probeHttpEndpoint(
 
   for (const url of candidates) {
     try {
-      const resp = await fetch(url, {
+      const resp = await fetchWithValidatedServiceRedirects(url, {
         method: 'GET',
         headers,
         signal: AbortSignal.timeout(PROBE_TIMEOUT_MS),
@@ -161,6 +230,70 @@ async function probeHttpEndpoint(
   return false;
 }
 
+async function fetchRemoteTtsVoices(baseUrl: string, apiKey?: string | null): Promise<string[]> {
+  let safeUrl: URL;
+  try {
+    safeUrl = validateVoiceServiceEndpoint(baseUrl);
+  } catch {
+    return [];
+  }
+
+  const normalized = safeUrl.toString().replace(/\/+$/, '');
+  const headers: Record<string, string> = {};
+  if (apiKey?.trim()) {
+    headers.Authorization = `Bearer ${apiKey.trim()}`;
+  }
+
+  const candidates = [
+    `${normalized}/audio/voices`,
+    `${normalized}/voices`,
+  ];
+
+  for (const url of candidates) {
+    try {
+      const resp = await fetchWithValidatedServiceRedirects(url, {
+        method: 'GET',
+        headers,
+        signal: AbortSignal.timeout(PROBE_TIMEOUT_MS),
+      });
+      if (!resp.ok) {
+        await resp.body?.cancel().catch(() => undefined);
+        continue;
+      }
+      const payload = (await resp.json().catch(() => null)) as unknown;
+      const rawList = Array.isArray(payload)
+        ? payload
+        : payload && typeof payload === 'object'
+          ? Array.isArray((payload as { voices?: unknown }).voices)
+            ? (payload as { voices: unknown[] }).voices
+            : Array.isArray((payload as { data?: unknown }).data)
+              ? (payload as { data: unknown[] }).data
+              : []
+          : [];
+
+      const voices = rawList
+        .map((item) => {
+          if (typeof item === 'string') return item.trim();
+          if (item && typeof item === 'object') {
+            const obj = item as { id?: unknown; name?: unknown };
+            if (typeof obj.id === 'string' && obj.id.trim()) return obj.id.trim();
+            if (typeof obj.name === 'string' && obj.name.trim()) return obj.name.trim();
+          }
+          return '';
+        })
+        .filter(Boolean);
+
+      if (voices.length > 0) {
+        return Array.from(new Set(voices));
+      }
+    } catch {
+      // ignore and try next candidate
+    }
+  }
+
+  return [];
+}
+
 async function loadEffectiveVoiceConfig(): Promise<{
   config: VoiceSettingsConfig;
   sttApiKey: string | null;
@@ -182,14 +315,34 @@ export function selectActiveVoiceModel(
   kind: 'stt' | 'tts',
   configuredModelId: string,
   models: LocalVoiceModel[],
+  preferredEngine?: VoiceEngineAdapterId,
 ): LocalVoiceModel | null {
+  const matchesEngine = (m: LocalVoiceModel) => !preferredEngine || m.engine === preferredEngine;
   if (configuredModelId) {
-    const explicit = models.find((m) => m.id === configuredModelId && m.kind === kind);
+    const explicit = models.find(
+      (m) => m.id === configuredModelId && m.kind === kind && matchesEngine(m),
+    );
     if (explicit && explicit.status === 'ready' && fs.existsSync(explicit.localPath)) {
       return explicit;
     }
   }
-  return models.find((m) => m.kind === kind && m.status === 'ready' && fs.existsSync(m.localPath)) ?? null;
+  return (
+    models.find(
+      (m) => m.kind === kind && matchesEngine(m) && m.status === 'ready' && fs.existsSync(m.localPath),
+    ) ?? null
+  );
+}
+
+function buildVoiceBinaryEnv(binaryPath: string): NodeJS.ProcessEnv {
+  const binaryDir = path.dirname(binaryPath);
+  if (process.platform === 'linux') {
+    const prevLd = process.env.LD_LIBRARY_PATH || '';
+    return {
+      ...process.env,
+      LD_LIBRARY_PATH: prevLd ? `${binaryDir}:${prevLd}` : binaryDir,
+    };
+  }
+  return process.env;
 }
 
 export async function probeVoiceRuntime(overrideConfig?: Partial<VoiceSettingsConfig>): Promise<VoiceRuntimeProbe> {
@@ -199,7 +352,12 @@ export async function probeVoiceRuntime(overrideConfig?: Partial<VoiceSettingsCo
   const { models } = listVoiceModels();
 
   // Probe STT
-  const sttModel = selectActiveVoiceModel('stt', config.sttModelId, models);
+  const sttModel = selectActiveVoiceModel(
+    'stt',
+    config.sttModelId,
+    models,
+    config.sttProvider === 'local-whisper' ? 'whisper-cpp' : undefined,
+  );
   const sttModelReady = Boolean(sttModel && sttModel.status === 'ready' && fs.existsSync(sttModel.localPath));
   const sttBinary = await resolveVoiceBinary(config.sttBinaryPath, 'stt');
   const sttEndpointReachable =
@@ -228,7 +386,13 @@ export async function probeVoiceRuntime(overrideConfig?: Partial<VoiceSettingsCo
   }
 
   // Probe TTS (NEVER uses Windows system speech synthesis as default)
-  const ttsModel = selectActiveVoiceModel('tts', config.ttsModelId, models);
+  const ttsPreferredEngine: VoiceEngineAdapterId | undefined =
+    config.ttsProvider === 'local-piper'
+      ? 'piper'
+      : config.ttsProvider === 'kokoro-http'
+        ? 'kokoro-http'
+        : undefined;
+  const ttsModel = selectActiveVoiceModel('tts', config.ttsModelId, models, ttsPreferredEngine);
   const ttsModelExists = Boolean(ttsModel && ttsModel.status === 'ready' && fs.existsSync(ttsModel.localPath));
   const piperConfigExists = Boolean(
     ttsModel &&
@@ -240,6 +404,9 @@ export async function probeVoiceRuntime(overrideConfig?: Partial<VoiceSettingsCo
     config.ttsProvider === 'kokoro-http' || config.ttsProvider === 'openai-compatible'
       ? await probeHttpEndpoint(config.ttsEndpointUrl, ttsApiKey, 'tts')
       : false;
+  const remoteVoices = ttsEndpointReachable
+    ? await fetchRemoteTtsVoices(config.ttsEndpointUrl, ttsApiKey)
+    : [];
 
   let ttsReady = false;
   let ttsReason = '';
@@ -286,6 +453,7 @@ export async function probeVoiceRuntime(overrideConfig?: Partial<VoiceSettingsCo
       modelReady: ttsModelReady,
       modelPath: ttsModel?.localPath ?? null,
       endpointReachable: ttsEndpointReachable,
+      ...(remoteVoices.length > 0 ? { remoteVoices } : {}),
     },
   };
 }
@@ -329,7 +497,7 @@ export async function transcribeAudioBuffer(input: {
 
     let response: Response;
     try {
-      response = await fetch(targetUrl, {
+      response = await fetchWithValidatedServiceRedirects(targetUrl, {
         method: 'POST',
         headers,
         body: form,
@@ -357,7 +525,7 @@ export async function transcribeAudioBuffer(input: {
 
   // Local whisper.cpp CLI execution
   const { models } = listVoiceModels();
-  const model = selectActiveVoiceModel('stt', config.sttModelId, models);
+  const model = selectActiveVoiceModel('stt', config.sttModelId, models, 'whisper-cpp');
   if (!model || model.status !== 'ready' || !fs.existsSync(model.localPath)) {
     throw new Error('Локальная модель распознавания речи не загружена или отсутствует на диске. Откройте Настройки → Голос и модели.');
   }
@@ -381,6 +549,8 @@ export async function transcribeAudioBuffer(input: {
     }
 
     const { stdout } = await execFileAsync(binary.resolvedPath, args, {
+      cwd: path.dirname(binary.resolvedPath),
+      env: buildVoiceBinaryEnv(binary.resolvedPath),
       windowsHide: true,
       timeout: INFERENCE_TIMEOUT_MS,
       maxBuffer: 2 * 1024 * 1024,
@@ -446,7 +616,7 @@ export async function synthesizeSpeechAudio(input: {
 
     let response: Response;
     try {
-      response = await fetch(targetUrl, {
+      response = await fetchWithValidatedServiceRedirects(targetUrl, {
         method: 'POST',
         headers,
         body: JSON.stringify({
@@ -490,7 +660,7 @@ export async function synthesizeSpeechAudio(input: {
 
   // Local Piper ONNX execution (NO Windows system SAPI fallback)
   const { models } = listVoiceModels();
-  const model = selectActiveVoiceModel('tts', config.ttsModelId, models);
+  const model = selectActiveVoiceModel('tts', config.ttsModelId, models, 'piper');
   if (!model || model.status !== 'ready' || !fs.existsSync(model.localPath)) {
     throw new Error(
       'Локальная модель нейроголоса (Piper ONNX) не загружена или отсутствует на диске. Откройте Настройки → Голос и модели.',
@@ -531,7 +701,12 @@ export async function synthesizeSpeechAudio(input: {
       const proc = execFile(
         binary.resolvedPath!,
         args,
-        { windowsHide: true, timeout: INFERENCE_TIMEOUT_MS },
+        {
+          cwd: path.dirname(binary.resolvedPath!),
+          env: buildVoiceBinaryEnv(binary.resolvedPath!),
+          windowsHide: true,
+          timeout: INFERENCE_TIMEOUT_MS,
+        },
         (error, _stdout, stderr) => {
           if (error) {
             reject(new Error(stderr?.trim() || error.message));

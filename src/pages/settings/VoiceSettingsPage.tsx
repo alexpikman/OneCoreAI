@@ -105,6 +105,12 @@ const MODEL_STATUS_META: Record<
   },
 };
 
+function canonicalVoicePathKey(model: LocalVoiceModel): string {
+  const raw = (model.localPath || '').trim();
+  if (!raw) return model.id;
+  return raw.replace(/[\\/]+$/, '').toLowerCase();
+}
+
 function formatBytesMb(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return '0 МБ';
   return `${(bytes / (1024 * 1024)).toFixed(1)} МБ`;
@@ -201,17 +207,117 @@ export const VoiceSettingsPage: React.FC = () => {
     [projects, activeProjectId],
   );
 
+  const dedupedLocalModels = useMemo(() => {
+    const map = new Map<string, LocalVoiceModel>();
+    for (const item of localVoiceModels) {
+      const key = canonicalVoicePathKey(item);
+      if (!map.has(key)) {
+        map.set(key, item);
+      }
+    }
+    return Array.from(map.values());
+  }, [localVoiceModels]);
+
   const readySttModels = useMemo(
-    () => localVoiceModels.filter((m) => m.kind === 'stt' && m.status === 'ready'),
-    [localVoiceModels],
+    () => dedupedLocalModels.filter((m) => m.kind === 'stt' && m.status === 'ready'),
+    [dedupedLocalModels],
   );
   const readyTtsModels = useMemo(
-    () => localVoiceModels.filter((m) => m.kind === 'tts' && m.status === 'ready'),
-    [localVoiceModels],
+    () => dedupedLocalModels.filter((m) => m.kind === 'tts' && m.status === 'ready'),
+    [dedupedLocalModels],
+  );
+  const readyPiperModels = useMemo(
+    () => readyTtsModels.filter((m) => m.engine === 'piper'),
+    [readyTtsModels],
+  );
+  const readyKokoroModels = useMemo(
+    () => readyTtsModels.filter((m) => m.engine === 'kokoro-http'),
+    [readyTtsModels],
   );
   const activeDownloading = useMemo(
-    () => localVoiceModels.some((m) => m.status === 'downloading' || m.status === 'queued' || m.status === 'verifying'),
-    [localVoiceModels],
+    () => dedupedLocalModels.some((m) => m.status === 'downloading' || m.status === 'queued' || m.status === 'verifying'),
+    [dedupedLocalModels],
+  );
+
+  // Expressive voice profiles strictly limited to voices actually installed on disk (Piper)
+  // or genuinely reachable on an external/managed HTTP TTS server.
+  const availableVoiceProfiles = useMemo(() => {
+    if (voiceConfig.ttsProvider === 'local-piper') {
+      const seen = new Set<string>();
+      const list: Array<{
+        id: string;
+        label: string;
+        modelId: string;
+        defaultSpeed?: number;
+        hasConfig: boolean;
+      }> = [];
+      for (const m of readyPiperModels) {
+        const stem = m.filename.replace(/\.onnx$/i, '');
+        if (!stem || seen.has(stem.toLowerCase())) continue;
+        seen.add(stem.toLowerCase());
+        const preset = EXPRESSIVE_VOICE_PROFILES.find(
+          (p) => p.engine === 'piper' && p.id.toLowerCase() === stem.toLowerCase(),
+        );
+        const hasConfig = !m.errorMessage?.includes('.onnx.json');
+        list.push({
+          id: preset?.id ?? stem,
+          label: preset
+            ? hasConfig
+              ? preset.label
+              : `${preset.label} [нет .onnx.json]`
+            : `${m.name} (${m.filename})${hasConfig ? '' : ' [нет .onnx.json]'}`,
+          modelId: m.id,
+          defaultSpeed: preset?.defaultSpeed ?? 1.0,
+          hasConfig,
+        });
+      }
+      return list;
+    }
+
+    // kokoro-http or openai-compatible: only expose voices when the HTTP server is actually reachable
+    if (!voiceRuntimeProbe?.tts.endpointReachable) {
+      return [];
+    }
+
+    const remoteIds = voiceRuntimeProbe.tts.remoteVoices ?? [];
+    if (remoteIds.length > 0) {
+      return remoteIds.map((id) => {
+        const preset = EXPRESSIVE_VOICE_PROFILES.find((p) => p.id.toLowerCase() === id.toLowerCase());
+        return {
+          id,
+          label: preset ? preset.label : `${id} (HTTP-сервер)`,
+          modelId: '',
+          defaultSpeed: preset?.defaultSpeed ?? 1.0,
+          hasConfig: true,
+        };
+      });
+    }
+
+    return EXPRESSIVE_VOICE_PROFILES.filter((p) => p.engine === voiceConfig.ttsProvider).map((p) => ({
+      id: p.id,
+      label: p.label,
+      modelId: '',
+      defaultSpeed: p.defaultSpeed ?? 1.0,
+      hasConfig: true,
+    }));
+  }, [
+    readyPiperModels,
+    voiceConfig.ttsProvider,
+    voiceRuntimeProbe?.tts.endpointReachable,
+    voiceRuntimeProbe?.tts.remoteVoices,
+  ]);
+
+  const effectiveSelectedVoiceId = useMemo(
+    () =>
+      availableVoiceProfiles.some((v) => v.id === voiceConfig.ttsVoiceId)
+        ? voiceConfig.ttsVoiceId
+        : '',
+    [availableVoiceProfiles, voiceConfig.ttsVoiceId],
+  );
+
+  const selectedPiperModel = useMemo(
+    () => readyPiperModels.find((m) => m.id === voiceConfig.ttsModelId) ?? null,
+    [readyPiperModels, voiceConfig.ttsModelId],
   );
 
   const filteredCatalog = useMemo(
@@ -224,21 +330,24 @@ export const VoiceSettingsPage: React.FC = () => {
 
   const localByCatalogOrFilename = useMemo(() => {
     const map = new Map<string, LocalVoiceModel>();
-    for (const item of localVoiceModels) {
+    for (const item of dedupedLocalModels) {
       if (item.catalogId) map.set(item.catalogId, item);
       map.set(item.filename.toLowerCase(), item);
     }
     return map;
-  }, [localVoiceModels]);
+  }, [dedupedLocalModels]);
 
   // Self-guiding readiness evaluation
   const readinessGuide = useMemo(() => {
-    const hasReadyTts = readyTtsModels.length > 0;
+    const hasReadyTts = voiceConfig.ttsProvider === 'local-piper'
+      ? readyPiperModels.length > 0
+      : readyTtsModels.length > 0;
     const hasReadyStt = readySttModels.length > 0;
-    const boundTts = readyTtsModels.find((m) => m.id === voiceConfig.ttsModelId) ?? null;
+    const boundTts = (voiceConfig.ttsProvider === 'local-piper' ? readyPiperModels : readyTtsModels)
+      .find((m) => m.id === voiceConfig.ttsModelId) ?? null;
     const boundStt = readySttModels.find((m) => m.id === voiceConfig.sttModelId) ?? null;
-    const piperMissingConfig = readyTtsModels.find(
-      (m) => m.engine === 'piper' && m.errorMessage && m.errorMessage.includes('.onnx.json'),
+    const piperMissingConfig = readyPiperModels.find(
+      (m) => m.errorMessage && m.errorMessage.includes('.onnx.json'),
     );
 
     const ttsReady = Boolean(voiceRuntimeProbe?.tts.ready);
@@ -249,6 +358,8 @@ export const VoiceSettingsPage: React.FC = () => {
     const sttBinaryOk = voiceConfig.sttProvider !== 'local-whisper'
       ? Boolean(voiceRuntimeProbe?.stt.endpointReachable)
       : Boolean(voiceRuntimeProbe?.stt.binaryFound || voiceInstallStatus?.whisper.installed);
+    const piperCanAutoInstall = voiceInstallStatus?.piper.canAutoInstall !== false;
+    const whisperCanAutoInstall = voiceInstallStatus?.whisper.canAutoInstall !== false;
     const serverRunning = voiceServerStatus?.status === 'ready';
     const projectConnected = Boolean(
       voiceConfig.voiceModeEnabled &&
@@ -262,25 +373,33 @@ export const VoiceSettingsPage: React.FC = () => {
     if (activeDownloading) {
       nextActionHeadline = 'Идёт загрузка голосовой модели…';
       nextActionDetail = 'Дождитесь завершения скачивания и проверки SHA256. При включённом автоподключении модель привяжется к проекту автоматически.';
-    } else if (!hasReadyTts && !hasReadyStt) {
+    } else if (voiceConfig.ttsProvider === 'local-piper' && readyPiperModels.length === 0 && readySttModels.length === 0) {
       nextActionHeadline = 'Шаг 1: Скачайте голосовые модели (TTS и/или STT)';
       nextActionDetail = 'Сейчас не загружена ни одна модель. Откройте вкладку «Открытые модели» и скачайте русский голос Piper RU · Ирина и модель распознавания Whisper Small.';
+      primaryFix = 'download';
+    } else if (voiceConfig.ttsProvider === 'local-piper' && readyPiperModels.length === 0 && readyKokoroModels.length > 0) {
+      nextActionHeadline = 'Скачаны веса Kokoro-82M, но выбран адаптер Piper ONNX';
+      nextActionDetail = 'Скачайте русскую модель Piper ONNX во вкладке «Открытые модели» или переключите адаптер синтеза ниже на Kokoro-82M HTTP.';
       primaryFix = 'download';
     } else if (piperMissingConfig) {
       nextActionHeadline = `Шаг 1: Рядом с ${piperMissingConfig.filename} не хватает файла .onnx.json`;
       nextActionDetail = 'Для работы Piper обязательно нужен JSON-конфиг голоса. Нажмите кнопку ниже, чтобы автоматически докачать .onnx.json.';
       primaryFix = 'repair-config';
-    } else if ((hasReadyTts && !boundTts && voiceConfig.ttsProvider === 'local-piper') || (hasReadyStt && !boundStt && voiceConfig.sttProvider === 'local-whisper')) {
+    } else if ((readyPiperModels.length > 0 && !boundTts && voiceConfig.ttsProvider === 'local-piper') || (hasReadyStt && !boundStt && voiceConfig.sttProvider === 'local-whisper')) {
       nextActionHeadline = 'Шаг 2: Назначьте скачанную модель активной';
       nextActionDetail = 'Модель уже есть на диске, но ещё не выбрана в контуре. Нажмите «Подключить к проекту автоматически» — система привяжет модели и включит голосовой режим.';
       primaryFix = 'bind';
-    } else if (hasReadyTts && voiceConfig.ttsProvider === 'local-piper' && !ttsBinaryOk) {
+    } else if (readyPiperModels.length > 0 && voiceConfig.ttsProvider === 'local-piper' && !ttsBinaryOk) {
       nextActionHeadline = 'Шаг 2: Установите локальный движок озвучки Piper';
-      nextActionDetail = `Модель «${boundTts?.name ?? readyTtsModels[0].name}» скачана, но в системе не найден бинарник piper. Нажмите «Установить Piper» — OneCoreAI скачает официальный релиз и пропишет путь автоматически.`;
+      nextActionDetail = piperCanAutoInstall
+        ? `Модель «${boundTts?.name ?? readyPiperModels[0].name}» скачана, но в системе не найден бинарник piper. Нажмите «Установить Piper» — OneCoreAI скачает официальный релиз и пропишет путь автоматически.`
+        : (voiceInstallStatus?.piper.installNote || `Укажите путь к piper вручную.`);
       primaryFix = 'install-piper';
     } else if (hasReadyStt && voiceConfig.sttProvider === 'local-whisper' && !sttBinaryOk) {
-      nextActionHeadline = 'Шаг 2: Установите раннер распознавания whisper.cpp';
-      nextActionDetail = `Модель «${boundStt?.name ?? readySttModels[0].name}» скачана, но не найден бинарник whisper-cli. Нажмите «Установить whisper.cpp» или переключитесь на HTTP Whisper endpoint.`;
+      nextActionHeadline = 'Шаг 2: Подключите раннер распознавания whisper.cpp';
+      nextActionDetail = whisperCanAutoInstall
+        ? `Модель «${boundStt?.name ?? readySttModels[0].name}» скачана, но не найден бинарник whisper-cli. Нажмите «Установить whisper.cpp» или переключитесь на HTTP Whisper endpoint.`
+        : (voiceInstallStatus?.whisper.installNote || 'Укажите путь к whisper-cli вручную или переключитесь на HTTP Whisper endpoint.');
       primaryFix = 'install-whisper';
     } else if (!serverRunning) {
       nextActionHeadline = 'Шаг 3: Запустите локальный голосовой сервер';
@@ -306,6 +425,8 @@ export const VoiceSettingsPage: React.FC = () => {
       sttReady,
       ttsBinaryOk,
       sttBinaryOk,
+      piperCanAutoInstall,
+      whisperCanAutoInstall,
       serverRunning,
       projectConnected,
       nextActionHeadline,
@@ -316,6 +437,8 @@ export const VoiceSettingsPage: React.FC = () => {
   }, [
     activeDownloading,
     activeProject,
+    readyKokoroModels.length,
+    readyPiperModels,
     readySttModels,
     readyTtsModels,
     voiceConfig.connectedProjectId,
@@ -424,11 +547,7 @@ export const VoiceSettingsPage: React.FC = () => {
       setNotice({ tone: 'error', text: res.error || 'Не удалось докачать .onnx.json.' });
       return;
     }
-    window.setTimeout(() => {
-      void refreshVoiceModels();
-      void refreshVoiceRuntimeProbe();
-    }, 1500);
-    setNotice({ tone: 'success', text: `Запущена загрузка конфига .onnx.json для ${model.name}.` });
+    setNotice({ tone: 'success', text: `Запущена докачка конфига .onnx.json для «${model.name}».` });
   };
 
   const handleInstallEngine = async (engine: 'piper' | 'whisper') => {
@@ -446,6 +565,100 @@ export const VoiceSettingsPage: React.FC = () => {
       tone: 'success',
       text: res.message || `Движок ${engine} установлен и подключён.`,
     });
+  };
+
+  const handleSttProviderChange = (nextProvider: 'local-whisper' | 'openai-compatible') => {
+    const patch: Partial<typeof voiceConfig> = { sttProvider: nextProvider };
+    if (nextProvider === 'local-whisper') {
+      const currentOk = readySttModels.some((m) => m.id === voiceConfig.sttModelId);
+      if (!currentOk && readySttModels[0]) {
+        patch.sttModelId = readySttModels[0].id;
+      }
+    }
+    updateVoiceConfig(patch);
+    void refreshVoiceRuntimeProbe({ ...voiceConfig, ...patch });
+  };
+
+  const handleSttModelChange = (nextModelId: string) => {
+    updateVoiceConfig({ sttModelId: nextModelId });
+    void refreshVoiceRuntimeProbe({ ...voiceConfig, sttModelId: nextModelId });
+  };
+
+  const handleTtsProviderChange = (nextProvider: 'local-piper' | 'kokoro-http' | 'openai-compatible') => {
+    const patch: Partial<typeof voiceConfig> = { ttsProvider: nextProvider };
+    if (nextProvider === 'local-piper') {
+      const picked =
+        readyPiperModels.find((m) => m.id === voiceConfig.ttsModelId) ??
+        readyPiperModels.find((m) => !m.errorMessage?.includes('.onnx.json')) ??
+        readyPiperModels[0] ??
+        null;
+      patch.ttsModelId = picked ? picked.id : '';
+      patch.ttsVoiceId = picked ? picked.filename.replace(/\.onnx$/i, '') : '';
+      if (picked) {
+        const preset = EXPRESSIVE_VOICE_PROFILES.find(
+          (p) => p.id.toLowerCase() === patch.ttsVoiceId!.toLowerCase(),
+        );
+        if (preset?.defaultSpeed) patch.ttsSpeed = preset.defaultSpeed;
+      }
+    } else if (nextProvider === 'kokoro-http') {
+      const pickedKokoro = readyKokoroModels[0] ?? null;
+      patch.ttsModelId = pickedKokoro ? pickedKokoro.id : '';
+      if (!voiceConfig.ttsEndpointModel || voiceConfig.ttsEndpointModel === 'tts-1-hd') {
+        patch.ttsEndpointModel = 'kokoro';
+      }
+      if (!['af_heart', 'af_bella', 'am_adam'].includes(voiceConfig.ttsVoiceId)) {
+        patch.ttsVoiceId = 'af_heart';
+      }
+    } else {
+      patch.ttsModelId = '';
+      if (!voiceConfig.ttsEndpointModel || voiceConfig.ttsEndpointModel === 'kokoro') {
+        patch.ttsEndpointModel = 'tts-1-hd';
+      }
+      if (!['nova', 'onyx', 'alloy'].includes(voiceConfig.ttsVoiceId)) {
+        patch.ttsVoiceId = 'nova';
+      }
+    }
+    updateVoiceConfig(patch);
+    void refreshVoiceRuntimeProbe({ ...voiceConfig, ...patch });
+  };
+
+  const handleTtsModelChange = (nextModelId: string) => {
+    const picked = readyPiperModels.find((m) => m.id === nextModelId) ?? null;
+    if (!picked) {
+      const patch = { ttsModelId: '', ttsVoiceId: '' };
+      updateVoiceConfig(patch);
+      void refreshVoiceRuntimeProbe({ ...voiceConfig, ...patch });
+      return;
+    }
+    const stem = picked.filename.replace(/\.onnx$/i, '');
+    const preset = EXPRESSIVE_VOICE_PROFILES.find((p) => p.id.toLowerCase() === stem.toLowerCase());
+    const patch = {
+      ttsModelId: picked.id,
+      ttsVoiceId: stem,
+      ...(preset?.defaultSpeed ? { ttsSpeed: preset.defaultSpeed } : {}),
+    };
+    updateVoiceConfig(patch);
+    void refreshVoiceRuntimeProbe({ ...voiceConfig, ...patch });
+  };
+
+  const handleTtsVoiceProfileChange = (nextVoiceId: string) => {
+    const profile = availableVoiceProfiles.find((v) => v.id === nextVoiceId);
+    const patch: Partial<typeof voiceConfig> = {
+      ttsVoiceId: nextVoiceId,
+      ...(profile?.defaultSpeed ? { ttsSpeed: profile.defaultSpeed } : {}),
+    };
+    if (voiceConfig.ttsProvider === 'local-piper') {
+      const matchingModel =
+        (profile?.modelId ? readyPiperModels.find((m) => m.id === profile.modelId) : undefined) ??
+        readyPiperModels.find(
+          (m) => m.filename.replace(/\.onnx$/i, '').toLowerCase() === nextVoiceId.toLowerCase(),
+        );
+      if (matchingModel) {
+        patch.ttsModelId = matchingModel.id;
+      }
+    }
+    updateVoiceConfig(patch);
+    void refreshVoiceRuntimeProbe({ ...voiceConfig, ...patch });
   };
 
   const handleToggleVoiceServer = async () => {
@@ -576,7 +789,7 @@ export const VoiceSettingsPage: React.FC = () => {
           items={[
             { id: 'contour', label: 'Голосовой контур', icon: <AudioWaveform className="h-3.5 w-3.5" /> },
             { id: 'catalog', label: `Открытые модели (${OPEN_VOICE_MODELS_CATALOG.length})`, icon: <Download className="h-3.5 w-3.5" /> },
-            { id: 'library', label: `Мои модели и путь (${localVoiceModels.length})`, icon: <HardDrive className="h-3.5 w-3.5" /> },
+            { id: 'library', label: `Мои модели и путь (${dedupedLocalModels.length})`, icon: <HardDrive className="h-3.5 w-3.5" /> },
           ]}
           rightSlot={
             <span className="inline-flex items-center gap-1.5 rounded-md border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1 text-[11px] font-medium text-emerald-700 dark:text-emerald-300 whitespace-nowrap">
@@ -678,7 +891,7 @@ export const VoiceSettingsPage: React.FC = () => {
                   <span>Докачать .onnx.json</span>
                 </button>
               )}
-              {readinessGuide.primaryFix === 'install-piper' && (
+              {readinessGuide.primaryFix === 'install-piper' && readinessGuide.piperCanAutoInstall && (
                 <button
                   type="button"
                   disabled={voiceServerBusy}
@@ -689,7 +902,7 @@ export const VoiceSettingsPage: React.FC = () => {
                   <span>Установить Piper</span>
                 </button>
               )}
-              {readinessGuide.primaryFix === 'install-whisper' && (
+              {readinessGuide.primaryFix === 'install-whisper' && readinessGuide.whisperCanAutoInstall && (
                 <button
                   type="button"
                   disabled={voiceServerBusy}
@@ -728,7 +941,7 @@ export const VoiceSettingsPage: React.FC = () => {
               <div className="flex items-center justify-between gap-2 text-[11px] font-semibold">
                 <span>1. Модели</span>
                 <span className={cn('tabular-nums', readinessGuide.hasReadyTts || readinessGuide.hasReadyStt ? 'text-emerald-600 dark:text-emerald-400' : 'text-amber-600 dark:text-amber-400')}>
-                  {readySttModels.length} STT · {readyTtsModels.length} TTS
+                  {readySttModels.length} STT · {readyPiperModels.length} Piper
                 </span>
               </div>
               <div className="text-[11px] text-zinc-500 dark:text-zinc-400 mt-0.5 truncate">
@@ -747,26 +960,38 @@ export const VoiceSettingsPage: React.FC = () => {
                   {readinessGuide.ttsBinaryOk ? 'Piper OK' : 'Нет Piper'} · {readinessGuide.sttBinaryOk ? 'Whisper OK' : 'Нет Whisper'}
                 </span>
               </div>
-              <div className="flex items-center gap-2 mt-1">
+              <div className="flex flex-wrap items-center gap-2 mt-1">
                 {!readinessGuide.ttsBinaryOk && (
-                  <button
-                    type="button"
-                    disabled={voiceServerBusy}
-                    onClick={() => void handleInstallEngine('piper')}
-                    className="text-[11px] font-medium text-blue-600 dark:text-blue-400 hover:underline disabled:opacity-50"
-                  >
-                    Установить Piper
-                  </button>
+                  readinessGuide.piperCanAutoInstall ? (
+                    <button
+                      type="button"
+                      disabled={voiceServerBusy}
+                      onClick={() => void handleInstallEngine('piper')}
+                      className="text-[11px] font-medium text-blue-600 dark:text-blue-400 hover:underline disabled:opacity-50"
+                    >
+                      Установить Piper
+                    </button>
+                  ) : (
+                    <span className="text-[11px] text-zinc-500" title={voiceInstallStatus?.piper.installNote}>
+                      Piper вручную
+                    </span>
+                  )
                 )}
                 {!readinessGuide.sttBinaryOk && (
-                  <button
-                    type="button"
-                    disabled={voiceServerBusy}
-                    onClick={() => void handleInstallEngine('whisper')}
-                    className="text-[11px] font-medium text-blue-600 dark:text-blue-400 hover:underline disabled:opacity-50"
-                  >
-                    Установить Whisper
-                  </button>
+                  readinessGuide.whisperCanAutoInstall ? (
+                    <button
+                      type="button"
+                      disabled={voiceServerBusy}
+                      onClick={() => void handleInstallEngine('whisper')}
+                      className="text-[11px] font-medium text-blue-600 dark:text-blue-400 hover:underline disabled:opacity-50"
+                    >
+                      Установить Whisper
+                    </button>
+                  ) : (
+                    <span className="text-[11px] text-zinc-500" title={voiceInstallStatus?.whisper.installNote}>
+                      Whisper: укажите путь / HTTP
+                    </span>
+                  )
                 )}
                 {readinessGuide.ttsBinaryOk && readinessGuide.sttBinaryOk && (
                   <span className="text-[11px] text-zinc-500 dark:text-zinc-400">Оба раннера найдены</span>
@@ -956,7 +1181,7 @@ export const VoiceSettingsPage: React.FC = () => {
                     <span>Подключить к проекту и запустить</span>
                   </button>
 
-                  {!voiceInstallStatus?.piper.installed && (
+                  {!voiceInstallStatus?.piper.installed && readinessGuide.piperCanAutoInstall && (
                     <button
                       type="button"
                       disabled={voiceServerBusy}
@@ -971,7 +1196,7 @@ export const VoiceSettingsPage: React.FC = () => {
                     </button>
                   )}
 
-                  {!voiceInstallStatus?.whisper.installed && (
+                  {!voiceInstallStatus?.whisper.installed && readinessGuide.whisperCanAutoInstall && (
                     <button
                       type="button"
                       disabled={voiceServerBusy}
@@ -1135,9 +1360,7 @@ export const VoiceSettingsPage: React.FC = () => {
                     <select
                       value={voiceConfig.sttProvider}
                       onChange={(e) =>
-                        updateVoiceConfig({
-                          sttProvider: e.target.value as 'local-whisper' | 'openai-compatible',
-                        })
+                        handleSttProviderChange(e.target.value as 'local-whisper' | 'openai-compatible')
                       }
                       className={cn(
                         'w-full h-9 px-3 border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950 text-xs',
@@ -1196,7 +1419,7 @@ export const VoiceSettingsPage: React.FC = () => {
                       </label>
                       <select
                         value={voiceConfig.sttModelId}
-                        onChange={(e) => updateVoiceConfig({ sttModelId: e.target.value })}
+                        onChange={(e) => handleSttModelChange(e.target.value)}
                         className={cn(
                           'w-full h-9 px-3 border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950 text-xs',
                           tokens.inputRadius,
@@ -1320,9 +1543,9 @@ export const VoiceSettingsPage: React.FC = () => {
                     <select
                       value={voiceConfig.ttsProvider}
                       onChange={(e) =>
-                        updateVoiceConfig({
-                          ttsProvider: e.target.value as 'local-piper' | 'kokoro-http' | 'openai-compatible',
-                        })
+                        handleTtsProviderChange(
+                          e.target.value as 'local-piper' | 'kokoro-http' | 'openai-compatible',
+                        )
                       }
                       className={cn(
                         'w-full h-9 px-3 border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950 text-xs',
@@ -1371,20 +1594,21 @@ export const VoiceSettingsPage: React.FC = () => {
 
                     <div>
                       <label className="block text-[11px] text-zinc-500 dark:text-zinc-400 mb-1">
-                        Активная локальная TTS-модель (.onnx)
+                        Активная локальная TTS-модель (.onnx Piper)
                       </label>
                       <select
-                        value={voiceConfig.ttsModelId}
-                        onChange={(e) => updateVoiceConfig({ ttsModelId: e.target.value })}
+                        value={readyPiperModels.some((m) => m.id === voiceConfig.ttsModelId) ? voiceConfig.ttsModelId : ''}
+                        onChange={(e) => handleTtsModelChange(e.target.value)}
                         className={cn(
                           'w-full h-9 px-3 border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950 text-xs',
                           tokens.inputRadius,
                         )}
                       >
                         <option value="">— Не выбрана (скачайте Piper ONNX или укажите путь) —</option>
-                        {readyTtsModels.map((model) => (
+                        {readyPiperModels.map((model) => (
                           <option key={model.id} value={model.id}>
                             {model.name} ({model.filename})
+                            {model.errorMessage?.includes('.onnx.json') ? ' — нет .onnx.json' : ''}
                           </option>
                         ))}
                       </select>
@@ -1401,6 +1625,7 @@ export const VoiceSettingsPage: React.FC = () => {
                           type="text"
                           value={voiceConfig.ttsEndpointUrl}
                           onChange={(e) => updateVoiceConfig({ ttsEndpointUrl: e.target.value })}
+                          onBlur={() => void refreshVoiceRuntimeProbe()}
                           placeholder="http://127.0.0.1:8880/v1"
                           className={cn(
                             'w-full h-9 px-3 border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950 font-mono text-xs',
@@ -1480,23 +1705,122 @@ export const VoiceSettingsPage: React.FC = () => {
                 )}
 
                 <div>
-                  <label className="block text-[11px] text-zinc-500 dark:text-zinc-400 mb-1">
-                    Выразительный голосовой профиль
-                  </label>
+                  <div className="flex items-center justify-between gap-2 mb-1">
+                    <label className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                      Выразительный голосовой профиль
+                    </label>
+                    <span className="text-[10px] font-mono text-zinc-500 tabular-nums">
+                      Доступно в системе: {availableVoiceProfiles.length}
+                    </span>
+                  </div>
                   <select
-                    value={voiceConfig.ttsVoiceId}
-                    onChange={(e) => updateVoiceConfig({ ttsVoiceId: e.target.value })}
+                    value={effectiveSelectedVoiceId}
+                    disabled={availableVoiceProfiles.length === 0}
+                    onChange={(e) => handleTtsVoiceProfileChange(e.target.value)}
                     className={cn(
-                      'w-full h-9 px-3 border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950 text-xs',
+                      'w-full h-9 px-3 border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950 text-xs disabled:opacity-60',
                       tokens.inputRadius,
                     )}
                   >
-                    {EXPRESSIVE_VOICE_PROFILES.map((voice) => (
-                      <option key={voice.id} value={voice.id}>
-                        {voice.label}
+                    {availableVoiceProfiles.length === 0 ? (
+                      <option value="">
+                        {voiceConfig.ttsProvider === 'local-piper'
+                          ? '— В системе нет скачанных голосов Piper (скачайте в «Открытые модели») —'
+                          : '— Сервер синтеза недоступен — запустите endpoint и нажмите «Проверить контур» —'}
                       </option>
-                    ))}
+                    ) : (
+                      availableVoiceProfiles.map((voice) => (
+                        <option key={voice.id} value={voice.id}>
+                          {voice.label}
+                        </option>
+                      ))
+                    )}
                   </select>
+                  {availableVoiceProfiles.length === 0 && (
+                    <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 text-[11px] text-amber-700 dark:text-amber-300">
+                      <span>
+                        {voiceConfig.ttsProvider === 'local-piper'
+                          ? 'Выбор профиля заблокирован, пока модель .onnx не загружена на диск.'
+                          : `Не удалось подключиться к ${voiceConfig.ttsEndpointUrl}.`}
+                      </span>
+                      {voiceConfig.ttsProvider === 'local-piper' ? (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setCatalogFilter('tts');
+                            setActiveTab('catalog');
+                          }}
+                          className="font-medium underline"
+                        >
+                          Скачать голос →
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => void refreshVoiceRuntimeProbe()}
+                          className="font-medium underline"
+                        >
+                          Проверить endpoint
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </div>
+
+                {/* Inline TTS Dependencies Checklist */}
+                <div className="p-3 rounded-lg border border-zinc-200/80 dark:border-zinc-800 bg-zinc-50/70 dark:bg-zinc-950/60 space-y-1.5 text-[11px]">
+                  <div className="font-semibold text-zinc-700 dark:text-zinc-200">
+                    Зависимости выбранного адаптера TTS
+                  </div>
+                  {voiceConfig.ttsProvider === 'local-piper' ? (
+                    <div className="space-y-1 text-zinc-600 dark:text-zinc-400">
+                      <div className="flex items-center justify-between gap-2">
+                        <span>1. Движок Piper (бинарник)</span>
+                        <span className={readinessGuide.ttsBinaryOk ? 'text-emerald-600 dark:text-emerald-400 font-medium' : 'text-amber-600 dark:text-amber-400 font-medium'}>
+                          {readinessGuide.ttsBinaryOk ? 'Найден' : 'Отсутствует'}
+                        </span>
+                      </div>
+                      <div className="flex items-center justify-between gap-2">
+                        <span>2. Веса голоса (.onnx)</span>
+                        <span className={selectedPiperModel ? 'text-emerald-600 dark:text-emerald-400 font-medium truncate max-w-[200px]' : 'text-amber-600 dark:text-amber-400 font-medium'}>
+                          {selectedPiperModel ? selectedPiperModel.filename : 'Не выбрана'}
+                        </span>
+                      </div>
+                      <div className="flex items-center justify-between gap-2">
+                        <span>3. Конфигурация (.onnx.json)</span>
+                        {selectedPiperModel && selectedPiperModel.errorMessage?.includes('.onnx.json') ? (
+                          <button
+                            type="button"
+                            onClick={() => void handleRepairCompanionConfig(selectedPiperModel)}
+                            className="text-rose-600 dark:text-rose-400 underline font-medium"
+                          >
+                            Докачать .onnx.json
+                          </button>
+                        ) : (
+                          <span className={selectedPiperModel ? 'text-emerald-600 dark:text-emerald-400 font-medium' : 'text-zinc-400'}>
+                            {selectedPiperModel ? 'Проверен' : 'Ожидает модель'}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="space-y-1 text-zinc-600 dark:text-zinc-400">
+                      <div className="flex items-center justify-between gap-2">
+                        <span>1. HTTP-сервер ({voiceConfig.ttsProvider})</span>
+                        <span className={voiceRuntimeProbe?.tts.endpointReachable ? 'text-emerald-600 dark:text-emerald-400 font-medium' : 'text-amber-600 dark:text-amber-400 font-medium'}>
+                          {voiceRuntimeProbe?.tts.endpointReachable ? 'Отвечает' : 'Недоступен'}
+                        </span>
+                      </div>
+                      {voiceConfig.ttsProvider === 'kokoro-http' && (
+                        <div className="flex items-center justify-between gap-2">
+                          <span>2. Локальные веса Kokoro-82M (.onnx)</span>
+                          <span className={readyKokoroModels.length > 0 ? 'text-emerald-600 dark:text-emerald-400 font-medium' : 'text-zinc-500'}>
+                            {readyKokoroModels.length > 0 ? 'Скачаны на диск' : 'Необязательно при внешнем сервере'}
+                          </span>
+                        </div>
+                      )}
+                    </div>
+                  )}
                 </div>
 
                 <div>
@@ -1526,7 +1850,7 @@ export const VoiceSettingsPage: React.FC = () => {
                   </h2>
                 </div>
                 <span className="text-[11px] text-zinc-500">
-                  Активный голос: <span className="font-mono">{voiceConfig.ttsVoiceId}</span>
+                  Активный голос: <span className="font-mono">{effectiveSelectedVoiceId || 'не выбран'}</span>
                 </span>
               </div>
               <div className="flex flex-wrap items-center gap-2">
@@ -1541,9 +1865,11 @@ export const VoiceSettingsPage: React.FC = () => {
                 />
                 <button
                   type="button"
+                  disabled={voiceState !== 'speaking' && !readinessGuide.ttsReady}
                   onClick={() => void handlePreviewSpeak()}
+                  title={readinessGuide.ttsReady ? 'Озвучить фразу выбранным голосом' : 'Сначала подготовьте TTS (модель и движок/сервер)'}
                   className={cn(
-                    'h-9 px-3.5 border text-xs font-medium inline-flex items-center gap-1.5',
+                    'h-9 px-3.5 border text-xs font-medium inline-flex items-center gap-1.5 disabled:opacity-50',
                     tokens.inputRadius,
                     voiceState === 'speaking'
                       ? 'border-rose-500/40 bg-rose-500/10 text-rose-700 dark:text-rose-300'
@@ -1982,7 +2308,7 @@ export const VoiceSettingsPage: React.FC = () => {
             <div className={cn('p-5 border space-y-4', tokens.cardRadius, tokens.cardBg, tokens.cardBorder)}>
               <div className="flex items-center justify-between gap-2">
                 <h2 className="font-display text-base font-semibold text-zinc-900 dark:text-zinc-100 tabular-nums">
-                  Локальные и подключённые модели ({localVoiceModels.length})
+                  Локальные и подключённые модели ({dedupedLocalModels.length})
                 </h2>
                 <button
                   type="button"
@@ -1997,13 +2323,13 @@ export const VoiceSettingsPage: React.FC = () => {
                 </button>
               </div>
 
-              {localVoiceModels.length === 0 ? (
+              {dedupedLocalModels.length === 0 ? (
                 <div className="p-6 text-center border border-dashed border-zinc-300 dark:border-zinc-800 rounded-lg text-xs text-zinc-500 dark:text-zinc-400">
                   Локальные голосовые модели пока не добавлены. Скачайте модель во вкладке «Открытые модели» или укажите путь к файлу выше.
                 </div>
               ) : (
                 <div className="space-y-3">
-                  {localVoiceModels.map((model) => {
+                  {dedupedLocalModels.map((model) => {
                     const isBound =
                       (model.kind === 'stt' && voiceConfig.sttModelId === model.id) ||
                       (model.kind === 'tts' && voiceConfig.ttsModelId === model.id);

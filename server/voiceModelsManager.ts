@@ -61,6 +61,118 @@ export function validateVoiceDownloadUrl(rawUrl: string): URL {
   return parsed;
 }
 
+async function fetchWithValidatedVoiceRedirects(
+  rawUrl: string,
+  init: RequestInit,
+  maxRedirects = 5,
+): Promise<Response> {
+  let currentUrl = validateVoiceDownloadUrl(rawUrl).toString();
+  for (let hop = 0; hop <= maxRedirects; hop += 1) {
+    const resp = await fetch(currentUrl, { ...init, redirect: 'manual' });
+    if (resp.status >= 300 && resp.status < 400) {
+      const location = resp.headers.get('location');
+      try {
+        await resp.body?.cancel();
+      } catch {
+        // ignore unread body on redirect
+      }
+      if (!location) {
+        throw new Error(`Сервер вернул перенаправление HTTP ${resp.status} без заголовка Location.`);
+      }
+      const nextUrl = new URL(location, currentUrl).toString();
+      currentUrl = validateVoiceDownloadUrl(nextUrl).toString();
+      continue;
+    }
+    return resp;
+  }
+  throw new Error('Превышено максимальное число перенаправлений при загрузке модели.');
+}
+
+function canonicalVoiceModelPath(filePath: string): string {
+  const trimmed = filePath.trim();
+  if (!trimmed) return '';
+  const resolved = path.resolve(trimmed);
+  let canonical = resolved;
+  try {
+    if (fs.existsSync(resolved)) {
+      canonical = fs.realpathSync(resolved);
+    } else {
+      const parent = path.dirname(resolved);
+      if (fs.existsSync(parent)) {
+        canonical = path.join(fs.realpathSync(parent), path.basename(resolved));
+      }
+    }
+  } catch {
+    canonical = resolved;
+  }
+  return process.platform === 'win32' ? canonical.toLowerCase() : canonical;
+}
+
+function statusScore(status: LocalVoiceModel['status']): number {
+  switch (status) {
+    case 'ready':
+      return 6;
+    case 'downloading':
+      return 5;
+    case 'verifying':
+      return 4;
+    case 'queued':
+      return 3;
+    case 'paused':
+      return 2;
+    case 'missing':
+    case 'error':
+    case 'corrupt':
+      return 1;
+    default:
+      return 0;
+  }
+}
+
+function deduplicateVoiceModels(models: LocalVoiceModel[]): {
+  deduped: LocalVoiceModel[];
+  changed: boolean;
+} {
+  const byPathKey = new Map<string, LocalVoiceModel>();
+  const order: string[] = [];
+  let changed = false;
+
+  for (const model of models) {
+    const key = canonicalVoiceModelPath(model.localPath) || model.id;
+    const existing = byPathKey.get(key);
+    if (!existing) {
+      byPathKey.set(key, model);
+      order.push(key);
+      continue;
+    }
+
+    changed = true;
+    const existingBetter =
+      statusScore(existing.status) > statusScore(model.status) ||
+      (statusScore(existing.status) === statusScore(model.status) &&
+        (existing.sourceType !== 'local-import' && model.sourceType === 'local-import'
+          ? true
+          : existing.updatedAt >= model.updatedAt));
+
+    const winner = existingBetter ? existing : model;
+    const loser = existingBetter ? model : existing;
+    byPathKey.set(key, {
+      ...winner,
+      catalogId: winner.catalogId ?? loser.catalogId,
+      downloadUrl: winner.downloadUrl ?? loser.downloadUrl,
+      companionConfigUrl: winner.companionConfigUrl ?? loser.companionConfigUrl,
+      configPath: winner.configPath ?? loser.configPath,
+      computedSha256: winner.computedSha256 ?? loser.computedSha256,
+      sha256Verified: winner.sha256Verified || loser.sha256Verified,
+    });
+  }
+
+  return {
+    deduped: order.map((k) => byPathKey.get(k)!),
+    changed,
+  };
+}
+
 function readManifest(): VoiceModelsManifest {
   const manifestPath = getVoiceModelsManifestPath();
   if (!fs.existsSync(manifestPath)) {
@@ -178,13 +290,18 @@ export function listVoiceModels(): { models: LocalVoiceModel[]; voiceModelsDir: 
     return m;
   });
 
+  const { deduped, changed: dedupChanged } = deduplicateVoiceModels(reconciled);
+  if (dedupChanged) {
+    changed = true;
+  }
+
   if (changed) {
-    manifest.models = reconciled;
+    manifest.models = deduped;
     writeManifest(manifest);
   }
 
   return {
-    models: reconciled,
+    models: deduped,
     voiceModelsDir,
   };
 }
@@ -213,14 +330,12 @@ async function downloadCompanionConfig(
   configTargetPath: string,
   signal: AbortSignal,
 ): Promise<string | undefined> {
-  const parsed = validateVoiceDownloadUrl(companionUrl);
-  const response = await fetch(parsed.toString(), {
+  const response = await fetchWithValidatedVoiceRedirects(companionUrl, {
     headers: { 'User-Agent': 'ONECOREAI/1.0' },
-    redirect: 'follow',
     signal,
   });
   if (!response.ok) {
-    throw new Error(`Не удалось скачать конфиг модели (${response.status}): ${parsed.toString()}`);
+    throw new Error(`Не удалось скачать конфиг модели (${response.status}): ${companionUrl}`);
   }
   const text = await response.text();
   if (!text.trim()) {
@@ -358,9 +473,8 @@ async function executeVoiceHttpDownload(id: string): Promise<void> {
       headers.Range = `bytes=${existingOffset}-`;
     }
 
-    const response = await fetch(safeUrl.toString(), {
+    const response = await fetchWithValidatedVoiceRedirects(safeUrl.toString(), {
       headers,
-      redirect: 'follow',
       signal: controller.signal,
     });
 
@@ -570,9 +684,10 @@ export function startVoiceModelDownload(input: {
   const partPath = `${finalPath}.part`;
   const configPath = input.companionConfigUrl ? `${finalPath}.json` : undefined;
 
+  const finalPathKey = canonicalVoiceModelPath(finalPath);
   const manifest = readManifest();
   const existing = manifest.models.find(
-    (m) => m.localPath === finalPath || (input.catalogId && m.catalogId === input.catalogId),
+    (m) => canonicalVoiceModelPath(m.localPath) === finalPathKey || (input.catalogId && m.catalogId === input.catalogId),
   );
   if (existing) {
     if (existing.status === 'ready' && fs.existsSync(existing.localPath)) {
@@ -580,10 +695,19 @@ export function startVoiceModelDownload(input: {
       const hasCfg = fs.existsSync(expectedCfgPath) && fs.statSync(expectedCfgPath).isFile();
       if (!hasCfg && input.companionConfigUrl) {
         const companionUrl = input.companionConfigUrl.trim();
-        void downloadCompanionConfig(companionUrl, expectedCfgPath, AbortSignal.timeout(20_000))
+        const repairCtrl = new AbortController();
+        activeControllers.set(existing.id, repairCtrl);
+        mutateVoiceModel(existing.id, (m) => ({
+          ...m,
+          status: 'verifying',
+          companionConfigUrl: companionUrl,
+          errorMessage: undefined,
+        }));
+        void downloadCompanionConfig(companionUrl, expectedCfgPath, repairCtrl.signal)
           .then((savedCfg) => {
             mutateVoiceModel(existing.id, (m) => ({
               ...m,
+              status: 'ready',
               companionConfigUrl: companionUrl,
               configPath: savedCfg ?? expectedCfgPath,
               errorMessage: undefined,
@@ -592,11 +716,15 @@ export function startVoiceModelDownload(input: {
           .catch((err) => {
             mutateVoiceModel(existing.id, (m) => ({
               ...m,
+              status: 'ready',
               errorMessage: err instanceof Error ? err.message : 'Не удалось докачать .onnx.json',
             }));
+          })
+          .finally(() => {
+            activeControllers.delete(existing.id);
           });
       }
-      return existing;
+      return readManifest().models.find((m) => m.id === existing.id) ?? existing;
     }
     if (existing.status === 'paused' || existing.status === 'error' || existing.status === 'missing') {
       mutateVoiceModel(existing.id, (m) => ({
@@ -779,14 +907,16 @@ export async function importLocalVoiceModelFile(input: {
       ? 'Рядом не найден файл конфигурации .onnx.json (необходим для запуска Piper).'
       : undefined;
 
+  const resolvedKey = canonicalVoiceModelPath(resolved);
   const manifest = readManifest();
-  const existing = manifest.models.find((m) => path.resolve(m.localPath) === resolved);
+  const existing = manifest.models.find((m) => canonicalVoiceModelPath(m.localPath) === resolvedKey);
   if (existing) {
     return mutateVoiceModel(existing.id, (m) => ({
       ...m,
       kind: input.kind,
       engine: input.engine,
       name: input.name?.trim() || m.name,
+      localPath: resolved,
       ...(hasCompanionConfig ? { configPath: candidateConfigPath } : {}),
       computedSha256: digest,
       sha256Verified: true,

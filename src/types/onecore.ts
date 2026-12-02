@@ -983,6 +983,7 @@ export interface VoiceAdapterProbeStatus {
   modelReady: boolean;
   modelPath: string | null;
   endpointReachable: boolean;
+  remoteVoices?: string[];
 }
 
 export interface VoiceRuntimeProbe {
@@ -1024,12 +1025,16 @@ export interface VoiceEngineInstallStatus {
     installed: boolean;
     executablePath: string | null;
     version: string | null;
+    canAutoInstall: boolean;
+    installNote: string;
   };
   whisper: {
     installed: boolean;
     executablePath: string | null;
     serverExecutablePath: string | null;
     version: string | null;
+    canAutoInstall: boolean;
+    installNote: string;
   };
   operation: VoiceInstallOperationProgress;
 }

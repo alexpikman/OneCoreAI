@@ -5285,8 +5285,12 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
 
   refreshVoiceModels: async () => {
     try {
+      const prevModels = get().localVoiceModels;
       const prevReadyIds = new Set(
-        get().localVoiceModels.filter((m) => m.status === 'ready').map((m) => m.id),
+        prevModels.filter((m) => m.status === 'ready').map((m) => m.id),
+      );
+      const hadInProgressDownload = prevModels.some(
+        (m) => m.status === 'downloading' || m.status === 'queued' || m.status === 'verifying',
       );
       const res = await fetch('/api/voice/models');
       const data = (await res.json()) as {
@@ -5298,7 +5302,14 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
       if (!res.ok || !data.ok) {
         throw new Error(data.error || `HTTP ${res.status}`);
       }
-      const models = data.models ?? [];
+      const dedupMap = new Map<string, LocalVoiceModel>();
+      for (const item of data.models ?? []) {
+        const key = (item.localPath || item.id).trim().replace(/[\\/]+$/, '').toLowerCase();
+        if (!dedupMap.has(key)) {
+          dedupMap.set(key, item);
+        }
+      }
+      const models = Array.from(dedupMap.values());
       const hasActive = models.some(
         (m) => m.status === 'downloading' || m.status === 'queued' || m.status === 'verifying',
       );
@@ -5308,7 +5319,7 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
 
       const newlyReadyModels = models.filter((m) => m.status === 'ready' && !prevReadyIds.has(m.id));
       const newlyReady = newlyReadyModels.length > 0;
-      const hadAnyModelsPreviously = get().localVoiceModels.length > 0;
+      const hadAnyModelsPreviously = prevModels.length > 0;
       set((s) => ({
         localVoiceModels: models,
         voiceModelsError: null,
@@ -5319,35 +5330,46 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
       }));
       if (newlyReady) {
         const cfg = get().voiceConfig;
-        const patch: Partial<VoiceSettingsConfig> = {};
-        const currentSttValid = Boolean(cfg.sttModelId && models.some((m) => m.id === cfg.sttModelId && m.status === 'ready'));
-        const currentTtsValid = Boolean(cfg.ttsModelId && models.some((m) => m.id === cfg.ttsModelId && m.status === 'ready'));
-        const newStt = newlyReadyModels.find((m) => m.kind === 'stt');
-        const newTts = newlyReadyModels.find((m) => m.kind === 'tts');
+        if (cfg.autoConnectToProject !== false && (hadInProgressDownload || hadAnyModelsPreviously)) {
+          const patch: Partial<VoiceSettingsConfig> = {};
+          const currentSttValid = Boolean(
+            cfg.sttModelId &&
+            models.some((m) => m.id === cfg.sttModelId && m.engine === 'whisper-cpp' && m.status === 'ready'),
+          );
+          const currentTtsValid = Boolean(
+            cfg.ttsModelId &&
+            models.some((m) => m.id === cfg.ttsModelId && m.status === 'ready'),
+          );
+          const newStt = newlyReadyModels.find((m) => m.kind === 'stt' && m.engine === 'whisper-cpp');
+          const newPiperTts = newlyReadyModels.find((m) => m.kind === 'tts' && m.engine === 'piper');
+          const newKokoroTts = newlyReadyModels.find((m) => m.kind === 'tts' && m.engine === 'kokoro-http');
+          const newTts = newPiperTts ?? newKokoroTts;
 
-        if (hadAnyModelsPreviously && newStt && !currentSttValid) {
-          patch.sttModelId = newStt.id;
-          patch.sttProvider = 'local-whisper';
-        }
-        if (hadAnyModelsPreviously && newTts && !currentTtsValid) {
-          patch.ttsModelId = newTts.id;
-          if (newTts.engine === 'kokoro-http') {
-            patch.ttsProvider = 'kokoro-http';
-            if (!['af_heart', 'af_bella', 'am_adam'].includes(cfg.ttsVoiceId)) {
-              patch.ttsVoiceId = 'af_heart';
+          if (newStt && !currentSttValid) {
+            patch.sttModelId = newStt.id;
+            patch.sttProvider = 'local-whisper';
+          }
+          if (newTts && !currentTtsValid) {
+            patch.ttsModelId = newTts.id;
+            if (newTts.engine === 'kokoro-http') {
+              patch.ttsProvider = 'kokoro-http';
+              patch.ttsEndpointModel = cfg.ttsEndpointModel || 'kokoro';
+              if (!['af_heart', 'af_bella', 'am_adam'].includes(cfg.ttsVoiceId)) {
+                patch.ttsVoiceId = 'af_heart';
+              }
+            } else {
+              patch.ttsProvider = 'local-piper';
+              const stem = newTts.filename.replace(/\.onnx$/i, '');
+              if (stem) patch.ttsVoiceId = stem;
             }
-          } else {
-            patch.ttsProvider = 'local-piper';
-            const stem = newTts.filename.replace(/\.onnx$/i, '');
-            if (stem) patch.ttsVoiceId = stem;
           }
-        }
-        if (Object.keys(patch).length > 0) {
-          if (cfg.autoConnectToProject !== false && get().activeProjectId) {
-            patch.connectedProjectId = get().activeProjectId;
+          if (Object.keys(patch).length > 0) {
+            if (get().activeProjectId) {
+              patch.connectedProjectId = get().activeProjectId;
+            }
+            get().updateVoiceConfig(patch);
+            await get().saveSettings();
           }
-          get().updateVoiceConfig(patch);
-          await get().saveSettings();
         }
         void get().refreshVoiceRuntimeProbe();
         void get().refreshVoiceServerStatus();
@@ -5667,9 +5689,21 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
         get().updateVoiceConfig({ sttModelId: imported.id, sttProvider: 'local-whisper' });
         await get().saveSettings();
       } else if (imported.kind === 'tts' && !currentCfg.ttsModelId) {
+        const isKokoro = imported.engine === 'kokoro-http';
+        const stem = imported.filename.replace(/\.onnx$/i, '');
         get().updateVoiceConfig({
           ttsModelId: imported.id,
-          ttsProvider: imported.engine === 'kokoro-http' ? 'kokoro-http' : 'local-piper',
+          ttsProvider: isKokoro ? 'kokoro-http' : 'local-piper',
+          ...(isKokoro
+            ? {
+                ttsEndpointModel: currentCfg.ttsEndpointModel || 'kokoro',
+                ttsVoiceId: ['af_heart', 'af_bella', 'am_adam'].includes(currentCfg.ttsVoiceId)
+                  ? currentCfg.ttsVoiceId
+                  : 'af_heart',
+              }
+            : stem
+              ? { ttsVoiceId: stem }
+              : {}),
         });
         await get().saveSettings();
       } else {
@@ -5695,15 +5729,29 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
       if (!res.ok || !data.ok) {
         return { ok: false, error: data.error || `HTTP ${res.status}` };
       }
+      await get().refreshVoiceModels();
       const cfg = get().voiceConfig;
+      const remaining = get().localVoiceModels;
       if (cfg.sttModelId === modelId || cfg.ttsModelId === modelId) {
-        get().updateVoiceConfig({
-          ...(cfg.sttModelId === modelId ? { sttModelId: '' } : {}),
-          ...(cfg.ttsModelId === modelId ? { ttsModelId: '' } : {}),
-        });
+        const patch: Partial<VoiceSettingsConfig> = {};
+        if (cfg.sttModelId === modelId) {
+          patch.sttModelId = '';
+        }
+        if (cfg.ttsModelId === modelId) {
+          const fallbackPiper = remaining.find((m) => m.kind === 'tts' && m.engine === 'piper' && m.status === 'ready');
+          if (cfg.ttsProvider === 'local-piper' && fallbackPiper) {
+            patch.ttsModelId = fallbackPiper.id;
+            patch.ttsVoiceId = fallbackPiper.filename.replace(/\.onnx$/i, '');
+          } else {
+            patch.ttsModelId = '';
+            if (cfg.ttsProvider === 'local-piper') {
+              patch.ttsVoiceId = '';
+            }
+          }
+        }
+        get().updateVoiceConfig(patch);
         await get().saveSettings();
       }
-      await get().refreshVoiceModels();
       void get().refreshVoiceRuntimeProbe();
       return { ok: true };
     } catch (err) {
@@ -5724,6 +5772,7 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
         ttsProvider: isKokoro ? 'kokoro-http' : 'local-piper',
         ...(isKokoro
           ? {
+              ttsEndpointModel: currentCfg.ttsEndpointModel || 'kokoro',
               ttsVoiceId: ['af_heart', 'af_bella', 'am_adam'].includes(currentCfg.ttsVoiceId)
                 ? currentCfg.ttsVoiceId
                 : 'af_heart',

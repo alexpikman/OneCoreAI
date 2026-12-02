@@ -7,7 +7,7 @@ import { promisify } from 'node:util';
 import { pipeline } from 'node:stream/promises';
 import { Readable, Transform } from 'node:stream';
 import type { VoiceEngineInstallStatus, VoiceInstallOperationProgress } from '../src/types/onecore';
-import { getOneCoreHome } from './paths';
+import { ensureOneCoreDirs, getOneCoreHome } from './paths';
 import { saveVoiceConfigPatch } from './settingsManager';
 
 const execFileAsync = promisify(execFile);
@@ -63,10 +63,11 @@ export function getVoiceRuntimeRoot(): string {
   if (explicitHome) {
     return path.join(getOneCoreHome(), 'runtimes', 'voice');
   }
-  const base = process.platform === 'win32'
-    ? (process.env.LOCALAPPDATA?.trim() || path.join(os.homedir(), 'AppData', 'Local'))
-    : path.join(os.homedir(), '.onecoreai');
-  return path.join(base, 'OneCoreAI', 'runtimes', 'voice');
+  if (process.platform === 'win32') {
+    const base = process.env.LOCALAPPDATA?.trim() || path.join(os.homedir(), 'AppData', 'Local');
+    return path.join(base, 'OneCoreAI', 'runtimes', 'voice');
+  }
+  return path.join(ensureOneCoreDirs().home, 'runtimes', 'voice');
 }
 
 function findExecutableInDir(root: string, candidateNames: Set<string>): string | null {
@@ -165,6 +166,13 @@ async function resolveBinaryCandidate(
     const isBareCommand = !candidate.includes('/') && !candidate.includes('\\') && !path.isAbsolute(candidate);
     if (!isBareCommand) {
       if (!fs.existsSync(candidate) || !fs.statSync(candidate).isFile()) continue;
+      if (process.platform !== 'win32') {
+        try {
+          fs.accessSync(candidate, fs.constants.X_OK);
+        } catch {
+          continue;
+        }
+      }
       return {
         found: true,
         executablePath: candidate,
@@ -179,6 +187,13 @@ async function resolveBinaryCandidate(
       });
       const first = stdout.split(/\r?\n/).map((line) => line.trim()).find(Boolean);
       if (first && fs.existsSync(first)) {
+        if (process.platform !== 'win32') {
+          try {
+            fs.accessSync(first, fs.constants.X_OK);
+          } catch {
+            continue;
+          }
+        }
         return {
           found: true,
           executablePath: first,
@@ -224,18 +239,34 @@ export async function getVoiceInstallationStatus(
     resolveBinaryCandidate(undefined, 'whisper', whisperSrvNames),
   ]);
 
+  const plat = process.platform;
+  const arch = process.arch;
+  const piperCanAutoInstall =
+    (plat === 'win32' && arch === 'x64') ||
+    (plat === 'linux' && (arch === 'x64' || arch === 'arm64')) ||
+    (plat === 'darwin' && (arch === 'x64' || arch === 'arm64'));
+  const whisperCanAutoInstall = plat === 'win32' && (arch === 'x64' || arch === 'ia32');
+
   return {
     runtimeRoot: getVoiceRuntimeRoot(),
     piper: {
       installed: piperHit.found,
       executablePath: piperHit.executablePath,
       version: piperHit.version,
+      canAutoInstall: piperCanAutoInstall,
+      installNote: piperCanAutoInstall
+        ? 'Доступна автоустановка официального релиза rhasspy/piper.'
+        : `Готовые сборки Piper для ${plat}/${arch} не публикуются — укажите путь к piper вручную или используйте HTTP TTS.`,
     },
     whisper: {
       installed: whisperCliHit.found,
       executablePath: whisperCliHit.executablePath,
       serverExecutablePath: whisperSrvHit.executablePath,
       version: whisperCliHit.version,
+      canAutoInstall: whisperCanAutoInstall,
+      installNote: whisperCanAutoInstall
+        ? 'Доступна автоустановка официального релиза ggml-org/whisper.cpp.'
+        : `Официальные бинарники whisper.cpp на GitHub собираются только для Windows. На ${plat}/${arch} установите whisper-cli через пакетный менеджер или используйте HTTP Whisper.`,
     },
     operation: getVoiceInstallOperationProgress(),
   };
@@ -439,17 +470,36 @@ async function installVoiceEngineInternal(engine: 'piper' | 'whisper'): Promise<
       percent: 0,
     });
 
-    const dlResp = await fetch(asset.browser_download_url, {
-      headers: { 'User-Agent': 'OneCoreAI-voice-installer' },
-      redirect: 'follow',
-      signal: AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS),
-    });
-    if (!dlResp.ok || !dlResp.body) {
-      throw new Error(`Не удалось скачать ${asset.name}: HTTP ${dlResp.status}.`);
+    let currentDownloadUrl = asset.browser_download_url;
+    let dlResp: Response | null = null;
+    for (let hop = 0; hop <= 6; hop += 1) {
+      const parsedHop = new URL(currentDownloadUrl);
+      if (parsedHop.protocol !== 'https:' || !TRUSTED_DOWNLOAD_HOSTS.has(parsedHop.hostname.toLowerCase())) {
+        throw new Error('Загрузка перенаправлена на недоверенный хост.');
+      }
+      const resp = await fetch(currentDownloadUrl, {
+        headers: { 'User-Agent': 'OneCoreAI-voice-installer' },
+        redirect: 'manual',
+        signal: AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS),
+      });
+      if (resp.status >= 300 && resp.status < 400) {
+        const location = resp.headers.get('location');
+        try {
+          await resp.body?.cancel();
+        } catch {
+          // ignore
+        }
+        if (!location) {
+          throw new Error(`Перенаправление HTTP ${resp.status} без заголовка Location.`);
+        }
+        currentDownloadUrl = new URL(location, currentDownloadUrl).toString();
+        continue;
+      }
+      dlResp = resp;
+      break;
     }
-    const finalHost = new URL(dlResp.url).hostname.toLowerCase();
-    if (!TRUSTED_DOWNLOAD_HOSTS.has(finalHost)) {
-      throw new Error('GitHub перенаправил загрузку на недоверенный хост.');
+    if (!dlResp || !dlResp.ok || !dlResp.body) {
+      throw new Error(`Не удалось скачать ${asset.name}: HTTP ${dlResp?.status ?? 'ERR'}.`);
     }
 
     let downloaded = 0;
@@ -502,9 +552,27 @@ async function installVoiceEngineInternal(engine: 'piper' | 'whisper'): Promise<
       throw new Error(`В распакованном архиве ${asset.name} не найден исполняемый файл ${engine}.`);
     }
 
-    fs.rmSync(targetDir, { recursive: true, force: true });
-    fs.mkdirSync(path.dirname(targetDir), { recursive: true });
-    fs.renameSync(extractDir, targetDir);
+    try {
+      fs.rmSync(targetDir, { recursive: true, force: true });
+      fs.mkdirSync(path.dirname(targetDir), { recursive: true });
+      try {
+        fs.renameSync(extractDir, targetDir);
+      } catch (renameErr) {
+        const code = (renameErr as NodeJS.ErrnoException)?.code;
+        if (code === 'EXDEV') {
+          fs.cpSync(extractDir, targetDir, { recursive: true, verbatimSymlinks: true });
+          fs.rmSync(extractDir, { recursive: true, force: true });
+        } else {
+          throw renameErr;
+        }
+      }
+    } catch (moveErr) {
+      const code = (moveErr as NodeJS.ErrnoException)?.code;
+      if (code === 'EBUSY' || code === 'EPERM') {
+        throw new Error(`Каталог ${targetDir} занят работающим процессом. Остановите голосовой сервер и повторите установку.`);
+      }
+      throw moveErr;
+    }
 
     const finalExe = findExecutableInDir(targetDir, expectedNames);
     if (!finalExe) {
@@ -520,12 +588,31 @@ async function installVoiceEngineInternal(engine: 'piper' | 'whisper'): Promise<
     }
 
     setOperationProgress({ phase: 'verifying', message: `Проверка запуска ${path.basename(finalExe)}…` });
+    const exeDir = path.dirname(finalExe);
+    const verifyEnv: NodeJS.ProcessEnv = { ...process.env };
+    if (process.platform === 'linux') {
+      verifyEnv.LD_LIBRARY_PATH = verifyEnv.LD_LIBRARY_PATH ? `${exeDir}:${verifyEnv.LD_LIBRARY_PATH}` : exeDir;
+    }
     try {
-      await execFileAsync(finalExe, ['--help'], { windowsHide: true, timeout: 10_000 });
+      await execFileAsync(finalExe, ['--help'], {
+        windowsHide: true,
+        timeout: 10_000,
+        cwd: exeDir,
+        env: verifyEnv,
+      });
     } catch (err) {
-      // Some CLIs exit non-zero on --help; treat ENOENT / spawn failure as fatal only
-      if (err && typeof err === 'object' && 'code' in err && (err as { code?: string }).code === 'ENOENT') {
-        throw new Error(`Исполняемый файл ${finalExe} не запускается.`);
+      const e = err as { code?: string | number; stderr?: string; stdout?: string; message?: string };
+      if (e.code === 'ENOENT' || e.code === 'EACCES' || e.code === 'ENOEXEC') {
+        throw new Error(`Исполняемый файл ${finalExe} не может быть запущен (${e.code}).`);
+      }
+      const combined = `${e.stderr ?? ''}\n${e.stdout ?? ''}\n${e.message ?? ''}`.toLowerCase();
+      if (
+        combined.includes('cannot open shared object') ||
+        combined.includes('error while loading shared libraries') ||
+        combined.includes('status_dll_not_found') ||
+        combined.includes('was not found')
+      ) {
+        throw new Error(`Бинарник ${path.basename(finalExe)} не прошёл проверку зависимостей: ${(e.stderr || e.message || '').slice(0, 200)}`);
       }
     }
 

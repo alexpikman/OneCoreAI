@@ -210,7 +210,7 @@ async function handleVoiceServerRequest(
     return;
   }
 
-  if (method === 'GET' && urlPath === '/v1/models') {
+  if (method === 'GET' && (urlPath === '/v1/models' || urlPath === '/models')) {
     const { models } = listVoiceModels();
     const ready = models.filter((m) => m.status === 'ready');
     sendJson(res, 200, {
@@ -222,6 +222,30 @@ async function handleVoiceServerRequest(
         engine: m.engine,
         object: 'model',
       })),
+    });
+    return;
+  }
+
+  if (method === 'GET' && (urlPath === '/v1/audio/voices' || urlPath === '/audio/voices')) {
+    const { models } = listVoiceModels();
+    const readyVoices = models
+      .filter(
+        (m) =>
+          m.kind === 'tts' &&
+          m.engine === 'piper' &&
+          m.status === 'ready' &&
+          fs.existsSync(m.localPath) &&
+          Boolean((m.configPath && fs.existsSync(m.configPath)) || fs.existsSync(`${m.localPath}.json`)),
+      )
+      .map((m) => ({
+        id: m.filename.replace(/\.onnx$/i, ''),
+        name: m.name,
+        engine: m.engine,
+        languages: m.languages,
+      }));
+    sendJson(res, 200, {
+      object: 'list',
+      voices: readyVoices,
     });
     return;
   }
@@ -337,8 +361,11 @@ export async function getVoiceServerStatus(): Promise<VoiceServerStatusSnapshot>
   } else {
     const readiness = await computeServerReadiness(runtimeState.port).catch(() => null);
     if (readiness) {
+      const stoppedPort = readiness.config.voiceServerPort ?? DEFAULT_VOICE_CONFIG.voiceServerPort ?? 8090;
       runtimeState = {
         ...runtimeState,
+        port: stoppedPort,
+        baseUrl: `http://127.0.0.1:${stoppedPort}/v1`,
         sttReady: readiness.sttReady,
         ttsReady: readiness.ttsReady,
         sttReason: readiness.sttReason,
@@ -355,18 +382,35 @@ export async function startVoiceServer(options?: {
   port?: number;
   projectId?: string;
 }): Promise<VoiceServerStatusSnapshot> {
-  if (httpServer && runtimeState.status === 'ready') {
-    return getVoiceServerStatus();
-  }
   if (startInFlight) {
     return startInFlight;
+  }
+
+  const manifestBefore = await readAppSettings().catch(() => null);
+  const configBefore = normalizeVoiceConfig(manifestBefore?.settings.voiceConfig ?? DEFAULT_VOICE_CONFIG);
+  const targetRequestedPort =
+    typeof options?.port === 'number' &&
+    Number.isInteger(options.port) &&
+    (options.port === 0 || (options.port >= 1024 && options.port <= 65535))
+      ? options.port
+      : configBefore.voiceServerPort ?? 8090;
+
+  if (httpServer && runtimeState.status === 'ready') {
+    if (targetRequestedPort !== 0 && targetRequestedPort !== runtimeState.port) {
+      appendLog(`Перезапуск голосового сервера на порт ${targetRequestedPort}…`);
+      await stopVoiceServer();
+    } else {
+      return getVoiceServerStatus();
+    }
   }
 
   startInFlight = (async () => {
     const manifest = await readAppSettings().catch(() => null);
     const config = normalizeVoiceConfig(manifest?.settings.voiceConfig ?? DEFAULT_VOICE_CONFIG);
     const requestedPort =
-      typeof options?.port === 'number' && Number.isInteger(options.port) && (options.port === 0 || (options.port >= 1024 && options.port <= 65535))
+      typeof options?.port === 'number' &&
+      Number.isInteger(options.port) &&
+      (options.port === 0 || (options.port >= 1024 && options.port <= 65535))
         ? options.port
         : config.voiceServerPort ?? 8090;
 
@@ -406,10 +450,15 @@ export async function startVoiceServer(options?: {
     const baseUrl = `http://127.0.0.1:${actualPort}/v1`;
     appendLog(`Голосовой сервер запущен на ${baseUrl}`);
 
+    const settingsPatch: Partial<VoiceSettingsConfig> = {};
     if (options?.projectId) {
-      await saveVoiceConfigPatch({ connectedProjectId: options.projectId, voiceServerPort: actualPort });
-    } else if (actualPort !== config.voiceServerPort && requestedPort !== 0) {
-      await saveVoiceConfigPatch({ voiceServerPort: actualPort });
+      settingsPatch.connectedProjectId = options.projectId;
+    }
+    if (requestedPort !== 0 && actualPort !== config.voiceServerPort) {
+      settingsPatch.voiceServerPort = actualPort;
+    }
+    if (Object.keys(settingsPatch).length > 0) {
+      await saveVoiceConfigPatch(settingsPatch);
     }
 
     const readiness = await computeServerReadiness(actualPort);
@@ -471,13 +520,20 @@ export async function connectVoiceToProject(options?: {
   const manifest = await readAppSettings().catch(() => null);
   const currentConfig = normalizeVoiceConfig(manifest?.settings.voiceConfig ?? DEFAULT_VOICE_CONFIG);
   const { models } = listVoiceModels();
-  const install = await getVoiceInstallationStatus(currentConfig.sttBinaryPath, currentConfig.ttsBinaryPath);
+  const [install, initialProbe] = await Promise.all([
+    getVoiceInstallationStatus(currentConfig.sttBinaryPath, currentConfig.ttsBinaryPath),
+    probeVoiceRuntime(currentConfig),
+  ]);
   const projectsState = listProjects();
   const targetProjectId = options?.projectId?.trim() || projectsState.activeProjectId || currentConfig.connectedProjectId || '';
   const targetProject = targetProjectId ? getProjectById(targetProjectId) : null;
 
-  const readyStt = models.filter((m) => m.kind === 'stt' && m.status === 'ready' && fs.existsSync(m.localPath));
-  const readyTts = models.filter((m) => m.kind === 'tts' && m.status === 'ready' && fs.existsSync(m.localPath));
+  const readyStt = models.filter(
+    (m) => m.kind === 'stt' && m.engine === 'whisper-cpp' && m.status === 'ready' && fs.existsSync(m.localPath),
+  );
+  const readyTts = models.filter(
+    (m) => m.kind === 'tts' && m.status === 'ready' && fs.existsSync(m.localPath),
+  );
 
   const chosenStt =
     readyStt.find((m) => m.id === currentConfig.sttModelId) ??
@@ -488,12 +544,23 @@ export async function connectVoiceToProject(options?: {
   const hasPiperCfg = (m: typeof readyTts[number]) =>
     Boolean((m.configPath && fs.existsSync(m.configPath)) || fs.existsSync(`${m.localPath}.json`));
 
-  const chosenTts =
-    readyTts.find((m) => m.id === currentConfig.ttsModelId && (m.engine !== 'piper' || hasPiperCfg(m))) ??
-    readyTts.find((m) => m.engine === 'piper' && hasPiperCfg(m) && m.languages.includes('ru')) ??
-    readyTts.find((m) => m.engine === 'piper' && hasPiperCfg(m)) ??
-    readyTts[0] ??
+  const readyPiper = readyTts.filter((m) => m.engine === 'piper' && hasPiperCfg(m));
+  const chosenPiper =
+    readyPiper.find((m) => m.id === currentConfig.ttsModelId) ??
+    readyPiper.find((m) => m.languages.includes('ru')) ??
+    readyPiper[0] ??
     null;
+  const chosenKokoro = readyTts.find((m) => m.engine === 'kokoro-http') ?? null;
+
+  const keepExternalStt =
+    currentConfig.sttProvider === 'openai-compatible' &&
+    initialProbe.stt.endpointReachable &&
+    !isPointingToManagedServer(currentConfig.sttEndpointUrl, currentConfig.voiceServerPort ?? 8090);
+
+  const keepExternalTts =
+    (currentConfig.ttsProvider === 'kokoro-http' || currentConfig.ttsProvider === 'openai-compatible') &&
+    initialProbe.tts.endpointReachable &&
+    !isPointingToManagedServer(currentConfig.ttsEndpointUrl, currentConfig.voiceServerPort ?? 8090);
 
   const patch: Partial<VoiceSettingsConfig> = {
     voiceModeEnabled: options?.enableVoiceMode !== false,
@@ -502,7 +569,7 @@ export async function connectVoiceToProject(options?: {
     connectedProjectId: targetProject?.id ?? '',
   };
 
-  if (chosenStt) {
+  if (!keepExternalStt && chosenStt) {
     patch.sttModelId = chosenStt.id;
     patch.sttProvider = 'local-whisper';
   }
@@ -510,16 +577,16 @@ export async function connectVoiceToProject(options?: {
     patch.sttBinaryPath = install.whisper.executablePath;
   }
 
-  if (chosenTts) {
-    patch.ttsModelId = chosenTts.id;
-    if (chosenTts.engine === 'kokoro-http') {
-      patch.ttsProvider = 'kokoro-http';
+  if (!keepExternalTts) {
+    if (chosenPiper) {
+      patch.ttsModelId = chosenPiper.id;
+      patch.ttsProvider = 'local-piper';
+      patch.ttsVoiceId = chosenPiper.filename.replace(/\.onnx$/i, '') || currentConfig.ttsVoiceId;
+    } else if (chosenKokoro && currentConfig.ttsProvider === 'kokoro-http') {
+      patch.ttsModelId = chosenKokoro.id;
       if (!['af_heart', 'af_bella', 'am_adam'].includes(currentConfig.ttsVoiceId)) {
         patch.ttsVoiceId = 'af_heart';
       }
-    } else {
-      patch.ttsProvider = 'local-piper';
-      patch.ttsVoiceId = chosenTts.filename.replace(/\.onnx$/i, '') || currentConfig.ttsVoiceId;
     }
   }
   if (install.piper.installed && install.piper.executablePath) {
@@ -541,21 +608,31 @@ export async function connectVoiceToProject(options?: {
 
   const probe = await probeVoiceRuntime(updatedConfig);
   const nextSteps: string[] = [];
-  if (!probe.tts.modelReady) {
-    if (chosenTts && chosenTts.engine === 'piper' && !hasPiperCfg(chosenTts)) {
-      nextSteps.push(`Рядом с ${chosenTts.filename} отсутствует файл .onnx.json — перекачайте модель во вкладке «Открытые модели».`);
-    } else {
-      nextSteps.push('Скачайте голосовую модель TTS (например, Piper RU · Ирина) во вкладке «Открытые модели».');
+  if (updatedConfig.ttsProvider === 'local-piper') {
+    const anyPiperModel = readyTts.find((m) => m.engine === 'piper');
+    if (!probe.tts.modelReady) {
+      if (anyPiperModel && !hasPiperCfg(anyPiperModel)) {
+        nextSteps.push(`Рядом с ${anyPiperModel.filename} отсутствует файл .onnx.json — перекачайте конфиг во вкладке «Открытые модели».`);
+      } else {
+        nextSteps.push('Скачайте голосовую модель Piper (например, Piper RU · Ирина) во вкладке «Открытые модели».');
+      }
     }
+    if (!probe.tts.binaryFound) {
+      nextSteps.push('Установите движок Piper (кнопка «Установить Piper») или подключите Kokoro HTTP сервер.');
+    }
+  } else if (!probe.tts.endpointReachable) {
+    nextSteps.push(`Запустите внешний TTS-сервер (${updatedConfig.ttsEndpointUrl}) или переключитесь на локальный Piper ONNX.`);
   }
-  if (updatedConfig.ttsProvider === 'local-piper' && !probe.tts.binaryFound) {
-    nextSteps.push('Установите движок Piper (кнопка «Установить Piper») или подключите Kokoro HTTP сервер.');
-  }
-  if (!probe.stt.modelReady) {
-    nextSteps.push('Для голосового ввода скачайте модель Whisper во вкладке «Открытые модели».');
-  }
-  if (updatedConfig.sttProvider === 'local-whisper' && !probe.stt.binaryFound) {
-    nextSteps.push('Для распознавания с микрофона установите whisper.cpp (кнопка «Установить whisper.cpp») или подключите HTTP Whisper.');
+
+  if (updatedConfig.sttProvider === 'local-whisper') {
+    if (!probe.stt.modelReady) {
+      nextSteps.push('Для голосового ввода скачайте модель Whisper во вкладке «Открытые модели».');
+    }
+    if (!probe.stt.binaryFound) {
+      nextSteps.push('Для распознавания с микрофона установите whisper.cpp (кнопка «Установить whisper.cpp») или подключите HTTP Whisper.');
+    }
+  } else if (!probe.stt.endpointReachable) {
+    nextSteps.push(`Запустите внешний STT-сервер (${updatedConfig.sttEndpointUrl}) или переключитесь на локальный whisper.cpp.`);
   }
 
   appendLog(

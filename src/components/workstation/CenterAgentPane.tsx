@@ -1322,7 +1322,10 @@ export const CenterAgentPane: React.FC = () => {
                   <>
                     <Headphones className="h-3.5 w-3.5 text-blue-500 shrink-0" />
                     <span className="truncate">
-                      Голосовой режим включён · Голос: <span className="font-mono">{voiceConfig.ttsVoiceId}</span>
+                      Голосовой режим включён · Голос: <span className="font-mono">{voiceConfig.ttsVoiceId || 'не выбран'}</span>
+                      {activeProject && voiceConfig.connectedProjectId !== activeProject.id
+                        ? ` · (не привязан к проекту «${activeProject.name}»)`
+                        : ''}
                       {voiceRuntimeProbe && (!voiceRuntimeProbe.stt.ready || !voiceRuntimeProbe.tts.ready)
                         ? ` · ${!voiceRuntimeProbe.tts.ready ? voiceRuntimeProbe.tts.reason : voiceRuntimeProbe.stt.reason}`
                         : ''}
@@ -1358,7 +1361,9 @@ export const CenterAgentPane: React.FC = () => {
                     Сбросить
                   </button>
                 )}
-                {(voiceError || (voiceRuntimeProbe && (!voiceRuntimeProbe.stt.ready || !voiceRuntimeProbe.tts.ready))) && (
+                {(voiceError ||
+                  (activeProject && voiceConfig.connectedProjectId !== activeProject.id) ||
+                  (voiceRuntimeProbe && (!voiceRuntimeProbe.stt.ready || !voiceRuntimeProbe.tts.ready))) && (
                   <button
                     type="button"
                     disabled={voiceServerBusy}

@@ -316,7 +316,7 @@ export function normalizeVoiceConfig(raw?: Partial<VoiceSettingsConfig> | null):
     ttsBinaryPath: typeof input.ttsBinaryPath === 'string' && input.ttsBinaryPath.trim()
       ? input.ttsBinaryPath.trim()
       : DEFAULT_VOICE_CONFIG.ttsBinaryPath,
-    ttsVoiceId: typeof input.ttsVoiceId === 'string' && input.ttsVoiceId.trim()
+    ttsVoiceId: typeof input.ttsVoiceId === 'string'
       ? input.ttsVoiceId.trim()
       : DEFAULT_VOICE_CONFIG.ttsVoiceId,
     ttsSpeed: speed,
