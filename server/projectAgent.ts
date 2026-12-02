@@ -536,9 +536,12 @@ export async function execProjectCommand(
     const shellBin = isWin ? 'powershell.exe' : '/bin/sh';
     const shellArgs = isWin ? ['-NoProfile', '-Command', command] : ['-c', command];
 
+    const childEnv = { ...process.env };
+    delete childEnv.ONECORE_API_TOKEN;
+
     const child = spawn(shellBin, shellArgs, {
       cwd,
-      env: process.env,
+      env: childEnv,
       stdio: ['ignore', 'pipe', 'pipe'],
     });
 
