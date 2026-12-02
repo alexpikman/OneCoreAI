@@ -698,7 +698,8 @@
         "id",
         "phase_id",
         "description",
-        "options"
+        "options",
+        "awaits_external_input"
       ],
       "properties": {
         "id": {
@@ -722,8 +723,52 @@
         },
         "default_option_id": {
           "$ref": "#/$defs/id"
+        },
+        "awaits_external_input": {
+          "type": "boolean"
+        },
+        "wait_policy": {
+          "$ref": "#/$defs/waitPolicy"
         }
-      }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "awaits_external_input": {
+                "const": true
+              }
+            },
+            "required": [
+              "awaits_external_input"
+            ]
+          },
+          "then": {
+            "required": [
+              "wait_policy"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "awaits_external_input": {
+                "const": false
+              }
+            },
+            "required": [
+              "awaits_external_input"
+            ]
+          },
+          "then": {
+            "not": {
+              "required": [
+                "wait_policy"
+              ]
+            }
+          }
+        }
+      ]
     },
     "escalationPolicy": {
       "type": "object",
@@ -872,6 +917,38 @@
           },
           "uniqueItems": true,
           "maxItems": 50
+        }
+      }
+    },
+    "waitPolicy": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "timeout_ms",
+        "on_timeout",
+        "on_cancel",
+        "on_revoked"
+      ],
+      "properties": {
+        "timeout_ms": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "on_timeout": {
+          "enum": [
+            "blocked",
+            "failed",
+            "escalated"
+          ]
+        },
+        "on_cancel": {
+          "const": "cancelled"
+        },
+        "on_revoked": {
+          "enum": [
+            "blocked",
+            "escalated"
+          ]
         }
       }
     }
