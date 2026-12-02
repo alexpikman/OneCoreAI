@@ -3,6 +3,7 @@ import { getDefaultModelsDir, getSettingsManifestPath } from './paths';
 import { deleteSecret, getSecret, setSecret } from './vault';
 import type { PersistedAppSettings } from '../src/types/onecore';
 import { normalizeSystemConfig } from '../src/data/systemConfig';
+import { normalizeTokenBudget } from '../src/utils/tokenEstimator';
 
 interface SettingsManifest {
   settings: PersistedAppSettings;
@@ -347,6 +348,7 @@ export async function saveAppSettings(incomingSettings: PersistedAppSettings): P
   const safeSettings: PersistedAppSettings = {
     ...settings,
     systemConfig: normalizeSystemConfig(settings.systemConfig),
+    ...(settings.tokenBudget ? { tokenBudget: normalizeTokenBudget(settings.tokenBudget) } : {}),
     appSettings: { ...settings.appSettings, cloudFallbackKey: '' },
     githubAccess: { ...settings.githubAccess, tokenInput: '' },
     freeProviders: settings.freeProviders.map((provider) => ({ ...provider, apiKey: '' })),
@@ -417,7 +419,7 @@ export async function saveGeneralAgentAuthorityState(patch: {
     inferenceSettings: {
       gpuBackend: 'auto',
       temperature: 0.2,
-      contextSize: 8192,
+      contextSize: 16384,
       gpuLayers: null,
       maxVramGb: 8,
       maxRamGb: 16,

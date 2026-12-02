@@ -15,6 +15,7 @@ import type {
   SkillsSectionId,
   SshGithubSectionId,
   SubAgentsTabId,
+  SystemSectionId,
   ToolsHooksSectionId,
 } from '../types/onecore';
 
@@ -38,6 +39,7 @@ export type NavigationSubItem = {
   directoriesSection?: DirectoriesSectionId;
   gatewayPlatform?: GatewayPlatform;
   toolsHooksSection?: ToolsHooksSectionId;
+  systemSection?: SystemSectionId;
 };
 
 export type NavigationItem = {
@@ -306,7 +308,18 @@ export const NAV_GROUPS: NavigationGroup[] = [
       { id: 'interface', label: 'Интерфейс', icon: 'palette', tab: 'settings', section: 'ui-chat' },
       { id: 'permissions', label: 'Разрешения', icon: 'shield', tab: 'permissions' },
       { id: 'security', label: 'Безопасность', icon: 'lock', tab: 'security' },
-      { id: 'system', label: 'Система', icon: 'settings', tab: 'system' },
+      {
+        id: 'system',
+        label: 'Система',
+        icon: 'settings',
+        tab: 'system',
+        subItems: [
+          { id: 'sub-system-env', label: 'Среды выполнения', tab: 'system', systemSection: 'execution-env' },
+          { id: 'sub-system-install', label: 'Установка приложения', tab: 'system', systemSection: 'installation' },
+          { id: 'sub-system-ai', label: 'AI и диагностика', tab: 'system', systemSection: 'ai-config' },
+          { id: 'sub-system-tokens', label: 'Токены и контекст', tab: 'system', systemSection: 'tokens' },
+        ],
+      },
       { id: 'updates', label: 'Обновления', icon: 'refresh', tab: 'settings', section: 'updates' },
     ],
   },

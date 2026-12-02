@@ -5341,4 +5341,212 @@ test('Chat composer UI, Permissions Library rules, and instruction conflict audi
   assert.match(storeSrc, /useGeneralToolRuntime\s*\?\s*\[\]\s*:\s*\[PROJECT_AGENT_INSTRUCTIONS\]/);
 });
 
+test('Token usage history API records agent runs, supports auto-compaction on exceed_context_size_error, and returns structured 400 when disabled', async () => {
+  const initialSettingsRes = await jsonReq<{ ok: boolean; settings: Record<string, unknown> }>('/api/settings');
+  assert.equal(initialSettingsRes.status, 200);
+  const originalSettings = initialSettingsRes.data.settings;
+
+  const projectDir = fs.mkdtempSync(path.join(os.tmpdir(), 'onecore-token-ctx-'));
+  fs.writeFileSync(path.join(projectDir, 'README.md'), 'Token test project\n', 'utf-8');
+
+  const projectResponse = await jsonReq<{ ok: boolean; project: { id: string } }>('/api/projects', {
+    method: 'POST',
+    body: JSON.stringify({
+      name: 'Token Context Recovery Test',
+      folderSource: 'local',
+      folderPath: projectDir,
+    }),
+  });
+  assert.equal(projectResponse.status, 201);
+  const projectId = projectResponse.data.project.id;
+
+  let callCount = 0;
+  let alwaysOverflow = false;
+  const providerServer = http.createServer((req, res) => {
+    let body = '';
+    req.setEncoding('utf8');
+    req.on('data', (chunk) => { body += chunk; });
+    req.on('end', () => {
+      callCount += 1;
+      const parsed = JSON.parse(body) as { messages?: Array<{ role: string; content: string | null }> };
+      const msgCount = parsed.messages?.length ?? 0;
+
+      if (alwaysOverflow || (callCount === 1 && msgCount > 4)) {
+        res.writeHead(400, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({
+          error: {
+            code: 400,
+            message: 'request (20968 tokens) exceeds the available context size (16384 tokens), try increasing it',
+            type: 'exceed_context_size_error',
+            n_prompt_tokens: 20968,
+            n_ctx: 16384,
+          },
+        }));
+        return;
+      }
+
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({
+        choices: [{ message: { content: 'Полный ответ после оптимизации контекста.' } }],
+        usage: { prompt_tokens: 4200, completion_tokens: 64, total_tokens: 4264 },
+        timings: { predicted_per_second: 38.5 },
+      }));
+    });
+  });
+
+  await new Promise<void>((resolve) => providerServer.listen(0, '127.0.0.1', resolve));
+  const address = providerServer.address();
+  if (!address || typeof address === 'string') throw new Error('Mock token provider failed to bind');
+
+  try {
+    await jsonReq('/api/system/token-history', { method: 'DELETE' });
+
+    const saveRes = await jsonReq<{ ok: boolean }>('/api/settings', {
+      method: 'PUT',
+      body: JSON.stringify({
+        settings: {
+          ...originalSettings,
+          freeProviders: [{
+            id: 'token-test-provider',
+            name: 'token-test-provider',
+            baseUrl: `http://127.0.0.1:${address.port}/v1`,
+            apiKey: '',
+          }],
+          tokenBudget: {
+            responseReserveTokens: 2048,
+            maxHistoryMessages: 16,
+            maxInitialContextChars: 8000,
+            autoCompactOnOverflow: true,
+          },
+        },
+      }),
+    });
+    assert.equal(saveRes.status, 200);
+
+    const longHistory = Array.from({ length: 10 }, (_, idx) => ({
+      role: idx % 2 === 0 ? 'user' : 'assistant',
+      content: `Длинное историческое сообщение #${idx} `.repeat(40),
+    }));
+
+    // Case 1: First call triggers exceed_context_size_error; auto-compaction retries and succeeds with full response
+    const recoveredRes = await jsonReq<{
+      ok: boolean;
+      content: string;
+      usage?: { promptTokens: number | null; completionTokens: number | null; tokensPerSecond: number | null };
+    }>('/api/agents/chat', {
+      method: 'POST',
+      body: JSON.stringify({
+        projectId,
+        mode: 'act',
+        authorityMode: 'god',
+        contextSize: 16384,
+        tokenBudget: {
+          responseReserveTokens: 2048,
+          maxHistoryMessages: 16,
+          maxInitialContextChars: 8000,
+          autoCompactOnOverflow: true,
+        },
+        provider: { providerId: 'token-test-provider', model: 'mock-qwen-32b' },
+        messages: [
+          ...longHistory,
+          { role: 'user', content: 'Сделай полный разбор задачи' },
+        ],
+      }),
+    });
+    assert.equal(recoveredRes.status, 200);
+    assert.equal(recoveredRes.data.ok, true);
+    assert.match(recoveredRes.data.content, /Полный ответ после оптимизации контекста/);
+    assert.equal(recoveredRes.data.usage?.promptTokens, 4200);
+    assert.equal(recoveredRes.data.usage?.tokensPerSecond, 38.5);
+    assert.ok(callCount >= 2);
+
+    // Case 2: When auto-compaction is disabled and upstream overflows, structured 400 payload is returned
+    alwaysOverflow = true;
+    const exceededRes = await jsonReq<{
+      ok: boolean;
+      code: string;
+      nPromptTokens: number | null;
+      nCtx: number | null;
+      error: string;
+    }>('/api/agents/chat', {
+      method: 'POST',
+      body: JSON.stringify({
+        projectId,
+        mode: 'act',
+        authorityMode: 'god',
+        contextSize: 16384,
+        tokenBudget: {
+          responseReserveTokens: 2048,
+          maxHistoryMessages: 16,
+          maxInitialContextChars: 8000,
+          autoCompactOnOverflow: false,
+        },
+        provider: { providerId: 'token-test-provider', model: 'mock-qwen-32b' },
+        messages: [{ role: 'user', content: 'Тяжёлый запрос без сжатия' }],
+      }),
+    });
+    assert.equal(exceededRes.status, 400);
+    assert.equal(exceededRes.data.ok, false);
+    assert.equal(exceededRes.data.code, 'exceed_context_size_error');
+    assert.equal(exceededRes.data.nPromptTokens, 20968);
+    assert.equal(exceededRes.data.nCtx, 16384);
+
+    // Token history endpoint contains both recorded entries (success + exceeded)
+    const historyRes = await jsonReq<{
+      ok: boolean;
+      entries: Array<{ status: string; compacted?: boolean; contextLimit: number; model: string }>;
+    }>('/api/system/token-history?limit=10');
+    assert.equal(historyRes.status, 200);
+    assert.equal(historyRes.data.ok, true);
+    assert.ok(historyRes.data.entries.some((e) => e.status === 'success' && e.compacted === true));
+    assert.ok(historyRes.data.entries.some((e) => e.status === 'exceeded' && e.contextLimit === 16384));
+
+    const clearRes = await jsonReq<{ ok: boolean }>('/api/system/token-history', { method: 'DELETE' });
+    assert.equal(clearRes.status, 200);
+    const afterClear = await jsonReq<{ ok: boolean; entries: unknown[] }>('/api/system/token-history');
+    assert.equal(afterClear.data.entries.length, 0);
+  } finally {
+    await jsonReq('/api/settings', {
+      method: 'PUT',
+      body: JSON.stringify({ settings: originalSettings }),
+    });
+    await new Promise<void>((resolve, reject) =>
+      providerServer.close((error) => (error ? reject(error) : resolve())),
+    );
+    await jsonReq(`/api/projects/${encodeURIComponent(projectId)}`, { method: 'DELETE' });
+    fs.rmSync(projectDir, { recursive: true, force: true });
+  }
+});
+
+test('System Tokens subpage, real-time 75/90/95% telemetry warnings, and ContextBudgetModal sliders match contract', () => {
+  const systemPageSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'pages', 'settings', 'SystemPage.tsx'), 'utf-8');
+  const systemTokensSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'components', 'system', 'SystemTokensView.tsx'), 'utf-8');
+  const paneSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'components', 'workstation', 'CenterAgentPane.tsx'), 'utf-8');
+  const modalSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'components', 'workstation', 'ContextBudgetModal.tsx'), 'utf-8');
+  const storeSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'store', 'useOneCoreStore.ts'), 'utf-8');
+  const navSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'data', 'appNavigation.ts'), 'utf-8');
+
+  assert.match(navSrc, /systemSection:\s*'tokens'/);
+  assert.match(systemPageSrc, /SystemTokensView/);
+  assert.match(systemTokensSrc, /applyContextSizeAndRestartIfNeeded/);
+  assert.match(systemTokensSrc, /История использования токенов/);
+  assert.match(systemTokensSrc, /type="range"/);
+
+  assert.match(paneSrc, /isOrange75/);
+  assert.match(paneSrc, /isRed90/);
+  assert.match(paneSrc, /isCritical95/);
+  assert.match(paneSrc, /Сократить контекст/);
+  assert.match(paneSrc, /Увеличить лимит/);
+  assert.match(paneSrc, /История токенов/);
+
+  assert.match(modalSrc, /type="range"/);
+  assert.match(modalSrc, /Подобрать оптимально \(Агент\)/);
+  assert.match(modalSrc, /Применить и получить полный ответ/);
+
+  assert.match(storeSrc, /requiresPreflightAdvisory/);
+  assert.match(storeSrc, /exceed_context_size_error/);
+  assert.match(storeSrc, /predicted_per_second/);
+});
+
+
 

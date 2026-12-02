@@ -48,12 +48,14 @@ import { clearIntegrationSecret, clearProviderSecret, clearSubagentProviderSecre
 import { assertProjectToolAllowed, evaluateSideEffectApproval, isProjectToolAllowed, type SideEffectPermissionScope } from './permissionManager';
 import { beginAgentEvent, deleteAgentJournalEventsForProject, finishAgentEvent, flushAgentJournal, readAgentJournal, recordAgentEvent, runWithAgentOperationContext, subscribeAgentJournal } from './agentJournal';
 import { cancelOperation, finishOperation, getOperation, getOperationSignal, listOperations, startOperation } from './operationRegistry';
-import { executeGeneralAgentTask } from './agentOrchestrator';
+import { ContextSizeExceededError, executeGeneralAgentTask } from './agentOrchestrator';
 import { readChatHistory, saveChatHistory } from './chatHistoryManager';
 import { createNote, deleteNote, listNotes, updateNote } from './notesManager';
 import { normalizeSystemConfig } from '../src/data/systemConfig';
 import { getModelMetrics, recordModelRequest } from './modelMetrics';
 import { listLlamaRequestHistory, recordLlamaRequest as appendLlamaRequestRecord } from './llamaRequestHistory';
+import { clearTokenUsageHistory, listTokenUsageHistory, recordTokenUsage } from './tokenHistory';
+import { estimateChatMessagesTokens, parseContextExceededError } from '../src/utils/tokenEstimator';
 import { warmOllamaModel } from './ollamaRuntime';
 import { downloadLocalAiAppInstaller, getLocalAiAppStatus } from './localAppInstaller';
 import { getLlamaCppStatus, startLlamaCppServer, stopLlamaCppServer } from './llamaCppRuntime';
@@ -903,6 +905,18 @@ export function createApiApp(rootDir: string = process.cwd()): express.Express {
 
   app.get('/api/system/metrics', (_req, res) => {
     res.json({ ok: true, metrics: getModelMetrics() });
+  });
+
+  app.get('/api/system/token-history', (req, res) => {
+    const rawLimit = typeof req.query.limit === 'string' ? Number(req.query.limit) : 100;
+    const limit = Number.isInteger(rawLimit) ? rawLimit : 100;
+    const entries = listTokenUsageHistory(limit);
+    res.json({ ok: true, entries, history: entries });
+  });
+
+  app.delete('/api/system/token-history', (_req, res) => {
+    clearTokenUsageHistory();
+    res.json({ ok: true });
   });
 
   const parseDesignerScope = (scopeValue: unknown, projectIdValue: unknown): ConfigurationScope => {
@@ -3010,7 +3024,7 @@ export function createApiApp(rootDir: string = process.cwd()): express.Express {
       return;
     }
 
-    if (rawMessages.length > 32 || rawMessages.some((message: unknown) => {
+    if (rawMessages.length > 48 || rawMessages.some((message: unknown) => {
       const item = message && typeof message === 'object' ? message as Record<string, unknown> : {};
       return (
         (item.role !== 'system' && item.role !== 'user' && item.role !== 'assistant') ||
@@ -3024,6 +3038,15 @@ export function createApiApp(rootDir: string = process.cwd()): express.Express {
       const item = message as { role: 'system' | 'user' | 'assistant'; content: string };
       return { role: item.role, content: item.content.slice(0, 100000) };
     });
+
+    const requestedContextSize =
+      typeof req.body?.contextSize === 'number' && Number.isInteger(req.body.contextSize) && req.body.contextSize >= 512
+        ? req.body.contextSize
+        : undefined;
+    const requestedTokenBudget =
+      req.body?.tokenBudget && typeof req.body.tokenBudget === 'object'
+        ? (req.body.tokenBudget as Record<string, unknown>)
+        : undefined;
 
     const systemConfig = normalizeSystemConfig(settingsManifest?.settings.systemConfig);
     const controller = new AbortController();
@@ -3045,6 +3068,9 @@ export function createApiApp(rootDir: string = process.cwd()): express.Express {
         mode,
         authorityMode,
         customSubagents,
+        providerId: typeof provider.providerId === 'string' ? provider.providerId : undefined,
+        contextSize: requestedContextSize,
+        tokenBudget: requestedTokenBudget,
         provider: {
           baseUrl: providerConnection.baseUrl,
           apiKey: providerConnection.apiKey ?? undefined,
@@ -3082,6 +3108,16 @@ export function createApiApp(rootDir: string = process.cwd()): express.Express {
       if (!res.destroyed) res.json({ ok: true, authorityMode, ...result });
     } catch (err) {
       if (res.destroyed) return;
+      if (err instanceof ContextSizeExceededError) {
+        res.status(400).json({
+          ok: false,
+          code: err.code,
+          nPromptTokens: err.nPromptTokens,
+          nCtx: err.nCtx,
+          error: err.message,
+        });
+        return;
+      }
       const message = requestSignal.aborted && requestSignal.reason instanceof Error
         ? requestSignal.reason.message
         : err instanceof Error
@@ -3362,6 +3398,14 @@ export function createApiApp(rootDir: string = process.cwd()): express.Express {
         } catch {
           upstreamMessage = text;
         }
+        const configuredCtx = settingsManifest?.settings.inferenceSettings?.contextSize ?? 16384;
+        const estimatedPromptTokens = estimateChatMessagesTokens(
+          messages.map((m: unknown) => {
+            const item = m && typeof m === 'object' ? (m as { role?: string; content?: string }) : {};
+            return { role: typeof item.role === 'string' ? item.role : 'user', content: typeof item.content === 'string' ? item.content : '' };
+          }),
+        );
+        const exceeded = parseContextExceededError(text);
         const isOpenRouterDailyLimit = /free-models-per-day|openrouter_free_tier_daily/i.test(text);
         const error = isOpenRouterDailyLimit
           ? 'Дневной лимит OpenRouter для всех бесплатных моделей (:free) исчерпан. Переключение на другую бесплатную модель не поможет. Дождитесь сброса квоты или вручную выберите платную модель.'
@@ -3369,20 +3413,52 @@ export function createApiApp(rootDir: string = process.cwd()): express.Express {
             ? `Провайдер ограничил запросы для доступных моделей. ${upstreamMessage || 'Попробуйте позже или выберите другую модель.'}`
             : upstreamMessage || `HTTP ${response.status}`;
         recordModelRequest({ success: false, latencyMs: Date.now() - requestStartedAt, fallback: attemptedModels.size > 1, error });
+        recordTokenUsage({
+          source: 'provider-chat',
+          providerId,
+          model: activeModel,
+          promptTokens: exceeded.nPromptTokens,
+          completionTokens: null,
+          totalTokens: exceeded.nPromptTokens,
+          estimatedPromptTokens,
+          contextLimit: exceeded.nCtx ?? configuredCtx,
+          usagePct: exceeded.nPromptTokens !== null && (exceeded.nCtx ?? configuredCtx) > 0
+            ? Math.round((exceeded.nPromptTokens / (exceeded.nCtx ?? configuredCtx)) * 100)
+            : null,
+          tokensPerSecond: null,
+          durationMs: Math.max(0, Date.now() - requestStartedAt),
+          status: exceeded.isContextExceeded ? 'exceeded' : 'error',
+          error: error.slice(0, 300),
+        });
         await recordLlamaHistory({
           status: 'error', usedModel: activeModel, ttftMs: null,
-          promptTokens: null, completionTokens: null, error,
+          promptTokens: exceeded.nPromptTokens, completionTokens: null, error,
         });
         if (!res.destroyed) {
           res.status(response.status).json({
             ok: false,
             error: error.slice(0, 500),
-            code: isOpenRouterDailyLimit ? 'openrouter_free_daily_limit' : response.status === 429 ? 'provider_rate_limit' : 'provider_error',
+            code: exceeded.isContextExceeded
+              ? 'exceed_context_size_error'
+              : isOpenRouterDailyLimit
+                ? 'openrouter_free_daily_limit'
+                : response.status === 429
+                  ? 'provider_rate_limit'
+                  : 'provider_error',
+            ...(exceeded.isContextExceeded ? { nPromptTokens: exceeded.nPromptTokens, nCtx: exceeded.nCtx ?? configuredCtx } : {}),
             requestedModel: model,
           });
         }
         return;
       }
+
+      const configuredCtx = settingsManifest?.settings.inferenceSettings?.contextSize ?? 16384;
+      const estimatedPromptTokens = estimateChatMessagesTokens(
+        messages.map((m: unknown) => {
+          const item = m && typeof m === 'object' ? (m as { role?: string; content?: string }) : {};
+          return { role: typeof item.role === 'string' ? item.role : 'user', content: typeof item.content === 'string' ? item.content : '' };
+        }),
+      );
 
       if (stream) {
         res.status(200).set({ 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-cache, no-transform', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' });
@@ -3402,6 +3478,7 @@ export function createApiApp(rootDir: string = process.cwd()): express.Express {
         let firstTokenAt: number | null = null;
         let promptTokens: number | null = null;
         let completionTokens: number | null = null;
+        let reportedTokensPerSec: number | null = null;
         let streamBuffer = '';
         const decoder = new TextDecoder('utf-8');
         const inspectStreamText = (text: string) => {
@@ -3417,11 +3494,17 @@ export function createApiApp(rootDir: string = process.cwd()): express.Express {
               const event = JSON.parse(payload) as {
                 choices?: Array<{ delta?: { content?: unknown } }>;
                 usage?: { prompt_tokens?: unknown; completion_tokens?: unknown };
+                timings?: { predicted_per_second?: unknown; prompt_n?: unknown; predicted_n?: unknown };
               };
               const delta = event.choices?.[0]?.delta?.content;
               if (typeof delta === 'string' && delta.length > 0 && firstTokenAt === null) firstTokenAt = Date.now();
               if (typeof event.usage?.prompt_tokens === 'number' && Number.isFinite(event.usage.prompt_tokens)) promptTokens = event.usage.prompt_tokens;
+              else if (typeof event.timings?.prompt_n === 'number' && Number.isFinite(event.timings.prompt_n)) promptTokens = event.timings.prompt_n;
               if (typeof event.usage?.completion_tokens === 'number' && Number.isFinite(event.usage.completion_tokens)) completionTokens = event.usage.completion_tokens;
+              else if (typeof event.timings?.predicted_n === 'number' && Number.isFinite(event.timings.predicted_n)) completionTokens = event.timings.predicted_n;
+              if (typeof event.timings?.predicted_per_second === 'number' && Number.isFinite(event.timings.predicted_per_second)) {
+                reportedTokensPerSec = Number(event.timings.predicted_per_second.toFixed(2));
+              }
             } catch {
               // Ignore non-JSON SSE lines; the original stream is forwarded unchanged.
             }
@@ -3450,12 +3533,29 @@ export function createApiApp(rootDir: string = process.cwd()): express.Express {
         }
         const streamStatus = controller.signal.aborted ? 'cancelled' : 'success';
         const ttftMs = firstTokenAt === null ? null : Math.max(0, firstTokenAt - requestStartedAt);
+        const durationMs = Math.max(0, Date.now() - requestStartedAt);
+        const genMs = ttftMs === null ? durationMs : Math.max(1, durationMs - ttftMs);
+        const finalSpeed = reportedTokensPerSec ?? (completionTokens !== null && genMs > 0 ? Number(((completionTokens * 1000) / genMs).toFixed(2)) : null);
         await recordLlamaHistory({
           status: streamStatus, usedModel: activeModel, ttftMs,
           promptTokens, completionTokens,
           ...(streamStatus === 'cancelled' ? { error: 'Поток прерван клиентом.' } : {}),
         });
-        recordModelRequest({ success: !controller.signal.aborted, latencyMs: Date.now() - requestStartedAt, fallback: activeModel !== model });
+        recordTokenUsage({
+          source: 'provider-chat',
+          providerId,
+          model: activeModel,
+          promptTokens,
+          completionTokens,
+          totalTokens: promptTokens !== null && completionTokens !== null ? promptTokens + completionTokens : null,
+          estimatedPromptTokens,
+          contextLimit: configuredCtx,
+          usagePct: configuredCtx > 0 ? Math.min(999, Math.round(((promptTokens ?? estimatedPromptTokens) / configuredCtx) * 100)) : null,
+          tokensPerSecond: finalSpeed,
+          durationMs,
+          status: streamStatus === 'cancelled' ? 'cancelled' : 'success',
+        });
+        recordModelRequest({ success: !controller.signal.aborted, latencyMs: durationMs, fallback: activeModel !== model, promptTokens, completionTokens });
         refreshOllamaKeepAlive();
         return;
       }
@@ -3465,20 +3565,44 @@ export function createApiApp(rootDir: string = process.cwd()): express.Express {
         choices?: Array<{ message?: { content?: string } }>;
         model?: string;
         usage?: { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number };
+        timings?: { predicted_per_second?: number; prompt_n?: number; predicted_n?: number };
       };
       clearRequestTimeout();
       if (res.destroyed) return;
+      const durationMs = Math.max(0, Date.now() - requestStartedAt);
+      const promptTok = json.usage?.prompt_tokens ?? json.timings?.prompt_n ?? null;
+      const completionTok = json.usage?.completion_tokens ?? json.timings?.predicted_n ?? null;
+      const totalTok = json.usage?.total_tokens ?? (promptTok !== null && completionTok !== null ? promptTok + completionTok : null);
+      const speed = typeof json.timings?.predicted_per_second === 'number' && Number.isFinite(json.timings.predicted_per_second)
+        ? Number(json.timings.predicted_per_second.toFixed(2))
+        : completionTok !== null && durationMs > 0
+          ? Number(((completionTok * 1000) / durationMs).toFixed(2))
+          : null;
       recordModelRequest({
         success: true,
-        latencyMs: Date.now() - requestStartedAt,
+        latencyMs: durationMs,
         fallback: activeModel !== model,
-        promptTokens: json.usage?.prompt_tokens ?? null,
-        completionTokens: json.usage?.completion_tokens ?? null,
+        promptTokens: promptTok,
+        completionTokens: completionTok,
+      });
+      recordTokenUsage({
+        source: 'provider-chat',
+        providerId,
+        model: json.model ?? activeModel,
+        promptTokens: promptTok,
+        completionTokens: completionTok,
+        totalTokens: totalTok,
+        estimatedPromptTokens,
+        contextLimit: configuredCtx,
+        usagePct: configuredCtx > 0 ? Math.min(999, Math.round(((promptTok ?? estimatedPromptTokens) / configuredCtx) * 100)) : null,
+        tokensPerSecond: speed,
+        durationMs,
+        status: 'success',
       });
       await recordLlamaHistory({
         status: 'success', usedModel: json.model ?? activeModel, ttftMs: null,
-        promptTokens: json.usage?.prompt_tokens ?? null,
-        completionTokens: json.usage?.completion_tokens ?? null,
+        promptTokens: promptTok,
+        completionTokens: completionTok,
       });
       res.json({
         ok: true,
@@ -3486,9 +3610,9 @@ export function createApiApp(rootDir: string = process.cwd()): express.Express {
         model: json.model ?? activeModel,
         requestedModel: model,
         ...(activeModel !== model ? { fallback: { requestedModel: model, usedModel: json.model ?? activeModel, reason: fallbackReason } } : {}),
-        promptTokens: json.usage?.prompt_tokens ?? null,
-        completionTokens: json.usage?.completion_tokens ?? null,
-        totalTokens: json.usage?.total_tokens ?? null,
+        promptTokens: promptTok,
+        completionTokens: completionTok,
+        totalTokens: totalTok,
       });
       refreshOllamaKeepAlive();
     } catch (err) {

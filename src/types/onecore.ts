@@ -113,6 +113,8 @@ export type SettingsSectionId =
   | 'github-download'
   | 'updates';
 
+export type SystemSectionId = 'execution-env' | 'installation' | 'ai-config' | 'tokens';
+
 export type GeneralAgentTabId = 'permissions' | 'directives' | 'instructions' | 'roles' | 'tools';
 export type SubAgentsTabId = 'delegation' | 'team-execution' | 'registry';
 export type AgentTeamSectionId =
@@ -172,8 +174,50 @@ export interface ModelTokenUsage {
   completionTokens: number | null;
   totalTokens: number | null;
   estimatedPromptTokens: number;
+  tokensPerSecond?: number | null;
   source: 'provider' | 'estimate';
   recordedAt: string;
+}
+
+export interface TokenBudgetSettings {
+  responseReserveTokens: number;
+  maxHistoryMessages: number;
+  maxInitialContextChars: number;
+  autoCompactOnOverflow: boolean;
+}
+
+export interface TokenUsageHistoryEntry {
+  id: string;
+  timestamp: string;
+  source: 'general-agent' | 'provider-chat' | 'project-agent' | 'subagent';
+  providerId: string;
+  model: string;
+  promptTokens: number | null;
+  completionTokens: number | null;
+  totalTokens: number | null;
+  estimatedPromptTokens?: number;
+  contextLimit: number;
+  usagePct: number | null;
+  tokensPerSecond: number | null;
+  durationMs: number;
+  status: 'success' | 'exceeded' | 'error' | 'cancelled';
+  compacted?: boolean;
+  error?: string;
+}
+
+export interface ContextBudgetAdvisoryState {
+  open: boolean;
+  reason: 'preflight-95' | 'server-exceeded' | 'manual';
+  pendingPrompt: string;
+  pendingAttachments: ChatAttachment[];
+  systemTokens: number;
+  filesTokens: number;
+  historyTokens: number;
+  draftTokens: number;
+  toolSchemaTokens: number;
+  serverReportedPromptTokens: number | null;
+  serverReportedCtx: number | null;
+  recommendations: string[];
 }
 
 export interface AppUpdateRelease {
@@ -794,6 +838,7 @@ export interface AppSettings {
 
 export interface PersistedAppSettings {
   systemConfig?: import('../data/systemConfig').SystemConfig;
+  tokenBudget?: TokenBudgetSettings;
   theme: 'dark' | 'light';
   uiStyle: UiStylePreset;
   settingsSection: SettingsSectionId;

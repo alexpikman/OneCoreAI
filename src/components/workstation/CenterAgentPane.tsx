@@ -1,7 +1,8 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   AlertCircle,
+  AlertTriangle,
   BookmarkPlus,
   Bot,
   CheckCircle2,
@@ -11,9 +12,12 @@ import {
   FileText,
   Flame,
   FolderOpen,
+  History,
   Paperclip,
   Radio,
+  Settings,
   ShieldAlert,
+  Sliders,
   Square,
   Save,
   ShieldCheck,
@@ -24,6 +28,7 @@ import { ONECORE_SLASH_COMMANDS } from '../../data/oneCoreSeed';
 import { useOneCoreStore } from '../../store/useOneCoreStore';
 import { apiFetch } from '../../utils/apiFetch';
 import { cn } from '../../utils/cn';
+import { estimateChatMessagesTokens, estimateTextTokens, recommendContextSize } from '../../utils/tokenEstimator';
 import { getUiTokens } from '../../utils/uiStyle';
 import { GitDiffViewer } from '../agent/GitDiffViewer';
 import { MarkdownLite } from '../agent/MarkdownLite';
@@ -85,6 +90,14 @@ export const CenterAgentPane: React.FC = () => {
     agentActivity,
     modelSource,
     tokensPerSec,
+    tokenBudget,
+    memoryDocs,
+    skills,
+    directives,
+    openContextBudgetModal,
+    applyContextSizeAndRestartIfNeeded,
+    setActiveTab,
+    setSystemSection,
     learnSkillFromMessage,
   } = useOneCoreStore();
 
@@ -116,11 +129,64 @@ export const CenterAgentPane: React.FC = () => {
   const activeModelName =
     modelSource === 'llama-server' && activeModel ? activeModel.filename : activeProvider.selectedModel;
   const latestCheckpoint = checkpoints[0];
-  const includedTokens =
-    files.filter((f) => f.inContext).reduce((acc, f) => acc + f.tokensEstimate, 0) +
-    (includeProjectTree ? 180 : 0) +
-    (includeTerminalOutput ? 120 : 0);
-  const ctxPct = Math.min(100, Math.round((includedTokens / inferenceSettings.contextSize) * 100));
+  const liveContextMetrics = useMemo(() => {
+    const inContextFilesTokens = files
+      .filter((f) => f.inContext)
+      .reduce((acc, f) => acc + f.tokensEstimate, 0);
+    const autoProjectTokens = activeProject ? Math.ceil(tokenBudget.maxInitialContextChars / 3.2) : 0;
+    const filesTokens =
+      Math.max(inContextFilesTokens, autoProjectTokens) +
+      (includeProjectTree ? 180 : 0) +
+      (includeTerminalOutput ? 120 : 0);
+
+    const systemText = [
+      generalAgentConfig.systemPrompt,
+      generalAgentConfig.instructions,
+      generalAgentConfig.behaviorSchema,
+      directives.filter((d) => d.enabled).map((d) => d.instruction).join('\n'),
+      memoryDocs.map((m) => m.content).join('\n'),
+      skills.filter((s) => s.enabled).map((s) => s.contentMarkdown).join('\n'),
+      activeProject ? `${activeProject.name} ${activeProject.description}` : '',
+    ].filter(Boolean).join('\n');
+    const systemTokens = estimateTextTokens(systemText) + (activeProject ? 350 : 120);
+
+    const historyMsgs = chatMessages
+      .filter((m) => m.role === 'user' || m.role === 'assistant')
+      .slice(-tokenBudget.maxHistoryMessages)
+      .map((m) => ({ role: m.role, content: m.content }));
+    const historyTokens = estimateChatMessagesTokens(historyMsgs);
+    const draftAttachmentsText = attachments.map((a) => a.content).join('\n');
+    const draftTokens = estimateTextTokens(`${input}\n${draftAttachmentsText}`);
+    const toolSchemaTokens = activeProject || authorityMode === 'god-pro' ? 1800 : 0;
+    const totalTokens = systemTokens + filesTokens + historyTokens + draftTokens + toolSchemaTokens;
+    const maxTokens = Math.max(1, inferenceSettings.contextSize);
+    const pct = Math.round((totalTokens / maxTokens) * 100);
+    const isCritical95 = pct >= 95 || totalTokens + tokenBudget.responseReserveTokens > maxTokens;
+    const isRed90 = !isCritical95 && pct >= 90;
+    const isOrange75 = !isCritical95 && !isRed90 && pct >= 75;
+    return { totalTokens, maxTokens, pct, isCritical95, isRed90, isOrange75 };
+  }, [
+    files,
+    activeProject,
+    tokenBudget.maxInitialContextChars,
+    tokenBudget.maxHistoryMessages,
+    tokenBudget.responseReserveTokens,
+    includeProjectTree,
+    includeTerminalOutput,
+    generalAgentConfig.systemPrompt,
+    generalAgentConfig.instructions,
+    generalAgentConfig.behaviorSchema,
+    directives,
+    memoryDocs,
+    skills,
+    chatMessages,
+    attachments,
+    input,
+    authorityMode,
+    inferenceSettings.contextSize,
+  ]);
+  const includedTokens = liveContextMetrics.totalTokens;
+  const ctxPct = liveContextMetrics.pct;
 
   const showSlashPopup = input.startsWith('/') && !input.includes(' ');
   const matchingSlash = ONECORE_SLASH_COMMANDS.filter((c) =>
@@ -377,11 +443,107 @@ export const CenterAgentPane: React.FC = () => {
               {activeModelName || 'Модель не выбрана'}
             </button>
             <span>·</span>
-            <span>{tokensPerSec} tok/s</span>
-            <span>·</span>
-            <span>
-              {includedTokens} / {inferenceSettings.contextSize} ({ctxPct}%)
+            <button
+              type="button"
+              onClick={() => {
+                openContextBudgetModal({
+                  reason: 'manual',
+                  pendingPrompt: input,
+                  pendingAttachments: attachments,
+                });
+              }}
+              title="Нажмите, чтобы настроить контекст, ползунки или открыть историю токенов"
+              className={cn(
+                'inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 font-mono text-[11px] tabular-nums transition-colors',
+                liveContextMetrics.isCritical95 || liveContextMetrics.isRed90
+                  ? 'border-rose-500/60 bg-rose-500/10 text-rose-700 dark:text-rose-300 font-semibold'
+                  : liveContextMetrics.isOrange75
+                    ? 'border-orange-500/60 bg-orange-500/10 text-orange-700 dark:text-orange-300 font-semibold'
+                    : 'border-transparent hover:border-zinc-300 dark:hover:border-zinc-700 text-zinc-600 dark:text-zinc-300',
+              )}
+            >
+              {(liveContextMetrics.isCritical95 || liveContextMetrics.isRed90) && (
+                <AlertCircle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              )}
+              {liveContextMetrics.isOrange75 && (
+                <AlertTriangle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              )}
+              <span>{tokensPerSec} tok/s</span>
+              <span>·</span>
+              <span>
+                {includedTokens} / {inferenceSettings.contextSize} ({ctxPct}%)
+              </span>
+            </button>
+          </div>
+        </div>
+      )}
+
+      {chatVisibility.showTaskBanner && centerPaneMode === 'chat' && (liveContextMetrics.isRed90 || liveContextMetrics.isCritical95) && (
+        <div
+          role="alert"
+          className="border-b border-rose-200 bg-rose-50/90 px-4 py-2 text-xs text-rose-800 dark:border-rose-900/60 dark:bg-rose-950/35 dark:text-rose-200 flex flex-wrap items-center justify-between gap-2"
+        >
+          <div className="flex items-center gap-2 min-w-0">
+            <AlertCircle className="h-4 w-4 shrink-0 text-rose-600 dark:text-rose-400" />
+            <span className="font-medium">
+              {liveContextMetrics.isCritical95
+                ? `Критическая загрузка контекста ${ctxPct}% (${includedTokens} / ${inferenceSettings.contextSize}): возможна ошибка exceed_context_size_error или неполный ответ.`
+                : `Предупреждение: контекст заполнен на ${ctxPct}% (${includedTokens} / ${inferenceSettings.contextSize}). Место для ответа ограничено.`}
             </span>
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() =>
+                openContextBudgetModal({
+                  reason: liveContextMetrics.isCritical95 ? 'preflight-95' : 'manual',
+                  pendingPrompt: input,
+                  pendingAttachments: attachments,
+                })
+              }
+              className="inline-flex h-7 items-center gap-1 rounded-md border border-rose-300 bg-white px-2.5 text-[11px] font-medium text-rose-800 hover:bg-rose-100 dark:border-rose-800 dark:bg-zinc-900 dark:text-rose-200 dark:hover:bg-rose-950/60"
+            >
+              <Sliders className="h-3 w-3" />
+              <span>Сократить контекст</span>
+            </button>
+            {liveContextMetrics.isCritical95 && (
+              <button
+                type="button"
+                onClick={() => {
+                  const nextLimit = recommendContextSize(
+                    includedTokens + tokenBudget.responseReserveTokens,
+                  );
+                  void applyContextSizeAndRestartIfNeeded(
+                    Math.max(nextLimit, inferenceSettings.contextSize + 8192),
+                  );
+                }}
+                className="inline-flex h-7 items-center gap-1 rounded-md bg-rose-600 px-2.5 text-[11px] font-semibold text-white hover:bg-rose-500"
+              >
+                <span>Увеличить лимит</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                openContextBudgetModal({ reason: 'manual', pendingPrompt: input, pendingAttachments: attachments });
+                window.dispatchEvent(new CustomEvent('onecore:open-token-history'));
+              }}
+              className="inline-flex h-7 items-center gap-1 rounded-md border border-rose-300/70 px-2 text-[11px] font-medium text-rose-700 hover:bg-rose-100/70 dark:border-rose-800/70 dark:text-rose-300"
+            >
+              <History className="h-3 w-3" />
+              <span>История токенов</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setSystemSection('tokens');
+                setActiveTab('system');
+              }}
+              className="inline-flex h-7 items-center gap-1 rounded-md border border-rose-300/70 px-2 text-[11px] font-medium text-rose-700 hover:bg-rose-100/70 dark:border-rose-800/70 dark:text-rose-300"
+            >
+              <Settings className="h-3 w-3" />
+              <span>Настройки</span>
+            </button>
           </div>
         </div>
       )}

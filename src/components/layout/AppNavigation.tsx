@@ -80,6 +80,8 @@ export const AppNavigation: React.FC = () => {
     setGatewayPlatform,
     toolsHooksSection,
     setToolsHooksSection,
+    systemSection,
+    setSystemSection,
   } = useOneCoreStore();
 
   const [mobileExpanded, setMobileExpanded] = useState(false);
@@ -170,6 +172,9 @@ export const AppNavigation: React.FC = () => {
     if (item.id === 'intelligence-library') {
       setIntelligenceSection('all');
     }
+    if (item.tab === 'system') {
+      setSystemSection('execution-env');
+    }
     setActiveNavSubItemId(item.id === 'intelligence-library' ? null : item.subItems?.[0]?.id ?? null);
     setActiveTab(item.tab);
     if (typeof window !== 'undefined' && window.innerWidth < 1024) setMobileExpanded(false);
@@ -196,6 +201,7 @@ export const AppNavigation: React.FC = () => {
     if (sub.directoriesSection) setDirectoriesSection(sub.directoriesSection);
     if (sub.gatewayPlatform) setGatewayPlatform(sub.gatewayPlatform);
     if (sub.toolsHooksSection) setToolsHooksSection(sub.toolsHooksSection);
+    if (sub.systemSection) setSystemSection(sub.systemSection);
     setActiveNavSubItemId(sub.id);
     setActiveTab(sub.tab);
     if (typeof window !== 'undefined' && window.innerWidth < 1024) setMobileExpanded(false);
@@ -558,6 +564,7 @@ export const AppNavigation: React.FC = () => {
         intelligenceSection={intelligenceSection}
         directoriesSection={directoriesSection}
         gatewayPlatform={gatewayPlatform}
+        systemSection={systemSection}
       />
 
       <WorkspaceControlsModal

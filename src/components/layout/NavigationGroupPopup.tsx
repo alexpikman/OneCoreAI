@@ -33,6 +33,7 @@ interface NavigationGroupPopupProps {
   intelligenceSection: string;
   directoriesSection: string;
   gatewayPlatform: string;
+  systemSection: string;
 }
 
 export const NavigationGroupPopup: React.FC<NavigationGroupPopupProps> = ({
@@ -58,6 +59,7 @@ export const NavigationGroupPopup: React.FC<NavigationGroupPopupProps> = ({
   intelligenceSection,
   directoriesSection,
   gatewayPlatform,
+  systemSection,
 }) => {
   const panelRef = useRef<HTMLDivElement>(null);
   const [position, setPosition] = useState<{ left: number; top: number }>({ left: 280, top: 80 });
@@ -188,11 +190,13 @@ export const NavigationGroupPopup: React.FC<NavigationGroupPopupProps> = ({
                                               ? active && settingsSection === 'intelligence-library' && intelligenceSection === sub.intelligenceSection
                                               : sub.directoriesSection
                                                 ? active && directoriesSection === sub.directoriesSection
-                                                : sub.providerCategory
-                                                  ? active && aiSettingsCategory === sub.providerCategory
-                                                  : sub.section
-                                                    ? active && settingsSection === sub.section
-                                                    : active && activeNavSubItemId === sub.id;
+                                                : sub.systemSection
+                                                  ? active && systemSection === sub.systemSection
+                                                  : sub.providerCategory
+                                                    ? active && aiSettingsCategory === sub.providerCategory
+                                                    : sub.section
+                                                      ? active && settingsSection === sub.section
+                                                      : active && activeNavSubItemId === sub.id;
                     return (
                       <button
                         key={sub.id}

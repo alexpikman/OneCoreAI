@@ -32,13 +32,34 @@ import {
 } from './orchestration/godModeGuard';
 import { getProjectById } from './projectsManager';
 import { verifyFileRemoved } from './verificationGate';
+import { recordTokenUsage } from './tokenHistory';
+import {
+  estimateChatMessagesTokens,
+  estimateTextTokens,
+  normalizeTokenBudget,
+  parseContextExceededError,
+} from '../src/utils/tokenEstimator';
 import type {
   CriticalActionConfirmationRequest,
   CustomSubagentBlueprint,
   GeneralAgentAuthorityMode,
   PermissionPolicy,
   PermissionRule,
+  TokenBudgetSettings,
 } from '../src/types/onecore';
+
+export class ContextSizeExceededError extends Error {
+  readonly code = 'exceed_context_size_error' as const;
+  readonly nPromptTokens: number | null;
+  readonly nCtx: number | null;
+
+  constructor(message: string, nPromptTokens: number | null, nCtx: number | null) {
+    super(message);
+    this.name = 'ContextSizeExceededError';
+    this.nPromptTokens = nPromptTokens;
+    this.nCtx = nCtx;
+  }
+}
 
 type ChatMessage = {
   role: 'system' | 'user' | 'assistant' | 'tool';
@@ -507,6 +528,7 @@ function readInitialProjectContext(
   prompt: string,
   signal?: AbortSignal,
   bypassProjectGate = false,
+  maxTotalChars = 12000,
 ): { context: string; readFiles: string[] } {
   if (!projectId) {
     return { context: 'Активный проект не подключён.', readFiles: [] };
@@ -543,7 +565,8 @@ function readInitialProjectContext(
 
   const blocks: string[] = [];
   const readFiles: string[] = [];
-  let remainingChars = 24000;
+  let remainingChars = Math.max(1000, Math.min(48000, maxTotalChars));
+  const perFileCap = Math.min(6000, Math.max(1000, Math.floor(remainingChars / 2)));
   for (const file of ranked) {
     if (blocks.length >= 6 || remainingChars <= 0) break;
     if (signal?.aborted) throw new Error('Подготовка контекста отменена.');
@@ -553,7 +576,7 @@ function readInitialProjectContext(
         ? readProjectFileWithoutGate(projectId, file.path, signal)
         : readProjectFile(projectId, file.path, signal);
       if (signal?.aborted) throw new Error('Подготовка контекста отменена.');
-      const excerpt = result.content.slice(0, Math.min(6000, remainingChars));
+      const excerpt = result.content.slice(0, Math.min(perFileCap, remainingChars));
       blocks.push(`### ${result.path}${excerpt.length < result.content.length ? ' (содержимое сокращено)' : ''}\n\`\`\`\n${excerpt}\n\`\`\``);
       readFiles.push(result.path);
       remainingChars -= excerpt.length;
@@ -1732,14 +1755,102 @@ async function executeTool(options: {
   throw new Error(`Неизвестный инструмент: ${name}`);
 }
 
+function compactMessagesToBudget(
+  messages: ChatMessage[],
+  promptBudgetTokens: number,
+  toolSchemaTokens: number,
+): boolean {
+  let changed = false;
+  if (estimateChatMessagesTokens(messages, toolSchemaTokens) <= promptBudgetTokens) {
+    return false;
+  }
+
+  // Pass 1: Compact older tool outputs while preserving the newest 4 messages verbatim
+  const recentProtectIndex = Math.max(1, messages.length - 4);
+  for (let i = 1; i < recentProtectIndex; i += 1) {
+    const msg = messages[i];
+    if (msg.role === 'tool' && msg.content && msg.content.length > 360) {
+      msg.content = `${msg.content.slice(0, 260)}\n...[сокращено авто-оптимизатором контекста: исходно ${msg.content.length} симв.]`;
+      changed = true;
+    }
+  }
+  if (estimateChatMessagesTokens(messages, toolSchemaTokens) <= promptBudgetTokens) {
+    return changed;
+  }
+
+  // Pass 2: Drop oldest conversational turns (avoid splitting assistant tool_calls from tool replies)
+  let firstUserOrLatestIdx = -1;
+  for (let idx = messages.length - 1; idx >= 0; idx -= 1) {
+    if (messages[idx]?.role === 'user') {
+      firstUserOrLatestIdx = idx;
+      break;
+    }
+  }
+  while (
+    messages.length > 3 &&
+    estimateChatMessagesTokens(messages, toolSchemaTokens) > promptBudgetTokens
+  ) {
+    const removableIdx = messages.findIndex(
+      (msg, idx) =>
+        idx > 0 &&
+        idx < Math.max(1, firstUserOrLatestIdx) &&
+        msg.role !== 'tool' &&
+        !(msg.role === 'assistant' && Array.isArray(msg.tool_calls) && msg.tool_calls.length > 0),
+    );
+    if (removableIdx === -1) break;
+    messages.splice(removableIdx, 1);
+    if (removableIdx < firstUserOrLatestIdx) firstUserOrLatestIdx -= 1;
+    changed = true;
+  }
+  if (estimateChatMessagesTokens(messages, toolSchemaTokens) <= promptBudgetTokens) {
+    return changed;
+  }
+
+  // Pass 3: Trim auto-injected project file context block inside system prompt
+  if (messages[0]?.role === 'system' && messages[0].content) {
+    const sysText = messages[0].content;
+    const marker = '## Контекст проекта\n';
+    const markerIdx = sysText.indexOf(marker);
+    if (markerIdx >= 0) {
+      const afterMarker = sysText.indexOf('\n\nФайлы проекта, реально прочитанные приложением.', markerIdx);
+      if (afterMarker > markerIdx + marker.length + 600) {
+        messages[0] = {
+          ...messages[0],
+          content:
+            sysText.slice(0, markerIdx + marker.length) +
+            sysText.slice(markerIdx + marker.length, markerIdx + marker.length + 600) +
+            '\n...[авто-контекст сжат для соблюдения лимита токенов — используй read_project_file при необходимости]' +
+            sysText.slice(afterMarker),
+        };
+        changed = true;
+      }
+    }
+  }
+
+  // Pass 4: If still slightly over, trim oldest remaining non-system message bodies safely
+  for (let i = 1; i < messages.length - 1; i += 1) {
+    if (estimateChatMessagesTokens(messages, toolSchemaTokens) <= promptBudgetTokens) break;
+    const msg = messages[i];
+    if (msg.content && msg.content.length > 800) {
+      msg.content = `${msg.content.slice(0, 600)}\n...[сжато под лимит токенов]`;
+      changed = true;
+    }
+  }
+
+  return changed;
+}
+
 export async function executeGeneralAgentTask(input: {
   projectId: string;
   knowledgeRoot?: string;
   provider: AgentProvider;
+  providerId?: string;
   messages: ChatMessage[];
   mode?: 'plan' | 'act';
   authorityMode?: GeneralAgentAuthorityMode;
   customSubagents?: CustomSubagentBlueprint[];
+  contextSize?: number;
+  tokenBudget?: Partial<TokenBudgetSettings>;
   provisionedContext?: ProvisionedWorkerContext;
   signal?: AbortSignal;
   operationId?: string;
@@ -1754,11 +1865,20 @@ export async function executeGeneralAgentTask(input: {
   toolCalls: number;
   pendingConfirmations: CriticalActionConfirmationRequest[];
   createdSubagents: CustomSubagentBlueprint[];
+  usage?: {
+    promptTokens: number | null;
+    completionTokens: number | null;
+    totalTokens: number | null;
+    estimatedPromptTokens: number;
+    tokensPerSecond: number | null;
+    compacted: boolean;
+  };
 }> {
   const projectId = input.projectId.trim();
   const authorityMode: GeneralAgentAuthorityMode = input.authorityMode ?? 'standard';
   const mode: 'plan' | 'act' = input.mode ?? 'plan';
   const bypassProjectGate = authorityMode === 'god' || authorityMode === 'god-pro';
+  const taskStartedAt = Date.now();
 
   if (input.signal?.aborted) throw new Error('Запрос отменён до подготовки контекста.');
   if (!projectId && authorityMode !== 'god-pro') {
@@ -1777,6 +1897,14 @@ export async function executeGeneralAgentTask(input: {
   if (!bypassProjectGate && permissions.fsRead === 'deny' && projectId) {
     throw new Error('Чтение файлов проекта отключено в Библиотеке разрешений (perm-fs-read = deny).');
   }
+  const configuredContextSize =
+    typeof input.contextSize === 'number' && Number.isInteger(input.contextSize) && input.contextSize >= 512
+      ? input.contextSize
+      : settingsManifest?.settings.inferenceSettings?.contextSize ?? 16384;
+  const tokenBudget = normalizeTokenBudget({
+    ...(settingsManifest?.settings.tokenBudget ?? {}),
+    ...(input.tokenBudget ?? {}),
+  });
 
   const readFiles = new Set<string>();
   const openedFiles = new Set<string>();
@@ -1787,9 +1915,13 @@ export async function executeGeneralAgentTask(input: {
   const subagentsPool: CustomSubagentBlueprint[] = [...(input.customSubagents ?? []).map((item) => ({ ...item }))];
 
   const prompt = [...messages].reverse().find((message) => message.role === 'user')?.content ?? '';
+  const initialContextMaxChars = Math.min(
+    tokenBudget.maxInitialContextChars,
+    Math.max(1500, Math.floor((configuredContextSize - tokenBudget.responseReserveTokens) * 1.3)),
+  );
   const initialContext = input.provisionedContext
     ? { context: input.provisionedContext.context, readFiles: [] as string[] }
-    : readInitialProjectContext(projectId, prompt, input.signal, bypassProjectGate);
+    : readInitialProjectContext(projectId, prompt, input.signal, bypassProjectGate, initialContextMaxChars);
   const contextBudget = input.provisionedContext
     ? { remainingChars: Math.max(0, input.provisionedContext.maxTotalChars - input.provisionedContext.initialChars) }
     : undefined;
@@ -1849,11 +1981,69 @@ export async function executeGeneralAgentTask(input: {
   const systemConfig = normalizeSystemConfig(settingsManifest?.settings.systemConfig);
   const maxToolRounds = bypassProjectGate ? Math.max(systemConfig.maxToolRounds, 10) : systemConfig.maxToolRounds;
   const maxToolCalls = bypassProjectGate ? Math.max(systemConfig.maxToolCalls, 24) : systemConfig.maxToolCalls;
+  const toolSchemaTokens = estimateTextTokens(JSON.stringify(tools));
+  const promptBudgetTokens = Math.max(1536, configuredContextSize - tokenBudget.responseReserveTokens);
   let totalToolCalls = 0;
   let forceFinalOnly = false;
+  let lastPromptTokens: number | null = null;
+  let totalCompletionTokens = 0;
+  let lastReportedSpeed: number | null = null;
+  let totalModelDurationMs = 0;
+  let compactedAnyRound = false;
+  let retriedOverflow = false;
+
+  const finalizeUsage = () => {
+    const estimatedPromptTokens = estimateChatMessagesTokens(messages, toolSchemaTokens);
+    const tokensPerSecond =
+      lastReportedSpeed ??
+      (totalCompletionTokens > 0 && totalModelDurationMs > 0
+        ? Number(((totalCompletionTokens * 1000) / totalModelDurationMs).toFixed(2))
+        : null);
+    const totalTokens =
+      lastPromptTokens !== null ? lastPromptTokens + totalCompletionTokens : null;
+    const referencePrompt = lastPromptTokens ?? estimatedPromptTokens;
+    const usagePct =
+      configuredContextSize > 0
+        ? Math.min(999, Math.round((referencePrompt / configuredContextSize) * 100))
+        : null;
+    recordTokenUsage({
+      source: 'general-agent',
+      providerId: input.providerId || 'unknown',
+      model,
+      promptTokens: lastPromptTokens,
+      completionTokens: totalCompletionTokens > 0 ? totalCompletionTokens : null,
+      totalTokens,
+      estimatedPromptTokens,
+      contextLimit: configuredContextSize,
+      usagePct,
+      tokensPerSecond,
+      durationMs: Math.max(0, Date.now() - taskStartedAt),
+      status: 'success',
+      compacted: compactedAnyRound,
+    });
+    return {
+      promptTokens: lastPromptTokens,
+      completionTokens: totalCompletionTokens > 0 ? totalCompletionTokens : null,
+      totalTokens,
+      estimatedPromptTokens,
+      tokensPerSecond,
+      compacted: compactedAnyRound,
+    };
+  };
 
   for (let round = 0; round <= maxToolRounds; round += 1) {
     if (input.signal?.aborted) throw new Error('Запрос отменён.');
+    const allowToolsThisRound = !forceFinalOnly && round < maxToolRounds;
+    const activeToolTokens = allowToolsThisRound ? toolSchemaTokens : 0;
+    if (
+      tokenBudget.autoCompactOnOverflow &&
+      estimateChatMessagesTokens(messages, activeToolTokens) > promptBudgetTokens
+    ) {
+      if (compactMessagesToBudget(messages, promptBudgetTokens, activeToolTokens)) {
+        compactedAnyRound = true;
+      }
+    }
+
     const headers: Record<string, string> = {
       'Content-Type': 'application/json',
       Accept: 'application/json',
@@ -1862,16 +2052,16 @@ export async function executeGeneralAgentTask(input: {
     };
     if (input.provider.apiKey?.trim()) headers.Authorization = `Bearer ${input.provider.apiKey.trim()}`;
 
-    const allowToolsThisRound = !forceFinalOnly && round < maxToolRounds;
     const providerTrace: AgentTraceMetadata = {
       stageId: `provider-round-${round + 1}`,
       stageLabel: `Запрос модели · раунд ${round + 1}`,
       actorType: 'model',
       actorId: model,
       modelId: model,
-      inputSummary: `Сообщений в контексте: ${messages.length}; инструменты доступны: ${allowToolsThisRound ? tools.length : 0}`,
+      inputSummary: `Сообщений в контексте: ${messages.length}; оценка токенов: ~${estimateChatMessagesTokens(messages, activeToolTokens)}; инструменты: ${allowToolsThisRound ? tools.length : 0}`,
     };
     input.onTrace?.(providerTrace, 'running', 'Запрос отправлен провайдеру');
+    const roundStartedAt = Date.now();
     let response: Response;
     try {
       response = await fetch(`${baseUrl}/chat/completions`, {
@@ -1894,8 +2084,53 @@ export async function executeGeneralAgentTask(input: {
 
     if (input.signal?.aborted) throw new Error('Запрос отменён после ответа провайдера.');
     if (!response.ok) {
-      const errorText = (await response.text()).slice(0, 500);
+      const errorText = (await response.text()).slice(0, 800);
       input.onTrace?.({ ...providerTrace, outputSummary: `HTTP ${response.status} · ${errorText.slice(0, 180)}` }, 'failed', 'Провайдер вернул ошибку');
+      const exceeded = parseContextExceededError(errorText);
+      if (exceeded.isContextExceeded) {
+        const effectiveCtx = exceeded.nCtx ?? configuredContextSize;
+        if (!retriedOverflow && tokenBudget.autoCompactOnOverflow) {
+          retriedOverflow = true;
+          const currentEstimate = estimateChatMessagesTokens(messages, activeToolTokens);
+          const desiredRealBudget = Math.max(
+            1024,
+            effectiveCtx - Math.min(tokenBudget.responseReserveTokens, Math.floor(effectiveCtx * 0.25)),
+          );
+          const tightBudget =
+            exceeded.nPromptTokens && exceeded.nPromptTokens > desiredRealBudget
+              ? Math.max(768, Math.floor(currentEstimate * (desiredRealBudget / exceeded.nPromptTokens) * 0.85))
+              : Math.min(desiredRealBudget, Math.floor(currentEstimate * 0.65));
+          if (compactMessagesToBudget(messages, tightBudget, activeToolTokens)) {
+            compactedAnyRound = true;
+            round -= 1;
+            continue;
+          }
+        }
+        recordTokenUsage({
+          source: 'general-agent',
+          providerId: input.providerId || 'unknown',
+          model,
+          promptTokens: exceeded.nPromptTokens,
+          completionTokens: null,
+          totalTokens: exceeded.nPromptTokens,
+          estimatedPromptTokens: estimateChatMessagesTokens(messages, activeToolTokens),
+          contextLimit: effectiveCtx,
+          usagePct:
+            exceeded.nPromptTokens !== null && effectiveCtx > 0
+              ? Math.round((exceeded.nPromptTokens / effectiveCtx) * 100)
+              : null,
+          tokensPerSecond: null,
+          durationMs: Math.max(0, Date.now() - taskStartedAt),
+          status: 'exceeded',
+          compacted: compactedAnyRound,
+          error: errorText.slice(0, 300),
+        });
+        throw new ContextSizeExceededError(
+          errorText || `Запрос превысил окно контекста (${effectiveCtx} токенов)`,
+          exceeded.nPromptTokens,
+          effectiveCtx,
+        );
+      }
       if (
         !forceFinalOnly &&
         (response.status === 400 || response.status === 422) &&
@@ -1911,6 +2146,7 @@ export async function executeGeneralAgentTask(input: {
       throw new Error(errorText || `Провайдер вернул HTTP ${response.status}`);
     }
 
+    totalModelDurationMs += Math.max(1, Date.now() - roundStartedAt);
     const payload = await response.json() as {
       choices?: Array<{
         message?: {
@@ -1922,7 +2158,25 @@ export async function executeGeneralAgentTask(input: {
           }>;
         };
       }>;
+      usage?: { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number };
+      timings?: { predicted_per_second?: number; prompt_n?: number; predicted_n?: number };
     };
+    if (typeof payload.usage?.prompt_tokens === 'number' && Number.isFinite(payload.usage.prompt_tokens)) {
+      lastPromptTokens = payload.usage.prompt_tokens;
+    } else if (typeof payload.timings?.prompt_n === 'number' && Number.isFinite(payload.timings.prompt_n)) {
+      lastPromptTokens = payload.timings.prompt_n;
+    }
+    if (typeof payload.usage?.completion_tokens === 'number' && Number.isFinite(payload.usage.completion_tokens)) {
+      totalCompletionTokens += payload.usage.completion_tokens;
+    } else if (typeof payload.timings?.predicted_n === 'number' && Number.isFinite(payload.timings.predicted_n)) {
+      totalCompletionTokens += payload.timings.predicted_n;
+    }
+    if (
+      typeof payload.timings?.predicted_per_second === 'number' &&
+      Number.isFinite(payload.timings.predicted_per_second)
+    ) {
+      lastReportedSpeed = Number(payload.timings.predicted_per_second.toFixed(2));
+    }
     if (input.signal?.aborted) throw new Error('Запрос отменён после разбора ответа провайдера.');
     input.onTrace?.({ ...providerTrace, outputSummary: `HTTP ${response.status} · ответ получен` }, 'completed', 'Модель вернула ответ');
     const message = payload.choices?.[0]?.message;
@@ -1942,6 +2196,7 @@ export async function executeGeneralAgentTask(input: {
           toolCalls: totalToolCalls,
           pendingConfirmations,
           createdSubagents,
+          usage: finalizeUsage(),
         };
       }
       throw new Error('Модель запросила дополнительные инструменты после достижения лимита итераций. Итоговый отчёт не сформирован.');
@@ -1959,6 +2214,7 @@ export async function executeGeneralAgentTask(input: {
             toolCalls: totalToolCalls,
             pendingConfirmations,
             createdSubagents,
+            usage: finalizeUsage(),
           };
         }
         throw new Error('Модель завершила обработку без итогового отчёта.');
@@ -1986,6 +2242,7 @@ export async function executeGeneralAgentTask(input: {
         toolCalls: totalToolCalls,
         pendingConfirmations,
         createdSubagents,
+        usage: finalizeUsage(),
       };
     }
 

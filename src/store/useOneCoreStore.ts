@@ -41,6 +41,7 @@ import type {
   ChatAttachment,
   ChatSession,
   ChatVisibilitySettings,
+  ContextBudgetAdvisoryState,
   NavigationVisibilitySettings,
   Checkpoint,
   CriticalActionConfirmationRequest,
@@ -93,7 +94,10 @@ import type {
   SubAgentsTabId,
   SubagentConfig,
   SubagentProviderSettings,
+  SystemSectionId,
   TeamExecutionResult,
+  TokenBudgetSettings,
+  TokenUsageHistoryEntry,
   ToolsHooksSectionId,
   UpdateCheckStatus,
   SubagentRun,
@@ -104,6 +108,14 @@ import type {
 import { fetchLatestRelease } from '../utils/appUpdates';
 import { DEFAULT_NAVIGATION_VISIBILITY } from '../data/navigationVisibility';
 import { DEFAULT_SYSTEM_CONFIG, type SystemConfig } from '../data/systemConfig';
+import {
+  DEFAULT_TOKEN_BUDGET,
+  estimateChatMessagesTokens,
+  estimateTextTokens,
+  normalizeTokenBudget,
+  parseContextExceededError,
+  recommendContextSize,
+} from '../utils/tokenEstimator';
 
 let activeChatAbortController: AbortController | null = null;
 let activeChatCancellationReason: string | null = null;
@@ -171,6 +183,7 @@ interface OneCoreStore {
   directoriesSection: DirectoriesSectionId;
   gatewayPlatform: GatewayPlatform;
   toolsHooksSection: ToolsHooksSectionId;
+  systemSection: SystemSectionId;
   appNavigationWidth: number;
   chatVisibility: ChatVisibilitySettings;
   navigationVisibility: NavigationVisibilitySettings;
@@ -271,6 +284,9 @@ interface OneCoreStore {
   inferenceSettings: InferenceSettings;
   appSettings: AppSettings;
   systemConfig: SystemConfig;
+  tokenBudget: TokenBudgetSettings;
+  tokenUsageHistory: TokenUsageHistoryEntry[];
+  contextBudgetAdvisory: ContextBudgetAdvisoryState | null;
   notifications: TrayNotification[];
   latestUpdate: AppUpdateRelease | null;
   updateCheckStatus: UpdateCheckStatus;
@@ -354,6 +370,7 @@ interface OneCoreStore {
   setDirectoriesSection: (section: DirectoriesSectionId) => void;
   setGatewayPlatform: (platform: GatewayPlatform) => void;
   setToolsHooksSection: (section: ToolsHooksSectionId) => void;
+  setSystemSection: (section: SystemSectionId) => void;
   setAppNavigationWidth: (width: number) => void;
   saveSettings: () => Promise<{ ok: boolean; error?: string }>;
   refreshSettings: () => Promise<void>;
@@ -401,6 +418,10 @@ interface OneCoreStore {
       sessionId?: string;
       mode?: AgentMode;
       attachments?: ChatAttachment[];
+      bypassPreflight?: boolean;
+      historyLimitOverride?: number;
+      contextSizeOverride?: number;
+      tokenBudgetOverride?: Partial<TokenBudgetSettings>;
     },
   ) => Promise<void>;
   cancelActiveChat: () => void;
@@ -430,6 +451,26 @@ interface OneCoreStore {
   updateInferenceSettings: (patch: Partial<InferenceSettings>) => void;
   updateAppSettings: (patch: Partial<AppSettings>) => void;
   updateSystemConfig: (patch: Partial<SystemConfig>) => void;
+  updateTokenBudget: (patch: Partial<TokenBudgetSettings>) => void;
+  refreshTokenUsageHistory: () => Promise<void>;
+  clearTokenUsageHistory: () => Promise<void>;
+  applyContextSizeAndRestartIfNeeded: (newContextSize: number) => Promise<{ ok: boolean; error?: string }>;
+  openContextBudgetModal: (opts?: {
+    reason?: ContextBudgetAdvisoryState['reason'];
+    pendingPrompt?: string;
+    pendingAttachments?: ChatAttachment[];
+    serverReportedPromptTokens?: number | null;
+    serverReportedCtx?: number | null;
+  }) => void;
+  closeContextBudgetModal: () => void;
+  resolveContextBudgetAndSend: (opts: {
+    contextSize: number;
+    tokenBudgetPatch?: Partial<TokenBudgetSettings>;
+    resend?: boolean;
+    dropInContextFiles?: string[];
+    includeProjectTree?: boolean;
+    includeTerminalOutput?: boolean;
+  }) => Promise<void>;
   toggleServerPower: () => Promise<void>;
   markAllNotificationsRead: () => void;
   checkForUpdates: () => Promise<void>;
@@ -610,6 +651,7 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
   directoriesSection: 'data',
   gatewayPlatform: 'telegram',
   toolsHooksSection: 'all',
+  systemSection: 'execution-env',
   appNavigationWidth: 260,
   chatVisibility: FULL_CHAT_VISIBILITY,
   navigationVisibility: DEFAULT_NAVIGATION_VISIBILITY,
@@ -694,6 +736,9 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
   },
 
   systemConfig: DEFAULT_SYSTEM_CONFIG,
+  tokenBudget: { ...DEFAULT_TOKEN_BUDGET },
+  tokenUsageHistory: [],
+  contextBudgetAdvisory: null,
 
   appSettings: {
     modelsDir: '~/.onecoreai/models',
@@ -745,6 +790,7 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
         get().refreshLlamaCppStatus(),
         get().refreshProjects(),
         get().refreshChatHistory(),
+        get().refreshTokenUsageHistory(),
       ]);
       await get().refreshSettings();
       set({ hydrated: true });
@@ -1351,6 +1397,7 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
   setDirectoriesSection: (section) => set({ directoriesSection: section }),
   setGatewayPlatform: (platform) => set({ gatewayPlatform: platform }),
   setToolsHooksSection: (section) => set({ toolsHooksSection: section }),
+  setSystemSection: (section) => set({ systemSection: section }),
   setAppNavigationWidth: (width) =>
     set({ appNavigationWidth: Math.max(220, Math.min(380, Math.round(width))) }),
   refreshChatHistory: async () => {
@@ -1441,6 +1488,7 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
         },
         appSettings: saved.appSettings,
         systemConfig: { ...DEFAULT_SYSTEM_CONFIG, ...(saved.systemConfig ?? {}) },
+        tokenBudget: normalizeTokenBudget(saved.tokenBudget),
         roles: saved.roles,
         generalAgentConfig: {
           ...INITIAL_GENERAL_AGENT_CONFIG,
@@ -1569,6 +1617,7 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
       },
       appSettings: state.appSettings,
       systemConfig: state.systemConfig,
+      tokenBudget: state.tokenBudget,
       roles: state.roles,
       generalAgentConfig: state.generalAgentConfig,
       activeRoleId: state.activeRoleId,
@@ -2416,6 +2465,14 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
       }
     }
 
+    const effectiveTokenBudget = normalizeTokenBudget({
+      ...state.tokenBudget,
+      ...(options?.tokenBudgetOverride ?? {}),
+    });
+    const activeContextSize = Math.max(
+      2048,
+      Math.round(options?.contextSizeOverride ?? state.inferenceSettings.contextSize),
+    );
     const activeRole = state.enabledRoleIds.length === 0
       ? { ...(state.roles.find((r) => r.id === state.activeRoleId) ?? state.roles[0]), id: 'general-agent', name: 'Общий агент' }
       : state.roles.find((r) => r.id === state.activeRoleId) ?? state.roles[0];
@@ -2437,11 +2494,6 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
         (Boolean(activeProj) && (route.kind === 'chat' || route.kind === 'project')) ||
         (authorityMode === 'god-pro' && (!activeProj || route.kind !== 'terminal'))
       );
-    const estimatedContextTokens =
-      state.files.filter((file) => file.inContext).reduce((sum, file) => sum + file.tokensEstimate, 0) +
-      (state.includeProjectTree ? 180 : 0) +
-      (state.includeTerminalOutput ? 120 : 0) +
-      Math.ceil(promptWithAttachments.length / 4);
 
     const systemContext = [
       enabledRoles.length > 0
@@ -2478,6 +2530,38 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
       .filter(Boolean)
       .join('\n\n');
 
+    const historyLimit = options?.historyLimitOverride ?? effectiveTokenBudget.maxHistoryMessages;
+    const rawSessionMessages = (state.sessions.find((session) => session.id === sessionId)?.messages ?? [])
+      .filter((message) => (message.role === 'user' || message.role === 'assistant') &&
+        !(message.role === 'assistant' && /<<<?TOOLCALL|<tool_call>/i.test(message.content)));
+    const history = (historyLimit > 0 ? rawSessionMessages.slice(-historyLimit) : [])
+      .map((message) => ({ role: message.role, content: message.content }));
+
+    const toolRuntimeInstruction = authorityMode === 'god-pro'
+      ? `Ты — Общий агент ONE CORE AI в максимальном неограниченном режиме GodPro (без навязанной роли). ${activeProj ? `Активный проект: «${activeProj.name}» (${activeProj.folderPath}).` : 'Можно работать даже без выбранного проекта.'} Используй реальные function tools (open_project_file, read_project_file, list_project_files, search_project_code, write_project_file, delete_project_file, run_project_command, run_project_git, create_custom_subagent, delegate_subagent_task, list_directory, read_any_file, write_any_file, delete_any_file, exec_system_command).`
+      : authorityMode === 'god'
+        ? `Ты — Общий агент ONE CORE AI в режиме GOD («Бог проекта», без навязанной роли). Подключён проект «${activeProj?.name}». У тебя есть полный доступ к открытию и чтению файлов (open_project_file, read_project_file, list_project_files, search_project_code), созданию кастомных субагентов с правами и задачами (create_custom_subagent, delegate_subagent_task), а также в режиме ACT к write_project_file, delete_project_file, run_project_command и run_project_git. Если нужно создать и сохранить файл с кодом, выполни это автоматически через write_project_file или через созданного субагента (capabilities: ["list_files", "read_file", "write_file"], readOnly: false), не предлагая пользователю создавать файл вручную. Опасные действия, угрожающие крахом (удаление, терминал, секреты/ключевые конфиги, мутирующий git, пути вне проекта), система автоматически ставит на паузу и ждёт подтверждения пользователя. Не имитируй вызовы инструментов текстом.`
+        : useGeneralToolRuntime
+          ? `Ты — общий агент ONE CORE AI в режиме Standard (${mode.toUpperCase()}). Подключён проект «${activeProj?.name}». Используй реальные function tools (${mode === 'act' ? 'open_project_file, read_project_file, list_project_files, search_project_code, write_project_file, create_custom_subagent, delegate_subagent_task, run_project_command, run_project_git в рамках Библиотеки разрешений' : 'list_project_files, read_project_file, search_project_code'}). В ACT создавай и сохраняй файлы автоматически через write_project_file или через профильного субагента с write_file (readOnly: false). Дождись реальных результатов инструментов перед выводами.`
+          : 'Ты — общий агент ONE CORE AI. В этой ветке нет подключённого проекта: не утверждай, что читал или изменял файлы и запускал команды. Если задача требует рабочего каталога, попроси выбрать проект.';
+
+    const inContextFilesTokens = state.files
+      .filter((file) => file.inContext)
+      .reduce((sum, file) => sum + file.tokensEstimate, 0);
+    const autoInitialFileTokens =
+      useGeneralToolRuntime && activeProj
+        ? Math.ceil(effectiveTokenBudget.maxInitialContextChars / 3.2)
+        : 0;
+    const filesTokens =
+      Math.max(inContextFilesTokens, autoInitialFileTokens) +
+      (state.includeProjectTree ? 180 : 0) +
+      (state.includeTerminalOutput ? 120 : 0);
+    const systemTokens = estimateTextTokens(`${systemContext}\n\n${toolRuntimeInstruction}`);
+    const historyTokens = estimateChatMessagesTokens(history);
+    const draftTokens = estimateTextTokens(promptWithAttachments);
+    const toolSchemaTokens = useGeneralToolRuntime ? 1800 : 0;
+    const estimatedContextTokens = filesTokens + systemTokens + historyTokens + draftTokens + toolSchemaTokens;
+
     if (!activeProj && (route.kind === 'project' || route.kind === 'terminal') && authorityMode !== 'god-pro') {
       set({ pendingProjectPrompt: { prompt: trimmed, sessionId, mode } });
       pushReply(
@@ -2487,6 +2571,46 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
       if (typeof window !== 'undefined') {
         window.dispatchEvent(new CustomEvent('onecore:open-project-modal'));
       }
+      return;
+    }
+
+    const requiresPreflightAdvisory =
+      !options?.bypassPreflight &&
+      !trimmed.startsWith('/') &&
+      (estimatedContextTokens >= Math.floor(activeContextSize * 0.95) ||
+        estimatedContextTokens + effectiveTokenBudget.responseReserveTokens > activeContextSize);
+
+    if (requiresPreflightAdvisory) {
+      const neededTotal = estimatedContextTokens + effectiveTokenBudget.responseReserveTokens;
+      const recommendedCtx = recommendContextSize(neededTotal);
+      const recommendations: string[] = [
+        `Прогноз нагрузки: ~${estimatedContextTokens.toLocaleString('ru-RU')} входных токенов + ${effectiveTokenBudget.responseReserveTokens.toLocaleString('ru-RU')} резерв на полный ответ = ${neededTotal.toLocaleString('ru-RU')} при лимите ${activeContextSize.toLocaleString('ru-RU')} (${Math.round((estimatedContextTokens / activeContextSize) * 100)}%).`,
+      ];
+      if (recommendedCtx > activeContextSize) {
+        recommendations.push(`Увеличьте лимит контекста (n_ctx) минимум до ${recommendedCtx.toLocaleString('ru-RU')} ползунком ниже, чтобы запрос и ответ поместились без обрезки.`);
+      }
+      if (historyTokens > 1500 && history.length > 4) {
+        recommendations.push(`Сократите глубину истории с ${history.length} до 4–6 сообщений — это сразу освободит ~${Math.round(historyTokens * 0.65).toLocaleString('ru-RU')} токенов.`);
+      }
+      if (filesTokens > 2500) {
+        recommendations.push(`Уменьшите авто-контекст файлов проекта (сейчас ~${filesTokens.toLocaleString('ru-RU')} tok) или снимите лишние файлы с контекста.`);
+      }
+      set({
+        contextBudgetAdvisory: {
+          open: true,
+          reason: 'preflight-95',
+          pendingPrompt: prompt,
+          pendingAttachments: attachments,
+          systemTokens,
+          filesTokens,
+          historyTokens,
+          draftTokens,
+          toolSchemaTokens,
+          serverReportedPromptTokens: null,
+          serverReportedCtx: null,
+          recommendations,
+        },
+      });
       return;
     }
 
@@ -2529,7 +2653,7 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
         }),
       }).catch(() => undefined);
     };
-    set({ serverStatus: 'generating', agentActivity: activity });
+    set({ serverStatus: 'generating', agentActivity: activity, tokensPerSec: 0 });
     beginAssistantResponse({
       operationId: agentOperationId,
       roleId: activeRole.id,
@@ -2578,7 +2702,7 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
           proposedCommand?: string;
           diff?: { filePath: string; oldContent: string; newContent: string; summary: string };
           usedLiveLlm?: boolean;
-          usage?: { promptTokens?: number | null; completionTokens?: number | null; totalTokens?: number | null };
+          usage?: { promptTokens?: number | null; completionTokens?: number | null; totalTokens?: number | null; tokensPerSecond?: number | null };
         };
 
         if (!res.ok || !data.ok) {
@@ -2631,6 +2755,11 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
             }
           : undefined;
 
+        const replySpeed = data.usage?.tokensPerSecond ?? null;
+        if (typeof replySpeed === 'number' && replySpeed > 0) {
+          set({ tokensPerSec: replySpeed });
+        }
+
         pushReply(data.replyText || 'Задача выполнена.', {
           roleName: route.kind === 'terminal' ? 'Терминал' : activeRole.name,
           roleId: activeRole.id,
@@ -2642,33 +2771,37 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
           diff: diffObj,
           command: cmdObj,
           tokenUsage: data.usage
-            ? { promptTokens: data.usage.promptTokens ?? null, completionTokens: data.usage.completionTokens ?? null, totalTokens: data.usage.totalTokens ?? null, estimatedPromptTokens: estimatedContextTokens, source: data.usage.totalTokens ? 'provider' : 'estimate', recordedAt: new Date().toISOString() }
-            : { promptTokens: null, completionTokens: null, totalTokens: null, estimatedPromptTokens: estimatedContextTokens, source: 'estimate', recordedAt: new Date().toISOString() },
+            ? {
+                promptTokens: data.usage.promptTokens ?? null,
+                completionTokens: data.usage.completionTokens ?? null,
+                totalTokens: data.usage.totalTokens ?? null,
+                estimatedPromptTokens: estimatedContextTokens,
+                tokensPerSecond: replySpeed,
+                source: data.usage.totalTokens ? 'provider' : 'estimate',
+                recordedAt: new Date().toISOString(),
+              }
+            : {
+                promptTokens: null,
+                completionTokens: null,
+                totalTokens: null,
+                estimatedPromptTokens: estimatedContextTokens,
+                source: 'estimate',
+                recordedAt: new Date().toISOString(),
+              },
         });
 
         await Promise.all([
           get().refreshProjectFiles(activeProj.id),
           get().refreshProjectLogs(activeProj.id),
           get().refreshProjectWorkspace(activeProj.id),
+          get().refreshTokenUsageHistory(),
         ]);
       } else {
-        const history = (state.sessions.find((session) => session.id === sessionId)?.messages ?? [])
-          .filter((message) => (message.role === 'user' || message.role === 'assistant') &&
-            !(message.role === 'assistant' && /<<<?TOOLCALL|<tool_call>/i.test(message.content)))
-          .slice(-24)
-          .map((message) => ({ role: message.role, content: message.content }));
         chatAbortController = new AbortController();
         activeChatCancellationReason = null;
         activeChatAbortController = chatAbortController;
         set({ canCancelActiveChat: true });
         const useProjectTools = useGeneralToolRuntime;
-        const toolRuntimeInstruction = authorityMode === 'god-pro'
-          ? `Ты — Общий агент ONE CORE AI в максимальном неограниченном режиме GodPro (без навязанной роли). ${activeProj ? `Активный проект: «${activeProj.name}» (${activeProj.folderPath}).` : 'Можно работать даже без выбранного проекта.'} Используй реальные function tools (open_project_file, read_project_file, list_project_files, search_project_code, write_project_file, delete_project_file, run_project_command, run_project_git, create_custom_subagent, delegate_subagent_task, list_directory, read_any_file, write_any_file, delete_any_file, exec_system_command).`
-          : authorityMode === 'god'
-            ? `Ты — Общий агент ONE CORE AI в режиме GOD («Бог проекта», без навязанной роли). Подключён проект «${activeProj?.name}». У тебя есть полный доступ к открытию и чтению файлов (open_project_file, read_project_file, list_project_files, search_project_code), созданию кастомных субагентов с правами и задачами (create_custom_subagent, delegate_subagent_task), а также в режиме ACT к write_project_file, delete_project_file, run_project_command и run_project_git. Если нужно создать и сохранить файл с кодом, выполни это автоматически через write_project_file или через созданного субагента (capabilities: ["list_files", "read_file", "write_file"], readOnly: false), не предлагая пользователю создавать файл вручную. Опасные действия, угрожающие крахом (удаление, терминал, секреты/ключевые конфиги, мутирующий git, пути вне проекта), система автоматически ставит на паузу и ждёт подтверждения пользователя. Не имитируй вызовы инструментов текстом.`
-            : useProjectTools
-              ? `Ты — общий агент ONE CORE AI в режиме Standard (${mode.toUpperCase()}). Подключён проект «${activeProj?.name}». Используй реальные function tools (${mode === 'act' ? 'open_project_file, read_project_file, list_project_files, search_project_code, write_project_file, create_custom_subagent, delegate_subagent_task, run_project_command, run_project_git в рамках Библиотеки разрешений' : 'list_project_files, read_project_file, search_project_code'}). В ACT создавай и сохраняй файлы автоматически через write_project_file или через профильного субагента с write_file (readOnly: false). Дождись реальных результатов инструментов перед выводами.`
-              : 'Ты — общий агент ONE CORE AI. В этой ветке нет подключённого проекта: не утверждай, что читал или изменял файлы и запускал команды. Если задача требует рабочего каталога, попроси выбрать проект.';
 
         const requestMessages = [
           {
@@ -2688,6 +2821,8 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
                 mode,
                 authorityMode,
                 customSubagents: state.generalAgentConfig.customSubagents ?? [],
+                contextSize: activeContextSize,
+                tokenBudget: effectiveTokenBudget,
                 provider: {
                   baseUrl: activeProvider.baseUrl,
                   providerId: activeProvider.id,
@@ -2702,12 +2837,45 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
                 model: providerModel,
                 temperature: state.inferenceSettings.temperature,
                 stream: true,
+                contextSize: activeContextSize,
                 messages: requestMessages,
               }),
         });
         if (!resp.ok) {
-          const errorPayload = await resp.json().catch(() => null) as { error?: string } | null;
-          throw new Error(errorPayload?.error || `HTTP ${resp.status}`);
+          const errorPayload = await resp.json().catch(() => null) as {
+            error?: string;
+            code?: string;
+            nPromptTokens?: number | null;
+            nCtx?: number | null;
+          } | null;
+          const errMessage = errorPayload?.error || `HTTP ${resp.status}`;
+          const parsedCtxErr = parseContextExceededError(errMessage);
+          if (errorPayload?.code === 'exceed_context_size_error' || parsedCtxErr.isContextExceeded) {
+            const actualPrompt = errorPayload?.nPromptTokens ?? parsedCtxErr.nPromptTokens ?? estimatedContextTokens;
+            const actualCtx = errorPayload?.nCtx ?? parsedCtxErr.nCtx ?? activeContextSize;
+            const suggestedCtx = recommendContextSize(actualPrompt + effectiveTokenBudget.responseReserveTokens);
+            set({
+              contextBudgetAdvisory: {
+                open: true,
+                reason: 'server-exceeded',
+                pendingPrompt: prompt,
+                pendingAttachments: attachments,
+                systemTokens,
+                filesTokens,
+                historyTokens,
+                draftTokens,
+                toolSchemaTokens,
+                serverReportedPromptTokens: actualPrompt,
+                serverReportedCtx: actualCtx,
+                recommendations: [
+                  `Сервер модели отклонил запрос: ${actualPrompt.toLocaleString('ru-RU')} токенов превысили окно ${actualCtx.toLocaleString('ru-RU')}.`,
+                  `Увеличьте лимит контекста минимум до ${suggestedCtx.toLocaleString('ru-RU')} или сожмите историю и авто-контекст ползунками, затем нажмите «Применить и получить полный ответ».`,
+                ],
+              },
+            });
+            void get().refreshTokenUsageHistory();
+          }
+          throw new Error(errMessage);
         }
 
         if (useProjectTools) {
@@ -2720,6 +2888,12 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
             pendingConfirmations?: CriticalActionConfirmationRequest[];
             createdSubagents?: CustomSubagentBlueprint[];
             toolCalls?: number;
+            usage?: {
+              promptTokens?: number | null;
+              completionTokens?: number | null;
+              totalTokens?: number | null;
+              tokensPerSecond?: number | null;
+            };
             error?: string;
           };
           if (!result.ok || !result.content) throw new Error(result.error || 'Агент не сформировал итоговый отчёт.');
@@ -2740,6 +2914,14 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
             void get().saveSettings();
           }
           const combinedOpened = Array.from(new Set([...(result.openedFiles ?? []), ...(result.writtenFiles ?? [])]));
+          const elapsedSec = Math.max(0.25, (Date.now() - agentStartedAt) / 1000);
+          const completionTok = result.usage?.completionTokens ?? estimateTextTokens(result.content);
+          const measuredSpeed =
+            typeof result.usage?.tokensPerSecond === 'number' && result.usage.tokensPerSecond > 0
+              ? Math.round(result.usage.tokensPerSecond * 10) / 10
+              : Math.round((completionTok / elapsedSec) * 10) / 10;
+          set({ tokensPerSec: measuredSpeed });
+
           pushReply(result.content, {
             roleName: authorityMode === 'god-pro' ? 'Общий агент (GodPro)' : authorityMode === 'god' ? 'Общий агент (GOD)' : 'Общий агент',
             roleId: activeRole.id,
@@ -2749,14 +2931,16 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
             openedFiles: combinedOpened,
             criticalConfirmations: result.pendingConfirmations ?? [],
             tokenUsage: {
-              promptTokens: null,
-              completionTokens: null,
-              totalTokens: null,
-              estimatedPromptTokens: history.reduce((sum, message) => sum + Math.ceil(message.content.length / 4), Math.ceil(promptWithAttachments.length / 4)),
-              source: 'estimate',
+              promptTokens: result.usage?.promptTokens ?? null,
+              completionTokens: result.usage?.completionTokens ?? completionTok,
+              totalTokens: result.usage?.totalTokens ?? null,
+              estimatedPromptTokens: estimatedContextTokens,
+              tokensPerSecond: measuredSpeed,
+              source: result.usage?.totalTokens ? 'provider' : 'estimate',
               recordedAt: new Date().toISOString(),
             },
           });
+          void get().refreshTokenUsageHistory();
           if (activeProj) {
             void Promise.all([
               get().refreshProjectFiles(activeProj.id),
@@ -2779,6 +2963,12 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
           let streamError = '';
           let responseModel = providerModel;
           let streamDone = false;
+          let streamUsage: { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number } | null = null;
+          let serverTimingsSpeed: number | null = null;
+          const streamStartedAt = performance.now();
+          let firstDeltaAt: number | null = null;
+          let lastSpeedUpdateAt = 0;
+
           try {
             while (!streamDone) {
               const { done, value } = await reader.read();
@@ -2800,9 +2990,15 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
                     choices?: Array<{ delta?: { content?: string } }>;
                     error?: { message?: string };
                     model?: string;
+                    usage?: { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number };
+                    timings?: { predicted_per_second?: number };
                     oneCore?: { requestedModel: string; usedModel: string; reason: string };
                   };
                   if (chunk.error?.message) streamError = chunk.error.message;
+                  if (chunk.usage) streamUsage = chunk.usage;
+                  if (typeof chunk.timings?.predicted_per_second === 'number' && Number.isFinite(chunk.timings.predicted_per_second)) {
+                    serverTimingsSpeed = Math.round(chunk.timings.predicted_per_second * 10) / 10;
+                  }
                   if (chunk.oneCore?.usedModel) {
                     responseModel = chunk.oneCore.usedModel;
                     const notice = `Внимание: модель ${chunk.oneCore.requestedModel} исчерпала лимит. Автоматически переключено на ${chunk.oneCore.usedModel} в том же провайдере.\n\n`;
@@ -2814,6 +3010,15 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
                   if (typeof delta === 'string' && delta) {
                     assistantText += delta;
                     appendAssistantDelta(delta);
+                    const nowPerf = performance.now();
+                    if (firstDeltaAt === null) firstDeltaAt = nowPerf;
+                    if (nowPerf - lastSpeedUpdateAt >= 150) {
+                      lastSpeedUpdateAt = nowPerf;
+                      const genSec = Math.max(0.15, (nowPerf - (firstDeltaAt ?? streamStartedAt)) / 1000);
+                      const estOutTokens = estimateTextTokens(assistantText);
+                      const liveTps = serverTimingsSpeed ?? Math.round((estOutTokens / genSec) * 10) / 10;
+                      set({ tokensPerSec: liveTps });
+                    }
                   }
                 } catch {
                   // Ignore incomplete or provider-specific SSE payloads.
@@ -2824,15 +3029,59 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
             if (streamDone) await reader.cancel().catch(() => undefined);
             reader.releaseLock();
           }
-          if (streamError) throw new Error(streamError);
+          if (streamError) {
+            const parsedStreamCtx = parseContextExceededError(streamError);
+            if (parsedStreamCtx.isContextExceeded) {
+              const actualPrompt = parsedStreamCtx.nPromptTokens ?? estimatedContextTokens;
+              const actualCtx = parsedStreamCtx.nCtx ?? activeContextSize;
+              const suggestedCtx = recommendContextSize(actualPrompt + effectiveTokenBudget.responseReserveTokens);
+              set({
+                contextBudgetAdvisory: {
+                  open: true,
+                  reason: 'server-exceeded',
+                  pendingPrompt: prompt,
+                  pendingAttachments: attachments,
+                  systemTokens,
+                  filesTokens,
+                  historyTokens,
+                  draftTokens,
+                  toolSchemaTokens,
+                  serverReportedPromptTokens: actualPrompt,
+                  serverReportedCtx: actualCtx,
+                  recommendations: [
+                    `Поток модели прерван из-за лимита контекста: ${actualPrompt.toLocaleString('ru-RU')} > ${actualCtx.toLocaleString('ru-RU')} токенов.`,
+                    `Рекомендуется увеличить n_ctx минимум до ${suggestedCtx.toLocaleString('ru-RU')} или сократить контекст ползунками.`,
+                  ],
+                },
+              });
+            }
+            throw new Error(streamError);
+          }
           if (!assistantText) throw new Error('Провайдер завершил поток без текста ответа.');
+
+          const finalGenSec = Math.max(0.2, (performance.now() - (firstDeltaAt ?? streamStartedAt)) / 1000);
+          const completionTokens = streamUsage?.completion_tokens ?? estimateTextTokens(assistantText);
+          const promptTokens = streamUsage?.prompt_tokens ?? null;
+          const totalTokens = streamUsage?.total_tokens ?? (promptTokens !== null ? promptTokens + completionTokens : null);
+          const finalSpeed = serverTimingsSpeed ?? Math.round((completionTokens / finalGenSec) * 10) / 10;
+          set({ tokensPerSec: finalSpeed });
+
           pushReply(assistantText, {
             roleName: 'Общий агент',
             roleId: activeRole.id,
             modelName: responseModel,
             providerLabel: `${activeProvider.name} · ${responseModel}`,
-            tokenUsage: { promptTokens: null, completionTokens: null, totalTokens: null, estimatedPromptTokens: history.reduce((sum, message) => sum + Math.ceil(message.content.length / 4), Math.ceil(trimmed.length / 4)), source: 'estimate', recordedAt: new Date().toISOString() },
+            tokenUsage: {
+              promptTokens,
+              completionTokens,
+              totalTokens,
+              estimatedPromptTokens: estimatedContextTokens,
+              tokensPerSecond: finalSpeed,
+              source: streamUsage?.total_tokens ? 'provider' : 'estimate',
+              recordedAt: new Date().toISOString(),
+            },
           });
+          void get().refreshTokenUsageHistory();
         }
       }
     } catch (err) {
@@ -3348,6 +3597,178 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
 
   updateSystemConfig: (patch) =>
     set((s) => ({ systemConfig: { ...s.systemConfig, ...patch } })),
+
+  updateTokenBudget: (patch) =>
+    set((s) => ({
+      tokenBudget: normalizeTokenBudget({ ...s.tokenBudget, ...patch }),
+    })),
+
+  refreshTokenUsageHistory: async () => {
+    try {
+      const res = await fetch('/api/system/token-history?limit=150');
+      const data = (await res.json()) as { ok?: boolean; entries?: TokenUsageHistoryEntry[] };
+      if (res.ok && data.ok && Array.isArray(data.entries)) {
+        set({ tokenUsageHistory: data.entries });
+      }
+    } catch {
+      // Ignore background history refresh failures.
+    }
+  },
+
+  clearTokenUsageHistory: async () => {
+    try {
+      const res = await fetch('/api/system/token-history', { method: 'DELETE' });
+      const data = (await res.json()) as { ok?: boolean };
+      if (res.ok && data.ok) {
+        set({ tokenUsageHistory: [] });
+      }
+    } catch {
+      // Ignore clear failure.
+    }
+  },
+
+  applyContextSizeAndRestartIfNeeded: async (newContextSize) => {
+    const bounded = Math.max(2048, Math.min(262144, Math.round(newContextSize)));
+    const prevCtx = get().inferenceSettings.contextSize;
+    set((s) => ({
+      inferenceSettings: { ...s.inferenceSettings, contextSize: bounded },
+    }));
+    const saved = await get().saveSettings();
+    if (!saved.ok) return saved;
+
+    const current = get();
+    if (
+      bounded !== prevCtx &&
+      current.modelSource === 'llama-server' &&
+      ['ready', 'error'].includes(current.serverStatus)
+    ) {
+      set({ serverStatus: 'loading', llamaServerError: null });
+      try {
+        await fetch('/api/models/llama-cpp/stop', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ approved: true }),
+        });
+        const startRes = await fetch('/api/models/llama-cpp/start', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ approved: true }),
+        });
+        const startData = (await startRes.json()) as { ok?: boolean; status?: ServerStatus; error?: string };
+        if (!startRes.ok || !startData.ok) {
+          throw new Error(startData.error || `HTTP ${startRes.status}`);
+        }
+        set({ serverStatus: startData.status ?? 'ready', llamaServerError: null });
+      } catch (err) {
+        const message = err instanceof Error ? err.message : 'Не удалось перезапустить llama-server с новым n_ctx';
+        set({ serverStatus: 'error', llamaServerError: message });
+        return { ok: false, error: message };
+      }
+    }
+    return { ok: true };
+  },
+
+  openContextBudgetModal: (opts) => {
+    const state = get();
+    const activeProj = state.projects.find((p) => p.id === state.activeProjectId);
+    const activeSession = state.sessions.find((s) => s.id === state.activeSessionId);
+    const activeSkills = state.skills.filter((sk) => sk.enabled);
+    const enabledRoles = state.roles.filter((r) => state.enabledRoleIds.includes(r.id));
+    const systemText = [
+      enabledRoles.length > 0
+        ? [GENERAL_AGENT_SYSTEM_PROMPT, ...enabledRoles.map((r) => r.systemPrompt)].join('\n\n')
+        : [state.generalAgentConfig.systemPrompt, state.generalAgentConfig.instructions, state.generalAgentConfig.behaviorSchema].join('\n\n'),
+      state.directives.filter((d) => d.enabled).map((d) => `${d.title}\n${d.instruction}`).join('\n\n'),
+      activeProj ? `${activeProj.name}\n${activeProj.description}\n${state.projectWorkspace.plan?.content ?? ''}` : '',
+      state.memoryDocs.map((m) => m.content).join('\n\n'),
+      activeSkills.map((s) => s.contentMarkdown).join('\n\n'),
+    ].filter(Boolean).join('\n\n');
+
+    const historyMsgs = (activeSession?.messages ?? [])
+      .filter((m) => m.role === 'user' || m.role === 'assistant')
+      .slice(-state.tokenBudget.maxHistoryMessages)
+      .map((m) => ({ role: m.role, content: m.content }));
+    const inContextFilesTokens = state.files.filter((f) => f.inContext).reduce((sum, f) => sum + f.tokensEstimate, 0);
+    const autoProjTokens = activeProj ? Math.ceil(state.tokenBudget.maxInitialContextChars / 3.2) : 0;
+    const filesTokens =
+      Math.max(inContextFilesTokens, autoProjTokens) +
+      (state.includeProjectTree ? 180 : 0) +
+      (state.includeTerminalOutput ? 120 : 0);
+    const systemTokens = estimateTextTokens(systemText) + (activeProj ? 400 : 120);
+    const historyTokens = estimateChatMessagesTokens(historyMsgs);
+    const draftTokens = estimateTextTokens(opts?.pendingPrompt ?? '');
+    const toolSchemaTokens = activeProj || state.generalAgentConfig.authorityMode === 'god-pro' ? 1800 : 0;
+    const total = systemTokens + filesTokens + historyTokens + draftTokens + toolSchemaTokens;
+    const ctx = state.inferenceSettings.contextSize;
+    const pct = Math.round((total / Math.max(1, ctx)) * 100);
+    const suggestedCtx = recommendContextSize(total + state.tokenBudget.responseReserveTokens);
+
+    const recommendations: string[] = [];
+    if (opts?.serverReportedPromptTokens && opts?.serverReportedCtx) {
+      recommendations.push(
+        `Сервер сообщил о переполнении: ${opts.serverReportedPromptTokens.toLocaleString('ru-RU')} токенов > ${opts.serverReportedCtx.toLocaleString('ru-RU')}.`,
+      );
+    } else if (pct >= 90) {
+      recommendations.push(
+        `Текущий контекст загружен на ${pct}% (${total.toLocaleString('ru-RU')} / ${ctx.toLocaleString('ru-RU')}). Рекомендуется увеличить n_ctx до ${suggestedCtx.toLocaleString('ru-RU')} или сократить историю/файлы.`,
+      );
+    } else {
+      recommendations.push(
+        `Общая оценка контекста: ${total.toLocaleString('ru-RU')} / ${ctx.toLocaleString('ru-RU')} (${pct}%). Настройте баланс скорости, глубины истории и полноты ответа.`,
+      );
+    }
+
+    set({
+      contextBudgetAdvisory: {
+        open: true,
+        reason: opts?.reason ?? 'manual',
+        pendingPrompt: opts?.pendingPrompt ?? '',
+        pendingAttachments: opts?.pendingAttachments ?? [],
+        systemTokens,
+        filesTokens,
+        historyTokens,
+        draftTokens,
+        toolSchemaTokens,
+        serverReportedPromptTokens: opts?.serverReportedPromptTokens ?? null,
+        serverReportedCtx: opts?.serverReportedCtx ?? null,
+        recommendations,
+      },
+    });
+  },
+
+  closeContextBudgetModal: () => set({ contextBudgetAdvisory: null }),
+
+  resolveContextBudgetAndSend: async (opts) => {
+    const advisory = get().contextBudgetAdvisory;
+    if (opts.tokenBudgetPatch) {
+      get().updateTokenBudget(opts.tokenBudgetPatch);
+    }
+    if (Array.isArray(opts.dropInContextFiles) && opts.dropInContextFiles.length > 0) {
+      const dropSet = new Set(opts.dropInContextFiles);
+      set((s) => ({
+        files: s.files.map((f) => (dropSet.has(f.path) ? { ...f, inContext: false } : f)),
+      }));
+    }
+    if (typeof opts.includeProjectTree === 'boolean') {
+      set({ includeProjectTree: opts.includeProjectTree });
+    }
+    if (typeof opts.includeTerminalOutput === 'boolean') {
+      set({ includeTerminalOutput: opts.includeTerminalOutput });
+    }
+    await get().applyContextSizeAndRestartIfNeeded(opts.contextSize);
+    set({ contextBudgetAdvisory: null });
+
+    if (opts.resend && advisory?.pendingPrompt) {
+      await get().sendPrompt(advisory.pendingPrompt, {
+        attachments: advisory.pendingAttachments,
+        bypassPreflight: true,
+        skipUserMessage: advisory.reason === 'server-exceeded',
+        contextSizeOverride: opts.contextSize,
+        tokenBudgetOverride: opts.tokenBudgetPatch,
+        historyLimitOverride: opts.tokenBudgetPatch?.maxHistoryMessages,
+      });
+    }
+  },
 
   toggleServerPower: async () => {
     const shouldStop = ['ready', 'generating', 'error'].includes(get().serverStatus);
