@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import Ajv2020 from 'ajv/dist/2020.js';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -6007,38 +6008,41 @@ test('Playbook v1 Draft schema defines strict structure and rejects invalid cont
     return errors;
   };
 
+  const ajv = new Ajv2020({ allErrors: true, strict: false });
+  const validateSchema = ajv.compile(schema as any);
+  assert.equal(validateSchema(validPlaybook), true, JSON.stringify(validateSchema.errors));
   assert.deepEqual(contractErrors(validPlaybook), []);
 
   const extraField = structuredClone(validPlaybook) as any;
   extraField.unexpected = true;
-  assert.ok(contractErrors(extraField).some((error) => error === 'root.unexpected'));
+  assert.equal(validateSchema(extraField), false);
 
   const fixedWithAllowed = structuredClone(validPlaybook) as any;
   fixedWithAllowed.phases[0].allowed_specializations = ['specialist.analysis'];
-  assert.ok(contractErrors(fixedWithAllowed).some((error) => error.endsWith('selection.fixed')));
+  assert.equal(validateSchema(fixedWithAllowed), false);
 
   const fixedWithoutSpecialization = structuredClone(validPlaybook) as any;
   delete fixedWithoutSpecialization.phases[0].fixed_specialization;
-  assert.ok(contractErrors(fixedWithoutSpecialization).some((error) => error.endsWith('selection.fixed')));
+  assert.equal(validateSchema(fixedWithoutSpecialization), false);
 
   const systemChoiceEmpty = structuredClone(validPlaybook) as any;
   systemChoiceEmpty.phases[0].selection = 'system_choice';
   delete systemChoiceEmpty.phases[0].fixed_specialization;
   systemChoiceEmpty.phases[0].allowed_specializations = [];
-  assert.ok(contractErrors(systemChoiceEmpty).some((error) => error.endsWith('selection.system_choice')));
+  assert.equal(validateSchema(systemChoiceEmpty), false);
 
   const systemChoiceMissing = structuredClone(validPlaybook) as any;
   systemChoiceMissing.phases[0].selection = 'system_choice';
   delete systemChoiceMissing.phases[0].fixed_specialization;
-  assert.ok(contractErrors(systemChoiceMissing).some((error) => error.endsWith('selection.system_choice')));
+  assert.equal(validateSchema(systemChoiceMissing), false);
 
   const bothRoutes = structuredClone(validPlaybook) as any;
   bothRoutes.phases[0].transitions = [{ when: 'always', target: 'completed' }];
-  assert.ok(contractErrors(bothRoutes).some((error) => error.endsWith('next_transitions')));
+  assert.equal(validateSchema(bothRoutes), false);
 
   const noRoute = structuredClone(validPlaybook) as any;
   delete noRoute.phases[0].next;
-  assert.ok(contractErrors(noRoute).some((error) => error.endsWith('next_transitions')));
+  assert.equal(validateSchema(noRoute), false);
 
   const misplacedAlways = structuredClone(validPlaybook) as any;
   delete misplacedAlways.phases[0].next;
@@ -6046,23 +6050,24 @@ test('Playbook v1 Draft schema defines strict structure and rejects invalid cont
     { when: 'always', target: 'completed' },
     { when: { op: 'exists', path: 'artifacts.result' }, target: 'failed' },
   ];
+  assert.equal(validateSchema(misplacedAlways), true, 'JSON Schema handles structure; graph ordering is checked separately');
   assert.ok(contractErrors(misplacedAlways).some((error) => error.endsWith('always_position')));
 
   const invalidTerminal = structuredClone(validPlaybook) as any;
   invalidTerminal.phases[0].next = 'done';
-  assert.ok(contractErrors(invalidTerminal).some((error) => error.endsWith('next_target')));
+  assert.equal(validateSchema(invalidTerminal), false);
 
   const invalidOperator = structuredClone(validPlaybook) as any;
   delete invalidOperator.phases[0].next;
   invalidOperator.phases[0].transitions = [
     { when: { op: 'exec', left: { value: 1 }, right: { value: 1 } }, target: 'completed' },
   ];
-  assert.ok(contractErrors(invalidOperator).some((error) => error.endsWith('expression')));
+  assert.equal(validateSchema(invalidOperator), false);
 
   const invalidSource = structuredClone(validPlaybook) as any;
   delete invalidSource.phases[0].next;
   invalidSource.phases[0].transitions = [
     { when: { op: 'exists', path: 'secrets.api_key' }, target: 'completed' },
   ];
-  assert.ok(contractErrors(invalidSource).some((error) => error.endsWith('expression')));
+  assert.equal(validateSchema(invalidSource), false);
 });
