@@ -48,11 +48,18 @@ export const SecondaryTabBar: React.FC<SecondaryTabBarProps> = ({
               )}
             >
               {item.icon && (
-                <span className={cn('shrink-0', active ? 'text-blue-600 dark:text-blue-400' : 'text-zinc-400')} role="img" aria-hidden="true">
+                <span
+                  className={cn(
+                    'inline-flex h-4 w-4 shrink-0 items-center justify-center',
+                    active ? 'text-blue-600 dark:text-blue-400' : 'text-zinc-400',
+                  )}
+                  role="img"
+                  aria-hidden="true"
+                >
                   {item.icon}
                 </span>
               )}
-              <span>{item.label}</span>
+              <span className="leading-5 tabular-nums">{item.label}</span>
             </button>
           );
         })}

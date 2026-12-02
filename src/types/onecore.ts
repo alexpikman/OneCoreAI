@@ -949,6 +949,9 @@ export interface VoiceSettingsConfig {
   voiceModeEnabled: boolean;
   autoSendTranscript: boolean;
   autoSpeakResponses: boolean;
+  autoConnectToProject?: boolean;
+  connectedProjectId?: string;
+  voiceServerPort?: number;
   sttProvider: 'local-whisper' | 'openai-compatible';
   sttModelId: string;
   sttEndpointUrl: string;
@@ -988,6 +991,47 @@ export interface VoiceRuntimeProbe {
   usesWindowsSystemTts: false;
   stt: VoiceAdapterProbeStatus;
   tts: VoiceAdapterProbeStatus;
+}
+
+export interface VoiceServerStatusSnapshot {
+  status: 'stopped' | 'starting' | 'ready' | 'error';
+  host: string;
+  port: number;
+  baseUrl: string;
+  startedAt: string | null;
+  sttReady: boolean;
+  ttsReady: boolean;
+  sttReason: string;
+  ttsReason: string;
+  connectedProjectId: string | null;
+  connectedProjectName: string | null;
+  logs: string[];
+  error: string | null;
+}
+
+export interface VoiceInstallOperationProgress {
+  active: boolean;
+  engine: 'piper' | 'whisper' | null;
+  phase: 'idle' | 'searching' | 'downloading' | 'extracting' | 'verifying' | 'completed' | 'error';
+  message: string;
+  percent: number | null;
+  updatedAt: string;
+}
+
+export interface VoiceEngineInstallStatus {
+  runtimeRoot: string;
+  piper: {
+    installed: boolean;
+    executablePath: string | null;
+    version: string | null;
+  };
+  whisper: {
+    installed: boolean;
+    executablePath: string | null;
+    serverExecutablePath: string | null;
+    version: string | null;
+  };
+  operation: VoiceInstallOperationProgress;
 }
 
 export interface TrayNotification {

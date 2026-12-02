@@ -109,7 +109,9 @@ export const CenterAgentPane: React.FC = () => {
     voiceError,
     voiceInputLevel,
     voiceRuntimeProbe,
+    voiceServerBusy,
     refreshVoiceRuntimeProbe,
+    connectVoiceToProject,
     toggleVoiceMode,
     startVoiceRecording,
     stopVoiceRecordingAndTranscribe,
@@ -1322,7 +1324,7 @@ export const CenterAgentPane: React.FC = () => {
                     <span className="truncate">
                       Голосовой режим включён · Голос: <span className="font-mono">{voiceConfig.ttsVoiceId}</span>
                       {voiceRuntimeProbe && (!voiceRuntimeProbe.stt.ready || !voiceRuntimeProbe.tts.ready)
-                        ? ' · Требуется настройка моделей/раннера'
+                        ? ` · ${!voiceRuntimeProbe.tts.ready ? voiceRuntimeProbe.tts.reason : voiceRuntimeProbe.stt.reason}`
                         : ''}
                     </span>
                   </>
@@ -1354,6 +1356,16 @@ export const CenterAgentPane: React.FC = () => {
                     className="underline hover:opacity-80"
                   >
                     Сбросить
+                  </button>
+                )}
+                {(voiceError || (voiceRuntimeProbe && (!voiceRuntimeProbe.stt.ready || !voiceRuntimeProbe.tts.ready))) && (
+                  <button
+                    type="button"
+                    disabled={voiceServerBusy}
+                    onClick={() => void connectVoiceToProject({ startServer: true, enableVoiceMode: true })}
+                    className="font-medium text-emerald-700 dark:text-emerald-400 hover:underline disabled:opacity-50"
+                  >
+                    {voiceServerBusy ? 'Подключение…' : 'Автоподключение'}
                   </button>
                 )}
                 <button

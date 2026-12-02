@@ -5854,6 +5854,158 @@ test('Voice API enforces auth, approval, SSRF guard, honest runtime probe, local
   }
 });
 
+test('Voice runtime checks, managed Voice Server lifecycle, and project auto-connect enforce security and honest readiness', async () => {
+  const initialSettingsRes = await jsonReq<{ ok: boolean; settings: Record<string, unknown> }>('/api/settings');
+  assert.equal(initialSettingsRes.status, 200);
+  const originalSettings = initialSettingsRes.data.settings;
+
+  // Auth checks on read endpoints
+  for (const routePath of ['/api/voice/runtime/checks', '/api/voice/server/status']) {
+    const unauth = await fetch(`${apiBaseUrl}${routePath}`, {
+      headers: { Origin: new URL(apiBaseUrl).origin },
+    });
+    assert.equal(unauth.status, 401, `Expected 401 on unauthenticated ${routePath}`);
+  }
+
+  // Approval checks on side-effect endpoints
+  for (const [routePath, payload] of [
+    ['/api/voice/runtime/install', { engine: 'piper' }],
+    ['/api/voice/server/start', { port: 0 }],
+    ['/api/voice/server/stop', {}],
+    ['/api/voice/project/connect', { port: 0 }],
+  ] as const) {
+    const unapproved = await jsonReq<{ ok: boolean; error: string }>(routePath, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+    assert.equal(unapproved.status, 403, `Expected 403 without approval on ${routePath}`);
+    assert.equal(unapproved.data.ok, false);
+  }
+
+  // Runtime checks & initial server status
+  const checksRes = await jsonReq<{
+    ok: boolean;
+    install: {
+      runtimeRoot: string;
+      piper: { installed: boolean; executablePath: string | null };
+      whisper: { installed: boolean; executablePath: string | null };
+      operation: { active: boolean; phase: string };
+    };
+    server: { status: string; host: string; baseUrl: string };
+  }>('/api/voice/runtime/checks');
+  assert.equal(checksRes.status, 200);
+  assert.equal(checksRes.data.ok, true);
+  assert.ok(checksRes.data.install.runtimeRoot.length > 0);
+  assert.equal(typeof checksRes.data.install.piper.installed, 'boolean');
+  assert.equal(typeof checksRes.data.install.whisper.installed, 'boolean');
+  assert.equal(checksRes.data.install.operation.active, false);
+  assert.equal(checksRes.data.server.host, '127.0.0.1');
+
+  // Invalid engine name must return 400
+  const invalidEngineRes = await jsonReq<{ ok: boolean; error: string }>('/api/voice/runtime/install', {
+    method: 'POST',
+    headers: { 'X-OneCore-Approval': 'user-confirmed' },
+    body: JSON.stringify({ approved: true, engine: 'unknown-engine' }),
+  });
+  assert.equal(invalidEngineRes.status, 400);
+  assert.equal(invalidEngineRes.data.ok, false);
+
+  try {
+    // Start managed Voice Server on ephemeral loopback port 0
+    const startRes = await jsonReq<{
+      ok: boolean;
+      server: {
+        status: string;
+        host: string;
+        port: number;
+        baseUrl: string;
+        sttReady: boolean;
+        ttsReady: boolean;
+      };
+      probe: { stt: { ready: boolean }; tts: { ready: boolean } };
+    }>('/api/voice/server/start', {
+      method: 'POST',
+      headers: { 'X-OneCore-Approval': 'user-confirmed' },
+      body: JSON.stringify({ approved: true, port: 0 }),
+    });
+    assert.equal(startRes.status, 200);
+    assert.equal(startRes.data.ok, true);
+    assert.equal(startRes.data.server.status, 'ready');
+    assert.equal(startRes.data.server.host, '127.0.0.1');
+    assert.ok(startRes.data.server.port > 0);
+    assert.equal(startRes.data.server.sttReady, false);
+    assert.equal(startRes.data.server.ttsReady, false);
+
+    // Probe OpenAI-compatible /health and /v1/models on managed server
+    const serverOrigin = `http://127.0.0.1:${startRes.data.server.port}`;
+    const healthResp = await fetch(`${serverOrigin}/health`);
+    assert.equal(healthResp.status, 200);
+    const healthJson = (await healthResp.json()) as {
+      ok: boolean;
+      service: string;
+      sttReady: boolean;
+      ttsReady: boolean;
+    };
+    assert.equal(healthJson.ok, true);
+    assert.equal(healthJson.service, 'onecore-voice-server');
+    assert.equal(healthJson.sttReady, false);
+    assert.equal(healthJson.ttsReady, false);
+
+    const modelsResp = await fetch(`${serverOrigin}/v1/models`);
+    assert.equal(modelsResp.status, 200);
+    const modelsJson = (await modelsResp.json()) as { object: string; data: unknown[] };
+    assert.equal(modelsJson.object, 'list');
+    assert.ok(Array.isArray(modelsJson.data));
+
+    // Stop managed Voice Server
+    const stopRes = await jsonReq<{
+      ok: boolean;
+      server: { status: string };
+    }>('/api/voice/server/stop', {
+      method: 'POST',
+      headers: { 'X-OneCore-Approval': 'user-confirmed' },
+      body: JSON.stringify({ approved: true }),
+    });
+    assert.equal(stopRes.status, 200);
+    assert.equal(stopRes.data.server.status, 'stopped');
+
+    // Auto-connect to project updates settings, starts server, and provides actionable nextSteps
+    const connectRes = await jsonReq<{
+      ok: boolean;
+      voiceConfig: {
+        voiceModeEnabled: boolean;
+        autoSpeakResponses: boolean;
+        autoConnectToProject: boolean;
+      };
+      server: { status: string; port: number };
+      probe: { usesWindowsSystemTts: boolean; stt: { ready: boolean }; tts: { ready: boolean } };
+      nextSteps: string[];
+    }>('/api/voice/project/connect', {
+      method: 'POST',
+      headers: { 'X-OneCore-Approval': 'user-confirmed' },
+      body: JSON.stringify({ approved: true, port: 0 }),
+    });
+    assert.equal(connectRes.status, 200);
+    assert.equal(connectRes.data.ok, true);
+    assert.equal(connectRes.data.voiceConfig.voiceModeEnabled, true);
+    assert.equal(connectRes.data.voiceConfig.autoSpeakResponses, true);
+    assert.equal(connectRes.data.voiceConfig.autoConnectToProject, true);
+    assert.equal(connectRes.data.server.status, 'ready');
+    assert.equal(connectRes.data.probe.usesWindowsSystemTts, false);
+    assert.ok(connectRes.data.nextSteps.length > 0);
+  } finally {
+    await jsonReq('/api/voice/server/stop', {
+      method: 'POST',
+      headers: { 'X-OneCore-Approval': 'user-confirmed' },
+      body: JSON.stringify({ approved: true }),
+    });
+    await jsonReq('/api/settings', {
+      method: 'PUT',
+      body: JSON.stringify({ settings: originalSettings }),
+    });
+  }
+});
+
 
 
 

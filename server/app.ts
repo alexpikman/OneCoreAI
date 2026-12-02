@@ -127,6 +127,13 @@ import {
   synthesizeSpeechAudio,
   transcribeAudioBuffer,
 } from './voiceRuntime';
+import { getVoiceInstallationStatus, installVoiceEngineRuntime } from './voiceInstaller';
+import {
+  connectVoiceToProject,
+  getVoiceServerStatus,
+  startVoiceServer,
+  stopVoiceServer,
+} from './voiceServerRuntime';
 
 interface HFModelRaw {
   id: string;
@@ -3948,6 +3955,109 @@ export function createApiApp(rootDir: string = process.cwd()): express.Express {
       res.status(409).json({
         ok: false,
         error: err instanceof Error ? err.message : 'Ошибка синтеза речи',
+      });
+    }
+  });
+
+  app.get('/api/voice/runtime/checks', async (_req, res) => {
+    try {
+      const manifest = await readAppSettings().catch(() => null);
+      const voiceCfg = manifest?.settings.voiceConfig;
+      const [install, server] = await Promise.all([
+        getVoiceInstallationStatus(voiceCfg?.sttBinaryPath, voiceCfg?.ttsBinaryPath),
+        getVoiceServerStatus(),
+      ]);
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({ ok: true, install, server });
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Не удалось проверить голосовые движки',
+      });
+    }
+  });
+
+  app.post('/api/voice/runtime/install', async (req, res) => {
+    const engine = req.body?.engine === 'whisper' ? 'whisper' : req.body?.engine === 'piper' ? 'piper' : null;
+    if (!engine) {
+      res.status(400).json({ ok: false, error: 'Укажите движок: piper или whisper.' });
+      return;
+    }
+    if (!requireSideEffectApproval(req, res, 'voice.server-manage', `voice-install-${engine}`)) return;
+    try {
+      const result = await installVoiceEngineRuntime(engine);
+      const [probe, server, manifest] = await Promise.all([
+        probeVoiceRuntime(),
+        getVoiceServerStatus(),
+        readAppSettings().catch(() => null),
+      ]);
+      const voiceCfg = manifest?.settings.voiceConfig;
+      const install = await getVoiceInstallationStatus(voiceCfg?.sttBinaryPath, voiceCfg?.ttsBinaryPath);
+      res.json({ ok: true, result, install, probe, server });
+    } catch (err) {
+      res.status(400).json({
+        ok: false,
+        error: err instanceof Error ? err.message : `Не удалось установить голосовой движок ${engine}`,
+      });
+    }
+  });
+
+  app.get('/api/voice/server/status', async (_req, res) => {
+    try {
+      const server = await getVoiceServerStatus();
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({ ok: true, server });
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Не удалось получить статус голосового сервера',
+      });
+    }
+  });
+
+  app.post('/api/voice/server/start', async (req, res) => {
+    if (!requireSideEffectApproval(req, res, 'voice.server-manage', 'voice-server-start')) return;
+    try {
+      const port = typeof req.body?.port === 'number' ? req.body.port : undefined;
+      const projectId = typeof req.body?.projectId === 'string' ? req.body.projectId : undefined;
+      const server = await startVoiceServer({ port, projectId });
+      const probe = await probeVoiceRuntime();
+      res.json({ ok: true, server, probe });
+    } catch (err) {
+      res.status(400).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Не удалось запустить голосовой сервер',
+      });
+    }
+  });
+
+  app.post('/api/voice/server/stop', async (req, res) => {
+    if (!requireSideEffectApproval(req, res, 'voice.server-manage', 'voice-server-stop')) return;
+    try {
+      const server = await stopVoiceServer();
+      const probe = await probeVoiceRuntime();
+      res.json({ ok: true, server, probe });
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Не удалось остановить голосовой сервер',
+      });
+    }
+  });
+
+  app.post('/api/voice/project/connect', async (req, res) => {
+    if (!requireSideEffectApproval(req, res, 'voice.server-manage', 'voice-project-connect')) return;
+    try {
+      const projectId = typeof req.body?.projectId === 'string' ? req.body.projectId : undefined;
+      const startServer = req.body?.startServer !== false;
+      const enableVoiceMode = req.body?.enableVoiceMode !== false;
+      const port = typeof req.body?.port === 'number' ? req.body.port : undefined;
+      const result = await connectVoiceToProject({ projectId, startServer, enableVoiceMode, port });
+      res.json({ ok: true, ...result });
+    } catch (err) {
+      res.status(400).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Не удалось подключить голосовой контур к проекту',
       });
     }
   });

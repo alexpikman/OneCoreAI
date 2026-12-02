@@ -431,17 +431,8 @@ export async function saveAppSettings(incomingSettings: PersistedAppSettings): P
   return { ...manifest, settings: safeSettings };
 }
 
-export async function saveGeneralAgentAuthorityState(patch: {
-  authorityMode?: 'standard' | 'god' | 'god-pro';
-  godProActivation?: {
-    activatedAt: string;
-    controlPhraseVerified: boolean;
-    stage1Accepted: boolean;
-    stage3WaiverAccepted: boolean;
-  } | null;
-}): Promise<SettingsManifest> {
-  const existing = await readInternalAppSettings();
-  const baseSettings: PersistedAppSettings = existing?.settings ?? {
+function createDefaultPersistedSettings(): PersistedAppSettings {
+  return {
     theme: 'light',
     uiStyle: 'mica-windows',
     settingsSection: 'ui-chat',
@@ -557,6 +548,19 @@ export async function saveGeneralAgentAuthorityState(patch: {
     },
     gateways: [],
   };
+}
+
+export async function saveGeneralAgentAuthorityState(patch: {
+  authorityMode?: 'standard' | 'god' | 'god-pro';
+  godProActivation?: {
+    activatedAt: string;
+    controlPhraseVerified: boolean;
+    stage1Accepted: boolean;
+    stage3WaiverAccepted: boolean;
+  } | null;
+}): Promise<SettingsManifest> {
+  const existing = await readInternalAppSettings();
+  const baseSettings: PersistedAppSettings = existing?.settings ?? createDefaultPersistedSettings();
 
   const prevGeneral = baseSettings.generalAgentConfig ?? {
     instructions: '',
@@ -574,6 +578,24 @@ export async function saveGeneralAgentAuthorityState(patch: {
       ...(patch.authorityMode !== undefined ? { authorityMode: patch.authorityMode } : {}),
       ...(patch.godProActivation !== undefined ? { godProActivation: patch.godProActivation } : {}),
     },
+  };
+
+  return saveAppSettings(updated);
+}
+
+export async function saveVoiceConfigPatch(
+  patch: Partial<NonNullable<PersistedAppSettings['voiceConfig']>>,
+): Promise<SettingsManifest> {
+  const existing = await readInternalAppSettings();
+  const baseSettings: PersistedAppSettings = existing?.settings ?? createDefaultPersistedSettings();
+
+  const prevVoice = normalizeVoiceConfig(baseSettings.voiceConfig);
+  const updated: PersistedAppSettings = {
+    ...baseSettings,
+    voiceConfig: normalizeVoiceConfig({
+      ...prevVoice,
+      ...patch,
+    }),
   };
 
   return saveAppSettings(updated);

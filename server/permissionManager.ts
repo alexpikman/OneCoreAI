@@ -51,6 +51,7 @@ export type SideEffectPermissionScope =
   | 'configuration.pair'
   | 'voice.model-download'
   | 'voice.model-manage'
+  | 'voice.server-manage'
   | 'voice.audio';
 
 export interface PermissionDecision {

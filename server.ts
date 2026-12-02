@@ -5,6 +5,7 @@ import path from 'path';
 import { createApiApp } from './server/app';
 import { flushAgentJournal } from './server/agentJournal';
 import { stopLlamaCppServer } from './server/llamaCppRuntime';
+import { stopVoiceServer } from './server/voiceServerRuntime';
 
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
 
@@ -162,6 +163,7 @@ export const removeStyle = (id) => {
 
     try {
       await stopLlamaCppServer();
+      await stopVoiceServer();
       await flushAgentJournal();
       process.exitCode = exitCode;
     } catch (error) {

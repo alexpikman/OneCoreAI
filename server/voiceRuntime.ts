@@ -7,9 +7,10 @@ import path from 'path';
 import { promisify } from 'util';
 import type { LocalVoiceModel, VoiceRuntimeProbe, VoiceSettingsConfig } from '../src/types/onecore';
 import { DEFAULT_VOICE_CONFIG, normalizeVoiceConfig } from '../src/data/voiceModelsCatalog';
-import { ensureOneCoreDirs, expandUserPath } from './paths';
+import { ensureOneCoreDirs } from './paths';
 import { getVoiceRuntimeSecrets, readAppSettings } from './settingsManager';
 import { getVoiceModel, listVoiceModels } from './voiceModelsManager';
+import { findVoiceBinary } from './voiceInstaller';
 
 const execFileAsync = promisify(execFile);
 
@@ -58,9 +59,16 @@ export function validateVoiceServiceEndpoint(rawUrl: string): URL {
   throw new Error('Внешний голосовой сервис должен использовать HTTPS (HTTP разрешён только для localhost / 127.0.0.1).');
 }
 
-export async function resolveVoiceBinary(binaryInput: string): Promise<{ found: boolean; resolvedPath: string | null }> {
+export async function resolveVoiceBinary(
+  binaryInput: string,
+  kind?: 'stt' | 'tts',
+): Promise<{ found: boolean; resolvedPath: string | null }> {
   const configured = binaryInput.trim();
   if (!configured) return { found: false, resolvedPath: null };
+
+  if (kind) {
+    return findVoiceBinary(kind, configured);
+  }
 
   const looksLikePath =
     path.isAbsolute(configured) ||
@@ -70,15 +78,7 @@ export async function resolveVoiceBinary(binaryInput: string): Promise<{ found: 
     configured.includes('%');
 
   if (looksLikePath) {
-    try {
-      const expanded = expandUserPath(configured);
-      if (fs.existsSync(expanded) && fs.statSync(expanded).isFile()) {
-        return { found: true, resolvedPath: expanded };
-      }
-    } catch {
-      return { found: false, resolvedPath: null };
-    }
-    return { found: false, resolvedPath: null };
+    return findVoiceBinary('tts', configured);
   }
 
   // Only allow safe bare command names without shell metacharacters.
@@ -105,7 +105,11 @@ export async function resolveVoiceBinary(binaryInput: string): Promise<{ found: 
   return { found: false, resolvedPath: null };
 }
 
-async function probeHttpEndpoint(baseUrl: string, apiKey?: string | null): Promise<boolean> {
+async function probeHttpEndpoint(
+  baseUrl: string,
+  apiKey?: string | null,
+  role?: 'stt' | 'tts',
+): Promise<boolean> {
   let safeUrl: URL;
   try {
     safeUrl = validateVoiceServiceEndpoint(baseUrl);
@@ -114,7 +118,7 @@ async function probeHttpEndpoint(baseUrl: string, apiKey?: string | null): Promi
   }
 
   const normalized = safeUrl.toString().replace(/\/+$/, '');
-  const candidates = [`${normalized}/models`, normalized.replace(/\/v1$/, '') + '/health', normalized];
+  const candidates = [normalized.replace(/\/v1$/, '') + '/health', `${normalized}/models`, normalized];
   const headers: Record<string, string> = {};
   if (apiKey?.trim()) {
     headers.Authorization = `Bearer ${apiKey.trim()}`;
@@ -127,6 +131,21 @@ async function probeHttpEndpoint(baseUrl: string, apiKey?: string | null): Promi
         headers,
         signal: AbortSignal.timeout(PROBE_TIMEOUT_MS),
       });
+      if (url.endsWith('/health') && resp.ok) {
+        const contentType = resp.headers.get('content-type') || '';
+        if (contentType.includes('application/json')) {
+          const payload = (await resp.json().catch(() => null)) as
+            | { service?: string; sttReady?: boolean; ttsReady?: boolean }
+            | null;
+          if (payload?.service === 'onecore-voice-server') {
+            return role === 'stt'
+              ? Boolean(payload.sttReady)
+              : role === 'tts'
+                ? Boolean(payload.ttsReady)
+                : Boolean(payload.sttReady || payload.ttsReady);
+          }
+        }
+      }
       try {
         await resp.body?.cancel();
       } catch {
@@ -159,14 +178,16 @@ async function loadEffectiveVoiceConfig(): Promise<{
   };
 }
 
-function selectActiveVoiceModel(
+export function selectActiveVoiceModel(
   kind: 'stt' | 'tts',
   configuredModelId: string,
   models: LocalVoiceModel[],
 ): LocalVoiceModel | null {
   if (configuredModelId) {
     const explicit = models.find((m) => m.id === configuredModelId && m.kind === kind);
-    if (explicit) return explicit;
+    if (explicit && explicit.status === 'ready' && fs.existsSync(explicit.localPath)) {
+      return explicit;
+    }
   }
   return models.find((m) => m.kind === kind && m.status === 'ready' && fs.existsSync(m.localPath)) ?? null;
 }
@@ -180,10 +201,10 @@ export async function probeVoiceRuntime(overrideConfig?: Partial<VoiceSettingsCo
   // Probe STT
   const sttModel = selectActiveVoiceModel('stt', config.sttModelId, models);
   const sttModelReady = Boolean(sttModel && sttModel.status === 'ready' && fs.existsSync(sttModel.localPath));
-  const sttBinary = await resolveVoiceBinary(config.sttBinaryPath);
+  const sttBinary = await resolveVoiceBinary(config.sttBinaryPath, 'stt');
   const sttEndpointReachable =
     config.sttProvider === 'openai-compatible'
-      ? await probeHttpEndpoint(config.sttEndpointUrl, sttApiKey)
+      ? await probeHttpEndpoint(config.sttEndpointUrl, sttApiKey, 'stt')
       : false;
 
   let sttReady = false;
@@ -192,13 +213,13 @@ export async function probeVoiceRuntime(overrideConfig?: Partial<VoiceSettingsCo
     sttReady = sttEndpointReachable;
     sttReason = sttEndpointReachable
       ? `HTTP-сервис распознавания речи отвечает: ${config.sttEndpointUrl}`
-      : `HTTP-сервис STT (${config.sttEndpointUrl}) недоступен. Запустите локальный Whisper-сервер или укажите рабочий HTTPS endpoint.`;
+      : `HTTP-сервис STT (${config.sttEndpointUrl}) недоступен или не настроен. Запустите локальный голосовой сервер или укажите рабочий HTTPS endpoint.`;
   } else {
     sttReady = sttBinary.found && sttModelReady;
     if (!sttBinary.found && !sttModelReady) {
       sttReason = `Не найден бинарник «${config.sttBinaryPath}» и не загружена локальная модель STT.`;
     } else if (!sttBinary.found) {
-      sttReason = `Модель STT найдена, но в системе отсутствует раннер «${config.sttBinaryPath}» (whisper.cpp).`;
+      sttReason = `Модель STT найдена (${sttModel!.filename}), но в системе отсутствует раннер «${config.sttBinaryPath}» (whisper.cpp). Установите whisper.cpp или подключите HTTP Whisper сервер.`;
     } else if (!sttModelReady) {
       sttReason = 'Раннер whisper.cpp найден, но не скачана и не привязана готовая модель STT.';
     } else {
@@ -214,10 +235,10 @@ export async function probeVoiceRuntime(overrideConfig?: Partial<VoiceSettingsCo
     ((ttsModel.configPath && fs.existsSync(ttsModel.configPath)) || fs.existsSync(`${ttsModel.localPath}.json`)),
   );
   const ttsModelReady = config.ttsProvider === 'local-piper' ? ttsModelExists && piperConfigExists : ttsModelExists;
-  const ttsBinary = await resolveVoiceBinary(config.ttsBinaryPath);
+  const ttsBinary = await resolveVoiceBinary(config.ttsBinaryPath, 'tts');
   const ttsEndpointReachable =
     config.ttsProvider === 'kokoro-http' || config.ttsProvider === 'openai-compatible'
-      ? await probeHttpEndpoint(config.ttsEndpointUrl, ttsApiKey)
+      ? await probeHttpEndpoint(config.ttsEndpointUrl, ttsApiKey, 'tts')
       : false;
 
   let ttsReady = false;
@@ -273,6 +294,7 @@ export async function transcribeAudioBuffer(input: {
   audioBuffer: Buffer;
   mimeType?: string;
   language?: string;
+  forceLocal?: boolean;
 }): Promise<{ text: string; adapter: string; model: string }> {
   if (!Buffer.isBuffer(input.audioBuffer) || input.audioBuffer.length < 44) {
     throw new Error('Аудиозапись слишком короткая или пустая.');
@@ -284,7 +306,7 @@ export async function transcribeAudioBuffer(input: {
   const { config, sttApiKey } = await loadEffectiveVoiceConfig();
   const language = (input.language?.trim() || config.sttLanguage || 'ru').toLowerCase();
 
-  if (config.sttProvider === 'openai-compatible') {
+  if (!input.forceLocal && config.sttProvider === 'openai-compatible') {
     const endpoint = validateVoiceServiceEndpoint(config.sttEndpointUrl);
     const normalizedBase = endpoint.toString().replace(/\/+$/, '');
     const targetUrl = normalizedBase.endsWith('/inference')
@@ -340,7 +362,7 @@ export async function transcribeAudioBuffer(input: {
     throw new Error('Локальная модель распознавания речи не загружена или отсутствует на диске. Откройте Настройки → Голос и модели.');
   }
 
-  const binary = await resolveVoiceBinary(config.sttBinaryPath);
+  const binary = await resolveVoiceBinary(config.sttBinaryPath, 'stt');
   if (!binary.found || !binary.resolvedPath) {
     throw new Error(
       `Не найден локальный раннер «${config.sttBinaryPath}» (whisper.cpp). Установите whisper-cli или переключитесь на HTTP STT-endpoint в настройках голоса.`,
@@ -397,6 +419,7 @@ export async function synthesizeSpeechAudio(input: {
   voiceId?: string;
   speed?: number;
   stylePrompt?: string;
+  forceLocal?: boolean;
 }): Promise<{ audioBuffer: Buffer; contentType: string; adapter: string; voiceId: string }> {
   const cleanText = sanitizeTextForSpeech(input.text);
   if (!cleanText) {
@@ -410,7 +433,7 @@ export async function synthesizeSpeechAudio(input: {
   const voiceId = input.voiceId?.trim() || config.ttsVoiceId || 'ru_RU-irina-medium';
   const stylePrompt = input.stylePrompt?.trim() || config.ttsStylePrompt;
 
-  if (config.ttsProvider === 'kokoro-http' || config.ttsProvider === 'openai-compatible') {
+  if (!input.forceLocal && (config.ttsProvider === 'kokoro-http' || config.ttsProvider === 'openai-compatible')) {
     const endpoint = validateVoiceServiceEndpoint(config.ttsEndpointUrl);
     const targetUrl = `${endpoint.toString().replace(/\/+$/, '')}/audio/speech`;
     const format = config.ttsFormat || 'wav';
@@ -482,10 +505,10 @@ export async function synthesizeSpeechAudio(input: {
     throw new Error(`Рядом с моделью ${model.filename} не найден файл конфигурации .onnx.json для Piper.`);
   }
 
-  const binary = await resolveVoiceBinary(config.ttsBinaryPath);
+  const binary = await resolveVoiceBinary(config.ttsBinaryPath, 'tts');
   if (!binary.found || !binary.resolvedPath) {
     throw new Error(
-      `Локальный движок «${config.ttsBinaryPath}» (Piper) не установлен. Установите piper или подключите Kokoro-FastAPI / HTTP TTS-endpoint.`,
+      `Локальный движок «${config.ttsBinaryPath}» (Piper) не установлен. Нажмите «Установить Piper» во вкладке «Голосовой контур» или подключите Kokoro-FastAPI / HTTP TTS-endpoint.`,
     );
   }
 

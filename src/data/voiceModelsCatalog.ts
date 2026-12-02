@@ -247,6 +247,9 @@ export const DEFAULT_VOICE_CONFIG: VoiceSettingsConfig = {
   voiceModeEnabled: false,
   autoSendTranscript: false,
   autoSpeakResponses: true,
+  autoConnectToProject: true,
+  connectedProjectId: '',
+  voiceServerPort: 8090,
   sttProvider: 'local-whisper',
   sttModelId: '',
   sttEndpointUrl: 'http://127.0.0.1:8085/v1',
@@ -274,10 +277,17 @@ export function normalizeVoiceConfig(raw?: Partial<VoiceSettingsConfig> | null):
   const speed = typeof input.ttsSpeed === 'number' && Number.isFinite(input.ttsSpeed)
     ? Math.max(0.7, Math.min(1.5, Number(input.ttsSpeed.toFixed(2))))
     : DEFAULT_VOICE_CONFIG.ttsSpeed;
+  const rawPort = Number(input.voiceServerPort);
+  const voiceServerPort = Number.isInteger(rawPort) && rawPort >= 1024 && rawPort <= 65535
+    ? rawPort
+    : DEFAULT_VOICE_CONFIG.voiceServerPort;
   return {
     voiceModeEnabled: Boolean(input.voiceModeEnabled),
     autoSendTranscript: Boolean(input.autoSendTranscript),
     autoSpeakResponses: input.autoSpeakResponses !== false,
+    autoConnectToProject: input.autoConnectToProject !== false,
+    connectedProjectId: typeof input.connectedProjectId === 'string' ? input.connectedProjectId.trim() : '',
+    voiceServerPort,
     sttProvider: input.sttProvider === 'openai-compatible' ? 'openai-compatible' : 'local-whisper',
     sttModelId: typeof input.sttModelId === 'string' ? input.sttModelId : '',
     sttEndpointUrl: typeof input.sttEndpointUrl === 'string' && input.sttEndpointUrl.trim()

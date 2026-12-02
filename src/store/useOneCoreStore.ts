@@ -106,9 +106,11 @@ import type {
   DebugStepRecord,
   LocalVoiceModel,
   VoiceEngineAdapterId,
+  VoiceEngineInstallStatus,
   VoiceModelKind,
   VoiceRuntimeProbe,
   VoiceRuntimeState,
+  VoiceServerStatusSnapshot,
   VoiceSettingsConfig,
 } from '../types/onecore';
 import { fetchLatestRelease } from '../utils/appUpdates';
@@ -574,6 +576,9 @@ interface OneCoreStore {
   voiceModelsError: string | null;
   voiceRuntimeProbe: VoiceRuntimeProbe | null;
   voiceProbeLoading: boolean;
+  voiceServerStatus: VoiceServerStatusSnapshot | null;
+  voiceInstallStatus: VoiceEngineInstallStatus | null;
+  voiceServerBusy: boolean;
   voiceState: VoiceRuntimeState;
   voiceError: string | null;
   voiceInputLevel: number;
@@ -581,6 +586,16 @@ interface OneCoreStore {
   updateVoiceConfig: (patch: Partial<VoiceSettingsConfig>) => void;
   refreshVoiceModels: () => Promise<void>;
   refreshVoiceRuntimeProbe: (overrideConfig?: VoiceSettingsConfig) => Promise<void>;
+  refreshVoiceServerStatus: () => Promise<void>;
+  startVoiceServer: (options?: { port?: number }) => Promise<{ ok: boolean; error?: string; server?: VoiceServerStatusSnapshot }>;
+  stopVoiceServer: () => Promise<{ ok: boolean; error?: string }>;
+  installVoiceEngine: (engine: 'piper' | 'whisper') => Promise<{ ok: boolean; error?: string; message?: string }>;
+  connectVoiceToProject: (options?: { startServer?: boolean; enableVoiceMode?: boolean }) => Promise<{
+    ok: boolean;
+    error?: string;
+    nextSteps?: string[];
+    connectedProject?: { id: string; name: string } | null;
+  }>;
   startVoiceModelDownload: (payload: {
     catalogId?: string;
     kind: VoiceModelKind;
@@ -867,6 +882,9 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
   voiceModelsError: null,
   voiceRuntimeProbe: null,
   voiceProbeLoading: false,
+  voiceServerStatus: null,
+  voiceInstallStatus: null,
+  voiceServerBusy: false,
   voiceState: 'idle',
   voiceError: null,
   voiceInputLevel: 0,
@@ -887,7 +905,10 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
         get().refreshVoiceModels(),
       ]);
       await get().refreshSettings();
-      void get().refreshVoiceRuntimeProbe();
+      void Promise.all([
+        get().refreshVoiceRuntimeProbe(),
+        get().refreshVoiceServerStatus(),
+      ]);
       set({ hydrated: true });
     })();
 
@@ -5285,7 +5306,9 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
         ensureVoiceDownloadPolling(get);
       }
 
-      const newlyReady = models.some((m) => m.status === 'ready' && !prevReadyIds.has(m.id));
+      const newlyReadyModels = models.filter((m) => m.status === 'ready' && !prevReadyIds.has(m.id));
+      const newlyReady = newlyReadyModels.length > 0;
+      const hadAnyModelsPreviously = get().localVoiceModels.length > 0;
       set((s) => ({
         localVoiceModels: models,
         voiceModelsError: null,
@@ -5295,7 +5318,39 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
             : s.voiceConfig,
       }));
       if (newlyReady) {
+        const cfg = get().voiceConfig;
+        const patch: Partial<VoiceSettingsConfig> = {};
+        const currentSttValid = Boolean(cfg.sttModelId && models.some((m) => m.id === cfg.sttModelId && m.status === 'ready'));
+        const currentTtsValid = Boolean(cfg.ttsModelId && models.some((m) => m.id === cfg.ttsModelId && m.status === 'ready'));
+        const newStt = newlyReadyModels.find((m) => m.kind === 'stt');
+        const newTts = newlyReadyModels.find((m) => m.kind === 'tts');
+
+        if (hadAnyModelsPreviously && newStt && !currentSttValid) {
+          patch.sttModelId = newStt.id;
+          patch.sttProvider = 'local-whisper';
+        }
+        if (hadAnyModelsPreviously && newTts && !currentTtsValid) {
+          patch.ttsModelId = newTts.id;
+          if (newTts.engine === 'kokoro-http') {
+            patch.ttsProvider = 'kokoro-http';
+            if (!['af_heart', 'af_bella', 'am_adam'].includes(cfg.ttsVoiceId)) {
+              patch.ttsVoiceId = 'af_heart';
+            }
+          } else {
+            patch.ttsProvider = 'local-piper';
+            const stem = newTts.filename.replace(/\.onnx$/i, '');
+            if (stem) patch.ttsVoiceId = stem;
+          }
+        }
+        if (Object.keys(patch).length > 0) {
+          if (cfg.autoConnectToProject !== false && get().activeProjectId) {
+            patch.connectedProjectId = get().activeProjectId;
+          }
+          get().updateVoiceConfig(patch);
+          await get().saveSettings();
+        }
         void get().refreshVoiceRuntimeProbe();
+        void get().refreshVoiceServerStatus();
       }
     } catch (err) {
       set({
@@ -5324,6 +5379,190 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
       }
     } catch {
       set({ voiceProbeLoading: false });
+    }
+  },
+
+  refreshVoiceServerStatus: async () => {
+    try {
+      const res = await fetch('/api/voice/runtime/checks');
+      const data = (await res.json()) as {
+        ok?: boolean;
+        install?: VoiceEngineInstallStatus;
+        server?: VoiceServerStatusSnapshot;
+      };
+      if (res.ok && data.ok) {
+        set({
+          ...(data.install ? { voiceInstallStatus: data.install } : {}),
+          ...(data.server ? { voiceServerStatus: data.server } : {}),
+        });
+      }
+    } catch {
+      // ignore non-fatal background probe error
+    }
+  },
+
+  startVoiceServer: async (options) => {
+    set({ voiceServerBusy: true });
+    try {
+      const res = await fetch('/api/voice/server/start', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-OneCore-Approval': 'user-confirmed',
+        },
+        body: JSON.stringify({
+          approved: true,
+          port: options?.port ?? get().voiceConfig.voiceServerPort ?? 8090,
+          projectId: get().activeProjectId || undefined,
+        }),
+      });
+      const data = (await res.json()) as {
+        ok?: boolean;
+        server?: VoiceServerStatusSnapshot;
+        probe?: VoiceRuntimeProbe;
+        error?: string;
+      };
+      if (!res.ok || !data.ok) {
+        set({ voiceServerBusy: false });
+        return { ok: false, error: data.error || `HTTP ${res.status}` };
+      }
+      set({
+        voiceServerBusy: false,
+        ...(data.server ? { voiceServerStatus: data.server } : {}),
+        ...(data.probe ? { voiceRuntimeProbe: data.probe } : {}),
+      });
+      return { ok: true, server: data.server };
+    } catch (err) {
+      set({ voiceServerBusy: false });
+      return { ok: false, error: err instanceof Error ? err.message : 'Не удалось запустить голосовой сервер' };
+    }
+  },
+
+  stopVoiceServer: async () => {
+    set({ voiceServerBusy: true });
+    try {
+      const res = await fetch('/api/voice/server/stop', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-OneCore-Approval': 'user-confirmed',
+        },
+        body: JSON.stringify({ approved: true }),
+      });
+      const data = (await res.json()) as {
+        ok?: boolean;
+        server?: VoiceServerStatusSnapshot;
+        probe?: VoiceRuntimeProbe;
+        error?: string;
+      };
+      set({
+        voiceServerBusy: false,
+        ...(data.server ? { voiceServerStatus: data.server } : {}),
+        ...(data.probe ? { voiceRuntimeProbe: data.probe } : {}),
+      });
+      if (!res.ok || !data.ok) {
+        return { ok: false, error: data.error || `HTTP ${res.status}` };
+      }
+      return { ok: true };
+    } catch (err) {
+      set({ voiceServerBusy: false });
+      return { ok: false, error: err instanceof Error ? err.message : 'Не удалось остановить голосовой сервер' };
+    }
+  },
+
+  installVoiceEngine: async (engine) => {
+    set({ voiceServerBusy: true });
+    try {
+      const res = await fetch('/api/voice/runtime/install', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-OneCore-Approval': 'user-confirmed',
+        },
+        body: JSON.stringify({ engine, approved: true }),
+      });
+      const data = (await res.json()) as {
+        ok?: boolean;
+        result?: { executablePath: string; version: string };
+        install?: VoiceEngineInstallStatus;
+        probe?: VoiceRuntimeProbe;
+        server?: VoiceServerStatusSnapshot;
+        error?: string;
+      };
+      if (!res.ok || !data.ok) {
+        set({ voiceServerBusy: false });
+        void get().refreshVoiceServerStatus();
+        return { ok: false, error: data.error || `HTTP ${res.status}` };
+      }
+      if (data.result?.executablePath) {
+        get().updateVoiceConfig(
+          engine === 'piper'
+            ? { ttsBinaryPath: data.result.executablePath, ttsProvider: 'local-piper' }
+            : { sttBinaryPath: data.result.executablePath, sttProvider: 'local-whisper' },
+        );
+      }
+      set({
+        voiceServerBusy: false,
+        ...(data.install ? { voiceInstallStatus: data.install } : {}),
+        ...(data.probe ? { voiceRuntimeProbe: data.probe } : {}),
+        ...(data.server ? { voiceServerStatus: data.server } : {}),
+      });
+      return {
+        ok: true,
+        message: `${engine === 'piper' ? 'Piper' : 'whisper.cpp'} (${data.result?.version ?? 'OK'}) установлен.`,
+      };
+    } catch (err) {
+      set({ voiceServerBusy: false });
+      return { ok: false, error: err instanceof Error ? err.message : `Не удалось установить ${engine}` };
+    }
+  },
+
+  connectVoiceToProject: async (options) => {
+    set({ voiceServerBusy: true });
+    try {
+      const res = await fetch('/api/voice/project/connect', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-OneCore-Approval': 'user-confirmed',
+        },
+        body: JSON.stringify({
+          approved: true,
+          projectId: get().activeProjectId || undefined,
+          startServer: options?.startServer !== false,
+          enableVoiceMode: options?.enableVoiceMode !== false,
+          port: get().voiceConfig.voiceServerPort ?? 8090,
+        }),
+      });
+      const data = (await res.json()) as {
+        ok?: boolean;
+        voiceConfig?: VoiceSettingsConfig;
+        server?: VoiceServerStatusSnapshot;
+        probe?: VoiceRuntimeProbe;
+        connectedProject?: { id: string; name: string } | null;
+        nextSteps?: string[];
+        error?: string;
+      };
+      if (!res.ok || !data.ok) {
+        set({ voiceServerBusy: false });
+        return { ok: false, error: data.error || `HTTP ${res.status}` };
+      }
+      set((s) => ({
+        voiceServerBusy: false,
+        voiceError: null,
+        voiceConfig: data.voiceConfig ? normalizeVoiceConfig(data.voiceConfig) : s.voiceConfig,
+        ...(data.server ? { voiceServerStatus: data.server } : {}),
+        ...(data.probe ? { voiceRuntimeProbe: data.probe } : {}),
+      }));
+      void get().refreshVoiceServerStatus();
+      return {
+        ok: true,
+        connectedProject: data.connectedProject ?? null,
+        nextSteps: data.nextSteps ?? [],
+      };
+    } catch (err) {
+      set({ voiceServerBusy: false });
+      return { ok: false, error: err instanceof Error ? err.message : 'Ошибка подключения голоса к проекту' };
     }
   },
 
@@ -5474,17 +5713,30 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
 
   bindVoiceModel: async (kind, modelId) => {
     const model = get().localVoiceModels.find((m) => m.id === modelId);
+    const currentCfg = get().voiceConfig;
     if (kind === 'stt') {
       get().updateVoiceConfig({ sttModelId: modelId, sttProvider: 'local-whisper' });
     } else {
       const nextVoiceId = model?.filename?.replace(/\.onnx$/i, '');
+      const isKokoro = model?.engine === 'kokoro-http';
       get().updateVoiceConfig({
         ttsModelId: modelId,
-        ttsProvider: model?.engine === 'kokoro-http' ? 'kokoro-http' : 'local-piper',
-        ...(nextVoiceId && model?.engine === 'piper' ? { ttsVoiceId: nextVoiceId } : {}),
+        ttsProvider: isKokoro ? 'kokoro-http' : 'local-piper',
+        ...(isKokoro
+          ? {
+              ttsVoiceId: ['af_heart', 'af_bella', 'am_adam'].includes(currentCfg.ttsVoiceId)
+                ? currentCfg.ttsVoiceId
+                : 'af_heart',
+            }
+          : nextVoiceId && model?.engine === 'piper'
+            ? { ttsVoiceId: nextVoiceId }
+            : {}),
       });
     }
-    return get().saveSettings();
+    const saveRes = await get().saveSettings();
+    await get().refreshVoiceRuntimeProbe();
+    void get().refreshVoiceServerStatus();
+    return saveRes;
   },
 
   clearVoiceSecret: async (kind) => {

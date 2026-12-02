@@ -150,6 +150,31 @@ export function listVoiceModels(): { models: LocalVoiceModel[]; voiceModelsDir: 
       };
     }
 
+    if (m.status === 'ready' && m.engine === 'piper') {
+      const candidateConfig = m.configPath && fs.existsSync(m.configPath)
+        ? m.configPath
+        : fs.existsSync(`${m.localPath}.json`)
+          ? `${m.localPath}.json`
+          : undefined;
+      if (candidateConfig && m.configPath !== candidateConfig) {
+        changed = true;
+        return {
+          ...m,
+          configPath: candidateConfig,
+          errorMessage: undefined,
+          updatedAt: new Date().toISOString(),
+        };
+      }
+      if (!candidateConfig && !m.errorMessage) {
+        changed = true;
+        return {
+          ...m,
+          errorMessage: 'Рядом с моделью отсутствует файл конфигурации .onnx.json (необходим для запуска Piper).',
+          updatedAt: new Date().toISOString(),
+        };
+      }
+    }
+
     return m;
   });
 
@@ -550,7 +575,37 @@ export function startVoiceModelDownload(input: {
     (m) => m.localPath === finalPath || (input.catalogId && m.catalogId === input.catalogId),
   );
   if (existing) {
+    if (existing.status === 'ready' && fs.existsSync(existing.localPath)) {
+      const expectedCfgPath = existing.configPath || `${existing.localPath}.json`;
+      const hasCfg = fs.existsSync(expectedCfgPath) && fs.statSync(expectedCfgPath).isFile();
+      if (!hasCfg && input.companionConfigUrl) {
+        const companionUrl = input.companionConfigUrl.trim();
+        void downloadCompanionConfig(companionUrl, expectedCfgPath, AbortSignal.timeout(20_000))
+          .then((savedCfg) => {
+            mutateVoiceModel(existing.id, (m) => ({
+              ...m,
+              companionConfigUrl: companionUrl,
+              configPath: savedCfg ?? expectedCfgPath,
+              errorMessage: undefined,
+            }));
+          })
+          .catch((err) => {
+            mutateVoiceModel(existing.id, (m) => ({
+              ...m,
+              errorMessage: err instanceof Error ? err.message : 'Не удалось докачать .onnx.json',
+            }));
+          });
+      }
+      return existing;
+    }
     if (existing.status === 'paused' || existing.status === 'error' || existing.status === 'missing') {
+      mutateVoiceModel(existing.id, (m) => ({
+        ...m,
+        downloadUrl: input.downloadUrl.trim(),
+        ...(input.companionConfigUrl ? { companionConfigUrl: input.companionConfigUrl.trim() } : {}),
+        ...(configPath ? { configPath } : {}),
+        errorMessage: undefined,
+      }));
       return resumeVoiceModelDownload(existing.id)!;
     }
     return existing;
