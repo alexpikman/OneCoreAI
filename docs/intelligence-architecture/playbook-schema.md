@@ -1,98 +1,218 @@
 # Playbook Schema
 
-Статус: **Draft / требует закрытия открытых вопросов**. Документ фиксирует структуру и правила валидации; это ещё не исполняемая JSON Schema.
+Статус: **Draft**. Структура и правила спецификации определены; Playbook Engine и runtime-валидация Playbook в OneCoreAI ещё не реализованы.
 
-## 1. Назначение
+## 1. Назначение и область действия
 
-Playbook — версионируемый сценарий выполнения Intent. Он описывает фазы, требования, переходы, ожидаемые результаты, бюджеты и эскалацию. Он не содержит копий системных промптов и не определяет фактические права доступа.
+Playbook — версионируемый сценарий выполнения Intent. Он описывает входы, требования к контексту, фазы, выбор исполнителей, переходы, результаты, бюджеты, эскалацию и наблюдаемость. Playbook не содержит копий системных промптов и не выдаёт исполнителю права доступа. Фактические права определяются runtime-контрактами и механизмами разрешений.
+
+JSON Schema находится в `docs/intelligence-architecture/schemas/playbook.v1.schema.json`. Она является отдельной проектной схемой и намеренно не размещается в `docs/knowledge/schemas/`: загрузчик approved v1 runtime-схем `loadKnowledgeSchemas()` не должен автоматически подхватывать Draft Playbook.
 
 ## 2. Корневой объект
 
+Корневой объект имеет `additionalProperties: false` и содержит только следующие поля:
+
 | Поле | Тип | Требование | Назначение |
 |---|---|---|---|
-| id | string | required | Стабильный идентификатор |
-| version | semver | required | Версия Playbook |
-| name | string | required | Отображаемое имя |
-| description | string | required | Назначение |
+| schema_version | integer, const 1 | required | Версия формата |
+| id | string, 1–120 символов | required | Стабильный идентификатор |
+| version | string, semver | required | Версия Playbook |
+| name | string, 1–200 символов | required | Отображаемое имя |
+| description | string, 1–4000 символов | required | Назначение |
 | status | enum | required | draft, review, approved, deprecated |
-| intent | IntentRef | required | Класс задачи |
-| inputs | InputSpec[] | required | Входы и их Schema |
-| context_requirements | ContextRequirement[] | optional | Необходимый контекст |
-| phases | Phase[] | required | Фазы сценария |
-| decision_points | DecisionPoint[] | optional | Точки выбора |
-| escalation | EscalationPolicy | required | Передача человеку |
-| observability | ObservabilitySpec | required | Журналирование |
-| metadata | object | optional | Авторство, теги, совместимость |
+| intent | IntentRef | required | Идентификатор и версия класса задачи |
+| entry_phase_id | PhaseId | required | Единственная точка входа |
+| inputs | InputSpec[] | required | Входные данные |
+| context_requirements | ContextRequirement[] | required | Требования к контексту; пустой массив допустим |
+| phases | Phase[] | required, non-empty | Граф фаз |
+| decision_points | DecisionPoint[] | required | Точки выбора; пустой массив допустим |
+| escalation | EscalationPolicy | required | Правила эскалации |
+| observability | ObservabilitySpec | required | Правила наблюдаемости |
+| budgets | BudgetSpec | required | Общие лимиты |
+| metadata | Metadata | optional | Авторство и классификация |
 
-## 3. Phase
+Все объектные структуры, определённые этой спецификацией, закрыты: `additionalProperties: false`. Исключение — JSON Schema как внешняя мета-схема не встраивается в InputSpec; входные значения описываются ссылкой SchemaRef.
 
-| Поле | Тип | Требование | Назначение |
-|---|---|---|---|
-| id | PhaseId | required | Уникальный ID в Playbook |
-| name | string | required | Название |
-| activity_type | enum | required | analysis, execution, verification |
-| required_competencies | CompetencyRef[] | required, non-empty | Компетенции фазы |
-| selection | enum | required | fixed, agent_choice, system_choice |
-| fixed_specialization | SpecializationRef | conditional | Только для fixed |
-| allowed_specializations | SpecializationRef[] | conditional | Допустимые кандидаты |
-| role | RoleRef | required | Функциональная ответственность |
-| mode | ModeRef | required | Степень автономности |
-| skills | SkillRef[] | required | Явные требования фазы |
-| entry_condition | Expression | optional | Условие входа |
-| exit_condition | Expression | optional | Дополнительное условие завершения |
-| transitions | Transition[] | conditional | Условные переходы |
-| next | PhaseId/Terminal | conditional | Безусловный переход |
-| on_failure | FailureTransition | optional | Техническая ошибка |
-| expected_outputs | OutputSpec[] | required | Контракты результатов |
-| budgets_override | BudgetSpec | optional | Лимиты фазы |
+### 2.1 Ссылочные типы
 
-## 4. Выбор специализации
+- `IntentRef`, `SchemaRef`: объект `{ id: string, version: semver }`.
+- `PhaseId`, `SpecializationRef`, `RoleRef`, `ModeRef`, `SkillRef`, `CompetencyRef`, `ToolRef`: непустые строки с ограничением длины 1–120 символов.
+- Массивы идентификаторов не должны содержать дубликаты.
 
-- fixed: fixed_specialization обязателен; allowed_specializations запрещён.
-- agent_choice: allowed_specializations может отсутствовать; тогда используются все специализации, прошедшие Preflight.
-- system_choice: allowed_specializations обязателен и не пуст.
-- Поля, не относящиеся к выбранному selection, отклоняются валидатором.
-- Каждый кандидат самостоятельно покрывает все required_competencies, обязательные Skills и необходимые Tools/операции.
-- Preflight проверяет кандидатов, но не выбирает фактическую специализацию для agent_choice или system_choice.
+## 3. InputSpec
 
-## 5. Переходы
+Объект закрыт и содержит:
+- `id: string` — обязательный стабильный идентификатор;
+- `type: string` — обязательный тип входа;
+- `required: boolean` — обязательный признак обязательности;
+- `description: string` — обязательное описание;
+- `schema_ref: SchemaRef` — обязательная версия схемы входного значения;
+- `default_value: JSON value` — необязательное значение по умолчанию.
 
-Transition содержит when (Expression или always) и target (ID фазы либо done).
+Неизвестные поля запрещены. Если `required=true`, отсутствие значения является ошибкой входной валидации; значение по умолчанию не отменяет проверку типа и Schema.
 
-1. Переходы проверяются сверху вниз.
-2. Выбирается первый переход с истинным условием.
-3. always допускается только последним.
-4. Если ни одно условие не истинно, применяется политика эскалации/остановки.
-5. Указывается ровно одно из next или transitions.
-6. Все ссылки должны разрешаться в существующую фазу или допустимый терминал.
-7. on_failure предназначен для технических отказов, а не для маскировки невыполненных условий.
+## 4. ContextRequirement
 
-## 6. Expression DSL
+Объект закрыт и содержит:
+- `source: enum("artifacts", "context", "budgets")` — обязательный источник;
+- `path: string` — обязательный путь внутри объявленного источника;
+- `required: boolean` — обязательный признак необходимости;
+- `description: string` — обязательное объяснение;
+- `on_missing: enum("block", "escalate", "continue")` — обязательное поведение при отсутствии.
 
-Разрешённые операторы: eq, neq, gt, gte, lt, lte, and, or, not, in, exists.
+Путь проверяется по Schema соответствующего источника. Произвольный доступ к файловой системе, окружению или неописанным данным этим полем не предоставляется.
 
-Разрешённые источники: artifacts.*, context.*, budgets.* и типизированные константы.
+## 5. Phase и выбор исполнителя
 
-Запрещены произвольный код, eval, вызов функций, динамические имена полей и ссылки за пределами объявленных схем. Resolver валидирует каждый путь по Schema соответствующего источника.
+Каждая фаза — закрытый объект со следующими полями:
 
-## 7. OutputSpec
+| Поле | Тип | Требование |
+|---|---|---|
+| id | PhaseId | required |
+| name | string | required |
+| activity_type | enum: analysis, execution, verification | required |
+| required_competencies | CompetencyRef[] | required, non-empty |
+| selection | enum: fixed, agent_choice, system_choice | required |
+| fixed_specialization | SpecializationRef | conditional |
+| allowed_specializations | SpecializationRef[] | conditional |
+| role | RoleRef | required |
+| mode | ModeRef | required |
+| skills | SkillRef[] | required |
+| required_tools | ToolRef[] | required |
+| required_capabilities | string[] | required |
+| read_only | boolean | required |
+| entry_condition | Expression | optional |
+| exit_condition | Expression | optional |
+| next | PhaseId или TerminalState | conditional |
+| transitions | Transition[] | conditional |
+| on_failure | FailureTransition | optional |
+| expected_outputs | OutputSpec[] | required |
+| budgets_override | BudgetSpec | optional |
+| retry_limit | integer >= 0 | optional |
 
-Каждый Output объявляет стабильный id, SchemaRef с версией, признак required и описание. Отсутствие обязательного результата или ошибка Schema блокирует переход. Не каждая фаза обязана создавать отдельный Artifact: проверяется только объявленный набор outputs.
+Правила selection:
+- `fixed`: `fixed_specialization` обязателен; `allowed_specializations` запрещён.
+- `agent_choice`: `fixed_specialization` запрещён; `allowed_specializations` может отсутствовать или быть непустым.
+- `system_choice`: `fixed_specialization` запрещён; `allowed_specializations` обязателен и непуст.
+- Поля, несовместимые с выбранным режимом, отклоняются.
 
-## 8. Бюджеты и эскалация
+### 5.1 Строгий допуск кандидатов
 
-Бюджеты ограничивают число фаз, операций Tool, токены, wall-clock time и повторные циклы. Override фазы может только ужесточать лимиты Playbook.
+Допуск выполняется до ранжирования. Кандидат допускается только если одновременно выполнены все условия:
+1. Кандидат покрывает **все** элементы `required_competencies` (hasAll).
+2. Кандидат имеет все обязательные `skills` (hasAll).
+3. Кандидат предоставляет все `required_tools` и `required_capabilities` (hasAll); capability сравнивается с фактическим идентификатором capability.
+4. Ограничение `read_only` совместимо с реальным `ROLE_CONTRACTS.readOnly`: фаза с `read_only=true` допускает только read-only роль; фаза с `read_only=false` не должна считать read-only роль способной выполнять требуемые записи/побочные эффекты.
+5. Специализация соответствует selection и, если задан, `allowed_specializations`.
 
-Эскалация определяет причину, адресата/канал, варианты продолжения и поведение при отсутствии ответа. Превышение бюджета не разрешает автоматически расширять лимиты.
+Набор фактических capabilities берётся из `ROLE_CONTRACTS.allowedCapabilities`; нельзя выводить права из имени роли, Skills, описания задачи или ранга. Каждый кандидат самостоятельно должен покрывать полный набор требований: суммирование компетенций нескольких кандидатов не считается допуском одного исполнителя. Ранжирование, scoring и tie-break выполняются только среди кандидатов, прошедших все проверки допуска. Если множество допущенных кандидатов пусто, фаза не запускается и применяется явно заданный путь отказа/эскалации.
 
-## 9. Открытые вопросы
+## 6. Переходы, граф и терминальные состояния
 
-1. Завершить грамматику InputSpec, ContextRequirement, DecisionPoint, EscalationPolicy и ObservabilitySpec.
-2. Уточнить терминальные состояния и достижимость графа фаз.
-3. Утвердить модель покрытия компетенций и Skills каждым кандидатом.
-4. Согласовать timeout/cancel/revoked для каждой точки ожидания.
-5. Создать machine-readable JSON Schema и негативные тесты после закрытия вопросов.
+Закрытый набор `TerminalState`:
 
-## 10. Статус реализации
+- `completed` — Playbook успешно завершён;
+- `failed` — выполнение завершилось ошибкой;
+- `blocked` — продолжение невозможно из-за невыполненного обязательного условия или запрета;
+- `cancelled` — выполнение отменено внешним субъектом;
+- `escalated` — управление передано человеку/внешнему обработчику.
 
-Playbook Schema — проектный контракт, а не утверждение о существующем Playbook Engine или runtime-валидации в OneCoreAI.
+Значение `done` недопустимо. В поле `next` и в `Transition.target` допускается либо ID существующей фазы, либо одно из пяти значений TerminalState.
+
+`Transition` — закрытый объект:
+- `when: Expression | "always"` — обязательное условие;
+- `target: PhaseId | TerminalState` — обязательная цель.
+
+Для каждой фазы должно быть задано ровно одно из `next` или `transitions`. `transitions` — непустой массив; условия проверяются по порядку, выбирается первое истинное. `always` может присутствовать не более одного раза и только последним. Если все условия ложны и `always` отсутствует, применяется явно определённая политика отказа/эскалации; неявный переход запрещён.
+
+### 6.1 Статическая валидация графа
+
+До исполнения валидатор обязан проверить:
+1. `entry_phase_id` указывает ровно на одну существующую фазу; это единственная точка входа.
+2. ID фаз уникальны.
+3. Каждая фаза достижима из `entry_phase_id` по рёбрам `next` и `transitions`. Недостижимые фазы запрещены.
+4. Каждая ссылка на фазу разрешается; каждая терминальная цель принадлежит TerminalState.
+5. Каждая фаза имеет детерминированный выход: ровно одно из `next` или `transitions`, а у transitions корректный fallback через последний `always` либо явно определённую политику отказа.
+6. Обратные рёбра и циклы разрешены только если цикл ограничен явным `retry_limit` фазы и/или конечным бюджетом повторов Playbook. Неограниченный цикл запрещён.
+7. Проверяются дубликаты рёбер и конфликтующие/недостижимые условия, насколько это возможно статически.
+
+JSON Schema проверяет локальную структуру и условные ограничения объекта. Уникальность ID, ссылочную целостность, достижимость, циклы и положение `always` проверяет отдельный статический анализатор графа; эти свойства нельзя считать обеспеченными одним `additionalProperties` или проверкой типов.
+
+### 6.2 Ошибки и точки ожидания
+
+Для каждой точки ожидания реализация обязана определять исходы:
+- `timeout`: по истечении положительного `timeout_ms` ожидание прекращается; выбирается заданный timeout-переход либо детерминированный отказ/эскалация. Бесконечное ожидание без timeout запрещено.
+- `cancel`: внешний `AbortSignal`/отмена через `OperationRegistry` прекращает ожидание и дочерние операции; итоговое состояние — `cancelled`, если отмена не была преобразована в уже зафиксированный терминальный результат.
+- `revoked`: отзыв разрешения, контекста или доступа немедленно прекращает зависимое действие; повторный запрос к отозванному ресурсу запрещён. Итог — `blocked` либо `escalated` по явно заданной политике, но не `completed`.
+
+При гонке событий применяется первое атомарно зафиксированное терминальное событие. После терминального состояния новые переходы и побочные эффекты не запускаются.
+
+## 7. Expression DSL
+
+Expression — закрытая рекурсивная структура. Разрешены только операторы `eq`, `neq`, `gt`, `gte`, `lt`, `lte`, `and`, `or`, `not`, `in`, `exists`.
+
+- Сравнение: `{ op, left, right }`, где операнды — литерал или ссылка на путь.
+- Логика: `{ op: "and" | "or", args: Expression[] }`; отрицание: `{ op: "not", arg: Expression }`.
+- Проверка членства: `{ op: "in", value: Operand, set: Operand }`.
+- Проверка существования: `{ op: "exists", path: Path }`.
+- Operand: либо `{ path: Path }`, либо типизированный JSON-литерал `{ value: JSON value }`.
+- Path допускает только корни `artifacts.*`, `context.*`, `budgets.*`; каждый сегмент пути проверяется по Schema источника.
+
+Произвольный код, eval, вызов функций, динамические имена полей и доступ к неописанным источникам запрещены. Неизвестный оператор или источник отклоняется.
+
+## 8. DecisionPoint
+
+Закрытый объект:
+- `id: string` — required;
+- `phase_id: PhaseId` — required;
+- `description: string` — required;
+- `options: DecisionOption[]` — required, non-empty;
+- `default_option_id: string` — optional.
+
+DecisionOption — закрытый объект `{ id: string, description: string }`; ID вариантов уникальны в пределах точки. Если задан default_option_id, он обязан ссылаться на существующий вариант.
+
+## 9. OutputSpec
+
+Закрытый объект:
+- `id: string` — required, стабильный идентификатор результата;
+- `schema_ref: SchemaRef` — required;
+- `required: boolean` — required;
+- `description: string` — required.
+
+Отсутствие обязательного результата или ошибка его Schema блокирует переход. Проверяется только объявленный набор outputs; не каждая фаза обязана создавать отдельный Artifact.
+
+## 10. Бюджеты и эскалация
+
+### 10.1 BudgetSpec
+
+Закрытый объект. Поля: `max_phases`, `max_tool_calls`, `max_tokens`, `max_duration_ms`, `max_retries`; все обязательны, целые числа больше нуля. `budgets_override` фазы может только ужесточать соответствующие лимиты Playbook. Бюджет повторов конечен и участвует в ограничении циклов.
+
+### 10.2 EscalationPolicy
+
+Закрытый объект:
+- `enabled: boolean` — required;
+- `triggers: string[]` — required (пустой массив допустим только при enabled=false);
+- `target: string` — required;
+- `channel: string` — required;
+- `timeout_ms: integer >= 1` — required;
+- `on_no_response: enum("blocked", "failed", "cancelled")` — required;
+- `resume_options: enum("resume", "restart", "terminate")[]` — required.
+
+Превышение бюджета не разрешает автоматически расширять лимиты. Эскалация не предоставляет дополнительных permissions.
+
+## 11. ObservabilitySpec
+
+Закрытый объект:
+- `level: enum("minimal", "standard", "verbose")` — required;
+- `events: string[]` — required, non-empty;
+- `include_artifact_refs: boolean` — required;
+- `include_expression_results: boolean` — required;
+- `retention_days: integer >= 1` — required.
+
+Наблюдаемость не должна записывать секреты, значения секретных полей или содержимое, запрещённое политикой доступа.
+
+## 12. Статус и итоги
+
+Спецификация, Draft JSON Schema Draft 2020-12 и контрактные тесты созданы. Они фиксируют формат и требования к будущему валидатору. **Playbook Engine, исполнение фаз и runtime-валидация Playbook в OneCoreAI ещё не реализованы.** Наличие документа, схемы и тестов не означает, что runtime загружает или исполняет Playbook.
+
+Схема намеренно расположена вне `docs/knowledge/schemas/` и не включается в `loadKnowledgeSchemas()`, который обслуживает только approved v1 runtime-контракты Agent Handoff и Worker Result.
