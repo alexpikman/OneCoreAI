@@ -5856,3 +5856,213 @@ test('Voice API enforces auth, approval, SSRF guard, honest runtime probe, local
 
 
 
+
+
+test('Playbook v1 Draft schema defines strict structure and rejects invalid contract combinations', () => {
+  const schema = JSON.parse(fs.readFileSync(
+    path.join(process.cwd(), 'docs/intelligence-architecture/schemas/playbook.v1.schema.json'),
+    'utf-8',
+  )) as {
+    $schema: string;
+    $id: string;
+    additionalProperties: boolean;
+    $defs: Record<string, any>;
+  };
+
+  assert.equal(schema.$schema, 'https://json-schema.org/draft/2020-12/schema');
+  assert.equal(schema.$id, 'https://onecore.ai/schemas/playbook.v1.schema.json');
+  assert.equal(schema.additionalProperties, false);
+
+  const assertClosedObjects = (node: any, location = '$'): void => {
+    if (!node || typeof node !== 'object') return;
+    if (node.type === 'object') {
+      assert.equal(node.additionalProperties, false, `Object schema at ${location} must be closed`);
+    }
+    for (const [key, value] of Object.entries(node)) {
+      if (value && typeof value === 'object') {
+        if (Array.isArray(value)) value.forEach((item, index) => assertClosedObjects(item, `${location}.${key}[${index}]`));
+        else assertClosedObjects(value, `${location}.${key}`);
+      }
+    }
+  };
+  assertClosedObjects(schema);
+
+  const validPlaybook = {
+    schema_version: 1,
+    id: 'playbook.minimal',
+    version: '1.0.0',
+    name: 'Minimal playbook',
+    description: 'Minimal structurally valid playbook',
+    status: 'draft',
+    intent: { id: 'intent.test', version: '1.0.0' },
+    entry_phase_id: 'start',
+    inputs: [],
+    context_requirements: [],
+    phases: [{
+      id: 'start',
+      name: 'Start',
+      activity_type: 'analysis',
+      required_competencies: ['analysis'],
+      selection: 'fixed',
+      fixed_specialization: 'specialist.analysis',
+      role: 'role.architect',
+      mode: 'mode.read',
+      skills: ['skill.reasoning'],
+      required_tools: [],
+      required_capabilities: [],
+      read_only: true,
+      next: 'completed',
+      expected_outputs: [],
+    }],
+    decision_points: [],
+    escalation: {
+      enabled: false,
+      triggers: [],
+      target: 'human.operator',
+      channel: 'default',
+      timeout_ms: 60000,
+      on_no_response: 'blocked',
+      resume_options: ['terminate'],
+    },
+    observability: {
+      level: 'minimal',
+      events: ['phase.started'],
+      include_artifact_refs: false,
+      include_expression_results: false,
+      retention_days: 30,
+    },
+    budgets: {
+      max_phases: 10,
+      max_tool_calls: 10,
+      max_tokens: 10000,
+      max_duration_ms: 60000,
+      max_retries: 2,
+    },
+  };
+
+  const contractErrors = (candidate: any): string[] => {
+    const errors: string[] = [];
+    const rootAllowed = new Set([
+      'schema_version', 'id', 'version', 'name', 'description', 'status', 'intent',
+      'entry_phase_id', 'inputs', 'context_requirements', 'phases', 'decision_points',
+      'escalation', 'observability', 'budgets', 'metadata',
+    ]);
+    for (const key of Object.keys(candidate)) if (!rootAllowed.has(key)) errors.push(`root.${key}`);
+
+    const terminals = new Set(['completed', 'failed', 'blocked', 'cancelled', 'escalated']);
+    const isTarget = (target: unknown) =>
+      typeof target === 'string' && (terminals.has(target) || candidate.phases.some((phase: any) => phase.id === target));
+    const validExpression = (expression: any): boolean => {
+      if (!expression || typeof expression !== 'object') return false;
+      const operators = new Set(['eq', 'neq', 'gt', 'gte', 'lt', 'lte', 'and', 'or', 'not', 'in', 'exists']);
+      if (!operators.has(expression.op)) return false;
+      const validPath = (value: unknown) =>
+        typeof value === 'string' && /^(artifacts|context|budgets)\\.[A-Za-z0-9_-]+(\\.[A-Za-z0-9_-]+)*$/.test(value);
+      const validOperand = (value: any) =>
+        value && typeof value === 'object' &&
+        (Object.keys(value).length === 1 && (validPath(value.path) || Object.hasOwn(value, 'value')));
+      if (['eq', 'neq', 'gt', 'gte', 'lt', 'lte'].includes(expression.op)) {
+        return validOperand(expression.left) && validOperand(expression.right);
+      }
+      if (['and', 'or'].includes(expression.op)) {
+        return Array.isArray(expression.args) && expression.args.length >= 2 && expression.args.every(validExpression);
+      }
+      if (expression.op === 'not') return validExpression(expression.arg);
+      if (expression.op === 'in') return validOperand(expression.value) && validOperand(expression.set);
+      return validPath(expression.path);
+    };
+
+    for (const phase of candidate.phases ?? []) {
+      if (phase.selection === 'fixed' &&
+          (!phase.fixed_specialization || Object.hasOwn(phase, 'allowed_specializations'))) {
+        errors.push(`phase.${phase.id}.selection.fixed`);
+      }
+      if (phase.selection === 'agent_choice' && Object.hasOwn(phase, 'fixed_specialization')) {
+        errors.push(`phase.${phase.id}.selection.agent_choice`);
+      }
+      if (phase.selection === 'system_choice' &&
+          (!Array.isArray(phase.allowed_specializations) || phase.allowed_specializations.length === 0 ||
+            Object.hasOwn(phase, 'fixed_specialization'))) {
+        errors.push(`phase.${phase.id}.selection.system_choice`);
+      }
+      const hasNext = Object.hasOwn(phase, 'next');
+      const hasTransitions = Object.hasOwn(phase, 'transitions');
+      if (hasNext === hasTransitions) errors.push(`phase.${phase.id}.next_transitions`);
+      if (hasNext && !isTarget(phase.next)) errors.push(`phase.${phase.id}.next_target`);
+      if (hasTransitions) {
+        if (!Array.isArray(phase.transitions) || phase.transitions.length === 0) {
+          errors.push(`phase.${phase.id}.transitions_empty`);
+        } else {
+          phase.transitions.forEach((transition: any, index: number) => {
+            if (!isTarget(transition.target)) errors.push(`phase.${phase.id}.transition_target`);
+            if (transition.when === 'always' && index !== phase.transitions.length - 1) {
+              errors.push(`phase.${phase.id}.always_position`);
+            } else if (transition.when !== 'always' && !validExpression(transition.when)) {
+              errors.push(`phase.${phase.id}.expression`);
+            }
+          });
+        }
+      }
+    }
+    return errors;
+  };
+
+  assert.deepEqual(contractErrors(validPlaybook), []);
+
+  const extraField = structuredClone(validPlaybook) as any;
+  extraField.unexpected = true;
+  assert.ok(contractErrors(extraField).some((error) => error === 'root.unexpected'));
+
+  const fixedWithAllowed = structuredClone(validPlaybook) as any;
+  fixedWithAllowed.phases[0].allowed_specializations = ['specialist.analysis'];
+  assert.ok(contractErrors(fixedWithAllowed).some((error) => error.endsWith('selection.fixed')));
+
+  const fixedWithoutSpecialization = structuredClone(validPlaybook) as any;
+  delete fixedWithoutSpecialization.phases[0].fixed_specialization;
+  assert.ok(contractErrors(fixedWithoutSpecialization).some((error) => error.endsWith('selection.fixed')));
+
+  const systemChoiceEmpty = structuredClone(validPlaybook) as any;
+  systemChoiceEmpty.phases[0].selection = 'system_choice';
+  delete systemChoiceEmpty.phases[0].fixed_specialization;
+  systemChoiceEmpty.phases[0].allowed_specializations = [];
+  assert.ok(contractErrors(systemChoiceEmpty).some((error) => error.endsWith('selection.system_choice')));
+
+  const systemChoiceMissing = structuredClone(validPlaybook) as any;
+  systemChoiceMissing.phases[0].selection = 'system_choice';
+  delete systemChoiceMissing.phases[0].fixed_specialization;
+  assert.ok(contractErrors(systemChoiceMissing).some((error) => error.endsWith('selection.system_choice')));
+
+  const bothRoutes = structuredClone(validPlaybook) as any;
+  bothRoutes.phases[0].transitions = [{ when: 'always', target: 'completed' }];
+  assert.ok(contractErrors(bothRoutes).some((error) => error.endsWith('next_transitions')));
+
+  const noRoute = structuredClone(validPlaybook) as any;
+  delete noRoute.phases[0].next;
+  assert.ok(contractErrors(noRoute).some((error) => error.endsWith('next_transitions')));
+
+  const misplacedAlways = structuredClone(validPlaybook) as any;
+  delete misplacedAlways.phases[0].next;
+  misplacedAlways.phases[0].transitions = [
+    { when: 'always', target: 'completed' },
+    { when: { op: 'exists', path: 'artifacts.result' }, target: 'failed' },
+  ];
+  assert.ok(contractErrors(misplacedAlways).some((error) => error.endsWith('always_position')));
+
+  const invalidTerminal = structuredClone(validPlaybook) as any;
+  invalidTerminal.phases[0].next = 'done';
+  assert.ok(contractErrors(invalidTerminal).some((error) => error.endsWith('next_target')));
+
+  const invalidOperator = structuredClone(validPlaybook) as any;
+  delete invalidOperator.phases[0].next;
+  invalidOperator.phases[0].transitions = [
+    { when: { op: 'exec', left: { value: 1 }, right: { value: 1 } }, target: 'completed' },
+  ];
+  assert.ok(contractErrors(invalidOperator).some((error) => error.endsWith('expression')));
+
+  const invalidSource = structuredClone(validPlaybook) as any;
+  delete invalidSource.phases[0].next;
+  invalidSource.phases[0].transitions = [
+    { when: { op: 'exists', path: 'secrets.api_key' }, target: 'completed' },
+  ];
+  assert.ok(contractErrors(invalidSource).some((error) => error.endsWith('expression')));
+});
