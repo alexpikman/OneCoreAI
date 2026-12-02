@@ -32,6 +32,7 @@ const TABLER_PATHS: Record<string, string> = {
   refresh: 'M20 7v5h-5 M4 17v-5h5 M5.6 9A7 7 0 0 1 18 6l2 6 M4 12l2 6a7 7 0 0 0 12.4-3',
   search: 'M10 10a7 7 0 1 0 0 .01 M21 21l-6-6',
   download: 'M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2 M7 11l5 5 5-5 M12 4v12',
+  mic: 'M9 2a3 3 0 0 1 6 0v5a3 3 0 0 1-6 0z M5 10a7 7 0 0 0 14 0 M12 17v4 M8 21h8',
   settings: 'M12 8a4 4 0 1 0 0 8a4 4 0 0 0 0-8 M4 12h2 M18 12h2 M12 4v2 M12 18v2',
 };
 

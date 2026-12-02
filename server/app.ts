@@ -44,7 +44,20 @@ import {
   setActiveProjectId,
   verifySshConnectionAndPath,
 } from './projectsManager';
-import { clearIntegrationSecret, clearProviderSecret, clearSubagentProviderSecret, getIntegrationSecret, getProviderConnection, readAppSettings, saveAppSettings, saveGeneralAgentAuthorityState, setIntegrationSecret, setProviderSecret, setSubagentProviderSecret } from './settingsManager';
+import {
+  clearIntegrationSecret,
+  clearProviderSecret,
+  clearSubagentProviderSecret,
+  clearVoiceRuntimeSecret,
+  getIntegrationSecret,
+  getProviderConnection,
+  readAppSettings,
+  saveAppSettings,
+  saveGeneralAgentAuthorityState,
+  setIntegrationSecret,
+  setProviderSecret,
+  setSubagentProviderSecret,
+} from './settingsManager';
 import { assertProjectToolAllowed, evaluateSideEffectApproval, isProjectToolAllowed, type SideEffectPermissionScope } from './permissionManager';
 import { beginAgentEvent, deleteAgentJournalEventsForProject, finishAgentEvent, flushAgentJournal, readAgentJournal, recordAgentEvent, runWithAgentOperationContext, subscribeAgentJournal } from './agentJournal';
 import { cancelOperation, finishOperation, getOperation, getOperationSignal, listOperations, startOperation } from './operationRegistry';
@@ -100,6 +113,20 @@ import {
   type RepoSyncAuthMethod,
   type RepoSyncTargetType,
 } from './githubRepoSync';
+import {
+  deleteVoiceModel,
+  importLocalVoiceModelFile,
+  listVoiceModels,
+  pauseVoiceModelDownload,
+  resumeVoiceModelDownload,
+  startVoiceModelDownload,
+  verifyVoiceModelIntegrity,
+} from './voiceModelsManager';
+import {
+  probeVoiceRuntime,
+  synthesizeSpeechAudio,
+  transcribeAudioBuffer,
+} from './voiceRuntime';
 
 interface HFModelRaw {
   id: string;
@@ -3681,6 +3708,246 @@ export function createApiApp(rootDir: string = process.cwd()): express.Express {
       res.status(502).json({
         ok: false,
         error: err instanceof Error ? err.message : 'Ошибка соединения с api.telegram.org',
+      });
+    }
+  });
+
+  app.get('/api/voice/status', async (_req, res) => {
+    try {
+      const probe = await probeVoiceRuntime();
+      res.json({ ok: true, probe });
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Не удалось проверить голосовой контур',
+      });
+    }
+  });
+
+  app.post('/api/voice/status/probe', async (req, res) => {
+    try {
+      const probe = await probeVoiceRuntime(req.body?.voiceConfig);
+      res.json({ ok: true, probe });
+    } catch (err) {
+      res.status(400).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Ошибка проверки голосового контура',
+      });
+    }
+  });
+
+  app.get('/api/voice/models', (_req, res) => {
+    try {
+      const state = listVoiceModels();
+      res.json({ ok: true, ...state });
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Не удалось прочитать список голосовых моделей',
+      });
+    }
+  });
+
+  app.post('/api/voice/models/download', (req, res) => {
+    if (!requireSideEffectApproval(req, res, 'voice.model-download', String(req.body?.catalogId || req.body?.filename || 'voice-model-download'))) return;
+    try {
+      const {
+        catalogId,
+        kind,
+        engine,
+        name,
+        filename,
+        downloadUrl,
+        companionConfigUrl,
+        languages,
+        license,
+        sizeMb,
+        expectedSha256,
+        targetDir,
+      } = req.body ?? {};
+
+      if (kind !== 'stt' && kind !== 'tts') {
+        res.status(400).json({ ok: false, error: 'Укажите тип модели: stt или tts.' });
+        return;
+      }
+      if (!downloadUrl || typeof downloadUrl !== 'string') {
+        res.status(400).json({ ok: false, error: 'Не указан URL для загрузки голосовой модели.' });
+        return;
+      }
+      if (!filename || typeof filename !== 'string') {
+        res.status(400).json({ ok: false, error: 'Не указано имя файла голосовой модели.' });
+        return;
+      }
+
+      const model = startVoiceModelDownload({
+        catalogId: typeof catalogId === 'string' ? catalogId : undefined,
+        kind,
+        engine:
+          engine === 'whisper-cpp' || engine === 'piper' || engine === 'kokoro-http' || engine === 'openai-compatible'
+            ? engine
+            : kind === 'stt'
+              ? 'whisper-cpp'
+              : 'piper',
+        name: typeof name === 'string' && name.trim() ? name : filename,
+        filename,
+        downloadUrl,
+        companionConfigUrl: typeof companionConfigUrl === 'string' ? companionConfigUrl : undefined,
+        languages: Array.isArray(languages) ? languages.filter((item): item is string => typeof item === 'string') : undefined,
+        license: typeof license === 'string' ? license : 'open-weights',
+        sizeMb: typeof sizeMb === 'number' ? sizeMb : undefined,
+        expectedSha256: typeof expectedSha256 === 'string' ? expectedSha256 : null,
+        targetDir: typeof targetDir === 'string' ? targetDir : undefined,
+      });
+
+      res.status(202).json({ ok: true, model });
+    } catch (err) {
+      res.status(400).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Не удалось запустить загрузку голосовой модели',
+      });
+    }
+  });
+
+  app.post('/api/voice/models/download/:id/pause', (req, res) => {
+    if (!requireSideEffectApproval(req, res, 'voice.model-manage', req.params.id)) return;
+    const model = pauseVoiceModelDownload(req.params.id);
+    if (!model) {
+      res.status(404).json({ ok: false, error: 'Загрузка голосовой модели не найдена' });
+      return;
+    }
+    res.json({ ok: true, model });
+  });
+
+  app.post('/api/voice/models/download/:id/resume', (req, res) => {
+    if (!requireSideEffectApproval(req, res, 'voice.model-manage', req.params.id)) return;
+    const model = resumeVoiceModelDownload(req.params.id);
+    if (!model) {
+      res.status(404).json({ ok: false, error: 'Голосовая модель не найдена' });
+      return;
+    }
+    res.json({ ok: true, model });
+  });
+
+  app.post('/api/voice/models/:id/verify', async (req, res) => {
+    try {
+      const model = await verifyVoiceModelIntegrity(req.params.id);
+      if (!model) {
+        res.status(404).json({ ok: false, error: 'Голосовая модель не найдена' });
+        return;
+      }
+      res.json({ ok: true, model });
+    } catch (err) {
+      res.status(400).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Ошибка проверки целостности голосовой модели',
+      });
+    }
+  });
+
+  app.post('/api/voice/models/import', async (req, res) => {
+    if (!requireSideEffectApproval(req, res, 'voice.model-manage', String(req.body?.filePath || 'voice-model-import'))) return;
+    try {
+      const filePath = typeof req.body?.filePath === 'string' ? req.body.filePath : '';
+      const kind = req.body?.kind === 'stt' || req.body?.kind === 'tts' ? req.body.kind : 'tts';
+      const engine =
+        req.body?.engine === 'whisper-cpp' ||
+        req.body?.engine === 'piper' ||
+        req.body?.engine === 'kokoro-http' ||
+        req.body?.engine === 'openai-compatible'
+          ? req.body.engine
+          : kind === 'stt'
+            ? 'whisper-cpp'
+            : 'piper';
+      const name = typeof req.body?.name === 'string' ? req.body.name : undefined;
+      const languages = Array.isArray(req.body?.languages)
+        ? req.body.languages.filter((item: unknown): item is string => typeof item === 'string')
+        : undefined;
+
+      const model = await importLocalVoiceModelFile({
+        filePath,
+        kind,
+        engine,
+        name,
+        languages,
+      });
+      res.json({ ok: true, model });
+    } catch (err) {
+      res.status(400).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Ошибка подключения локальной голосовой модели',
+      });
+    }
+  });
+
+  app.delete('/api/voice/models/:id', (req, res) => {
+    if (!requireSideEffectApproval(req, res, 'voice.model-manage', req.params.id)) return;
+    const result = deleteVoiceModel(req.params.id);
+    if (!result.deleted) {
+      res.status(404).json({ ok: false, error: 'Голосовая модель не найдена' });
+      return;
+    }
+    res.json({ ok: true, ...result });
+  });
+
+  app.delete('/api/voice/secrets/:kind', async (req, res) => {
+    if (!requireSideEffectApproval(req, res, 'voice.model-manage', `voice-secret-${req.params.kind}`)) return;
+    if (req.params.kind !== 'stt' && req.params.kind !== 'tts') {
+      res.status(400).json({ ok: false, error: 'Неизвестный тип голосового ключа' });
+      return;
+    }
+    await clearVoiceRuntimeSecret(req.params.kind);
+    res.json({ ok: true });
+  });
+
+  app.post(
+    '/api/voice/stt',
+    express.raw({ type: ['audio/*', 'application/octet-stream'], limit: '20mb' }),
+    async (req, res) => {
+      if (!requireSideEffectApproval(req, res, 'voice.audio', 'stt-transcribe')) return;
+      try {
+        let audioBuffer: Buffer;
+        let mimeType = req.header('Content-Type') || 'audio/wav';
+        let language = typeof req.query.language === 'string' ? req.query.language : undefined;
+
+        if (Buffer.isBuffer(req.body)) {
+          audioBuffer = req.body;
+        } else if (typeof req.body?.audioBase64 === 'string') {
+          audioBuffer = Buffer.from(req.body.audioBase64, 'base64');
+          if (typeof req.body?.mimeType === 'string') mimeType = req.body.mimeType;
+          if (typeof req.body?.language === 'string') language = req.body.language;
+        } else {
+          res.status(400).json({ ok: false, error: 'Передайте аудиоданные для распознавания речи.' });
+          return;
+        }
+
+        const result = await transcribeAudioBuffer({ audioBuffer, mimeType, language });
+        res.json({ ok: true, ...result });
+      } catch (err) {
+        res.status(409).json({
+          ok: false,
+          error: err instanceof Error ? err.message : 'Ошибка распознавания речи',
+        });
+      }
+    },
+  );
+
+  app.post('/api/voice/tts', async (req, res) => {
+    if (!requireSideEffectApproval(req, res, 'voice.audio', 'tts-synthesize')) return;
+    try {
+      const text = typeof req.body?.text === 'string' ? req.body.text : '';
+      const voiceId = typeof req.body?.voiceId === 'string' ? req.body.voiceId : undefined;
+      const speed = typeof req.body?.speed === 'number' ? req.body.speed : undefined;
+      const stylePrompt = typeof req.body?.stylePrompt === 'string' ? req.body.stylePrompt : undefined;
+
+      const result = await synthesizeSpeechAudio({ text, voiceId, speed, stylePrompt });
+      res.setHeader('Content-Type', result.contentType);
+      res.setHeader('X-OneCore-Voice-Adapter', result.adapter);
+      res.setHeader('Cache-Control', 'no-store');
+      res.send(result.audioBuffer);
+    } catch (err) {
+      res.status(409).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Ошибка синтеза речи',
       });
     }
   });

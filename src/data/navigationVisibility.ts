@@ -61,6 +61,7 @@ export const LEFT_MENU_VISIBILITY: VisibilityGroup[] = [
     ]},
     { id: 'group.settings', label: 'Настройки', children: [
       { id: 'item.interface', label: 'Интерфейс' },
+      { id: 'item.voice', label: 'Голос и модели' },
       { id: 'item.permissions', label: 'Разрешения' },
       { id: 'item.security', label: 'Безопасность' },
       { id: 'item.system', label: 'Система' },

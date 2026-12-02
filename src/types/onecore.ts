@@ -111,7 +111,8 @@ export type SettingsSectionId =
   | 'llama-benchmark'
   | 'ssh-github'
   | 'github-download'
-  | 'updates';
+  | 'updates'
+  | 'voice';
 
 export type SystemSectionId = 'execution-env' | 'installation' | 'ai-config' | 'tokens';
 
@@ -876,6 +877,117 @@ export interface PersistedAppSettings {
   gateways: GatewayChannelConfig[];
   mcpServers?: McpServerConfig[];
   hooks?: AppHookConfig[];
+  voiceConfig?: VoiceSettingsConfig;
+}
+
+export type VoiceModelKind = 'stt' | 'tts';
+export type VoiceEngineAdapterId = 'whisper-cpp' | 'piper' | 'kokoro-http' | 'openai-compatible';
+export type VoiceRuntimeState = 'idle' | 'recording' | 'transcribing' | 'speaking' | 'error';
+export type VoiceQualityTier = 'neural-hd' | 'neural-fast' | 'multilingual';
+
+export interface VoiceProfileOption {
+  id: string;
+  label: string;
+  language: string;
+  gender: 'female' | 'male' | 'neutral';
+  tone: string;
+  engine: VoiceEngineAdapterId;
+  defaultSpeed?: number;
+}
+
+export interface VoiceCatalogModel {
+  id: string;
+  kind: VoiceModelKind;
+  engine: VoiceEngineAdapterId;
+  name: string;
+  repoId: string;
+  filename: string;
+  companionConfigFilename?: string;
+  companionConfigUrl?: string;
+  downloadUrl: string;
+  sizeMb: number;
+  languages: string[];
+  qualityTier: VoiceQualityTier;
+  license: string;
+  description: string;
+  requirementsNote: string;
+  defaultVoiceId?: string;
+  voiceProfiles?: VoiceProfileOption[];
+}
+
+export interface LocalVoiceModel {
+  id: string;
+  catalogId?: string;
+  kind: VoiceModelKind;
+  engine: VoiceEngineAdapterId;
+  name: string;
+  filename: string;
+  sourceType: 'huggingface' | 'direct-url' | 'local-import';
+  downloadUrl?: string;
+  companionConfigUrl?: string;
+  localPath: string;
+  configPath?: string;
+  partPath?: string;
+  languages: string[];
+  license: string;
+  expectedSha256: string | null;
+  computedSha256: string | null;
+  sha256Verified: boolean;
+  status: 'queued' | 'downloading' | 'paused' | 'verifying' | 'ready' | 'corrupt' | 'missing' | 'error';
+  progressPct: number;
+  speedBps: number;
+  speedMbps: number;
+  etaSeconds: number | null;
+  downloadedBytes: number;
+  totalBytes: number;
+  errorMessage?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface VoiceSettingsConfig {
+  voiceModeEnabled: boolean;
+  autoSendTranscript: boolean;
+  autoSpeakResponses: boolean;
+  sttProvider: 'local-whisper' | 'openai-compatible';
+  sttModelId: string;
+  sttEndpointUrl: string;
+  sttEndpointModel: string;
+  sttBinaryPath: string;
+  sttLanguage: 'ru' | 'en' | 'auto';
+  sttApiKey: string;
+  sttSecretConfigured?: boolean;
+  ttsProvider: 'local-piper' | 'kokoro-http' | 'openai-compatible';
+  ttsModelId: string;
+  ttsEndpointUrl: string;
+  ttsEndpointModel: string;
+  ttsBinaryPath: string;
+  ttsVoiceId: string;
+  ttsSpeed: number;
+  ttsFormat: 'wav' | 'mp3' | 'opus';
+  ttsStylePrompt: string;
+  ttsApiKey: string;
+  ttsSecretConfigured?: boolean;
+  voiceModelsDir: string;
+}
+
+export interface VoiceAdapterProbeStatus {
+  ready: boolean;
+  adapter: string;
+  reason: string;
+  binaryFound: boolean;
+  binaryPath: string | null;
+  modelReady: boolean;
+  modelPath: string | null;
+  endpointReachable: boolean;
+}
+
+export interface VoiceRuntimeProbe {
+  checkedAt: string;
+  voiceModelsDir: string;
+  usesWindowsSystemTts: false;
+  stt: VoiceAdapterProbeStatus;
+  tts: VoiceAdapterProbeStatus;
 }
 
 export interface TrayNotification {

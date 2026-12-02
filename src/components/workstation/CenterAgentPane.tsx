@@ -13,6 +13,9 @@ import {
   Flame,
   FolderOpen,
   History,
+  Headphones,
+  Loader2,
+  Mic,
   Paperclip,
   Radio,
   Settings,
@@ -22,6 +25,7 @@ import {
   Save,
   ShieldCheck,
   UserCheck,
+  Volume2,
   X,
 } from 'lucide-react';
 import { ONECORE_SLASH_COMMANDS } from '../../data/oneCoreSeed';
@@ -97,11 +101,26 @@ export const CenterAgentPane: React.FC = () => {
     openContextBudgetModal,
     applyContextSizeAndRestartIfNeeded,
     setActiveTab,
+    setSettingsSection,
     setSystemSection,
     learnSkillFromMessage,
+    voiceConfig,
+    voiceState,
+    voiceError,
+    voiceInputLevel,
+    voiceRuntimeProbe,
+    refreshVoiceRuntimeProbe,
+    toggleVoiceMode,
+    startVoiceRecording,
+    stopVoiceRecordingAndTranscribe,
+    cancelVoiceRecording,
+    speakText,
+    stopSpeaking,
+    clearVoiceError,
   } = useOneCoreStore();
 
   const authorityMode = generalAgentConfig.authorityMode ?? 'god';
+  const [speakingMessageId, setSpeakingMessageId] = useState<string | null>(null);
 
   const tokens = getUiTokens(uiStyle);
   const [input, setInput] = useState('');
@@ -286,6 +305,18 @@ export const CenterAgentPane: React.FC = () => {
   }, [selectedFilePath, selectedFile?.content]);
 
   useEffect(() => {
+    if (!voiceRuntimeProbe) {
+      void refreshVoiceRuntimeProbe();
+    }
+  }, [voiceRuntimeProbe, refreshVoiceRuntimeProbe]);
+
+  useEffect(() => {
+    if (voiceState !== 'speaking') {
+      setSpeakingMessageId(null);
+    }
+  }, [voiceState]);
+
+  useEffect(() => {
     streamEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [activeSessionId, activeSession?.messages.length, activeSession?.messages.at(-1)?.content]);
 
@@ -341,6 +372,35 @@ export const CenterAgentPane: React.FC = () => {
     void sendPrompt(input, { attachments });
     setInput('');
     setAttachments([]);
+  };
+
+  const handleMicClick = async () => {
+    if (voiceState === 'transcribing') return;
+    if (voiceState === 'speaking') {
+      stopSpeaking();
+      return;
+    }
+    if (voiceState === 'recording') {
+      const result = await stopVoiceRecordingAndTranscribe();
+      if (result.ok && result.text) {
+        if (voiceConfig.autoSendTranscript && serverStatus !== 'generating') {
+          void sendPrompt(result.text, { attachments });
+          setAttachments([]);
+        } else {
+          setInput((prev) => (prev.trim() ? `${prev.trimEnd()} ${result.text}` : result.text!));
+        }
+      }
+      return;
+    }
+    if (voiceState === 'error') {
+      clearVoiceError();
+    }
+    await startVoiceRecording();
+  };
+
+  const openVoiceSettings = () => {
+    setSettingsSection('voice');
+    setActiveTab('settings');
   };
 
   const handleSaveEditedFile = async () => {
@@ -816,23 +876,53 @@ export const CenterAgentPane: React.FC = () => {
                         <span className="font-mono tabular-nums text-[11px]">{msg.timestamp}</span>
                       )}
                       {!msg.isStreaming && msg.content && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            void navigator.clipboard?.writeText(msg.content);
-                            setCopiedMessageId(msg.id);
-                            window.setTimeout(() => {
-                              setCopiedMessageId((current) => current === msg.id ? null : current);
-                            }, 1600);
-                          }}
-                          aria-label={copiedMessageId === msg.id ? 'Сообщение скопировано' : 'Копировать сообщение'}
-                          title={copiedMessageId === msg.id ? 'Скопировано' : 'Копировать сообщение'}
-                          className="inline-flex h-6 w-6 items-center justify-center rounded-md text-zinc-400 hover:bg-zinc-100 hover:text-zinc-700 dark:hover:bg-zinc-800 dark:hover:text-zinc-200 transition-colors"
-                        >
-                          {copiedMessageId === msg.id
-                            ? <Check className="h-3.5 w-3.5 text-emerald-500" />
-                            : <Copy className="h-3.5 w-3.5" />}
-                        </button>
+                        <>
+                          {msg.role === 'assistant' && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (voiceState === 'speaking' && speakingMessageId === msg.id) {
+                                  stopSpeaking();
+                                  setSpeakingMessageId(null);
+                                } else {
+                                  setSpeakingMessageId(msg.id);
+                                  void speakText(msg.content);
+                                }
+                              }}
+                              aria-label={voiceState === 'speaking' && speakingMessageId === msg.id ? 'Остановить озвучку' : 'Озвучить ответ'}
+                              title={voiceState === 'speaking' && speakingMessageId === msg.id ? 'Остановить озвучку' : 'Озвучить нейросетевым голосом'}
+                              className={cn(
+                                'inline-flex h-6 w-6 items-center justify-center rounded-md transition-colors',
+                                voiceState === 'speaking' && speakingMessageId === msg.id
+                                  ? 'bg-violet-500/15 text-violet-600 dark:text-violet-300'
+                                  : 'text-zinc-400 hover:bg-zinc-100 hover:text-violet-600 dark:hover:bg-zinc-800 dark:hover:text-violet-300',
+                              )}
+                            >
+                              {voiceState === 'speaking' && speakingMessageId === msg.id ? (
+                                <Square className="h-3 w-3" />
+                              ) : (
+                                <Volume2 className="h-3.5 w-3.5" />
+                              )}
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => {
+                              void navigator.clipboard?.writeText(msg.content);
+                              setCopiedMessageId(msg.id);
+                              window.setTimeout(() => {
+                                setCopiedMessageId((current) => current === msg.id ? null : current);
+                              }, 1600);
+                            }}
+                            aria-label={copiedMessageId === msg.id ? 'Сообщение скопировано' : 'Копировать сообщение'}
+                            title={copiedMessageId === msg.id ? 'Скопировано' : 'Копировать сообщение'}
+                            className="inline-flex h-6 w-6 items-center justify-center rounded-md text-zinc-400 hover:bg-zinc-100 hover:text-zinc-700 dark:hover:bg-zinc-800 dark:hover:text-zinc-200 transition-colors"
+                          >
+                            {copiedMessageId === msg.id
+                              ? <Check className="h-3.5 w-3.5 text-emerald-500" />
+                              : <Copy className="h-3.5 w-3.5" />}
+                          </button>
+                        </>
                       )}
                     </div>
                 </div>
@@ -1178,6 +1268,105 @@ export const CenterAgentPane: React.FC = () => {
             </div>
           )}
 
+          {(voiceState !== 'idle' || voiceError || voiceConfig.voiceModeEnabled) && (
+            <div
+              role={voiceState === 'error' || voiceError ? 'alert' : 'status'}
+              className={cn(
+                'mb-2 flex flex-wrap items-center justify-between gap-2 border px-2.5 py-1.5 text-[11px]',
+                tokens.inputRadius,
+                voiceState === 'error' || voiceError
+                  ? 'border-rose-500/40 bg-rose-500/10 text-rose-700 dark:text-rose-300'
+                  : voiceState === 'recording'
+                    ? 'border-rose-500/35 bg-rose-500/10 text-rose-700 dark:text-rose-300'
+                    : voiceState === 'transcribing'
+                      ? 'border-blue-500/35 bg-blue-500/10 text-blue-700 dark:text-blue-300'
+                      : voiceState === 'speaking'
+                        ? 'border-violet-500/35 bg-violet-500/10 text-violet-700 dark:text-violet-300'
+                        : 'border-zinc-200/80 bg-zinc-50/80 text-zinc-600 dark:border-zinc-800 dark:bg-zinc-900/70 dark:text-zinc-300',
+              )}
+            >
+              <div className="flex items-center gap-2 min-w-0">
+                {voiceState === 'recording' && (
+                  <>
+                    <span className="h-2 w-2 rounded-full bg-rose-500 animate-pulse shrink-0" />
+                    <span className="font-medium truncate">
+                      Идёт запись с микрофона… Нажмите на кнопку микрофона для завершения
+                    </span>
+                  </>
+                )}
+                {voiceState === 'transcribing' && (
+                  <>
+                    <Loader2 className="h-3.5 w-3.5 animate-spin shrink-0" />
+                    <span className="font-medium truncate">Распознаём речь (STT)…</span>
+                  </>
+                )}
+                {voiceState === 'speaking' && (
+                  <>
+                    <span className="inline-flex items-center gap-0.5 text-violet-600 dark:text-violet-300 shrink-0" aria-hidden="true">
+                      <span className="voice-wave-bar [animation-delay:0ms]" />
+                      <span className="voice-wave-bar [animation-delay:140ms]" />
+                      <span className="voice-wave-bar [animation-delay:280ms]" />
+                    </span>
+                    <span className="font-medium truncate">Озвучка ответа нейросетевым голосом…</span>
+                  </>
+                )}
+                {(voiceState === 'error' || voiceError) && (
+                  <>
+                    <AlertCircle className="h-3.5 w-3.5 shrink-0" />
+                    <span className="truncate">{voiceError || 'Ошибка голосового контура.'}</span>
+                  </>
+                )}
+                {voiceState === 'idle' && !voiceError && voiceConfig.voiceModeEnabled && (
+                  <>
+                    <Headphones className="h-3.5 w-3.5 text-blue-500 shrink-0" />
+                    <span className="truncate">
+                      Голосовой режим включён · Голос: <span className="font-mono">{voiceConfig.ttsVoiceId}</span>
+                      {voiceRuntimeProbe && (!voiceRuntimeProbe.stt.ready || !voiceRuntimeProbe.tts.ready)
+                        ? ' · Требуется настройка моделей/раннера'
+                        : ''}
+                    </span>
+                  </>
+                )}
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                {voiceState === 'recording' && (
+                  <button
+                    type="button"
+                    onClick={cancelVoiceRecording}
+                    className="underline hover:opacity-80"
+                  >
+                    Отменить
+                  </button>
+                )}
+                {voiceState === 'speaking' && (
+                  <button
+                    type="button"
+                    onClick={stopSpeaking}
+                    className="underline hover:opacity-80"
+                  >
+                    Стоп
+                  </button>
+                )}
+                {voiceError && (
+                  <button
+                    type="button"
+                    onClick={clearVoiceError}
+                    className="underline hover:opacity-80"
+                  >
+                    Сбросить
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={openVoiceSettings}
+                  className="font-medium text-blue-600 dark:text-blue-400 hover:underline"
+                >
+                  Настроить голос
+                </button>
+              </div>
+            </div>
+          )}
+
           <div className={cn('border border-zinc-200 bg-white p-2 transition-colors focus-within:border-blue-500 dark:border-zinc-700/80 dark:bg-zinc-950', tokens.cardRadius)}>
             {attachments.length > 0 && (
               <div className="mb-2 flex flex-wrap items-center gap-1.5 px-1">
@@ -1218,6 +1407,85 @@ export const CenterAgentPane: React.FC = () => {
                 className="mb-0.5 inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-zinc-500 transition hover:bg-zinc-100 hover:text-blue-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/70 disabled:opacity-45 dark:hover:bg-zinc-800/80 dark:hover:text-blue-400"
               >
                 <Paperclip className="h-4 w-4" />
+              </button>
+              <button
+                type="button"
+                disabled={voiceState === 'transcribing' || serverStatus === 'generating'}
+                onClick={() => void handleMicClick()}
+                aria-label={
+                  voiceState === 'recording'
+                    ? 'Остановить запись и распознать речь'
+                    : voiceState === 'transcribing'
+                      ? 'Распознавание речи...'
+                      : voiceState === 'speaking'
+                        ? 'Остановить озвучивание'
+                        : voiceState === 'error'
+                          ? 'Ошибка голосового ввода — повторить'
+                          : 'Голосовой ввод (микрофон)'
+                }
+                title={
+                  voiceState === 'recording'
+                    ? 'Идёт запись — нажмите, чтобы распознать'
+                    : voiceState === 'transcribing'
+                      ? 'Распознавание речи...'
+                      : voiceState === 'speaking'
+                        ? 'Остановить озвучку'
+                        : voiceError || 'Нажмите для голосового ввода'
+                }
+                data-voice-state={voiceState}
+                className={cn(
+                  'relative mb-0.5 inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/70 disabled:opacity-50',
+                  voiceState === 'recording'
+                    ? 'voice-mic-recording bg-rose-500/15 text-rose-600 dark:text-rose-400 border border-rose-500/50'
+                    : voiceState === 'transcribing'
+                      ? 'voice-mic-transcribing bg-blue-500/15 text-blue-600 dark:text-blue-400 border border-blue-500/40'
+                      : voiceState === 'speaking'
+                        ? 'voice-mic-speaking bg-violet-500/15 text-violet-600 dark:text-violet-300 border border-violet-500/40'
+                        : voiceState === 'error'
+                          ? 'voice-mic-error bg-rose-500/10 text-rose-600 dark:text-rose-400 border border-rose-500/50'
+                          : 'text-zinc-500 hover:bg-zinc-100 hover:text-blue-600 dark:hover:bg-zinc-800/80 dark:hover:text-blue-400',
+                )}
+              >
+                {voiceState === 'recording' && (
+                  <span
+                    aria-hidden="true"
+                    className="pointer-events-none absolute inset-0 rounded-lg border border-rose-400/70 transition-transform duration-75"
+                    style={{
+                      transform: `scale(${1 + Math.min(0.45, voiceInputLevel * 0.45)})`,
+                      opacity: 0.45 + Math.min(0.55, voiceInputLevel * 0.55),
+                    }}
+                  />
+                )}
+                {voiceState === 'transcribing' ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : voiceState === 'speaking' ? (
+                  <span className="inline-flex items-center gap-0.5" aria-hidden="true">
+                    <span className="voice-wave-bar [animation-delay:0ms]" />
+                    <span className="voice-wave-bar [animation-delay:140ms]" />
+                    <span className="voice-wave-bar [animation-delay:280ms]" />
+                  </span>
+                ) : (
+                  <Mic className="h-4 w-4" />
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={() => void toggleVoiceMode()}
+                aria-pressed={voiceConfig.voiceModeEnabled}
+                aria-label={voiceConfig.voiceModeEnabled ? 'Выключить голосовой режим' : 'Включить голосовой режим'}
+                title={
+                  voiceConfig.voiceModeEnabled
+                    ? 'Голосовой режим включён (автоозвучка ответов)'
+                    : 'Включить голосовой режим в чате'
+                }
+                className={cn(
+                  'mb-0.5 inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/70',
+                  voiceConfig.voiceModeEnabled
+                    ? 'border-blue-500/50 bg-blue-500/15 text-blue-600 dark:text-blue-300'
+                    : 'border-transparent text-zinc-500 hover:bg-zinc-100 hover:text-blue-600 dark:hover:bg-zinc-800/80 dark:hover:text-blue-400',
+                )}
+              >
+                <Headphones className="h-4 w-4" />
               </button>
               <textarea
                 rows={2}

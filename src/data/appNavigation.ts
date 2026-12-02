@@ -306,6 +306,7 @@ export const NAV_GROUPS: NavigationGroup[] = [
     icon: 'settings',
     items: [
       { id: 'interface', label: 'Интерфейс', icon: 'palette', tab: 'settings', section: 'ui-chat' },
+      { id: 'voice', label: 'Голос и модели', icon: 'mic', tab: 'settings', section: 'voice' },
       { id: 'permissions', label: 'Разрешения', icon: 'shield', tab: 'permissions' },
       { id: 'security', label: 'Безопасность', icon: 'lock', tab: 'security' },
       {

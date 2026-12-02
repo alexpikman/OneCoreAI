@@ -104,10 +104,17 @@ import type {
   TrayNotification,
   UiStylePreset,
   DebugStepRecord,
+  LocalVoiceModel,
+  VoiceEngineAdapterId,
+  VoiceModelKind,
+  VoiceRuntimeProbe,
+  VoiceRuntimeState,
+  VoiceSettingsConfig,
 } from '../types/onecore';
 import { fetchLatestRelease } from '../utils/appUpdates';
 import { DEFAULT_NAVIGATION_VISIBILITY } from '../data/navigationVisibility';
 import { DEFAULT_SYSTEM_CONFIG, type SystemConfig } from '../data/systemConfig';
+import { DEFAULT_VOICE_CONFIG, normalizeVoiceConfig } from '../data/voiceModelsCatalog';
 import {
   DEFAULT_TOKEN_BUDGET,
   estimateChatMessagesTokens,
@@ -116,9 +123,17 @@ import {
   parseContextExceededError,
   recommendContextSize,
 } from '../utils/tokenEstimator';
+import {
+  playAudioBlob,
+  startMicCapture,
+  stopVoicePlayback,
+  type MicCaptureSession,
+} from '../utils/voiceAudio';
 
 let activeChatAbortController: AbortController | null = null;
 let activeChatCancellationReason: string | null = null;
+let voiceDownloadPollTimer: ReturnType<typeof setInterval> | null = null;
+let activeMicSession: MicCaptureSession | null = null;
 
 interface DownloadQueuePayload {
   repoId: string;
@@ -553,6 +568,56 @@ interface OneCoreStore {
     maxCycles?: number;
   }) => Promise<{ ok: boolean; result?: TeamExecutionResult; error?: string }>;
   clearTeamExecutionResult: () => void;
+
+  voiceConfig: VoiceSettingsConfig;
+  localVoiceModels: LocalVoiceModel[];
+  voiceModelsError: string | null;
+  voiceRuntimeProbe: VoiceRuntimeProbe | null;
+  voiceProbeLoading: boolean;
+  voiceState: VoiceRuntimeState;
+  voiceError: string | null;
+  voiceInputLevel: number;
+  voiceLastTranscript: string;
+  updateVoiceConfig: (patch: Partial<VoiceSettingsConfig>) => void;
+  refreshVoiceModels: () => Promise<void>;
+  refreshVoiceRuntimeProbe: (overrideConfig?: VoiceSettingsConfig) => Promise<void>;
+  startVoiceModelDownload: (payload: {
+    catalogId?: string;
+    kind: VoiceModelKind;
+    engine: VoiceEngineAdapterId;
+    name: string;
+    filename: string;
+    downloadUrl: string;
+    companionConfigUrl?: string;
+    languages?: string[];
+    license?: string;
+    sizeMb?: number;
+    expectedSha256?: string | null;
+    targetDir?: string;
+  }) => Promise<{ ok: boolean; error?: string; model?: LocalVoiceModel }>;
+  pauseVoiceModelDownload: (modelId: string) => Promise<{ ok: boolean; error?: string }>;
+  resumeVoiceModelDownload: (modelId: string) => Promise<{ ok: boolean; error?: string }>;
+  verifyVoiceModel: (modelId: string) => Promise<{ ok: boolean; model?: LocalVoiceModel; error?: string }>;
+  importLocalVoiceModel: (payload: {
+    filePath: string;
+    kind: VoiceModelKind;
+    engine: VoiceEngineAdapterId;
+    name?: string;
+    languages?: string[];
+  }) => Promise<{ ok: boolean; model?: LocalVoiceModel; error?: string }>;
+  deleteVoiceModel: (modelId: string) => Promise<{ ok: boolean; error?: string }>;
+  bindVoiceModel: (kind: VoiceModelKind, modelId: string) => Promise<{ ok: boolean; error?: string }>;
+  clearVoiceSecret: (kind: VoiceModelKind) => Promise<{ ok: boolean; error?: string }>;
+  toggleVoiceMode: () => Promise<void>;
+  startVoiceRecording: () => Promise<{ ok: boolean; error?: string }>;
+  stopVoiceRecordingAndTranscribe: () => Promise<{ ok: boolean; text?: string; error?: string }>;
+  cancelVoiceRecording: () => void;
+  speakText: (
+    text: string,
+    overrides?: { voiceId?: string; speed?: number; stylePrompt?: string },
+  ) => Promise<{ ok: boolean; error?: string }>;
+  stopSpeaking: () => void;
+  clearVoiceError: () => void;
 }
 
 let modelPollTimer: ReturnType<typeof setInterval> | null = null;
@@ -625,6 +690,24 @@ function ensureDownloadPolling(get: () => OneCoreStore) {
       return;
     }
     void get().refreshLocalModels();
+  }, 450);
+}
+
+function ensureVoiceDownloadPolling(get: () => OneCoreStore) {
+  if (voiceDownloadPollTimer) return;
+  voiceDownloadPollTimer = setInterval(() => {
+    const models = get().localVoiceModels;
+    const hasActive = models.some(
+      (m) => m.status === 'downloading' || m.status === 'queued' || m.status === 'verifying',
+    );
+    if (!hasActive) {
+      if (voiceDownloadPollTimer) {
+        clearInterval(voiceDownloadPollTimer);
+        voiceDownloadPollTimer = null;
+      }
+      return;
+    }
+    void get().refreshVoiceModels();
   }, 450);
 }
 
@@ -779,6 +862,16 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
   teamExecutionRunning: false,
   teamExecutionError: null,
 
+  voiceConfig: DEFAULT_VOICE_CONFIG,
+  localVoiceModels: [],
+  voiceModelsError: null,
+  voiceRuntimeProbe: null,
+  voiceProbeLoading: false,
+  voiceState: 'idle',
+  voiceError: null,
+  voiceInputLevel: 0,
+  voiceLastTranscript: '',
+
   hydrateFromServer: async () => {
     if (get().hydrated) return;
     if (hydrationPromise) return hydrationPromise;
@@ -791,8 +884,10 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
         get().refreshProjects(),
         get().refreshChatHistory(),
         get().refreshTokenUsageHistory(),
+        get().refreshVoiceModels(),
       ]);
       await get().refreshSettings();
+      void get().refreshVoiceRuntimeProbe();
       set({ hydrated: true });
     })();
 
@@ -1587,6 +1682,7 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
         gateways: saved.gateways,
         mcpServers: saved.mcpServers ?? [],
         hooks: saved.hooks ?? [],
+        voiceConfig: normalizeVoiceConfig(saved.voiceConfig),
         settingsSavedAt: data.savedAt ?? null,
         settingsError: null,
         settingsSaveStatus: 'saved',
@@ -1644,6 +1740,7 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
       gateways: state.gateways,
       ...(state.mcpServers.length > 0 ? { mcpServers: state.mcpServers } : {}),
       ...(state.hooks.length > 0 ? { hooks: state.hooks } : {}),
+      voiceConfig: state.voiceConfig,
     };
 
     set({ settingsSaveStatus: 'saving', settingsError: null });
@@ -1661,10 +1758,18 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
         githubAccess: { ...current.githubAccess, tokenInput: '' },
         subagentConfig: { ...current.subagentConfig, providers: current.subagentConfig.providers.map((provider) => ({ ...provider, apiKey: '' })), providerProfilesByRole: Object.fromEntries(Object.entries(current.subagentConfig.providerProfilesByRole).map(([roleId, profile]) => [roleId, { ...profile, providers: profile.providers.map((provider) => ({ ...provider, apiKey: '' })) }])) },
         gateways: current.gateways.map((gateway) => ({ ...gateway, botToken: '' })),
+        voiceConfig: {
+          ...current.voiceConfig,
+          sttSecretConfigured: Boolean(current.voiceConfig.sttApiKey.trim()) || current.voiceConfig.sttSecretConfigured,
+          ttsSecretConfigured: Boolean(current.voiceConfig.ttsApiKey.trim()) || current.voiceConfig.ttsSecretConfigured,
+          sttApiKey: '',
+          ttsApiKey: '',
+        },
         settingsSaveStatus: 'saved',
         settingsSavedAt: data.savedAt ?? new Date().toISOString(),
         settingsError: null,
       }));
+      void get().refreshVoiceRuntimeProbe();
       return { ok: true };
     } catch (err) {
       const error = err instanceof Error ? err.message : 'Не удалось сохранить настройки';
@@ -2789,6 +2894,9 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
                 recordedAt: new Date().toISOString(),
               },
         });
+        if (get().voiceConfig.voiceModeEnabled && get().voiceConfig.autoSpeakResponses) {
+          void get().speakText(data.replyText || 'Задача выполнена.');
+        }
 
         await Promise.all([
           get().refreshProjectFiles(activeProj.id),
@@ -2940,6 +3048,9 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
               recordedAt: new Date().toISOString(),
             },
           });
+          if (get().voiceConfig.voiceModeEnabled && get().voiceConfig.autoSpeakResponses) {
+            void get().speakText(result.content);
+          }
           void get().refreshTokenUsageHistory();
           if (activeProj) {
             void Promise.all([
@@ -3081,6 +3192,9 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
               recordedAt: new Date().toISOString(),
             },
           });
+          if (get().voiceConfig.voiceModeEnabled && get().voiceConfig.autoSpeakResponses) {
+            void get().speakText(assistantText);
+          }
           void get().refreshTokenUsageHistory();
         }
       }
@@ -5139,6 +5253,399 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
               ),
             },
       ),
+    }));
+  },
+
+  updateVoiceConfig: (patch) =>
+    set((s) => ({
+      voiceConfig: normalizeVoiceConfig({ ...s.voiceConfig, ...patch }),
+      voiceError: null,
+    })),
+
+  refreshVoiceModels: async () => {
+    try {
+      const prevReadyIds = new Set(
+        get().localVoiceModels.filter((m) => m.status === 'ready').map((m) => m.id),
+      );
+      const res = await fetch('/api/voice/models');
+      const data = (await res.json()) as {
+        ok?: boolean;
+        models?: LocalVoiceModel[];
+        voiceModelsDir?: string;
+        error?: string;
+      };
+      if (!res.ok || !data.ok) {
+        throw new Error(data.error || `HTTP ${res.status}`);
+      }
+      const models = data.models ?? [];
+      const hasActive = models.some(
+        (m) => m.status === 'downloading' || m.status === 'queued' || m.status === 'verifying',
+      );
+      if (hasActive) {
+        ensureVoiceDownloadPolling(get);
+      }
+
+      const newlyReady = models.some((m) => m.status === 'ready' && !prevReadyIds.has(m.id));
+      set((s) => ({
+        localVoiceModels: models,
+        voiceModelsError: null,
+        voiceConfig:
+          data.voiceModelsDir && (!s.voiceConfig.voiceModelsDir || s.voiceConfig.voiceModelsDir === '~/.onecoreai/voice-models')
+            ? { ...s.voiceConfig, voiceModelsDir: data.voiceModelsDir }
+            : s.voiceConfig,
+      }));
+      if (newlyReady) {
+        void get().refreshVoiceRuntimeProbe();
+      }
+    } catch (err) {
+      set({
+        voiceModelsError: err instanceof Error ? err.message : 'Не удалось загрузить список голосовых моделей',
+      });
+    }
+  },
+
+  refreshVoiceRuntimeProbe: async (overrideConfig) => {
+    set({ voiceProbeLoading: true });
+    try {
+      const res = await fetch('/api/voice/status/probe', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ voiceConfig: overrideConfig ?? get().voiceConfig }),
+      });
+      const data = (await res.json()) as {
+        ok?: boolean;
+        probe?: VoiceRuntimeProbe;
+        error?: string;
+      };
+      if (res.ok && data.ok && data.probe) {
+        set({ voiceRuntimeProbe: data.probe, voiceProbeLoading: false });
+      } else {
+        set({ voiceProbeLoading: false });
+      }
+    } catch {
+      set({ voiceProbeLoading: false });
+    }
+  },
+
+  startVoiceModelDownload: async (payload) => {
+    try {
+      const res = await fetch('/api/voice/models/download', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-OneCore-Approval': 'user-confirmed',
+        },
+        body: JSON.stringify({
+          ...payload,
+          targetDir: payload.targetDir ?? get().voiceConfig.voiceModelsDir,
+          approved: true,
+        }),
+      });
+      const data = (await res.json()) as { ok?: boolean; model?: LocalVoiceModel; error?: string };
+      if (!res.ok || !data.ok || !data.model) {
+        return { ok: false, error: data.error || `HTTP ${res.status}` };
+      }
+      await get().refreshVoiceModels();
+      ensureVoiceDownloadPolling(get);
+      return { ok: true, model: data.model };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : 'Ошибка запуска загрузки голосовой модели' };
+    }
+  },
+
+  pauseVoiceModelDownload: async (modelId) => {
+    try {
+      const res = await fetch(`/api/voice/models/download/${encodeURIComponent(modelId)}/pause`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-OneCore-Approval': 'user-confirmed',
+        },
+        body: JSON.stringify({ approved: true }),
+      });
+      const data = (await res.json()) as { ok?: boolean; error?: string };
+      await get().refreshVoiceModels();
+      return { ok: Boolean(res.ok && data.ok), error: data.error };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : 'Ошибка приостановки загрузки' };
+    }
+  },
+
+  resumeVoiceModelDownload: async (modelId) => {
+    try {
+      const res = await fetch(`/api/voice/models/download/${encodeURIComponent(modelId)}/resume`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-OneCore-Approval': 'user-confirmed',
+        },
+        body: JSON.stringify({ approved: true }),
+      });
+      const data = (await res.json()) as { ok?: boolean; error?: string };
+      await get().refreshVoiceModels();
+      ensureVoiceDownloadPolling(get);
+      return { ok: Boolean(res.ok && data.ok), error: data.error };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : 'Ошибка возобновления загрузки' };
+    }
+  },
+
+  verifyVoiceModel: async (modelId) => {
+    try {
+      const res = await fetch(`/api/voice/models/${encodeURIComponent(modelId)}/verify`, {
+        method: 'POST',
+      });
+      const data = (await res.json()) as { ok?: boolean; model?: LocalVoiceModel; error?: string };
+      await get().refreshVoiceModels();
+      void get().refreshVoiceRuntimeProbe();
+      if (!res.ok || !data.ok) {
+        return { ok: false, error: data.error || `HTTP ${res.status}` };
+      }
+      return { ok: true, model: data.model };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : 'Ошибка проверки целостности' };
+    }
+  },
+
+  importLocalVoiceModel: async (payload) => {
+    try {
+      const res = await fetch('/api/voice/models/import', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-OneCore-Approval': 'user-confirmed',
+        },
+        body: JSON.stringify({ ...payload, approved: true }),
+      });
+      const data = (await res.json()) as { ok?: boolean; model?: LocalVoiceModel; error?: string };
+      if (!res.ok || !data.ok || !data.model) {
+        return { ok: false, error: data.error || `HTTP ${res.status}` };
+      }
+      await get().refreshVoiceModels();
+      const imported = data.model;
+      const currentCfg = get().voiceConfig;
+      if (imported.kind === 'stt' && !currentCfg.sttModelId) {
+        get().updateVoiceConfig({ sttModelId: imported.id, sttProvider: 'local-whisper' });
+        await get().saveSettings();
+      } else if (imported.kind === 'tts' && !currentCfg.ttsModelId) {
+        get().updateVoiceConfig({
+          ttsModelId: imported.id,
+          ttsProvider: imported.engine === 'kokoro-http' ? 'kokoro-http' : 'local-piper',
+        });
+        await get().saveSettings();
+      } else {
+        void get().refreshVoiceRuntimeProbe();
+      }
+      return { ok: true, model: imported };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : 'Ошибка подключения локальной модели' };
+    }
+  },
+
+  deleteVoiceModel: async (modelId) => {
+    try {
+      const res = await fetch(`/api/voice/models/${encodeURIComponent(modelId)}`, {
+        method: 'DELETE',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-OneCore-Approval': 'user-confirmed',
+        },
+        body: JSON.stringify({ approved: true }),
+      });
+      const data = (await res.json()) as { ok?: boolean; error?: string };
+      if (!res.ok || !data.ok) {
+        return { ok: false, error: data.error || `HTTP ${res.status}` };
+      }
+      const cfg = get().voiceConfig;
+      if (cfg.sttModelId === modelId || cfg.ttsModelId === modelId) {
+        get().updateVoiceConfig({
+          ...(cfg.sttModelId === modelId ? { sttModelId: '' } : {}),
+          ...(cfg.ttsModelId === modelId ? { ttsModelId: '' } : {}),
+        });
+        await get().saveSettings();
+      }
+      await get().refreshVoiceModels();
+      void get().refreshVoiceRuntimeProbe();
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : 'Ошибка удаления голосовой модели' };
+    }
+  },
+
+  bindVoiceModel: async (kind, modelId) => {
+    const model = get().localVoiceModels.find((m) => m.id === modelId);
+    if (kind === 'stt') {
+      get().updateVoiceConfig({ sttModelId: modelId, sttProvider: 'local-whisper' });
+    } else {
+      const nextVoiceId = model?.filename?.replace(/\.onnx$/i, '');
+      get().updateVoiceConfig({
+        ttsModelId: modelId,
+        ttsProvider: model?.engine === 'kokoro-http' ? 'kokoro-http' : 'local-piper',
+        ...(nextVoiceId && model?.engine === 'piper' ? { ttsVoiceId: nextVoiceId } : {}),
+      });
+    }
+    return get().saveSettings();
+  },
+
+  clearVoiceSecret: async (kind) => {
+    try {
+      const res = await fetch(`/api/voice/secrets/${encodeURIComponent(kind)}`, {
+        method: 'DELETE',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-OneCore-Approval': 'user-confirmed',
+        },
+        body: JSON.stringify({ approved: true }),
+      });
+      const data = (await res.json()) as { ok?: boolean; error?: string };
+      if (!res.ok || !data.ok) {
+        return { ok: false, error: data.error || `HTTP ${res.status}` };
+      }
+      set((s) => ({
+        voiceConfig: {
+          ...s.voiceConfig,
+          ...(kind === 'stt' ? { sttApiKey: '', sttSecretConfigured: false } : { ttsApiKey: '', ttsSecretConfigured: false }),
+        },
+      }));
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : 'Ошибка удаления ключа голосового сервиса' };
+    }
+  },
+
+  toggleVoiceMode: async () => {
+    const nextEnabled = !get().voiceConfig.voiceModeEnabled;
+    if (!nextEnabled && get().voiceState === 'speaking') {
+      stopVoicePlayback();
+      set({ voiceState: 'idle' });
+    }
+    get().updateVoiceConfig({ voiceModeEnabled: nextEnabled });
+    await get().saveSettings();
+  },
+
+  startVoiceRecording: async () => {
+    if (get().voiceState === 'speaking') {
+      stopVoicePlayback();
+    }
+    if (activeMicSession) {
+      activeMicSession.cancel();
+      activeMicSession = null;
+    }
+    set({ voiceState: 'recording', voiceError: null, voiceInputLevel: 0 });
+    try {
+      const session = await startMicCapture({
+        onLevel: (level) => {
+          if (get().voiceState === 'recording') {
+            set({ voiceInputLevel: level });
+          }
+        },
+      });
+      activeMicSession = session;
+      return { ok: true };
+    } catch (err) {
+      const error = err instanceof Error ? err.message : 'Не удалось включить микрофон';
+      activeMicSession = null;
+      set({ voiceState: 'error', voiceError: error, voiceInputLevel: 0 });
+      return { ok: false, error };
+    }
+  },
+
+  stopVoiceRecordingAndTranscribe: async () => {
+    const session = activeMicSession;
+    activeMicSession = null;
+    if (!session) {
+      set({ voiceState: 'idle', voiceInputLevel: 0 });
+      return { ok: false, error: 'Запись не была активна.' };
+    }
+    set({ voiceState: 'transcribing', voiceInputLevel: 0, voiceError: null });
+    try {
+      const wavBlob = await session.stop();
+      if (wavBlob.size <= 64) {
+        throw new Error('Записан пустой аудиофрагмент.');
+      }
+      const language = get().voiceConfig.sttLanguage;
+      const res = await fetch(`/api/voice/stt?language=${encodeURIComponent(language)}`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'audio/wav',
+          'X-OneCore-Approval': 'user-confirmed',
+        },
+        body: wavBlob,
+      });
+      const data = (await res.json()) as { ok?: boolean; text?: string; error?: string };
+      if (!res.ok || !data.ok) {
+        throw new Error(data.error || `HTTP ${res.status}`);
+      }
+      const text = (data.text ?? '').trim();
+      set({
+        voiceState: 'idle',
+        voiceError: null,
+        voiceLastTranscript: text,
+      });
+      return { ok: true, text };
+    } catch (err) {
+      const error = err instanceof Error ? err.message : 'Ошибка распознавания речи (STT)';
+      set({ voiceState: 'error', voiceError: error });
+      return { ok: false, error };
+    }
+  },
+
+  cancelVoiceRecording: () => {
+    if (activeMicSession) {
+      activeMicSession.cancel();
+      activeMicSession = null;
+    }
+    set({ voiceState: 'idle', voiceInputLevel: 0 });
+  },
+
+  speakText: async (text, overrides) => {
+    const clean = text.trim();
+    if (!clean) return { ok: false, error: 'Пустой текст для озвучивания.' };
+    const cfg = get().voiceConfig;
+    set({ voiceState: 'speaking', voiceError: null });
+    try {
+      const res = await fetch('/api/voice/tts', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-OneCore-Approval': 'user-confirmed',
+        },
+        body: JSON.stringify({
+          text: clean,
+          voiceId: overrides?.voiceId ?? cfg.ttsVoiceId,
+          speed: overrides?.speed ?? cfg.ttsSpeed,
+          stylePrompt: overrides?.stylePrompt ?? cfg.ttsStylePrompt,
+          approved: true,
+        }),
+      });
+      if (!res.ok) {
+        const errPayload = (await res.json().catch(() => null)) as { error?: string } | null;
+        throw new Error(errPayload?.error || `HTTP ${res.status}`);
+      }
+      const audioBlob = await res.blob();
+      await playAudioBlob(audioBlob);
+      if (get().voiceState === 'speaking') {
+        set({ voiceState: 'idle' });
+      }
+      return { ok: true };
+    } catch (err) {
+      const error = err instanceof Error ? err.message : 'Ошибка синтеза речи (TTS)';
+      set({ voiceState: 'error', voiceError: error });
+      return { ok: false, error };
+    }
+  },
+
+  stopSpeaking: () => {
+    stopVoicePlayback();
+    set((s) => ({
+      voiceState: s.voiceState === 'speaking' ? 'idle' : s.voiceState,
+    }));
+  },
+
+  clearVoiceError: () => {
+    set((s) => ({
+      voiceError: null,
+      voiceState: s.voiceState === 'error' ? 'idle' : s.voiceState,
     }));
   },
 }));

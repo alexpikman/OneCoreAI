@@ -48,7 +48,10 @@ export type SideEffectPermissionScope =
   | 'agent.god-confirm'
   | 'agent.god-pro'
   | 'configuration.apply'
-  | 'configuration.pair';
+  | 'configuration.pair'
+  | 'voice.model-download'
+  | 'voice.model-manage'
+  | 'voice.audio';
 
 export interface PermissionDecision {
   allowed: boolean;

@@ -11,6 +11,10 @@ export function getDefaultModelsDir(): string {
   return path.join(getOneCoreHome(), 'models');
 }
 
+export function getDefaultVoiceModelsDir(): string {
+  return path.join(getOneCoreHome(), 'voice-models');
+}
+
 export function expandUserPath(value: string): string {
   const home = os.homedir();
   const expanded = value.trim()
@@ -26,6 +30,7 @@ export function expandUserPath(value: string): string {
 export function ensureOneCoreDirs(): {
   home: string;
   modelsDir: string;
+  voiceModelsDir: string;
   reposDir: string;
   workspacesDir: string;
   logsDir: string;
@@ -33,6 +38,7 @@ export function ensureOneCoreDirs(): {
   const buildPaths = (baseHome: string) => ({
     home: baseHome,
     modelsDir: path.join(baseHome, 'models'),
+    voiceModelsDir: path.join(baseHome, 'voice-models'),
     reposDir: path.join(baseHome, 'repos'),
     workspacesDir: path.join(baseHome, 'workspaces'),
     logsDir: path.join(baseHome, 'logs'),
@@ -41,14 +47,14 @@ export function ensureOneCoreDirs(): {
   const configuredHome = process.env.ONECORE_HOME?.trim();
   const primary = buildPaths(getOneCoreHome());
   try {
-    for (const dir of [primary.home, primary.modelsDir, primary.reposDir, primary.workspacesDir, primary.logsDir]) {
+    for (const dir of [primary.home, primary.modelsDir, primary.voiceModelsDir, primary.reposDir, primary.workspacesDir, primary.logsDir]) {
       fs.mkdirSync(dir, { recursive: true });
     }
     return primary;
   } catch (error) {
     if (configuredHome) throw error;
     const fallback = buildPaths(path.join(os.tmpdir(), '.onecoreai'));
-    for (const dir of [fallback.home, fallback.modelsDir, fallback.reposDir, fallback.workspacesDir, fallback.logsDir]) {
+    for (const dir of [fallback.home, fallback.modelsDir, fallback.voiceModelsDir, fallback.reposDir, fallback.workspacesDir, fallback.logsDir]) {
       fs.mkdirSync(dir, { recursive: true });
     }
     return fallback;
@@ -57,6 +63,10 @@ export function ensureOneCoreDirs(): {
 
 export function getModelsManifestPath(): string {
   return path.join(ensureOneCoreDirs().home, 'models.json');
+}
+
+export function getVoiceModelsManifestPath(): string {
+  return path.join(ensureOneCoreDirs().home, 'voice-models.json');
 }
 
 export function getProjectsManifestPath(): string {

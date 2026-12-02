@@ -1,7 +1,9 @@
 # Current Work
 
 ## 1. Current version and project state
-- Product: OneCoreAI.
+- Product: OneCoreAI (ONE CORE AI).
+- Developer: Александр Пикман (`alexpikman`).
+- Development started: Ноябрь 2026 год.
 - Repository: `alexpikman/OneCoreAI`.
 - Branch: `main`.
 - Version: `0.2.1`.

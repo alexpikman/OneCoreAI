@@ -39,6 +39,7 @@ import { PermissionsPage } from './pages/settings/PermissionsPage';
 import { SecurityPage } from './pages/settings/SecurityPage';
 import { SystemPage } from './pages/settings/SystemPage';
 import { UpdatesSettingsPage } from './pages/settings/UpdatesSettingsPage';
+import { VoiceSettingsPage } from './pages/settings/VoiceSettingsPage';
 import { BrowserPage } from './pages/workspace/BrowserPage';
 import { DashboardPage } from './pages/workspace/DashboardPage';
 import { NotesPage } from './pages/workspace/NotesPage';
@@ -193,6 +194,8 @@ export default function App() {
         return <ExecutionEnvPage />;
       case 'engine-paths':
         return <LlamaServerSettingsPage />;
+      case 'voice':
+        return <VoiceSettingsPage />;
       case 'ui-chat':
       default:
         return <InterfaceSettingsPage />;

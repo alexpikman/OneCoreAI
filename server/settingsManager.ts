@@ -4,6 +4,7 @@ import { deleteSecret, getSecret, setSecret } from './vault';
 import type { PersistedAppSettings } from '../src/types/onecore';
 import { normalizeSystemConfig } from '../src/data/systemConfig';
 import { normalizeTokenBudget } from '../src/utils/tokenEstimator';
+import { normalizeVoiceConfig } from '../src/data/voiceModelsCatalog';
 
 interface SettingsManifest {
   settings: PersistedAppSettings;
@@ -12,6 +13,8 @@ interface SettingsManifest {
 
 const CLOUD_FALLBACK_KEY = 'settings:cloud-fallback-key';
 const GITHUB_TOKEN = 'settings:github-access-token';
+const VOICE_STT_KEY = 'settings:voice:stt-api-key';
+const VOICE_TTS_KEY = 'settings:voice:tts-api-key';
 
 function readSettingsManifest(): SettingsManifest | null {
   const filePath = getSettingsManifestPath();
@@ -67,9 +70,11 @@ export async function readInternalAppSettings(): Promise<SettingsManifest | null
   if (!manifest) return null;
 
   const settings = manifest.settings;
-  const [cloudFallbackKey, githubToken, providers, subagentProviders, roleSubagentProviders, gateways] = await Promise.all([
+  const [cloudFallbackKey, githubToken, voiceSttKey, voiceTtsKey, providers, subagentProviders, roleSubagentProviders, gateways] = await Promise.all([
     getSecret(CLOUD_FALLBACK_KEY),
     getSecret(GITHUB_TOKEN),
+    getSecret(VOICE_STT_KEY),
+    getSecret(VOICE_TTS_KEY),
     Promise.all(
       settings.freeProviders.map(async (provider) => ({
         id: provider.id,
@@ -111,6 +116,15 @@ export async function readInternalAppSettings(): Promise<SettingsManifest | null
       ...settings,
       appSettings: { ...settings.appSettings, cloudFallbackKey: cloudFallbackKey ?? '' },
       githubAccess: { ...settings.githubAccess, tokenInput: githubToken ?? '' },
+      ...(settings.voiceConfig ? {
+        voiceConfig: normalizeVoiceConfig({
+          ...settings.voiceConfig,
+          sttApiKey: voiceSttKey ?? '',
+          ttsApiKey: voiceTtsKey ?? '',
+          sttSecretConfigured: Boolean(voiceSttKey),
+          ttsSecretConfigured: Boolean(voiceTtsKey),
+        }),
+      } : {}),
       freeProviders: settings.freeProviders.map((provider) => ({
         ...provider,
         apiKey: providerKeys.get(provider.id) ?? '',
@@ -149,9 +163,11 @@ export async function readAppSettings(): Promise<SettingsManifest | null> {
   const manifest = await readInternalAppSettings();
   if (!manifest) return null;
   const settings = manifest.settings;
-  const [cloudFallbackKey, githubToken, providerKeys, subagentKeys, roleKeys, gatewayTokens] = await Promise.all([
+  const [cloudFallbackKey, githubToken, voiceSttKey, voiceTtsKey, providerKeys, subagentKeys, roleKeys, gatewayTokens] = await Promise.all([
     getSecret(CLOUD_FALLBACK_KEY),
     getSecret(GITHUB_TOKEN),
+    getSecret(VOICE_STT_KEY),
+    getSecret(VOICE_TTS_KEY),
     Promise.all(settings.freeProviders.map(async (p) => [p.id, await getSecret(`settings:provider:${p.id}`)] as const)),
     Promise.all((settings.subagentConfig?.providers ?? []).map(async (p) => [p.id, await getSecret(`settings:subagent-provider:${p.id}`)] as const)),
     Promise.all(Object.entries(settings.subagentConfig?.providerProfilesByRole ?? {}).flatMap(([roleId, profile]) =>
@@ -168,6 +184,15 @@ export async function readAppSettings(): Promise<SettingsManifest | null> {
       ...settings,
       appSettings: { ...settings.appSettings, cloudFallbackKey: '' },
       githubAccess: { ...settings.githubAccess, tokenInput: '' },
+      ...(settings.voiceConfig ? {
+        voiceConfig: normalizeVoiceConfig({
+          ...settings.voiceConfig,
+          sttApiKey: '',
+          ttsApiKey: '',
+          sttSecretConfigured: Boolean(voiceSttKey),
+          ttsSecretConfigured: Boolean(voiceTtsKey),
+        }),
+      } : {}),
       freeProviders: settings.freeProviders.map((p) => ({ ...p, apiKey: '', secretConfigured: Boolean(providerMap.get(p.id)) })),
       subagentConfig: settings.subagentConfig ? {
         ...settings.subagentConfig,
@@ -180,6 +205,18 @@ export async function readAppSettings(): Promise<SettingsManifest | null> {
       security: { cloudFallbackConfigured: Boolean(cloudFallbackKey), githubTokenConfigured: Boolean(githubToken) },
     } as SettingsManifest['settings'],
   };
+}
+
+export async function getVoiceRuntimeSecrets(): Promise<{ sttApiKey: string | null; ttsApiKey: string | null }> {
+  const [sttApiKey, ttsApiKey] = await Promise.all([
+    getSecret(VOICE_STT_KEY),
+    getSecret(VOICE_TTS_KEY),
+  ]);
+  return { sttApiKey, ttsApiKey };
+}
+
+export async function clearVoiceRuntimeSecret(kind: 'stt' | 'tts'): Promise<void> {
+  await deleteSecret(kind === 'stt' ? VOICE_STT_KEY : VOICE_TTS_KEY);
 }
 
 export async function getProviderConnection(providerId: string, scope: 'primary' | 'subagent' = 'primary', roleId?: string): Promise<{ baseUrl: string; apiKey: string | null } | null> {
@@ -329,6 +366,10 @@ export async function saveAppSettings(incomingSettings: PersistedAppSettings): P
 
   await saveSecret(CLOUD_FALLBACK_KEY, settings.appSettings.cloudFallbackKey);
   await saveSecret(GITHUB_TOKEN, settings.githubAccess.tokenInput);
+  if (settings.voiceConfig) {
+    await saveSecret(VOICE_STT_KEY, settings.voiceConfig.sttApiKey ?? '');
+    await saveSecret(VOICE_TTS_KEY, settings.voiceConfig.ttsApiKey ?? '');
+  }
   for (const provider of settings.freeProviders) {
     await saveSecret(`settings:provider:${provider.id}`, provider.apiKey);
   }
@@ -344,11 +385,24 @@ export async function saveAppSettings(incomingSettings: PersistedAppSettings): P
     await saveSecret(`settings:gateway:${gateway.id}`, gateway.botToken);
   }
 
+  const [voiceSttSaved, voiceTtsSaved] = settings.voiceConfig
+    ? await Promise.all([getSecret(VOICE_STT_KEY), getSecret(VOICE_TTS_KEY)])
+    : [null, null];
+
   const savedAt = new Date().toISOString();
   const safeSettings: PersistedAppSettings = {
     ...settings,
     systemConfig: normalizeSystemConfig(settings.systemConfig),
     ...(settings.tokenBudget ? { tokenBudget: normalizeTokenBudget(settings.tokenBudget) } : {}),
+    ...(settings.voiceConfig ? {
+      voiceConfig: normalizeVoiceConfig({
+        ...settings.voiceConfig,
+        sttApiKey: '',
+        ttsApiKey: '',
+        sttSecretConfigured: Boolean(voiceSttSaved),
+        ttsSecretConfigured: Boolean(voiceTtsSaved),
+      }),
+    } : {}),
     appSettings: { ...settings.appSettings, cloudFallbackKey: '' },
     githubAccess: { ...settings.githubAccess, tokenInput: '' },
     freeProviders: settings.freeProviders.map((provider) => ({ ...provider, apiKey: '' })),

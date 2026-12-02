@@ -1,5 +1,8 @@
 # Project records
 
+- **Разработчик ONE CORE AI:** Александр Пикман
+- **Начало разработки:** Ноябрь 2026 год
+
 - [Current Work](CURRENT_WORK.md) — concise, replaceable snapshot of the latest confirmed state.
 - [Development Plan](DEVELOPMENT_PLAN.md) — planned work and priority sequence; checked items still require implementation evidence.
 - [Changelog](CHANGELOG.md) — completed milestones and durable historical record.

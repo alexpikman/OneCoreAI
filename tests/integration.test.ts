@@ -308,7 +308,7 @@ test('page-level navigation shares the primary catalog and resolves active desti
       'Журналы',
     ],
   );
-  assert.deepEqual(NAV_GROUPS.map((group) => group.items.length), [1, 3, 5, 2, 2, 2, 4, 5, 5, 5]);
+  assert.deepEqual(NAV_GROUPS.map((group) => group.items.length), [1, 3, 5, 2, 2, 2, 4, 5, 6, 5]);
   for (const group of NAV_GROUPS) {
     assert.ok(group.items.length <= 6, `Group ${group.id} exceeds 6 items`);
   }
@@ -740,6 +740,7 @@ test('shared navigation ribbon uses a single-row neutral track and pages share u
     'src/pages/settings/SecurityPage.tsx',
     'src/pages/settings/SystemPage.tsx',
     'src/pages/settings/UpdatesSettingsPage.tsx',
+    'src/pages/settings/VoiceSettingsPage.tsx',
     'src/pages/logs/OperationsLogPage.tsx',
     'src/pages/logs/ErrorLogPage.tsx',
     'src/pages/logs/MemoryPage.tsx',
@@ -5566,6 +5567,292 @@ test('System Tokens subpage, real-time 75/90/95% telemetry warnings, and Context
   assert.match(storeSrc, /exceed_context_size_error/);
   assert.match(storeSrc, /predicted_per_second/);
 });
+
+test('Voice navigation, component registry, mic animation, and no-Windows-SAPI UI contract match architecture', () => {
+  const settingsGroup = NAV_GROUPS.find((group) => group.id === 'settings');
+  assert.ok(settingsGroup?.items.some((item) => item.id === 'voice' && item.section === 'voice'));
+
+  const navigationVisibility = LEFT_MENU_VISIBILITY.find((group) => group.id === 'navigation-catalog');
+  const settingsVisibility = navigationVisibility?.elements.find((el) => el.id === 'group.settings');
+  assert.ok(settingsVisibility?.children?.some((el) => el.id === 'item.voice'));
+
+  const registryValidation = validateBuiltInComponentRegistry();
+  assert.equal(registryValidation.valid, true);
+  assert.ok(
+    BUILTIN_NAVIGATION_REGISTRY.some(
+      (entry) => entry.id === 'voice' && entry.componentId === 'page.voice' && entry.target.section === 'voice',
+    ),
+  );
+  assert.ok(BUILTIN_COMPONENT_REGISTRY.some((entry) => entry.id === 'page.voice'));
+
+  const composerSrc = fs.readFileSync(
+    path.join(process.cwd(), 'src', 'components', 'workstation', 'CenterAgentPane.tsx'),
+    'utf-8',
+  );
+  const voicePageSrc = fs.readFileSync(
+    path.join(process.cwd(), 'src', 'pages', 'settings', 'VoiceSettingsPage.tsx'),
+    'utf-8',
+  );
+  const voiceAudioSrc = fs.readFileSync(
+    path.join(process.cwd(), 'src', 'utils', 'voiceAudio.ts'),
+    'utf-8',
+  );
+  const voiceRuntimeSrc = fs.readFileSync(
+    path.join(process.cwd(), 'server', 'voiceRuntime.ts'),
+    'utf-8',
+  );
+  const cssSrc = fs.readFileSync(
+    path.join(process.cwd(), 'src', 'index.css'),
+    'utf-8',
+  );
+
+  assert.match(composerSrc, /voice-mic-recording/);
+  assert.match(composerSrc, /voice-mic-transcribing/);
+  assert.match(composerSrc, /voice-mic-speaking/);
+  assert.match(composerSrc, /voice-mic-error/);
+  assert.match(composerSrc, /toggleVoiceMode/);
+  assert.match(composerSrc, /data-voice-state=\{voiceState\}/);
+  assert.doesNotMatch(composerSrc, /speechSynthesis\.(speak|getVoices|cancel)|SpeechSynthesisUtterance/);
+  assert.doesNotMatch(voicePageSrc, /speechSynthesis\.(speak|getVoices|cancel)|SpeechSynthesisUtterance/);
+  assert.doesNotMatch(voiceAudioSrc, /speechSynthesis\.(speak|getVoices|cancel)|SpeechSynthesisUtterance/);
+  assert.doesNotMatch(voiceRuntimeSrc, /System\.Speech|SpeechSynthesizer/);
+  assert.match(cssSrc, /\.voice-mic-recording/);
+  assert.match(cssSrc, /\.voice-wave-bar/);
+});
+
+test('Voice API enforces auth, approval, SSRF guard, honest runtime probe, local model import/verify/delete, and vault secrets', async () => {
+  const initialSettingsRes = await jsonReq<{ ok: boolean; settings: Record<string, unknown> }>('/api/settings');
+  assert.equal(initialSettingsRes.status, 200);
+  const originalSettings = initialSettingsRes.data.settings;
+
+  // Ensure auth token is initialized before testing unauthenticated rejection
+  const probeRes = await jsonReq<{
+    ok: boolean;
+    probe: {
+      usesWindowsSystemTts: boolean;
+      stt: { ready: boolean; provider: string; reason: string };
+      tts: { ready: boolean; provider: string; reason: string };
+    };
+  }>('/api/voice/status');
+  assert.equal(probeRes.status, 200);
+  assert.equal(probeRes.data.ok, true);
+  assert.equal(probeRes.data.probe.usesWindowsSystemTts, false);
+  assert.equal(probeRes.data.probe.stt.ready, false);
+  assert.equal(probeRes.data.probe.tts.ready, false);
+
+  // Unauthenticated request to voice endpoints must return 401
+  const unauthRes = await fetch(`${apiBaseUrl}/api/voice/models`, {
+    headers: { Origin: new URL(apiBaseUrl).origin },
+  });
+  assert.equal(unauthRes.status, 401);
+
+  // Side-effect endpoints without user approval must return 403
+  for (const [routePath, payload] of [
+    ['/api/voice/models/download', { kind: 'tts', engine: 'piper', filename: 'x.onnx', downloadUrl: 'https://huggingface.co/x.onnx' }],
+    ['/api/voice/models/import', { kind: 'tts', engine: 'piper', filePath: '/tmp/nonexistent.onnx' }],
+    ['/api/voice/stt', { audioBase64: '', mimeType: 'audio/wav' }],
+    ['/api/voice/tts', { text: 'Тест' }],
+  ] as const) {
+    const unapproved = await jsonReq<{ ok: boolean; error: string }>(routePath, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+    assert.equal(unapproved.status, 403, `Expected 403 without approval on ${routePath}`);
+    assert.equal(unapproved.data.ok, false);
+  }
+
+  // SSRF check rejects private/link-local URLs even when approved
+  for (const unsafeUrl of [
+    'http://169.254.169.254/model.onnx',
+    'http://127.0.0.1:9999/model.onnx',
+  ]) {
+    const ssrfRes = await jsonReq<{ ok: boolean; error: string }>('/api/voice/models/download', {
+      method: 'POST',
+      headers: { 'X-OneCore-Approval': 'user-confirmed' },
+      body: JSON.stringify({
+        approved: true,
+        kind: 'tts',
+        engine: 'piper',
+        name: 'Unsafe Model',
+        filename: 'unsafe.onnx',
+        downloadUrl: unsafeUrl,
+      }),
+    });
+    assert.equal(ssrfRes.status, 400);
+    assert.equal(ssrfRes.data.ok, false);
+  }
+
+  // Nonexistent local path import returns 400
+  const missingImportRes = await jsonReq<{ ok: boolean; error: string }>('/api/voice/models/import', {
+    method: 'POST',
+    headers: { 'X-OneCore-Approval': 'user-confirmed' },
+    body: JSON.stringify({
+      approved: true,
+      kind: 'tts',
+      engine: 'piper',
+      filePath: path.join(os.tmpdir(), 'definitely-missing-voice-model.onnx'),
+    }),
+  });
+  assert.equal(missingImportRes.status, 400);
+  assert.equal(missingImportRes.data.ok, false);
+
+  // Import existing external .onnx file, verify SHA256, detect missing when removed, delete cleanly
+  const externalVoiceDir = fs.mkdtempSync(path.join(os.tmpdir(), 'onecore-voice-ext-'));
+  const externalModelPath = path.join(externalVoiceDir, 'ru_RU-custom-voice.onnx');
+  const modelPayload = Buffer.from('ONNX-TEST-WEIGHTS-' + 'A'.repeat(256));
+  const expectedSha = crypto.createHash('sha256').update(modelPayload).digest('hex');
+  fs.writeFileSync(externalModelPath, modelPayload);
+
+  try {
+    const importRes = await jsonReq<{
+      ok: boolean;
+      model: {
+        id: string;
+        sourceType: string;
+        status: string;
+        sha256Verified: boolean;
+        computedSha256: string;
+        errorMessage?: string;
+      };
+    }>('/api/voice/models/import', {
+      method: 'POST',
+      headers: { 'X-OneCore-Approval': 'user-confirmed' },
+      body: JSON.stringify({
+        approved: true,
+        kind: 'tts',
+        engine: 'piper',
+        filePath: externalModelPath,
+        name: 'Custom Piper Voice',
+      }),
+    });
+    assert.equal(importRes.status, 200);
+    assert.equal(importRes.data.ok, true);
+    assert.equal(importRes.data.model.sourceType, 'local-import');
+    assert.equal(importRes.data.model.status, 'ready');
+    assert.equal(importRes.data.model.sha256Verified, true);
+    assert.equal(importRes.data.model.computedSha256, expectedSha);
+    assert.match(importRes.data.model.errorMessage ?? '', /\.onnx\.json/i);
+
+    const modelId = importRes.data.model.id;
+
+    // Verify while file exists
+    const verifyOkRes = await jsonReq<{
+      ok: boolean;
+      model: { status: string; sha256Verified: boolean; computedSha256: string };
+    }>(`/api/voice/models/${encodeURIComponent(modelId)}/verify`, {
+      method: 'POST',
+      body: JSON.stringify({}),
+    });
+    assert.equal(verifyOkRes.status, 200);
+    assert.equal(verifyOkRes.data.model.status, 'ready');
+    assert.equal(verifyOkRes.data.model.sha256Verified, true);
+    assert.equal(verifyOkRes.data.model.computedSha256, expectedSha);
+
+    // Probe stays honest (false) because piper binary / .onnx.json are absent
+    const probeAfterImport = await jsonReq<{
+      ok: boolean;
+      probe: { tts: { ready: boolean; binaryFound: boolean; modelReady: boolean; reason: string } };
+    }>('/api/voice/status');
+    assert.equal(probeAfterImport.status, 200);
+    assert.equal(probeAfterImport.data.probe.tts.ready, false);
+    assert.equal(probeAfterImport.data.probe.tts.modelReady, false);
+
+    // Delete external file on disk -> verify reports 'missing'
+    fs.unlinkSync(externalModelPath);
+    const verifyMissingRes = await jsonReq<{
+      ok: boolean;
+      model: { status: string; sha256Verified: boolean };
+    }>(`/api/voice/models/${encodeURIComponent(modelId)}/verify`, {
+      method: 'POST',
+      body: JSON.stringify({}),
+    });
+    assert.equal(verifyMissingRes.status, 200);
+    assert.equal(verifyMissingRes.data.model.status, 'missing');
+    assert.equal(verifyMissingRes.data.model.sha256Verified, false);
+
+    // Delete from manifest
+    const delModelRes = await jsonReq<{ ok: boolean; deleted: boolean }>(
+      `/api/voice/models/${encodeURIComponent(modelId)}`,
+      {
+        method: 'DELETE',
+        headers: { 'X-OneCore-Approval': 'user-confirmed' },
+        body: JSON.stringify({ approved: true }),
+      },
+    );
+    assert.equal(delModelRes.status, 200);
+    assert.equal(delModelRes.data.deleted, true);
+
+    // Vault isolation for voiceConfig STT/TTS API keys
+    const saveKeysRes = await jsonReq<{ ok: boolean }>('/api/settings', {
+      method: 'PUT',
+      body: JSON.stringify({
+        settings: {
+          ...originalSettings,
+          voiceConfig: {
+            voiceModeEnabled: true,
+            sttProvider: 'openai-compatible',
+            sttApiKey: 'secret-stt-key-123',
+            ttsProvider: 'kokoro-http',
+            ttsApiKey: 'secret-tts-key-456',
+          },
+        },
+      }),
+    });
+    assert.equal(saveKeysRes.status, 200);
+
+    const settingsAfterKeys = await jsonReq<{
+      ok: boolean;
+      settings: {
+        voiceConfig?: {
+          voiceModeEnabled?: boolean;
+          sttApiKey?: string;
+          ttsApiKey?: string;
+          sttSecretConfigured?: boolean;
+          ttsSecretConfigured?: boolean;
+        };
+      };
+    }>('/api/settings');
+    assert.equal(settingsAfterKeys.status, 200);
+    assert.equal(settingsAfterKeys.data.settings.voiceConfig?.voiceModeEnabled, true);
+    assert.equal(settingsAfterKeys.data.settings.voiceConfig?.sttApiKey, '');
+    assert.equal(settingsAfterKeys.data.settings.voiceConfig?.ttsApiKey, '');
+    assert.equal(settingsAfterKeys.data.settings.voiceConfig?.sttSecretConfigured, true);
+    assert.equal(settingsAfterKeys.data.settings.voiceConfig?.ttsSecretConfigured, true);
+
+    const clearSttKeyRes = await jsonReq<{ ok: boolean }>('/api/voice/secrets/stt', {
+      method: 'DELETE',
+      headers: { 'X-OneCore-Approval': 'user-confirmed' },
+      body: JSON.stringify({ approved: true }),
+    });
+    assert.equal(clearSttKeyRes.status, 200);
+
+    const clearTtsKeyRes = await jsonReq<{ ok: boolean }>('/api/voice/secrets/tts', {
+      method: 'DELETE',
+      headers: { 'X-OneCore-Approval': 'user-confirmed' },
+      body: JSON.stringify({ approved: true }),
+    });
+    assert.equal(clearTtsKeyRes.status, 200);
+
+    const settingsAfterClear = await jsonReq<{
+      ok: boolean;
+      settings: {
+        voiceConfig?: {
+          sttSecretConfigured?: boolean;
+          ttsSecretConfigured?: boolean;
+        };
+      };
+    }>('/api/settings');
+    assert.equal(settingsAfterClear.data.settings.voiceConfig?.sttSecretConfigured, false);
+    assert.equal(settingsAfterClear.data.settings.voiceConfig?.ttsSecretConfigured, false);
+  } finally {
+    await jsonReq('/api/settings', {
+      method: 'PUT',
+      body: JSON.stringify({ settings: originalSettings }),
+    });
+    fs.rmSync(externalVoiceDir, { recursive: true, force: true });
+  }
+});
+
 
 
 
