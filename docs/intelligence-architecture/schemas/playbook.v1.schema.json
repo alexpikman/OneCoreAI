@@ -378,7 +378,7 @@
         "target": {
           "anyOf": [
             {
-              "$ref": "#/$defs/id"
+              "$ref": "#/$defs/phaseTarget"
             },
             {
               "$ref": "#/$defs/terminalState"
@@ -397,7 +397,7 @@
         "target": {
           "anyOf": [
             {
-              "$ref": "#/$defs/id"
+              "$ref": "#/$defs/phaseTarget"
             },
             {
               "$ref": "#/$defs/terminalState"
@@ -545,7 +545,7 @@
         "next": {
           "anyOf": [
             {
-              "$ref": "#/$defs/id"
+              "$ref": "#/$defs/phaseTarget"
             },
             {
               "$ref": "#/$defs/terminalState"
@@ -951,6 +951,24 @@
           ]
         }
       }
+    },
+    "phaseTarget": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/id"
+        },
+        {
+          "not": {
+            "enum": [
+              "completed",
+              "failed",
+              "blocked",
+              "cancelled",
+              "escalated"
+            ]
+          }
+        }
+      ]
     }
   }
 }
