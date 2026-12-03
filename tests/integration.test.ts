@@ -8499,16 +8499,27 @@ test('One Core Construct (OCC): navigation migration, registry refs, path sandbo
     assert.equal(blockedRead.data.ok, false);
   }
 
-  const symlinkPath = path.resolve(process.cwd(), 'docs/.occ-symlink-test.md');
+  const symlinkOutsideDir = fs.mkdtempSync(path.join(os.tmpdir(), 'onecore-occ-symlink-'));
+  const symlinkDirPath = path.resolve(process.cwd(), 'docs/.occ-symlink-dir-test');
   try {
-    fs.symlinkSync(path.resolve(process.cwd(), 'package.json'), symlinkPath);
-    const symlinkRes = await jsonReq<{ ok: boolean }>('/api/occ/file?path=docs/.occ-symlink-test.md');
+    fs.writeFileSync(path.join(symlinkOutsideDir, 'secret.md'), '# Outside\n', 'utf-8');
+    if (fs.existsSync(symlinkDirPath)) {
+      fs.rmSync(symlinkDirPath, { recursive: true, force: true });
+    }
+    fs.symlinkSync(symlinkOutsideDir, symlinkDirPath, process.platform === 'win32' ? 'junction' : 'dir');
+    const symlinkRes = await jsonReq<{ ok: boolean }>('/api/occ/file?path=docs/.occ-symlink-dir-test/secret.md');
     assert.equal(symlinkRes.status, 400);
     assert.equal(symlinkRes.data.ok, false);
   } finally {
-    if (fs.existsSync(symlinkPath)) {
-      fs.unlinkSync(symlinkPath);
+    try {
+      const stat = fs.lstatSync(symlinkDirPath);
+      if (stat.isSymbolicLink()) {
+        fs.rmSync(symlinkDirPath, { recursive: true, force: true });
+      }
+    } catch {
+      // ignore cleanup if link was not created
     }
+    fs.rmSync(symlinkOutsideDir, { recursive: true, force: true });
   }
 
   // 6. Write temp file under docs/ with Class C approval + rollback cleans it completely
