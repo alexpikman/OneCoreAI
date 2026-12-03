@@ -158,7 +158,7 @@ fn start_packaged_backend(app: &tauri::AppHandle) -> Result<BackendRuntime, Stri
     fs::create_dir_all(&app_data)
         .map_err(|error| format!("Could not create application data directory: {error}"))?;
     let log_path = app_data.join("backend.log");
-    let log = OpenOptions::new()
+    let mut log = OpenOptions::new()
         .create(true)
         .append(true)
         .open(&log_path)

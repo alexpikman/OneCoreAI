@@ -5,6 +5,12 @@ on:
     tags:
       - 'v*'
   workflow_dispatch:
+    inputs:
+      publish_release:
+        description: Publish a GitHub Release instead of uploading build artifacts only
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: write
@@ -61,7 +67,12 @@ jobs:
           New-Item -ItemType Directory -Force -Path "src-tauri\binaries" | Out-Null
           Copy-Item $exe.FullName "src-tauri\binaries\llama-server-x86_64-pc-windows-msvc.exe" -Force
 
+      - name: Build Windows installers without publishing a release
+        if: github.event_name == 'workflow_dispatch' && !inputs.publish_release
+        run: npx @tauri-apps/cli@2 build --bundles nsis,msi
+
       - name: Build Tauri 2.0 (.exe NSIS & .msi WiX) and publish GitHub Release
+        if: github.event_name == 'push' || inputs.publish_release
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
