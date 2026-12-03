@@ -2,7 +2,8 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { scanLocalModels } from './modelsManager';
+import { listLocalModels } from './modelsManager';
+import { detectHardware } from './hardware';
 import { readAppSettings } from './settingsManager';
 import { getLlamaCppInstallationStatus } from './llamaCppInstaller';
 
@@ -163,11 +164,13 @@ function getSnapshot(): LlamaCppRuntimeSnapshot {
   return { ...runtime, output: outputTail };
 }
 
-async function startInternal(signal: AbortSignal): Promise<LlamaCppRuntimeSnapshot> {
-  const models = await scanLocalModels();
+async function startInternal(signal: AbortSignal, autoStart = false): Promise<LlamaCppRuntimeSnapshot> {
+  const models = listLocalModels();
   const manifest = await readAppSettings();
   const settings = manifest?.settings;
-  const provider = settings?.freeProviders.find((item) => item.kind === 'llama-cpp');
+  const provider = autoStart
+    ? settings?.freeProviders.find((item) => item.id === settings.activeProviderId && item.kind === 'llama-cpp')
+    : settings?.freeProviders.find((item) => item.kind === 'llama-cpp');
   const selectedModelPath = provider?.selectedModel?.trim();
   const availableModels = models.models.filter((model) =>
     model.status === 'ready'
@@ -179,7 +182,7 @@ async function startInternal(signal: AbortSignal): Promise<LlamaCppRuntimeSnapsh
     return relativePath === selectedModelPath
       || model.filename === selectedModelPath
       || model.name === selectedModelPath;
-  }) ?? availableModels.find((model) => model.id === models.activeModelId);
+  }) ?? (autoStart ? undefined : availableModels.find((model) => model.id === models.activeModelId));
 
   if (!selected) {
     throw new Error('В папке моделей не найден подходящий GGUF-файл. Проверьте выбор модели в настройках llama.cpp.');
@@ -214,13 +217,32 @@ async function startInternal(signal: AbortSignal): Promise<LlamaCppRuntimeSnapsh
     : typeof inference?.gpuLayers === 'number' && Number.isInteger(inference.gpuLayers)
       ? inference.gpuLayers
       : null;
-  const contextSize = typeof inference?.contextSize === 'number' && Number.isInteger(inference.contextSize)
+  const requestedContextSize = typeof inference?.contextSize === 'number' && Number.isInteger(inference.contextSize)
     ? inference.contextSize
     : 16384;
+  let contextSize = requestedContextSize;
+  let launchGpuLayers = gpuLayers;
+  if (autoStart) {
+    const hardware = await detectHardware();
+    const requiredRamGb = Math.max(selected.minRamGb, selected.sizeGb * 1.2 + 1.2);
+    const reservedRamGb = 2;
+    if (launchGpuLayers === null && (!hardware.gpuDetected || hardware.freeVramGb < selected.minVramGb)) {
+      launchGpuLayers = 0;
+    } else if (launchGpuLayers !== null && launchGpuLayers > 0 &&
+      (!hardware.gpuDetected || hardware.freeVramGb < selected.minVramGb)) {
+      throw new Error(`Автозапуск llama.cpp отменён: свободной VRAM недостаточно для выбранной модели (нужно около ${selected.minVramGb} GB, доступно ${hardware.freeVramGb} GB).`);
+    }
+    const availableContextRamGb = hardware.ram.freeGb - requiredRamGb - reservedRamGb;
+    const maxContextSize = Math.floor(availableContextRamGb / 0.25) * 8192;
+    if (maxContextSize < 2048) {
+      throw new Error(`Автозапуск llama.cpp отменён: недостаточно свободной RAM. Модели требуется около ${requiredRamGb} GB, свободно ${hardware.ram.freeGb} GB; дополнительно резервируется ${reservedRamGb} GB.`);
+    }
+    contextSize = Math.min(requestedContextSize, maxContextSize);
+  }
   const args = buildLlamaCppArgs({
     modelPath: selected.localPath,
     port: endpoint.port,
-    gpuLayers,
+    gpuLayers: launchGpuLayers,
     contextSize,
   });
 
@@ -299,7 +321,7 @@ export function getLlamaCppStatus(): LlamaCppRuntimeSnapshot {
   return getSnapshot();
 }
 
-export function startLlamaCppServer(): Promise<LlamaCppRuntimeSnapshot> {
+function startLlamaCppServerInternal(autoStart: boolean): Promise<LlamaCppRuntimeSnapshot> {
   if (runtime.status === 'ready' && child && !hasExited(child)) {
     return Promise.resolve(getSnapshot());
   }
@@ -310,7 +332,7 @@ export function startLlamaCppServer(): Promise<LlamaCppRuntimeSnapshot> {
 
   const controller = new AbortController();
   startCancellation = controller;
-  startPromise = startInternal(controller.signal).catch((error) => {
+  startPromise = startInternal(controller.signal, autoStart).catch((error) => {
     const message = error instanceof Error ? error.message : 'Не удалось запустить llama-server.';
     runtime = { ...runtime, status: 'error', pid: child?.pid ?? null, error: message };
     throw error;
@@ -319,6 +341,33 @@ export function startLlamaCppServer(): Promise<LlamaCppRuntimeSnapshot> {
     if (startCancellation === controller) startCancellation = null;
   });
   return startPromise;
+}
+
+export function startLlamaCppServer(): Promise<LlamaCppRuntimeSnapshot> {
+  return startLlamaCppServerInternal(false);
+}
+
+export async function autoStartLlamaCppServer(): Promise<LlamaCppRuntimeSnapshot | null> {
+  const manifest = await readAppSettings();
+  const settings = manifest?.settings;
+  const provider = settings?.freeProviders.find((item) => item.id === settings.activeProviderId);
+  const selectedModelPath = provider?.kind === 'llama-cpp' ? provider.selectedModel?.trim() : '';
+  if (!selectedModelPath) return null;
+
+  const models = listLocalModels();
+  const selected = models.models.find((model) => {
+    if (model.status !== 'ready' || model.sourceType === 'ollama' ||
+      path.extname(model.localPath).toLowerCase() !== '.gguf') return false;
+    const relativePath = path.relative(models.modelsDir, model.localPath).split(path.sep).join('/');
+    return relativePath === selectedModelPath || model.filename === selectedModelPath || model.name === selectedModelPath;
+  });
+  if (!selected || selected.id !== models.activeModelId) return null;
+
+  const relativePath = path.relative(models.modelsDir, selected.localPath);
+  if (relativePath.startsWith('..') || path.isAbsolute(relativePath) ||
+    !fs.existsSync(selected.localPath) || !fs.statSync(selected.localPath).isFile()) return null;
+
+  return startLlamaCppServerInternal(true);
 }
 
 export async function stopLlamaCppServer(): Promise<LlamaCppRuntimeSnapshot> {
