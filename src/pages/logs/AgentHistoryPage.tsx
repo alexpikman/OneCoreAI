@@ -130,7 +130,7 @@ export const AgentHistoryPage: React.FC = () => {
         </div>
       </PageHeader>
       <PageContent scrollable={false} contentClassName="flex min-h-0 flex-1 flex-col gap-3 py-3 sm:flex-row sm:gap-4 sm:py-5">
-        <section className="flex w-full min-h-0 max-h-56 shrink-0 flex-col overflow-hidden rounded-xl border sm:w-72 sm:max-h-none" border-zinc-200 bg-white dark:border-zinc-800 dark:bg-zinc-950">
+        <section className="flex w-full min-h-0 max-h-56 shrink-0 flex-col overflow-hidden rounded-xl border border-zinc-200 bg-white dark:border-zinc-800 dark:bg-zinc-950 sm:w-72 sm:max-h-none">
           <div className="shrink-0 border-b border-zinc-200 p-3 dark:border-zinc-800">
             <div className="mb-2 flex items-center justify-between gap-2">
               <span className="text-xs font-semibold text-zinc-800 dark:text-zinc-200">Сессии</span>
