@@ -41,6 +41,8 @@ import {
   MAX_WORKER_TOTAL_CHARS,
 } from '../server/orchestration/contextBuilder';
 import { getLatestTaskAttempts, prioritizePendingContextRetries, registerNeedsMoreContextRetry } from '../server/orchestration/teamOrchestrator';
+import { getBuiltinLinearAuditPlaybook, validatePlaybook } from '../server/orchestration/playbookValidator';
+import { cancelPlaybookRun, evaluatePlaybookExpression, getPlaybookRun, runPlaybook } from '../server/orchestration/playbookEngine';
 import {
   createAppearanceStylesheet,
   DEFAULT_APPEARANCE_TOKENS,
@@ -6562,3 +6564,302 @@ test('navigation restructuring migration upgrades saved 10-group layouts safely 
   assert.equal(runtimeSchemasRes.status, 200);
   assert.deepEqual(Object.keys(runtimeSchemasRes.data.schemas).sort(), ['agentHandoff', 'workerResult']);
 });
+
+test('Playbook Validator enforces static graph reachability, bounded cycles, Expression DSL, and strict ROLE_CONTRACTS admission', () => {
+  const builtin = getBuiltinLinearAuditPlaybook();
+  const validResult = validatePlaybook(builtin, { strictAdmission: true });
+  assert.equal(validResult.ok, true, validResult.errors.join('; '));
+  assert.equal(validResult.graphSummary.phaseCount, 3);
+  assert.deepEqual(validResult.graphSummary.unreachablePhaseIds, []);
+  assert.equal(validResult.graphSummary.hasCycles, false);
+  assert.equal(validResult.admissionByPhase.every((a) => a.admitted), true);
+
+  // 1. Unreachable phase must be rejected
+  const unreachable = structuredClone(builtin);
+  unreachable.phases.push({
+    ...structuredClone(unreachable.phases[0]),
+    id: 'orphan_phase',
+    name: 'Orphan phase',
+    next: 'completed',
+  });
+  const unreachableRes = validatePlaybook(unreachable);
+  assert.equal(unreachableRes.ok, false);
+  assert.ok(unreachableRes.errors.some((e) => e.includes('orphan_phase') && e.includes('недостижима')));
+
+  // 2. Unbounded cycle without retry_limit must be rejected; with retry_limit is allowed
+  const cyclicUnbounded = structuredClone(builtin);
+  delete cyclicUnbounded.phases[1].next;
+  cyclicUnbounded.phases[1].transitions = [
+    { when: { op: 'exists', path: 'artifacts.need_more' }, target: 'inspect_context' },
+    { when: 'always', target: 'verify_and_report' },
+  ];
+  const cyclicUnboundedRes = validatePlaybook(cyclicUnbounded);
+  assert.equal(cyclicUnboundedRes.ok, false);
+  assert.ok(cyclicUnboundedRes.errors.some((e) => e.includes('неограниченный цикл')));
+
+  const cyclicBounded = structuredClone(cyclicUnbounded);
+  cyclicBounded.phases[1].retry_limit = 1;
+  const cyclicBoundedRes = validatePlaybook(cyclicBounded);
+  assert.equal(cyclicBoundedRes.ok, true, cyclicBoundedRes.errors.join('; '));
+  assert.equal(cyclicBoundedRes.graphSummary.hasCycles, true);
+
+  // 3. Misplaced 'always' transition must be rejected
+  const badAlways = structuredClone(builtin);
+  delete badAlways.phases[2].transitions;
+  badAlways.phases[2].transitions = [
+    { when: 'always', target: 'completed' },
+    { when: { op: 'exists', path: 'artifacts.final_report' }, target: 'failed' },
+  ];
+  const badAlwaysRes = validatePlaybook(badAlways);
+  assert.equal(badAlwaysRes.ok, false);
+  assert.ok(badAlwaysRes.errors.some((e) => e.includes('только последним')));
+
+  // 4. Strict role admission rejects read_only mismatch & missing capabilities
+  const readOnlyMismatch = structuredClone(builtin);
+  readOnlyMismatch.phases[0].role = 'role.developer';
+  const mismatchRes = validatePlaybook(readOnlyMismatch, { strictAdmission: true });
+  assert.equal(mismatchRes.ok, false);
+  assert.ok(mismatchRes.errors.some((e) => e.includes('read_only=true')));
+
+  const restrictedToolsRes = validatePlaybook(builtin, {
+    projectAllowedTools: [],
+    strictAdmission: true,
+  });
+  assert.equal(restrictedToolsRes.ok, false);
+  assert.ok(restrictedToolsRes.errors.some((e) => e.includes('отключён')));
+
+  // 5. Expression DSL evaluation safety & correctness
+  const scope = {
+    artifacts: { verification_passed: true, count: 3, tags: ['a', 'b'] },
+    context: { objective: 'audit' },
+    budgets: { max_phases: 8 },
+  };
+  assert.equal(
+    evaluatePlaybookExpression(
+      {
+        op: 'and',
+        args: [
+          { op: 'eq', left: { path: 'artifacts.verification_passed' }, right: { value: true } },
+          { op: 'gt', left: { path: 'artifacts.count' }, right: { value: 1 } },
+          { op: 'in', value: { value: 'b' }, set: { path: 'artifacts.tags' } },
+          { op: 'exists', path: 'context.objective' },
+        ],
+      },
+      scope,
+    ),
+    true,
+  );
+  assert.equal(
+    evaluatePlaybookExpression({ op: 'exists', path: 'context.__proto__' }, scope),
+    false,
+  );
+});
+
+test('Playbook Engine executes linear 3-phase run, handles on_failure escalation, cancellation cascade, budget limits, and API security', async () => {
+  const projectDir = fs.mkdtempSync(path.join(os.tmpdir(), 'onecore-playbook-proj-'));
+  fs.writeFileSync(path.join(projectDir, 'README.md'), '# Playbook Engine Test Project\nLinear audit target.\n', 'utf-8');
+  const createdProj = await jsonReq<{ ok: boolean; project: { id: string } }>('/api/projects', {
+    method: 'POST',
+    body: JSON.stringify({
+      name: 'Playbook Engine Project',
+      folderSource: 'local',
+      folderPath: projectDir,
+    }),
+  });
+  assert.equal(createdProj.status, 201);
+  const projectId = createdProj.data.project.id;
+
+  try {
+    // 1. Valid linear 3-phase run -> completed + OperationRegistry + Agent Journal lifecycle events
+    const linearRun = await runPlaybook({
+      playbook: getBuiltinLinearAuditPlaybook(),
+      projectId,
+      inputs: { objective: 'Проверить проект линейным Playbook' },
+      sessionId: 'pb-session-1',
+      messageId: 'pb-msg-1',
+    });
+
+    assert.equal(linearRun.status, 'completed');
+    assert.equal(linearRun.phaseHistory.length, 3);
+    assert.deepEqual(
+      linearRun.phaseHistory.map((p) => p.phaseId),
+      ['inspect_context', 'analyze_findings', 'verify_and_report'],
+    );
+    assert.equal(linearRun.phaseHistory.every((p) => p.status === 'completed'), true);
+    assert.equal(linearRun.transitionsHistory.length, 3);
+    assert.equal(linearRun.transitionsHistory[2].toTarget, 'completed');
+    assert.ok(linearRun.finalReport && linearRun.finalReport.includes('README.md'));
+    assert.equal(getOperation(linearRun.operationId)?.status, 'completed');
+    assert.equal(linearRun.childOperationIds.length, 3);
+    for (const childOpId of linearRun.childOperationIds) {
+      assert.equal(getOperation(childOpId)?.status, 'completed');
+    }
+
+    await flushAgentJournal();
+    const runJournal = readAgentJournal(5000).filter((e) => e.details?.runId === linearRun.runId);
+    const lifecycleNames = new Set(runJournal.map((e) => e.details?.playbookEvent));
+    assert.equal(lifecycleNames.has('playbook.started'), true);
+    assert.equal(lifecycleNames.has('phase.entered'), true);
+    assert.equal(lifecycleNames.has('transition.evaluated'), true);
+    assert.equal(lifecycleNames.has('phase.completed'), true);
+    assert.equal(lifecycleNames.has('playbook.finished'), true);
+
+    // 2. Phase failure transitions cleanly via on_failure to 'escalated'
+    const failingPlaybook = getBuiltinLinearAuditPlaybook();
+    const escalatedRun = await runPlaybook({
+      playbook: failingPlaybook,
+      projectId,
+      inputs: { objective: 'Симуляция ошибки анализа' },
+      phaseHandler: async (ctx) => {
+        if (ctx.phase.id === 'inspect_context') {
+          return {
+            status: 'completed',
+            summary: 'Контекст собран',
+            artifactsPatch: { context_manifest: { inspectedFiles: [] } },
+          };
+        }
+        return {
+          status: 'failed',
+          summary: 'Обнаружена критическая несогласованность в фазе анализа.',
+          error: 'Simulated analysis failure',
+        };
+      },
+    });
+
+    assert.equal(escalatedRun.status, 'escalated');
+    assert.equal(escalatedRun.phaseHistory.length, 2);
+    assert.equal(escalatedRun.phaseHistory[1].phaseId, 'analyze_findings');
+    assert.equal(escalatedRun.phaseHistory[1].status, 'failed');
+    assert.equal(escalatedRun.transitionsHistory.at(-1)?.toTarget, 'escalated');
+    assert.equal(escalatedRun.transitionsHistory.at(-1)?.kind, 'on_failure');
+    assert.equal(getOperation(escalatedRun.operationId)?.status, 'failed');
+
+    // 3. Cancellation cascades via OperationRegistry to active child phase -> 'cancelled'
+    let cancelTargetRunId = '';
+    let markPhaseEntered!: () => void;
+    const phaseEnteredPromise = new Promise<void>((resolve) => {
+      markPhaseEntered = resolve;
+    });
+
+    const cancelRunPromise = runPlaybook({
+      playbook: getBuiltinLinearAuditPlaybook(),
+      projectId,
+      inputs: { objective: 'Отмена прогона во время фазы' },
+      phaseHandler: async (ctx) => {
+        cancelTargetRunId = ctx.runId;
+        markPhaseEntered();
+        await new Promise<void>((resolve) => {
+          ctx.signal.addEventListener('abort', () => resolve(), { once: true });
+          setTimeout(resolve, 3000);
+        });
+        if (ctx.signal.aborted) {
+          return { status: 'cancelled', summary: 'Прервано по AbortSignal', error: 'Отменено пользователем' };
+        }
+        return { status: 'completed', summary: 'Unexpected completion' };
+      },
+    });
+
+    await phaseEnteredPromise;
+    assert.ok(cancelTargetRunId);
+    const activeRun = getPlaybookRun(cancelTargetRunId);
+    assert.equal(activeRun?.status, 'running');
+    assert.equal(cancelPlaybookRun(cancelTargetRunId, 'Остановка в тесте'), true);
+
+    const cancelledRun = await cancelRunPromise;
+    assert.equal(cancelledRun.status, 'cancelled');
+    assert.equal(getOperation(cancelledRun.operationId)?.status, 'cancelled');
+    assert.equal(getOperation(cancelledRun.childOperationIds[0])?.status, 'cancelled');
+
+    // 4. Budget / retry limits stop bounded loop safely in 'blocked'
+    const boundedRetryPlaybook = getBuiltinLinearAuditPlaybook();
+    boundedRetryPlaybook.phases[1].on_failure = { target: 'inspect_context', reason: 'Повтор сбора контекста' };
+    boundedRetryPlaybook.phases[1].retry_limit = 1;
+    boundedRetryPlaybook.budgets.max_phases = 4;
+    boundedRetryPlaybook.budgets.max_retries = 1;
+    const budgetRun = await runPlaybook({
+      playbook: boundedRetryPlaybook,
+      inputs: { objective: 'Проверка лимита шагов и повторов' },
+      phaseHandler: async (ctx) => {
+        if (ctx.phase.id === 'inspect_context') {
+          return {
+            status: 'completed',
+            summary: 'Контекст собран',
+            artifactsPatch: { context_manifest: { inspectedFiles: [] } },
+          };
+        }
+        return {
+          status: 'failed',
+          summary: 'Повторный запрос анализа',
+          error: 'Force retry loop until budget/retry limit',
+        };
+      },
+    });
+    assert.equal(budgetRun.status, 'blocked');
+    assert.ok(budgetRun.transitionsHistory.some((t) => t.kind === 'budget_limit'));
+    assert.ok(budgetRun.budgetsUsed.phasesExecuted <= 4);
+
+    // 5. HTTP API endpoints: auth, approval gate, validate, run, and runs list
+    const metaRes = await jsonReq<{
+      ok: boolean;
+      draftOnly: boolean;
+      engineImplemented: boolean;
+      runtimeStatus: string;
+      validatorImplemented: boolean;
+      experimentalRunnerImplemented: boolean;
+    }>('/api/intelligence/playbook');
+    assert.equal(metaRes.status, 200);
+    assert.equal(metaRes.data.runtimeStatus, 'experimental-partial');
+    assert.equal(metaRes.data.validatorImplemented, true);
+    assert.equal(metaRes.data.experimentalRunnerImplemented, true);
+
+    const unauthRun = await fetch(`${apiBaseUrl}/api/intelligence/playbook/run`, {
+      method: 'POST',
+      headers: { Origin: new URL(apiBaseUrl).origin, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ useBuiltin: true, approved: true }),
+    });
+    assert.equal(unauthRun.status, 401);
+
+    const unapprovedRun = await jsonReq<{ ok: boolean }>('/api/intelligence/playbook/run', {
+      method: 'POST',
+      body: JSON.stringify({ useBuiltin: true, projectId }),
+    });
+    assert.equal(unapprovedRun.status, 403);
+
+    const validateApiRes = await jsonReq<{ ok: boolean; valid: boolean; graphSummary: { phaseCount: number } }>(
+      '/api/intelligence/playbook/validate',
+      {
+        method: 'POST',
+        body: JSON.stringify({ useBuiltin: true, projectId }),
+      },
+    );
+    assert.equal(validateApiRes.status, 200);
+    assert.equal(validateApiRes.data.valid, true);
+    assert.equal(validateApiRes.data.graphSummary.phaseCount, 3);
+
+    const apiRunRes = await jsonReq<{ ok: boolean; run: { runId: string; status: string; phaseHistory: unknown[] } }>(
+      '/api/intelligence/playbook/run',
+      {
+        method: 'POST',
+        headers: { 'X-OneCore-Approval': 'user-confirmed' },
+        body: JSON.stringify({
+          useBuiltin: true,
+          approved: true,
+          projectId,
+          inputs: { objective: 'API запуск линейного Playbook' },
+        }),
+      },
+    );
+    assert.equal(apiRunRes.status, 200);
+    assert.equal(apiRunRes.data.ok, true);
+    assert.equal(apiRunRes.data.run.status, 'completed');
+    assert.equal(apiRunRes.data.run.phaseHistory.length, 3);
+
+    const runsListRes = await jsonReq<{ ok: boolean; runs: Array<{ runId: string }> }>('/api/intelligence/playbook/runs');
+    assert.equal(runsListRes.status, 200);
+    assert.equal(runsListRes.data.runs.some((r) => r.runId === apiRunRes.data.run.runId), true);
+  } finally {
+    await jsonReq(`/api/projects/${encodeURIComponent(projectId)}`, { method: 'DELETE' });
+    fs.rmSync(projectDir, { recursive: true, force: true });
+  }
+});
+

@@ -4,12 +4,14 @@ import {
   ArrowRight,
   ArrowUpRight,
   BookOpen,
+  CheckCircle2,
   ClipboardCheck,
   FileCode2,
   FolderGit2,
   GitBranch,
   Layers3,
   Network,
+  Play,
   RefreshCw,
   ShieldCheck,
   Workflow,
@@ -26,14 +28,63 @@ import { cn } from '../../utils/cn';
 const DOCUMENT_BASE_URL =
   'https://github.com/alexpikman/OneCoreAI/blob/main/docs/intelligence-architecture/';
 
+interface PlaybookRunSummary {
+  runId: string;
+  playbookId: string;
+  playbookVersion: string;
+  operationId: string;
+  projectId?: string;
+  status: 'running' | 'completed' | 'failed' | 'blocked' | 'cancelled' | 'escalated';
+  stopReason: string | null;
+  error: string | null;
+  finalReport: string | null;
+  startedAt: string;
+  finishedAt: string | null;
+  budgetsUsed: {
+    phasesExecuted: number;
+    toolCalls: number;
+    tokensUsed: number;
+    durationMs: number;
+    retriesUsed: number;
+  };
+  phaseHistory: Array<{
+    phaseId: string;
+    phaseName: string;
+    activityType: string;
+    roleId: string;
+    status: string;
+    durationMs: number;
+    summary: string;
+  }>;
+  transitionsHistory: Array<{
+    step: number;
+    fromPhaseId: string;
+    toTarget: string;
+    kind: string;
+    reason?: string;
+  }>;
+}
+
 interface PlaybookResponse {
   ok: boolean;
   draftOnly: boolean;
   engineImplemented: boolean;
+  runtimeStatus?: 'experimental-partial' | 'not-implemented';
+  validatorImplemented?: boolean;
+  experimentalRunnerImplemented?: boolean;
   markdownPath: string;
   schemaPath: string;
   markdown: string;
   schema: Record<string, unknown>;
+  builtinPlaybook?: {
+    id: string;
+    version: string;
+    name: string;
+    description: string;
+    entry_phase_id: string;
+    phases: Array<{ id: string; name: string; activity_type: string; role: string }>;
+  };
+  recentRunsCount?: number;
 }
 
 const DOCUMENTS: Array<{
@@ -236,31 +287,114 @@ const DOCUMENTS: Array<{
   },
 ];
 
-type PlaybookSubView = 'diagram' | 'markdown' | 'schema';
+type PlaybookSubView = 'diagram' | 'runner' | 'markdown' | 'schema';
 
 export const IntelligenceLibraryPage = () => {
-  const { intelligenceSection, setIntelligenceSection, setActiveNavSubItemId } = useOneCoreStore();
+  const { intelligenceSection, setIntelligenceSection, setActiveNavSubItemId, activeProjectId } = useOneCoreStore();
   const [playbookSubView, setPlaybookSubView] = useState<PlaybookSubView>('diagram');
   const [playbookData, setPlaybookData] = useState<PlaybookResponse | null>(null);
   const [playbookLoading, setPlaybookLoading] = useState(false);
   const [playbookError, setPlaybookError] = useState<string | null>(null);
+  const [playbookRuns, setPlaybookRuns] = useState<PlaybookRunSummary[]>([]);
+  const [runnerActionBusy, setRunnerActionBusy] = useState(false);
+  const [validationReport, setValidationReport] = useState<{
+    valid: boolean;
+    errors: string[];
+    warnings: string[];
+    phaseCount: number;
+  } | null>(null);
 
   const loadPlaybook = useCallback(async () => {
     setPlaybookLoading(true);
     setPlaybookError(null);
     try {
-      const response = await apiFetch('/api/intelligence/playbook');
-      const data = (await response.json()) as PlaybookResponse & { error?: string };
-      if (!response.ok || !data.ok) {
-        throw new Error(data.error || `HTTP ${response.status}`);
+      const [pbRes, runsRes] = await Promise.all([
+        apiFetch('/api/intelligence/playbook'),
+        apiFetch('/api/intelligence/playbook/runs?limit=10'),
+      ]);
+      const data = (await pbRes.json()) as PlaybookResponse & { error?: string };
+      if (!pbRes.ok || !data.ok) {
+        throw new Error(data.error || `HTTP ${pbRes.status}`);
       }
       setPlaybookData(data);
+      if (runsRes.ok) {
+        const runsData = (await runsRes.json()) as { ok?: boolean; runs?: PlaybookRunSummary[] };
+        if (runsData.ok && Array.isArray(runsData.runs)) {
+          setPlaybookRuns(runsData.runs);
+        }
+      }
     } catch (cause) {
       setPlaybookError(cause instanceof Error ? cause.message : 'Не удалось загрузить спецификацию Playbook.');
     } finally {
       setPlaybookLoading(false);
     }
   }, []);
+
+  const handleValidateBuiltin = useCallback(async () => {
+    setRunnerActionBusy(true);
+    setPlaybookError(null);
+    try {
+      const response = await apiFetch('/api/intelligence/playbook/validate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          useBuiltin: true,
+          ...(activeProjectId ? { projectId: activeProjectId } : {}),
+        }),
+      });
+      const data = (await response.json()) as {
+        valid?: boolean;
+        errors?: string[];
+        warnings?: string[];
+        graphSummary?: { phaseCount?: number };
+        error?: string;
+      };
+      setValidationReport({
+        valid: Boolean(data.valid),
+        errors: Array.isArray(data.errors) ? data.errors : data.error ? [data.error] : [],
+        warnings: Array.isArray(data.warnings) ? data.warnings : [],
+        phaseCount: data.graphSummary?.phaseCount ?? 0,
+      });
+    } catch (cause) {
+      setPlaybookError(cause instanceof Error ? cause.message : 'Ошибка проверки Playbook.');
+    } finally {
+      setRunnerActionBusy(false);
+    }
+  }, [activeProjectId]);
+
+  const handleRunBuiltin = useCallback(async () => {
+    setRunnerActionBusy(true);
+    setPlaybookError(null);
+    try {
+      const response = await apiFetch('/api/intelligence/playbook/run', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-OneCore-Approval': 'user-confirmed',
+        },
+        body: JSON.stringify({
+          useBuiltin: true,
+          approved: true,
+          ...(activeProjectId ? { projectId: activeProjectId } : {}),
+          inputs: {
+            objective: activeProjectId
+              ? 'Линейный аудит подключённого проекта (экспериментальный прогон Playbook Engine)'
+              : 'Контекстный линейный прогон без привязки к проекту',
+          },
+        }),
+      });
+      const data = (await response.json()) as { ok?: boolean; run?: PlaybookRunSummary; error?: string };
+      if (data.run) {
+        setPlaybookRuns((prev) => [data.run!, ...prev.filter((r) => r.runId !== data.run!.runId)].slice(0, 10));
+      } else if (!response.ok) {
+        throw new Error(data.error || `HTTP ${response.status}`);
+      }
+    } catch (cause) {
+      setPlaybookError(cause instanceof Error ? cause.message : 'Ошибка запуска Playbook.');
+    } finally {
+      setRunnerActionBusy(false);
+    }
+  }, [activeProjectId]);
 
   useEffect(() => {
     if (intelligenceSection === 'playbook' && !playbookData && !playbookLoading) {
@@ -327,15 +461,16 @@ export const IntelligenceLibraryPage = () => {
                       <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
                       <div>
                         <div className="text-xs font-semibold text-amber-900 dark:text-amber-200">
-                          Draft — Engine не реализован
+                          Draft спецификация · Экспериментальный линейный Playbook Engine (partial)
                         </div>
                         <p className="mt-1 text-xs leading-relaxed text-amber-800/90 dark:text-amber-200/80">
-                          Playbook Engine, исполнение фаз и runtime-валидация Playbook в ONE CORE AI ещё не реализованы.
+                          Статические контракты остаются в статусе <code className="font-mono">Draft</code>. В runtime добавлен
+                          первый экспериментальный контур: <code className="font-mono">playbookValidator</code>, линейный
+                          state-machine runner, интеграция с <code className="font-mono">OperationRegistry</code> и события в
+                          «Журнал операций». Полноценный ветвящийся/интерактивный planner (DecisionPoint pause/resume) ещё в разработке.
                           Схема <code className="font-mono">docs/intelligence-architecture/schemas/playbook.v1.schema.json</code>{' '}
-                          намеренно хранится отдельно от <code className="font-mono">docs/knowledge/schemas/</code>,
-                          чтобы <code className="font-mono">loadKnowledgeSchemas()</code> загружал только утверждённые
-                          runtime v1 контракты (<code className="font-mono">agent-handoff.v1</code>,{' '}
-                          <code className="font-mono">worker-result.v1</code>).
+                          хранится отдельно от <code className="font-mono">docs/knowledge/schemas/</code>, чтобы{' '}
+                          <code className="font-mono">loadKnowledgeSchemas()</code> обслуживал только утверждённые v1-контракты.
                         </p>
                       </div>
                     </div>
@@ -352,10 +487,11 @@ export const IntelligenceLibraryPage = () => {
                 </section>
 
                 <div className="flex flex-wrap items-center justify-between gap-3">
-                  <div className="inline-flex rounded-lg border border-zinc-200 bg-zinc-50 p-1 dark:border-zinc-800 dark:bg-zinc-900/60">
+                  <div className="inline-flex flex-wrap rounded-lg border border-zinc-200 bg-zinc-50 p-1 dark:border-zinc-800 dark:bg-zinc-900/60">
                     {(
                       [
                         ['diagram', 'Структура (Draft Flow)'],
+                        ['runner', `Экспериментальный runner (${playbookRuns.length})`],
                         ['markdown', 'Спецификация (playbook-schema.md)'],
                         ['schema', 'JSON Schema v1 (playbook.v1.schema.json)'],
                       ] as const
@@ -527,6 +663,162 @@ export const IntelligenceLibraryPage = () => {
                         </div>
                       </section>
                     </div>
+                  </div>
+                )}
+
+                {playbookSubView === 'runner' && (
+                  <div className="space-y-4">
+                    <section className="rounded-xl border border-zinc-200 bg-white p-4 dark:border-zinc-800 dark:bg-zinc-950/60 space-y-3">
+                      <div className="flex flex-wrap items-start justify-between gap-3">
+                        <div>
+                          <div className="flex items-center gap-2">
+                            <h2 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+                              {playbookData?.builtinPlaybook?.name || 'Линейный аудит проекта (v1)'}
+                            </h2>
+                            <span className="font-mono text-[10px] text-amber-600 dark:text-amber-400">
+                              experimental · linear prototype
+                            </span>
+                          </div>
+                          <p className="mt-1 text-xs text-zinc-500 dark:text-zinc-400">
+                            {playbookData?.builtinPlaybook?.description ||
+                              'Минимальный 3-фазный сценарий: сбор контекста -> аналитическая оценка -> верификация и отчёт.'}
+                          </p>
+                          <div className="mt-2 flex flex-wrap gap-2 text-[11px] font-mono text-zinc-500">
+                            <span>id: {playbookData?.builtinPlaybook?.id || 'playbook.project_audit_linear'}</span>
+                            <span>·</span>
+                            <span>
+                              проект: {activeProjectId ? activeProjectId : 'context-only (проект не выбран)'}
+                            </span>
+                          </div>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => void handleValidateBuiltin()}
+                            disabled={runnerActionBusy}
+                            className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-zinc-300 bg-white px-3 text-xs font-medium text-zinc-800 hover:bg-zinc-50 disabled:opacity-50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200"
+                          >
+                            <CheckCircle2 className="h-3.5 w-3.5" />
+                            Проверить схему
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleRunBuiltin()}
+                            disabled={runnerActionBusy}
+                            className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-blue-600 px-3 text-xs font-medium text-white hover:bg-blue-700 disabled:opacity-50"
+                          >
+                            <Play className="h-3.5 w-3.5" />
+                            Запустить линейный прогон
+                          </button>
+                        </div>
+                      </div>
+
+                      {playbookData?.builtinPlaybook?.phases && (
+                        <div className="grid gap-2 pt-1 md:grid-cols-3">
+                          {playbookData.builtinPlaybook.phases.map((phase, idx) => (
+                            <div
+                              key={phase.id}
+                              className="rounded-lg border border-zinc-200/80 bg-zinc-50/70 p-3 text-xs dark:border-zinc-800 dark:bg-zinc-900/40"
+                            >
+                              <div className="flex items-center justify-between gap-2 font-mono text-[10px] text-zinc-500">
+                                <span>Фаза {idx + 1}: {phase.id}</span>
+                                <span>{phase.activity_type}</span>
+                              </div>
+                              <div className="mt-1 font-medium text-zinc-900 dark:text-zinc-100">{phase.name}</div>
+                              <div className="mt-1 font-mono text-[10px] text-zinc-500">role: {phase.role}</div>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+
+                      {validationReport && (
+                        <div
+                          className={cn(
+                            'rounded-lg border p-3 text-xs',
+                            validationReport.valid
+                              ? 'border-emerald-300 bg-emerald-50/60 text-emerald-900 dark:border-emerald-800 dark:bg-emerald-950/30 dark:text-emerald-200'
+                              : 'border-rose-300 bg-rose-50/60 text-rose-900 dark:border-rose-800 dark:bg-rose-950/30 dark:text-rose-200',
+                          )}
+                        >
+                          <div className="font-semibold">
+                            {validationReport.valid
+                              ? `Валидация пройдена (фаз в графе: ${validationReport.phaseCount})`
+                              : `Ошибки валидации (${validationReport.errors.length})`}
+                          </div>
+                          {validationReport.errors.length > 0 && (
+                            <ul className="mt-1 list-disc pl-4 space-y-0.5 text-[11px]">
+                              {validationReport.errors.map((err, i) => (
+                                <li key={i}>{err}</li>
+                              ))}
+                            </ul>
+                          )}
+                          {validationReport.warnings.length > 0 && (
+                            <ul className="mt-1 list-disc pl-4 space-y-0.5 text-[11px] text-amber-700 dark:text-amber-300">
+                              {validationReport.warnings.map((w, i) => (
+                                <li key={i}>{w}</li>
+                              ))}
+                            </ul>
+                          )}
+                        </div>
+                      )}
+                    </section>
+
+                    <section className="rounded-xl border border-zinc-200 bg-white p-4 dark:border-zinc-800 dark:bg-zinc-950/60 space-y-3">
+                      <div className="flex items-center justify-between">
+                        <h3 className="text-xs font-semibold uppercase tracking-wide text-zinc-500">
+                          Недавние прогоны Playbook Engine ({playbookRuns.length})
+                        </h3>
+                        <span className="text-[11px] text-zinc-400">Полная трассировка также пишется в Журнал операций</span>
+                      </div>
+                      {playbookRuns.length === 0 ? (
+                        <p className="text-xs text-zinc-500">
+                          Пока нет выполненных прогонов в текущей серверной сессии.
+                        </p>
+                      ) : (
+                        <div className="space-y-3">
+                          {playbookRuns.map((run) => (
+                            <div
+                              key={run.runId}
+                              className="rounded-lg border border-zinc-200 bg-zinc-50/50 p-3 text-xs dark:border-zinc-800 dark:bg-zinc-900/30 space-y-2"
+                            >
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <div className="font-mono text-[11px] font-semibold text-zinc-900 dark:text-zinc-100">
+                                  {run.runId} · {run.playbookId}
+                                </div>
+                                <span
+                                  className={cn(
+                                    'font-mono text-[10px] font-semibold',
+                                    run.status === 'completed'
+                                      ? 'text-emerald-600 dark:text-emerald-400'
+                                      : run.status === 'running'
+                                        ? 'text-blue-600 dark:text-blue-400'
+                                        : 'text-rose-600 dark:text-rose-400',
+                                  )}
+                                >
+                                  {run.status} ({run.budgetsUsed.phasesExecuted} фаз · {run.budgetsUsed.durationMs} мс)
+                                </span>
+                              </div>
+                              {run.stopReason && (
+                                <p className="text-[11px] text-zinc-600 dark:text-zinc-300">{run.stopReason}</p>
+                              )}
+                              <div className="space-y-1">
+                                {run.phaseHistory.map((ph) => (
+                                  <div
+                                    key={`${run.runId}-${ph.phaseId}`}
+                                    className="flex flex-wrap items-center justify-between gap-2 rounded border border-zinc-200/70 bg-white/80 px-2.5 py-1.5 text-[11px] dark:border-zinc-800 dark:bg-zinc-950/60"
+                                  >
+                                    <span className="font-mono text-zinc-700 dark:text-zinc-200">
+                                      {ph.phaseId} ({ph.activityType} · {ph.roleId})
+                                    </span>
+                                    <span className="text-zinc-500">{ph.summary}</span>
+                                  </div>
+                                ))}
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </section>
                   </div>
                 )}
 

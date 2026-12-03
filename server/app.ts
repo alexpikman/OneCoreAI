@@ -77,6 +77,8 @@ import { deleteExternalReference, listExternalReferences, saveExternalReference 
 import { listKnowledgeDocuments, readApprovedKnowledgeDocument } from './knowledgeManager';
 import { loadKnowledgeSchemas } from './orchestration/contractValidator';
 import { runTeamExecution } from './orchestration/teamOrchestrator';
+import { getBuiltinLinearAuditPlaybook, validatePlaybook } from './orchestration/playbookValidator';
+import { cancelPlaybookRun, getPlaybookRun, listPlaybookRuns, runPlaybook } from './orchestration/playbookEngine';
 import { ROLE_CONTRACTS } from './orchestration/roleContracts';
 import { inspectMcpServer } from './orchestration/mcpInspector';
 import { runLifecycleHooks } from './orchestration/hookRunner';
@@ -702,14 +704,163 @@ export function createApiApp(rootDir: string = process.cwd()): express.Express {
         ok: true,
         draftOnly: true,
         engineImplemented: false,
+        runtimeStatus: 'experimental-partial',
+        validatorImplemented: true,
+        experimentalRunnerImplemented: true,
         markdownPath: markdownRel,
         schemaPath: schemaRel,
         markdown,
         schema,
+        builtinPlaybook: getBuiltinLinearAuditPlaybook(),
+        recentRunsCount: listPlaybookRuns().length,
       });
     } catch (error) {
       res.status(500).json({ ok: false, error: error instanceof Error ? error.message : 'Не удалось загрузить спецификацию Playbook.' });
     }
+  });
+
+  app.post('/api/intelligence/playbook/validate', (req, res) => {
+    try {
+      const useBuiltin = req.body?.useBuiltin === true || req.body?.playbook === undefined;
+      const candidate = useBuiltin ? getBuiltinLinearAuditPlaybook() : req.body?.playbook;
+      const projectId = typeof req.body?.projectId === 'string' && req.body.projectId.trim()
+        ? req.body.projectId.trim()
+        : undefined;
+      const project = projectId ? getProjectById(projectId) : undefined;
+      if (projectId && !project) {
+        res.status(404).json({ ok: false, error: `Проект ${projectId} не найден.` });
+        return;
+      }
+      const validation = validatePlaybook(candidate, {
+        rootDir,
+        projectAllowedTools: project?.allowedTools,
+        strictAdmission: req.body?.strictAdmission === true,
+      });
+      res.setHeader('Cache-Control', 'no-store');
+      res.status(validation.ok ? 200 : 400).json({
+        ok: validation.ok,
+        valid: validation.ok,
+        errors: validation.errors,
+        warnings: validation.warnings,
+        graphSummary: validation.graphSummary,
+        admissionByPhase: validation.admissionByPhase,
+      });
+    } catch (error) {
+      res.status(400).json({
+        ok: false,
+        valid: false,
+        error: error instanceof Error ? error.message : 'Не удалось проверить Playbook.',
+      });
+    }
+  });
+
+  app.post('/api/intelligence/playbook/run', async (req, res) => {
+    const projectId = typeof req.body?.projectId === 'string' && req.body.projectId.trim()
+      ? req.body.projectId.trim()
+      : undefined;
+    const useBuiltin = req.body?.useBuiltin === true || req.body?.playbook === undefined;
+    const candidate = useBuiltin ? getBuiltinLinearAuditPlaybook() : req.body?.playbook;
+    const rawPlaybookId =
+      candidate && typeof candidate === 'object' && typeof (candidate as { id?: unknown }).id === 'string'
+        ? (candidate as { id: string }).id
+        : 'custom-playbook';
+
+    if (!requireSideEffectApproval(req, res, 'agent.playbook-run', `${rawPlaybookId}:${projectId || 'context-only'}`)) {
+      return;
+    }
+
+    if (projectId && !getProjectById(projectId)) {
+      res.status(404).json({ ok: false, error: `Проект ${projectId} не найден.` });
+      return;
+    }
+
+    const validation = validatePlaybook(candidate, {
+      rootDir,
+      projectAllowedTools: projectId ? getProjectById(projectId)?.allowedTools : undefined,
+      strictAdmission: false,
+    });
+    if (!validation.ok) {
+      res.status(400).json({
+        ok: false,
+        error: `Playbook не прошёл валидацию: ${validation.errors.join('; ')}`,
+        validationErrors: validation.errors,
+      });
+      return;
+    }
+
+    const controller = new AbortController();
+    const operationSignal = res.locals.operationSignal as AbortSignal | undefined;
+    const requestSignal = operationSignal ? AbortSignal.any([controller.signal, operationSignal]) : controller.signal;
+    res.on('close', () => {
+      if (!res.writableEnded) controller.abort(new Error('Клиент прервал запуск Playbook.'));
+    });
+
+    try {
+      const inputs = req.body?.inputs && typeof req.body.inputs === 'object' && !Array.isArray(req.body.inputs)
+        ? (req.body.inputs as Record<string, unknown>)
+        : undefined;
+      const context = req.body?.context && typeof req.body.context === 'object' && !Array.isArray(req.body.context)
+        ? (req.body.context as Record<string, unknown>)
+        : undefined;
+      const run = await runPlaybook({
+        playbook: validation.playbook,
+        projectId,
+        inputs,
+        context,
+        parentOperationId: res.locals.operationId as string | undefined,
+        sessionId: req.header('X-OneCore-Session-Id') || undefined,
+        messageId: req.header('X-OneCore-Message-Id') || undefined,
+        rootDir,
+        signal: requestSignal,
+      });
+      if (!res.destroyed) {
+        res.json({
+          ok: run.status === 'completed',
+          run,
+        });
+      }
+    } catch (error) {
+      if (res.destroyed) return;
+      res.status(400).json({
+        ok: false,
+        error: error instanceof Error ? error.message : 'Ошибка выполнения Playbook Engine.',
+      });
+    }
+  });
+
+  app.get('/api/intelligence/playbook/runs', (req, res) => {
+    const rawLimit = Number(req.query.limit ?? 30);
+    const limit = Number.isFinite(rawLimit) ? Math.min(Math.max(1, Math.floor(rawLimit)), 100) : 30;
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ ok: true, runs: listPlaybookRuns(limit) });
+  });
+
+  app.get('/api/intelligence/playbook/runs/:runId', (req, res) => {
+    const run = getPlaybookRun(String(req.params.runId ?? ''));
+    if (!run) {
+      res.status(404).json({ ok: false, error: 'Прогон Playbook не найден.' });
+      return;
+    }
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ ok: true, run });
+  });
+
+  app.post('/api/intelligence/playbook/runs/:runId/cancel', (req, res) => {
+    const runId = String(req.params.runId ?? '').trim();
+    if (!requireSideEffectApproval(req, res, 'agent.playbook-run', `cancel:${runId || 'unknown'}`)) {
+      return;
+    }
+    const existing = getPlaybookRun(runId);
+    if (!existing) {
+      res.status(404).json({ ok: false, error: 'Прогон Playbook не найден.' });
+      return;
+    }
+    if (existing.status !== 'running') {
+      res.status(409).json({ ok: false, error: 'Прогон Playbook уже завершён.', run: existing });
+      return;
+    }
+    const cancelled = cancelPlaybookRun(runId, 'Отмена запрошена пользователем через API.');
+    res.json({ ok: cancelled, run: getPlaybookRun(runId) });
   });
 
   app.get('/api/external-references', (_req, res) => {

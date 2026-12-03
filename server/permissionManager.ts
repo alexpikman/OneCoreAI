@@ -45,6 +45,7 @@ export type SideEffectPermissionScope =
   | 'project.git.mutate'
   | 'project.undo'
   | 'agent.team-run'
+  | 'agent.playbook-run'
   | 'agent.god-confirm'
   | 'agent.god-pro'
   | 'configuration.apply'
