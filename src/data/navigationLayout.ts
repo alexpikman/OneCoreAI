@@ -269,14 +269,17 @@ export function migrateNavigationLayout(value: unknown): unknown {
   const legacyVoiceItem = inputGroups.flatMap((g) => g.items).find((i) => i.id === 'voice');
   const voiceVisible = legacyVoiceItem?.visible ?? true;
 
+  const hasCanonicalIntegrationsGroup = inputGroups.some((group) => group.id === 'integrations');
+  const hasCanonicalModelsGroup = inputGroups.some((group) => group.id === 'models-group');
   const extractedToolItems: NavigationLayoutItem[] = [];
+  const extractedModelItems: NavigationLayoutItem[] = [];
   let extractedMemoryItem: NavigationLayoutItem | null = null;
 
   const groups: NavigationLayoutGroup[] = [];
   for (const rawGroup of inputGroups) {
-    const nextGroupId = rawGroup.id === 'gguf-center'
+    const nextGroupId = rawGroup.id === 'gguf-center' && !hasCanonicalModelsGroup
       ? 'models-group'
-      : rawGroup.id === 'tools'
+      : rawGroup.id === 'tools' && !hasCanonicalIntegrationsGroup
         ? 'integrations'
         : rawGroup.id;
     const defaultLabelUpgrade = LEGACY_GROUP_DEFAULT_LABELS[rawGroup.id];
@@ -305,6 +308,15 @@ export function migrateNavigationLayout(value: unknown): unknown {
         continue;
       }
       keptItems.push(normalizedItem);
+    }
+
+    if (rawGroup.id === 'tools' && hasCanonicalIntegrationsGroup) {
+      extractedToolItems.push(...keptItems);
+      continue;
+    }
+    if (rawGroup.id === 'gguf-center' && hasCanonicalModelsGroup) {
+      extractedModelItems.push(...keptItems);
+      continue;
     }
 
     const nextGroupIcon = rawGroup.id === 'tools' && rawGroup.icon === 'wrench'
@@ -340,6 +352,35 @@ export function migrateNavigationLayout(value: unknown): unknown {
   if (extractedToolItems.length > 0) {
     const integrations = ensureGroup('integrations');
     integrations.items = [...extractedToolItems, ...integrations.items];
+  }
+
+  if (extractedModelItems.length > 0) {
+    const models = ensureGroup('models-group');
+    models.items = [...extractedModelItems, ...models.items];
+  }
+
+  const legacyToolsGroup = inputGroups.find((group) => group.id === 'tools');
+  const canonicalIntegrationsGroup = inputGroups.find((group) => group.id === 'integrations');
+  const migratedIntegrationsGroup = groups.find((group) => group.id === 'integrations');
+  if (legacyToolsGroup && canonicalIntegrationsGroup && migratedIntegrationsGroup) {
+    if (canonicalIntegrationsGroup.label === 'Интеграции' && legacyToolsGroup.label !== 'Инструменты') {
+      migratedIntegrationsGroup.label = legacyToolsGroup.label;
+    }
+    if (canonicalIntegrationsGroup.icon === 'puzzle' && legacyToolsGroup.icon !== 'wrench') {
+      migratedIntegrationsGroup.icon = legacyToolsGroup.icon;
+    }
+  }
+
+  const legacyModelsGroup = inputGroups.find((group) => group.id === 'gguf-center');
+  const canonicalModelsGroup = inputGroups.find((group) => group.id === 'models-group');
+  const migratedModelsGroup = groups.find((group) => group.id === 'models-group');
+  if (legacyModelsGroup && canonicalModelsGroup && migratedModelsGroup) {
+    if (canonicalModelsGroup.label === 'Модели' && legacyModelsGroup.label !== 'Центр GGUF') {
+      migratedModelsGroup.label = legacyModelsGroup.label;
+    }
+    if (canonicalModelsGroup.icon === 'cpu' && legacyModelsGroup.icon !== 'cpu') {
+      migratedModelsGroup.icon = legacyModelsGroup.icon;
+    }
   }
 
   if (extractedMemoryItem) {
