@@ -1,5 +1,7 @@
 # Architecture Audit and Stabilization Roadmap
 
+> **Source-status update (2026-12-03):** This document preserves earlier audit findings and historical recommendations. For current implementation evidence, see [Source Audit by Implementation Stage](./IMPLEMENTATION_AUDIT_BY_STAGE.md). In particular, Approval Tickets and sanitized system-shell process execution have since been implemented in part; exact method/route/payload binding, complete route coverage, optimistic file locking, and durable operation recovery remain open.
+
 Audit basis: original source audit on `main` (2026-11-14 / 2026-11-15); **Stage 1–2 hardening, dependency audit, and regression verification updated on 2026-12-02**.
 Scope: compare target contracts with current implementation and define small, independently verifiable work packages.
 
