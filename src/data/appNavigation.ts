@@ -22,6 +22,7 @@ import type {
 export type NavigationSubItem = {
   id: string;
   label: string;
+  icon?: string;
   tab: AppTab;
   section?: SettingsSectionId;
   initialSection?: AgentTeamSectionId;
