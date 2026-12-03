@@ -193,7 +193,7 @@ export function validateNavigationLayout(value: unknown): NavigationLayoutValida
   return { valid: diagnostics.length === 0, diagnostics };
 }
 
-const LEGACY_REMOVED_ITEMS = new Set(['permissions', 'error-log']);
+const LEGACY_REMOVED_ITEMS = new Set(['permissions', 'error-log', 'agent-history']);
 const LEGACY_GROUP_IDS = new Set(['tools', 'gguf-center']);
 const LEGACY_ITEM_DEFAULT_LABELS: Record<string, { from: string; to: string }> = {
   voice: { from: 'Голос и модели', to: 'Голос' },
@@ -201,6 +201,7 @@ const LEGACY_ITEM_DEFAULT_LABELS: Record<string, { from: string; to: string }> =
   'llama-models': { from: 'LLAMASERVER', to: 'Установленные модели' },
 };
 const LEGACY_GROUP_DEFAULT_LABELS: Record<string, { from: string; to: string }> = {
+  tools: { from: 'Инструменты', to: 'Интеграции' },
   'gguf-center': { from: 'Центр GGUF', to: 'Модели' },
   'ai-agents': { from: 'Агенты OneCore', to: 'Агенты' },
   knowledge: { from: 'Библиотека знаний', to: 'Знания' },
@@ -273,7 +274,11 @@ export function migrateNavigationLayout(value: unknown): unknown {
 
   const groups: NavigationLayoutGroup[] = [];
   for (const rawGroup of inputGroups) {
-    const nextGroupId = rawGroup.id === 'gguf-center' ? 'models-group' : rawGroup.id;
+    const nextGroupId = rawGroup.id === 'gguf-center'
+      ? 'models-group'
+      : rawGroup.id === 'tools'
+        ? 'integrations'
+        : rawGroup.id;
     const defaultLabelUpgrade = LEGACY_GROUP_DEFAULT_LABELS[rawGroup.id];
     const nextGroupLabel =
       defaultLabelUpgrade && rawGroup.label === defaultLabelUpgrade.from
@@ -302,16 +307,20 @@ export function migrateNavigationLayout(value: unknown): unknown {
       keptItems.push(normalizedItem);
     }
 
-    if (rawGroup.id === 'tools' && keptItems.length === 0) {
-      continue;
+    const nextGroupIcon = rawGroup.id === 'tools' && rawGroup.icon === 'wrench'
+      ? 'puzzle'
+      : rawGroup.icon;
+    const existingGroup = groups.find((group) => group.id === nextGroupId);
+    if (existingGroup) {
+      existingGroup.items.push(...keptItems);
+    } else {
+      groups.push({
+        id: nextGroupId,
+        label: nextGroupLabel,
+        icon: nextGroupIcon,
+        items: keptItems,
+      });
     }
-
-    groups.push({
-      id: nextGroupId,
-      label: nextGroupLabel,
-      icon: rawGroup.icon,
-      items: keptItems,
-    });
   }
 
   const ensureGroup = (groupId: string): NavigationLayoutGroup => {
@@ -355,6 +364,19 @@ export function migrateNavigationLayout(value: unknown): unknown {
       visible: inheritedVisible,
     });
     presentIds.add(binding.id);
+  }
+
+  const legacyDefaultOrder = [
+    'chat-group', 'context', 'tools', 'providers-group', 'gguf-center',
+    'ai-agents', 'settings', 'integrations', 'knowledge', 'logs',
+  ];
+  const legacyGroupOrder = inputGroups.map((group) => group.id);
+  const preservesStandardOrder = legacyGroupOrder.every((id) => legacyDefaultOrder.includes(id)) &&
+    legacyGroupOrder.every((id, index) => index === 0 || legacyDefaultOrder.indexOf(id) > legacyDefaultOrder.indexOf(legacyGroupOrder[index - 1]));
+
+  if (preservesStandardOrder) {
+    const currentOrder = new Map(NAV_GROUPS.map((group, index) => [group.id, index]));
+    groups.sort((left, right) => (currentOrder.get(left.id) ?? Number.MAX_SAFE_INTEGER) - (currentOrder.get(right.id) ?? Number.MAX_SAFE_INTEGER));
   }
 
   return {
