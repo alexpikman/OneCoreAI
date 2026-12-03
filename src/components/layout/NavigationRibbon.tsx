@@ -43,7 +43,7 @@ export const NavigationRibbon: React.FC<NavigationRibbonProps> = ({
           )}
         >
           {item.icon && <span className="shrink-0">{item.icon}</span>}
-          {item.label && <span className={cn(item.icon && 'max-sm:hidden')}>{item.label}</span>}
+          {item.label && <span className={cn(item.icon && 'hidden sm:inline')}>{item.label}</span>}
         </button>
       );
     })}
