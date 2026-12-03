@@ -350,8 +350,8 @@ export function startLlamaCppServer(): Promise<LlamaCppRuntimeSnapshot> {
 export async function autoStartLlamaCppServer(): Promise<LlamaCppRuntimeSnapshot | null> {
   const manifest = await readAppSettings();
   const settings = manifest?.settings;
-  const provider = settings?.freeProviders.find((item) => item.id === settings.activeProviderId);
-  const selectedModelPath = provider?.kind === 'llama-cpp' ? provider.selectedModel?.trim() : '';
+  const provider = settings?.freeProviders.find((item) => item.id === settings?.activeProviderId);
+  const selectedModelPath = provider?.kind === 'llama-cpp' && provider.enabled !== false ? provider.selectedModel?.trim() : '';
   if (!selectedModelPath) return null;
 
   const models = listLocalModels();
