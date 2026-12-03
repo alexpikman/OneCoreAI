@@ -6474,6 +6474,11 @@ test('navigation restructuring migration upgrades saved 10-group layouts safely 
   assert.ok(migrated);
   assert.equal(validateNavigationLayout(migrated).valid, true, validateNavigationLayout(migrated).diagnostics.join('; '));
   assert.equal(migrated.groups.length, 9);
+  assert.deepEqual(migrated.groups.map((group) => group.id), [
+    'chat-group', 'context', 'providers-group', 'models-group', 'ai-agents',
+    'settings', 'integrations', 'knowledge', 'logs',
+  ]);
+  assert.equal(migrated.groups.find((group) => group.id === 'logs')?.items.some((item) => item.id === 'agent-history'), false);
 
   const migratedIntegrations = migrated.groups.find((g) => g.id === 'integrations');
   assert.equal(migratedIntegrations?.items.find((item) => item.id === 'terminal')?.label, 'Мой терминал');
