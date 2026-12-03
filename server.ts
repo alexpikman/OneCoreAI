@@ -3,9 +3,10 @@ import fs from 'fs';
 import http from 'http';
 import path from 'path';
 import { createApiApp } from './server/app';
-import { flushAgentJournal } from './server/agentJournal';
+import { flushAgentJournal, recoverAgentJournal } from './server/agentJournal';
 import { autoStartLlamaCppServer, stopLlamaCppServer } from './server/llamaCppRuntime';
 import { stopVoiceServer } from './server/voiceServerRuntime';
+import { initializeOperationRegistry } from './server/operationRegistry';
 
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
 
@@ -37,6 +38,8 @@ function resolveDistPath(appRoot: string): string {
 }
 
 async function startServer() {
+  initializeOperationRegistry();
+  recoverAgentJournal();
   const appRoot = process.env.ONECORE_APP_ROOT?.trim() || process.cwd();
   const app = createApiApp(appRoot);
   const PORT = resolvePort();

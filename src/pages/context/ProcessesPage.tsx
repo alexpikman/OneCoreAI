@@ -19,7 +19,7 @@ interface OperationSummary {
   parentOperationId?: string;
   method: string;
   path: string;
-  status: 'running' | 'completed' | 'failed' | 'cancelled';
+  status: 'running' | 'completed' | 'failed' | 'cancelled' | 'interrupted';
   startedAt: string;
   finishedAt?: string;
   durationMs?: number;
@@ -30,6 +30,7 @@ const STATUS_LABELS: Record<AgentJournalStatus, string> = {
   completed: 'Завершено',
   failed: 'Ошибка',
   cancelled: 'Отменено',
+  interrupted: 'Прервано',
   info: 'Событие',
 };
 
@@ -38,6 +39,7 @@ const OPERATION_STATUS_LABELS: Record<OperationSummary['status'], string> = {
   completed: 'Завершена',
   failed: 'Ошибка',
   cancelled: 'Отменена',
+  interrupted: 'Прервана',
 };
 
 const COVERAGE_STATUS_LABELS: Record<string, string> = {
@@ -391,6 +393,8 @@ export const ProcessesPage: React.FC<ProcessesPageProps> = ({
                       const StageIcon =
                         event.status === 'failed'
                           ? XCircle
+                          : event.status === 'interrupted'
+                            ? CircleDot
                           : event.status === 'completed'
                             ? CheckCircle2
                             : CircleDot;
@@ -403,6 +407,8 @@ export const ProcessesPage: React.FC<ProcessesPageProps> = ({
                             className={
                               event.status === 'failed'
                                 ? 'absolute left-0 top-1 text-rose-500'
+                                : event.status === 'interrupted'
+                                  ? 'absolute left-0 top-1 text-amber-500'
                                 : event.status === 'running'
                                   ? 'absolute left-0 top-1 text-blue-500'
                                   : 'absolute left-0 top-1 text-emerald-500'
@@ -484,6 +490,8 @@ export const ProcessesPage: React.FC<ProcessesPageProps> = ({
                     className={
                       event.status === 'failed'
                         ? 'mt-0.5 text-rose-500'
+                        : event.status === 'interrupted'
+                          ? 'mt-0.5 text-amber-500'
                         : event.status === 'running'
                           ? 'mt-0.5 text-blue-500'
                           : 'mt-0.5 text-emerald-500'

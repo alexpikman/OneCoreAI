@@ -44,6 +44,7 @@ interface OperationRecord {
   startedAt: string;
   finishedAt?: string;
   error?: string;
+  interruptionReason?: string;
 }
 
 interface LlamaRequestRecord {
@@ -84,6 +85,7 @@ const STATUS_LABELS: Record<AgentJournalStatus, string> = {
   completed: 'Завершено',
   failed: 'Ошибка',
   cancelled: 'Отменено',
+  interrupted: 'Прервано',
   info: 'Событие',
 };
 
@@ -389,14 +391,14 @@ export const OperationsLogPage: FC<{ initialView?: OperationsLogViewId }> = ({ i
     }
 
     for (const op of operations) {
-      if (op.status === 'failed' || op.status === 'cancelled' || op.error) {
+      if (op.status === 'failed' || op.status === 'cancelled' || op.status === 'interrupted' || op.error) {
         next.push({
           id: `op:${op.id}`,
           source: 'operations',
           timestamp: op.finishedAt || op.startedAt,
           severity: op.status === 'cancelled' ? 'cancelled' : 'error',
           title: `${op.kind}: ${op.label}`,
-          message: op.error || `Операция завершилась со статусом ${op.status}`,
+          message: op.error || op.interruptionReason || `Операция завершилась со статусом ${op.status}`,
           details: `op=${op.id}`,
         });
       }

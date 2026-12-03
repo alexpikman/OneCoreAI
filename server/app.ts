@@ -1080,7 +1080,11 @@ export function createApiApp(
     res.on('finish', () => {
       operationFinalized = true;
       const failed = res.statusCode >= 400;
-      finishOperation(operationId, failed ? 'failed' : 'completed');
+      try {
+        finishOperation(operationId, failed ? 'failed' : 'completed');
+      } catch (error) {
+        console.error(`Failed to persist completed API operation "${operationId}":`, error);
+      }
       const finalStatus = getOperation(operationId)?.status;
       const cancelled = finalStatus === 'cancelled';
       finishAgentEvent(operationId, {
@@ -1098,7 +1102,11 @@ export function createApiApp(
     res.on('close', () => {
       if (operationFinalized || res.writableEnded) return;
       operationFinalized = true;
-      finishOperation(operationId, 'cancelled');
+      try {
+        finishOperation(operationId, 'cancelled');
+      } catch (error) {
+        console.error(`Failed to persist cancelled API operation "${operationId}":`, error);
+      }
       finishAgentEvent(operationId, {
         status: 'cancelled',
         level: 'warning',

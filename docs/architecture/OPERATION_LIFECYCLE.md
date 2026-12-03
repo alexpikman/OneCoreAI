@@ -27,6 +27,8 @@ CREATED
        -> EXECUTING_TOOL
        -> VERIFYING
   -> COMPLETED | FAILED | CANCELLED
+
+RUNNING --backend restart--> INTERRUPTED
 ```
 
 Not every operation uses every intermediate state. A read-only request may not enter approval; a side effect requiring approval must not execute before approval.
@@ -46,6 +48,7 @@ Terminal states are final for that operation instance. A retry creates a new ope
 | `COMPLETED` | Operation-specific completion checks passed |
 | `FAILED` | Work ended unsuccessfully or verification failed |
 | `CANCELLED` | Cancellation was requested and execution has stopped at its supported cancellation boundary |
+| `INTERRUPTED` | The backend restarted before a terminal result was recorded; work is not automatically retried |
 
 A timeout is not automatically equivalent to successful cancellation. The runtime must confirm that the underlying request/process has stopped before reporting a fully stopped operation.
 
@@ -105,15 +108,16 @@ The current project task status type is `todo | in-progress | done`; this design
 
 ## 8. Recovery and idempotency
 
-Future runtime work should define:
+The server persists the bounded operation registry as individual records in the `operations/` directory, using atomic replacement for each state transition. On startup, previously running operations and journal events are marked `INTERRUPTED` with a recovery reason and completion timestamp; they are not resumed or retried. Invalid registry records fail startup rather than silently discarding operation history.
 
-- how in-progress operations are marked after an application crash;
+Still outstanding:
+
 - which operations can be safely retried;
 - how duplicate submissions are detected;
 - which side effects require idempotency keys;
 - how incomplete approvals and orphaned child operations are reconciled.
 
-The current journal stores events, but should not be described as crash-safe operation recovery until these behaviors are implemented and tested.
+This recovery behavior does not make side effects idempotent and does not establish whether an interrupted external action completed before the backend stopped. The operation journal should not be treated as proof of the external system's final state.
 
 ## 9. File context provisioning
 
