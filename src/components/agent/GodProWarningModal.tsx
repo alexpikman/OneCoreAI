@@ -78,7 +78,7 @@ export const GodProWarningModal: React.FC = () => {
     });
     setSubmitting(false);
     if (!result.ok) {
-      setSubmitError(result.error || 'Не удалось активировать GodPro.');
+      setSubmitError(result.error || 'Не удалось активировать PROFI.');
     }
   };
 
@@ -122,7 +122,7 @@ export const GodProWarningModal: React.FC = () => {
               type="button"
               onClick={handleClose}
               disabled={submitting}
-              aria-label="Закрыть предупреждение GodPro"
+              aria-label="Закрыть предупреждение PROFI"
               className="rounded-lg border border-white/25 bg-black/25 p-1.5 text-white transition hover:bg-black/45 disabled:opacity-50"
             >
               <X className="h-4 w-4" />
@@ -332,7 +332,7 @@ export const GodProWarningModal: React.FC = () => {
               onClick={() => void handleActivate()}
               className="h-9 rounded-lg bg-rose-600 px-4 text-xs font-bold text-white transition hover:bg-rose-500 disabled:cursor-not-allowed disabled:opacity-40"
             >
-              {submitting ? 'Активация… / Activating…' : 'Включить GodPro / Activate GodPro'}
+              {submitting ? 'Активация… / Activating…' : 'Включить PROFI / Activate PROFI'}
             </button>
           )}
         </footer>

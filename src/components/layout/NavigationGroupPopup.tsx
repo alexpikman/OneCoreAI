@@ -34,6 +34,7 @@ interface NavigationGroupPopupProps {
   directoriesSection: string;
   gatewayPlatform: string;
   systemSection: string;
+  occSubPage?: string;
 }
 
 export const NavigationGroupPopup: React.FC<NavigationGroupPopupProps> = ({
@@ -60,6 +61,7 @@ export const NavigationGroupPopup: React.FC<NavigationGroupPopupProps> = ({
   directoriesSection,
   gatewayPlatform,
   systemSection,
+  occSubPage = 'player',
 }) => {
   const panelRef = useRef<HTMLDivElement>(null);
   const [position, setPosition] = useState<{ left: number; top: number }>({ left: 280, top: 80 });
@@ -164,10 +166,12 @@ export const NavigationGroupPopup: React.FC<NavigationGroupPopupProps> = ({
                 <div className="ml-5 pl-3 border-l border-zinc-200 dark:border-zinc-800 space-y-1 my-1">
                   {item.subItems!.map((sub) => {
                     const subActive =
-                      sub.generalAgentTab
-                        ? active && generalAgentTab === sub.generalAgentTab
-                        : sub.subAgentsTab
-                          ? active && subAgentsTab === sub.subAgentsTab
+                      sub.occSubPage
+                        ? active && occSubPage === sub.occSubPage
+                        : sub.generalAgentTab
+                          ? active && generalAgentTab === sub.generalAgentTab
+                          : sub.subAgentsTab
+                            ? active && subAgentsTab === sub.subAgentsTab
                           : sub.agentFocus
                             ? active && agentTeamSection === sub.initialSection && agentTeamFocus === sub.agentFocus
                             : sub.initialSection

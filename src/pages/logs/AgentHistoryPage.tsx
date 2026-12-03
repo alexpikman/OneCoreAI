@@ -31,6 +31,7 @@ function getSessionTokens(session: ChatSession): number {
 
 function MessageDetails({ message }: { message: AgentMessage }) {
   const assistant = message.role === 'assistant';
+  const journalTemplate = useOneCoreStore((state) => state.occPresentation.journalTemplate);
   return (
     <article
       className={cn(
@@ -46,9 +47,16 @@ function MessageDetails({ message }: { message: AgentMessage }) {
         ) : (
           <UserRound className="h-3.5 w-3.5 text-zinc-500" />
         )}
-        <span className="font-semibold text-zinc-800 dark:text-zinc-200">
-          {assistant ? message.roleName || 'Ассистент' : 'Пользователь'}
-        </span>
+        {journalTemplate.defaultPrefix && (
+          <span className="font-mono text-[10px] text-blue-600 dark:text-blue-400">
+            {journalTemplate.defaultPrefix}
+          </span>
+        )}
+        {(!assistant || journalTemplate.showRoleBadge) && (
+          <span className="font-semibold text-zinc-800 dark:text-zinc-200">
+            {assistant ? message.roleName || 'Ассистент' : 'Пользователь'}
+          </span>
+        )}
         {assistant && message.providerLabel && <span className="text-zinc-500">{message.providerLabel}</span>}
         {assistant && message.modelName && <span className="text-zinc-500">{message.modelName}</span>}
         <span className="ml-auto text-zinc-400">{formatTimestamp(message.timestamp)}</span>

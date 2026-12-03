@@ -396,13 +396,13 @@ export function buildAgentToolsRegistry(rootDir: string): AgentToolsRegistryPayl
       toolId: 'write_project_file',
       capabilityKey: 'write_file_proposal',
       title: 'Создание и изменение файлов проекта',
-      subtitle: 'Автоматическое сохранение в ACT / GOD / GodPro с Checkpoint (/undo) и Verification Gate, либо через Diff Proposal',
+      subtitle: 'Автоматическое сохранение в ACT / EXPERT / PROFI с Checkpoint (/undo) и Verification Gate, либо через Diff Proposal',
       category: 'mutation',
       enforcementStatus: 'runtime-enforced',
       projectPermissionGate: 'write_file',
       generalAgentAccess: {
         allowed: true,
-        modeConstraint: 'ACT, GOD и GodPro (в PLAN запись запрещена)',
+        modeConstraint: 'ACT, EXPERT и PROFI (в PLAN запись запрещена)',
         mechanism: 'OpenAI Function Tool write_project_file -> writeProjectFile() + /undo checkpoint',
       },
       subagentCapability: 'write_file_proposal',
@@ -1346,10 +1346,10 @@ export function buildAgentToolsRegistry(rootDir: string): AgentToolsRegistryPayl
       projectPermissionGate: 'read_file',
       generalAgentAccess: {
         allowed: true,
-        modeConstraint: 'ACT, GOD и GodPro (всегда открывает файл в рабочей области и возвращает содержимое)',
+        modeConstraint: 'ACT, EXPERT и PROFI (всегда открывает файл в рабочей области и возвращает содержимое)',
         mechanism: 'OpenAI Function Tool open_project_file -> readProjectFile() + selectFile(..., true)',
       },
-      subagentAccessNote: 'Открытие вкладки редактора предназначено для General Agent; субагенты используют read_project_file.',
+      subagentAccessNote: 'Открытие вкладки редактора предназначено для Основного агента; субагенты используют read_project_file.',
       interactionSchema: {
         operationId: 'fs.project.open_file',
         protocol: 'OpenAI Function Calling -> AgentOrchestratorResponse.openedFiles[] -> UI Preview',
@@ -1365,10 +1365,10 @@ export function buildAgentToolsRegistry(rootDir: string): AgentToolsRegistryPayl
         effects: ['filesystem.read'],
         authorizationAndGuardrails: [
           'normalizeProjectRelPathCandidate(): очистка ./ и подбор уникального совпадения по имени файла',
-          'safeResolveInside(): изоляция внутри папки проекта (в режиме GOD выход наружу требует подтверждения)',
-          'В режиме GOD/GodPro чтение не блокируется принудительным PLAN-фильтром в чате',
+          'safeResolveInside(): изоляция внутри папки проекта (в режиме EXPERT выход наружу требует подтверждения)',
+          'В режиме EXPERT/PROFI чтение не блокируется принудительным PLAN-фильтром в чате',
         ],
-        confirmationPolicy: 'none в пределах проекта; user-confirmation при пути вне проекта в режиме GOD',
+        confirmationPolicy: 'none в пределах проекта; user-confirmation при пути вне проекта в режиме EXPERT',
         flowSteps: [
           '1. General Agent вызывает open_project_file({ path })',
           '2. Сервер нормализует путь и читает реальный файл проекта',
@@ -1398,20 +1398,20 @@ export function buildAgentToolsRegistry(rootDir: string): AgentToolsRegistryPayl
     makeEntry({
       toolId: 'delete_project_file',
       capabilityKey: null,
-      title: 'Удаление файла проекта (GOD / GodPro)',
-      subtitle: 'Удаление файла на диске: в режиме GOD строго ставится на паузу и ждёт подтверждения пользователя',
+      title: 'Удаление файла проекта (EXPERT / PROFI)',
+      subtitle: 'Удаление файла на диске: в режиме EXPERT строго ставится на паузу и ждёт подтверждения пользователя',
       category: 'mutation',
       enforcementStatus: 'approval-required',
       projectPermissionGate: null,
       generalAgentAccess: {
         allowed: true,
-        modeConstraint: 'GOD (всегда через паузу подтверждения) и GodPro (без подтверждения)',
+        modeConstraint: 'EXPERT (всегда через паузу подтверждения) и PROFI (без подтверждения)',
         mechanism: 'OpenAI Function Tool delete_project_file -> evaluateCriticalActionRisk() -> POST /api/agents/god-confirm',
       },
-      subagentAccessNote: 'Субагентам недоступен: деструктивное удаление выполняет только General Agent с подтверждением пользователя.',
+      subagentAccessNote: 'Субагентам недоступен: деструктивное удаление выполняет только Основной агент с подтверждением пользователя.',
       interactionSchema: {
         operationId: 'fs.project.delete_file',
-        protocol: 'GOD Guard Pause Card -> POST /api/agents/god-confirm',
+        protocol: 'EXPERT Guard Pause Card -> POST /api/agents/god-confirm',
         inputSchema: {
           path: 'string (относительный путь файла проекта)',
         },
@@ -1423,12 +1423,12 @@ export function buildAgentToolsRegistry(rootDir: string): AgentToolsRegistryPayl
         effects: ['filesystem.delete'],
         authorizationAndGuardrails: [
           'evaluateCriticalActionRisk() классифицирует любое удаление как critical (god-rule-file-delete)',
-          'В режиме GOD операция НЕ выполняется до вызова /api/agents/god-confirm с approved: true',
+          'В режиме EXPERT операция НЕ выполняется до вызова /api/agents/god-confirm с approved: true',
           'После подтверждения verifyFileRemoved() проверяет фактическое удаление с диска',
         ],
-        confirmationPolicy: 'mandatory-god-confirmation в режиме GOD; без паузы в GodPro',
+        confirmationPolicy: 'mandatory-god-confirmation в режиме EXPERT; без паузы в PROFI',
         flowSteps: [
-          '1. General Agent в режиме GOD запрашивает delete_project_file({ path })',
+          '1. Основной агент в режиме EXPERT запрашивает delete_project_file({ path })',
           '2. godModeGuard останавливает выполнение и создаёт CriticalActionConfirmationRequest',
           '3. Пользователь видит карточку угрозы краха в чате и нажимает «Подтвердить» или «Отклонить»',
           '4. При подтверждении executeConfirmedCriticalAction() удаляет файл и проверяет verifyFileRemoved()',
@@ -1455,17 +1455,17 @@ export function buildAgentToolsRegistry(rootDir: string): AgentToolsRegistryPayl
     makeEntry({
       toolId: 'create_custom_subagent',
       capabilityKey: null,
-      title: 'Создание кастомного субагента General Agent',
+      title: 'Создание кастомного субагента Основного агента',
       subtitle: 'Динамическое определение субагента с именем, целью, правами (capabilities) и точными инструкциями',
       category: 'knowledge-orchestration',
       enforcementStatus: 'runtime-enforced',
       projectPermissionGate: null,
       generalAgentAccess: {
         allowed: true,
-        modeConstraint: 'ACT, GOD и GodPro при разрешении perm-subagent-exec (Общий агент конструирует команду под задачу)',
+        modeConstraint: 'ACT, EXPERT и PROFI при разрешении perm-subagent-exec (Основной агент конструирует команду под задачу)',
         mechanism: 'OpenAI Function Tool create_custom_subagent -> CustomSubagentBlueprint[]',
       },
-      subagentAccessNote: 'Инструмент принадлежит исключительно General Agent как верховному оркестратору внутри проекта.',
+      subagentAccessNote: 'Инструмент принадлежит исключительно Основному агенту как верховному оркестратору внутри проекта.',
       interactionSchema: {
         operationId: 'orchestration.subagent.create_custom',
         protocol: 'OpenAI Function Calling -> createdSubagents[] -> Persisted GeneralAgentConfig',
@@ -1482,15 +1482,15 @@ export function buildAgentToolsRegistry(rootDir: string): AgentToolsRegistryPayl
         },
         effects: ['orchestration.control'],
         authorizationAndGuardrails: [
-          'General Agent выступает как суперагент без навязанной роли и выдаёт субагенту только явно перечисленные права',
+          'Основной агент выступает как суперагент без навязанной роли и выдаёт субагенту только явно перечисленные права',
           'Регулируется правилом Библиотеки разрешений perm-subagent-exec',
           'Созданные субагенты сохраняются в настройках GeneralAgentConfig.customSubagents',
         ],
         confirmationPolicy: 'none (создание профиля субагента; запись файлов контролируется perm-fs-write / godModeGuard)',
         flowSteps: [
-          '1. General Agent анализирует задачу и вызывает create_custom_subagent()',
+          '1. Основной агент анализирует задачу и вызывает create_custom_subagent()',
           '2. Сервер проверяет политику perm-subagent-exec и создаёт CustomSubagentBlueprint',
-          '3. UI сохраняет созданного субагента в списке кастомных субагентов Общего агента',
+          '3. UI сохраняет созданного субагента в списке кастомных субагентов Основного агента',
         ],
         documentSpecs: [
           {
@@ -1521,7 +1521,7 @@ export function buildAgentToolsRegistry(rootDir: string): AgentToolsRegistryPayl
       projectPermissionGate: null,
       generalAgentAccess: {
         allowed: true,
-        modeConstraint: 'ACT, GOD и GodPro при разрешении perm-subagent-exec (ожидание результата в реальном времени)',
+        modeConstraint: 'ACT, EXPERT и PROFI при разрешении perm-subagent-exec (ожидание результата в реальном времени)',
         mechanism: 'OpenAI Function Tool delegate_subagent_task -> runScopedSubagentTurn()',
       },
       subagentAccessNote: 'Исполняемый субагент получает строго свои instructions и allowedCapabilities (включая write_project_file при readOnly: false и праве write_file).',
@@ -1575,17 +1575,17 @@ export function buildAgentToolsRegistry(rootDir: string): AgentToolsRegistryPayl
     makeEntry({
       toolId: 'god_pro_system_access',
       capabilityKey: null,
-      title: 'Неограниченный доступ к ОС и ФС (GodPro)',
+      title: 'Неограниченный доступ к ОС и ФС (PROFI)',
       subtitle: 'Прямые системные инструменты (list_directory, read_any_file, write_any_file, delete_any_file, exec_system_command)',
       category: 'execution',
       enforcementStatus: 'approval-required',
       projectPermissionGate: null,
       generalAgentAccess: {
         allowed: true,
-        modeConstraint: 'Только после 3-этапной активации GodPro с ручным вводом контрольной фразы и отказом от ответственности',
+        modeConstraint: 'Только после 3-этапной активации PROFI с ручным вводом контрольной фразы и отказом от ответственности',
         mechanism: 'POST /api/agents/god-pro/activate -> resolveVerifiedAuthorityMode() === "god-pro"',
       },
-      subagentAccessNote: 'Субагентам недоступен: GodPro действует только в рамках осознанно разблокированной сессии General Agent.',
+      subagentAccessNote: 'Субагентам недоступен: PROFI действует только в рамках осознанно разблокированной сессии Основного агента.',
       interactionSchema: {
         operationId: 'system.god_pro.unrestricted',
         protocol: '3-Stage Bilingual Warning + Manual Control Phrase -> Server Verified Session',
@@ -1601,12 +1601,12 @@ export function buildAgentToolsRegistry(rootDir: string): AgentToolsRegistryPayl
         },
         effects: ['filesystem.read', 'filesystem.write', 'filesystem.delete', 'process.exec'],
         authorizationAndGuardrails: [
-          'Серверная проверка resolveVerifiedAuthorityMode() отклоняет запрос god-pro, если не пройдены все 3 этапа в /api/agents/god-pro/activate',
+          'Серверная проверка resolveVerifiedAuthorityMode() отклоняет запрос PROFI (god-pro), если не пройдены все 3 этапа в /api/agents/god-pro/activate',
           'Включает аудит-запись в Agent Journal и отображает быстрый переключатель отключения в интерфейсе',
         ],
         confirmationPolicy: '3-stage-bilingual-manual-phrase-and-liability-waiver',
         flowSteps: [
-          '1. Пользователь выбирает GodPro и проходит 3 двуязычных предупреждения (RU+EN)',
+          '1. Пользователь выбирает PROFI и проходит 3 двуязычных предупреждения (RU+EN)',
           '2. На 2-м этапе вручную вводит контрольную фразу без возможности копирования',
           '3. На 3-м этапе подтверждает отказ от ответственности разработчика -> POST /api/agents/god-pro/activate',
           '4. Сервер разблокирует list_directory / read_any_file / write_any_file / delete_any_file / exec_system_command',
@@ -1624,8 +1624,8 @@ export function buildAgentToolsRegistry(rootDir: string): AgentToolsRegistryPayl
           },
         ],
         entityBindings: [
-          { entityType: 'Module', name: 'verifyGodProActivationInput() / resolveVerifiedAuthorityMode()', path: 'server/orchestration/godModeGuard.ts', note: 'Серверная верификация 3-этапной активации GodPro' },
-          { entityType: 'Endpoint', name: 'POST /api/agents/god-pro/activate', path: 'server/app.ts', note: 'Включение и аудит режима GodPro' },
+          { entityType: 'Module', name: 'verifyGodProActivationInput() / resolveVerifiedAuthorityMode()', path: 'server/orchestration/godModeGuard.ts', note: 'Серверная верификация 3-этапной активации PROFI' },
+          { entityType: 'Endpoint', name: 'POST /api/agents/god-pro/activate', path: 'server/app.ts', note: 'Включение и аудит режима PROFI' },
         ],
       },
     }),

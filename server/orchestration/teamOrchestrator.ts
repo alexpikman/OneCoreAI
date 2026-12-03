@@ -11,6 +11,7 @@ import { validateAgentHandoff, validateWorkerResult } from './contractValidator'
 import { intersectCapabilities, resolveRoleContract } from './roleContracts';
 import { runLifecycleHooks } from './hookRunner';
 import { buildProvisionedWorkerContext } from './contextBuilder';
+import { readOccConfig } from '../occ/occManager';
 import type {
   AgentHandoffContract,
   AgentHandoffFileEntry,
@@ -26,9 +27,11 @@ const MAX_NEEDS_MORE_CONTEXT_RETRIES = 2;
 export function registerNeedsMoreContextRetry(
   taskId: string,
   retryCounts: Map<string, number>,
+  limitOverride?: number,
 ): { retryAllowed: boolean; retryCount: number } {
+  const maxRetries = limitOverride ?? readOccConfig().orchestrationLimits.teamMaxContextRetries ?? MAX_NEEDS_MORE_CONTEXT_RETRIES;
   const retryCount = retryCounts.get(taskId) ?? 0;
-  if (retryCount >= MAX_NEEDS_MORE_CONTEXT_RETRIES) return { retryAllowed: false, retryCount };
+  if (retryCount >= maxRetries) return { retryAllowed: false, retryCount };
   const nextRetryCount = retryCount + 1;
   retryCounts.set(taskId, nextRetryCount);
   return { retryAllowed: true, retryCount: nextRetryCount };
@@ -181,7 +184,10 @@ export async function runTeamExecution(input: {
   const project = getProjectById(projectId);
   if (!project) throw new Error(`Проект ${projectId} не найден.`);
 
-  const maxCycles = Math.min(Math.max(Number(input.maxCycles ?? 1), 1), MAX_CYCLES);
+  const occLimits = readOccConfig().orchestrationLimits;
+  const maxCyclesLimit = Math.max(1, occLimits.teamMaxCycles || MAX_CYCLES);
+  const maxTasksPerCycleLimit = Math.max(1, occLimits.teamMaxTasksPerCycle || MAX_TASKS_PER_CYCLE);
+  const maxCycles = Math.min(Math.max(Number(input.maxCycles ?? 1), 1), maxCyclesLimit);
   const knowledgeRoot = path.join(input.rootDir, 'docs', 'knowledge');
   const rootOpId = input.parentOperationId || `team-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
   let cancelled = Boolean(input.signal?.aborted);
@@ -342,7 +348,7 @@ export async function runTeamExecution(input: {
           if (Array.isArray(parsed?.tasks)) {
             plannedSubtasks = parsed.tasks
               .filter((t) => typeof t.objective === 'string' && t.objective.trim())
-              .slice(0, MAX_TASKS_PER_CYCLE)
+              .slice(0, maxTasksPerCycleLimit)
               .map((t, idx) => ({
                 taskId: typeof t.taskId === 'string' && t.taskId.trim() ? t.taskId.trim() : `c${cycle}-t${idx + 1}`,
                 roleKey: typeof t.role === 'string' && t.role.trim() ? t.role.trim() : defaultRoles[idx % defaultRoles.length],
@@ -364,7 +370,7 @@ export async function runTeamExecution(input: {
     }
 
     if (plannedSubtasks.length === 0) {
-      plannedSubtasks = defaultRoles.slice(0, MAX_TASKS_PER_CYCLE).map((roleKey, idx) => ({
+      plannedSubtasks = defaultRoles.slice(0, maxTasksPerCycleLimit).map((roleKey, idx) => ({
         taskId: `c${cycle}-t${idx + 1}`,
         roleKey,
         objective: `[${resolveRoleContract(roleKey).title}] ${objective}`,
@@ -373,7 +379,7 @@ export async function runTeamExecution(input: {
       }));
     }
 
-    plannedSubtasks = prioritizePendingContextRetries(plannedSubtasks, pendingContextRetries);
+    plannedSubtasks = prioritizePendingContextRetries(plannedSubtasks, pendingContextRetries, maxTasksPerCycleLimit);
 
     recordAgentEvent({
       operationId: rootOpId,
@@ -397,8 +403,8 @@ export async function runTeamExecution(input: {
 
     // Execute specialists strictly sequentially
     for (const task of plannedSubtasks) {
-      if ((needsMoreContextRetries.get(task.taskId) ?? 0) > 2) {
-        globalLimitations.add(`Подзадача ${task.taskId} достигла лимита повторных запросов контекста (2).`);
+      if ((needsMoreContextRetries.get(task.taskId) ?? 0) > occLimits.teamMaxContextRetries) {
+        globalLimitations.add(`Подзадача ${task.taskId} достигла лимита повторных запросов контекста (${occLimits.teamMaxContextRetries}).`);
         continue;
       }
       if (input.signal?.aborted) {

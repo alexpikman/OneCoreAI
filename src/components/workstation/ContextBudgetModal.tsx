@@ -181,7 +181,7 @@ export const ContextBudgetModal: React.FC = () => {
             <div className="flex items-center gap-2">
               <Cpu className="h-4 w-4 text-blue-600 dark:text-blue-400" />
               <h2 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
-                Общий агент · Прогноз и лимит токенов
+                Основной агент · Прогноз и лимит токенов
               </h2>
               <span
                 className={cn(
@@ -327,7 +327,7 @@ export const ContextBudgetModal: React.FC = () => {
               {contextBudgetAdvisory.recommendations.length > 0 && (
                 <div className="rounded-xl border border-zinc-200 bg-zinc-50/70 p-3.5 text-xs dark:border-zinc-800 dark:bg-zinc-900/50 space-y-1.5">
                   <div className="font-semibold text-zinc-800 dark:text-zinc-200">
-                    Рекомендации Общего агента
+                    Рекомендации Основного агента
                   </div>
                   {contextBudgetAdvisory.recommendations.map((rec, idx) => (
                     <p key={idx} className="text-zinc-600 dark:text-zinc-300 leading-relaxed">

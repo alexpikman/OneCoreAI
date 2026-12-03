@@ -5,6 +5,7 @@ import { cancelOperation, finishOperation, startOperation } from '../operationRe
 import { isProjectToolAllowed } from '../permissionManager';
 import { listProjectFiles, readProjectFile } from '../projectAgent';
 import { getProjectById } from '../projectsManager';
+import { readOccConfig } from '../occ/occManager';
 import type { AgentHandoffContract, AgentHandoffFileEntry, WorkerResultContract } from '../../src/types/onecore';
 import { validateAgentHandoff, validateWorkerResult } from './contractValidator';
 import {
@@ -630,6 +631,11 @@ export async function runPlaybook(input: RunPlaybookInput): Promise<PlaybookRunS
     ? { ...input.initialArtifacts }
     : {};
 
+  const occLimits = readOccConfig().orchestrationLimits;
+  const effectiveMaxPhases = Math.min(playbook.budgets.max_phases, Math.max(1, occLimits.playbookDefaultMaxPhases));
+  const effectiveMaxToolCalls = Math.min(playbook.budgets.max_tool_calls, Math.max(1, occLimits.playbookDefaultMaxToolCalls));
+  const effectiveMaxDurationMs = Math.min(playbook.budgets.max_duration_ms, Math.max(1000, occLimits.playbookDefaultMaxDurationMs));
+
   const state: PlaybookRunState = {
     runId,
     playbookId: playbook.id,
@@ -645,10 +651,10 @@ export async function runPlaybook(input: RunPlaybookInput): Promise<PlaybookRunS
     context: initialContext,
     artifacts: initialArtifacts,
     budgets: {
-      maxPhases: playbook.budgets.max_phases,
-      maxToolCalls: playbook.budgets.max_tool_calls,
+      maxPhases: effectiveMaxPhases,
+      maxToolCalls: effectiveMaxToolCalls,
       maxTokens: playbook.budgets.max_tokens,
-      maxDurationMs: playbook.budgets.max_duration_ms,
+      maxDurationMs: effectiveMaxDurationMs,
       maxRetries: playbook.budgets.max_retries,
     },
     budgetsUsed: {
@@ -692,10 +698,10 @@ export async function runPlaybook(input: RunPlaybookInput): Promise<PlaybookRunS
 
   const timeoutHandle = setTimeout(() => {
     timedOutByBudget = true;
-    const msg = `Превышен бюджет длительности Playbook (${playbook.budgets.max_duration_ms} мс).`;
+    const msg = `Превышен бюджет длительности Playbook (${effectiveMaxDurationMs} мс).`;
     localController.abort(new Error(msg));
     cancelOperation(rootOpId, msg);
-  }, Math.max(1, playbook.budgets.max_duration_ms));
+  }, Math.max(1, effectiveMaxDurationMs));
 
   const recordLifecycleEvent = (params: {
     playbookEvent:

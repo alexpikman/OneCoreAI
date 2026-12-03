@@ -35,7 +35,7 @@ export const GeneralAgentInstructionsPage: React.FC = () => {
   const handleSaveGeneralAgentConfig = async () => {
     const result = await saveSettings();
     setGeneralAgentSaveStatus(
-      result.ok ? 'Настройки общего агента сохранены.' : result.error || 'Не удалось сохранить настройки.',
+      result.ok ? 'Настройки основного агента сохранены.' : result.error || 'Не удалось сохранить настройки.',
     );
   };
 
@@ -84,10 +84,10 @@ export const GeneralAgentInstructionsPage: React.FC = () => {
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
             <h2 className="font-display text-base font-semibold text-zinc-900 dark:text-zinc-100">
-              Режим полномочий Общего агента (GOD / GodPro)
+              Режим полномочий основного агента
             </h2>
             <p className="mt-1 text-xs text-zinc-500 dark:text-zinc-400">
-              Общий агент работает без навязанной роли: свободно открывает и читает файлы, конструирует субагентов с правами и задачами. В режиме GOD любое действие из списка краха ставится на паузу до вашего подтверждения.
+              Основной агент работает без навязанной роли: свободно открывает и читает файлы, конструирует субагентов с правами и задачами. В режиме EXPERT любое действие из списка краха ставится на паузу до вашего подтверждения.
             </p>
           </div>
           {authorityMode === 'god-pro' && (
@@ -96,7 +96,7 @@ export const GeneralAgentInstructionsPage: React.FC = () => {
               onClick={() => void deactivateGodProMode('god')}
               className="h-8 rounded-lg border border-rose-500/50 bg-rose-500/10 px-3 text-xs font-semibold text-rose-700 hover:bg-rose-500/20 dark:text-rose-300 whitespace-nowrap"
             >
-              Отключить GodPro (вернуть GOD)
+              Отключить PROFI (вернуть EXPERT)
             </button>
           )}
         </div>
@@ -146,14 +146,14 @@ export const GeneralAgentInstructionsPage: React.FC = () => {
 
         {authorityMode === 'god-pro' && generalAgentConfig.godProActivation && (
           <div className="rounded-lg border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-[11px] text-rose-800 dark:text-rose-200">
-            GodPro активирован: {new Date(generalAgentConfig.godProActivation.activatedAt).toLocaleString('ru-RU')} · контрольная фраза и отказ от ответственности разработчика подтверждены.
+            PROFI активирован: {new Date(generalAgentConfig.godProActivation.activatedAt).toLocaleString('ru-RU')} · контрольная фраза и отказ от ответственности разработчика подтверждены.
           </div>
         )}
 
         <div className="rounded-xl border border-zinc-200 bg-zinc-50/60 p-4 dark:border-zinc-800 dark:bg-zinc-900/40">
           <div className="flex items-center justify-between gap-2">
             <h3 className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">
-              Список угроз краха (Стоп-контроль режима GOD)
+              Список угроз краха (Стоп-контроль режима EXPERT)
             </h3>
             <span className="font-mono text-[10px] text-zinc-500">
               {CRITICAL_GOD_MODE_RULES.length} правил
@@ -201,7 +201,7 @@ export const GeneralAgentInstructionsPage: React.FC = () => {
       >
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
-            <h2 className="font-display text-base font-semibold text-zinc-900 dark:text-zinc-100">Общий агент</h2>
+            <h2 className="font-display text-base font-semibold text-zinc-900 dark:text-zinc-100">Основной агент</h2>
             <p className="mt-1 text-xs text-zinc-500 dark:text-zinc-400">
               Инструкции, схема поведения и системный промпт, используемые по умолчанию и при отключённых узких ролях.
             </p>
@@ -257,14 +257,14 @@ export const GeneralAgentInstructionsPage: React.FC = () => {
         <div className="flex flex-wrap items-center justify-between gap-3">
           <span className="text-[11px] text-zinc-500 dark:text-zinc-400">
             {generalAgentSaveStatus ??
-              'Изменения применяются к контексту общего агента; нажмите «Сохранить общий агент» для записи на диск.'}
+              'Изменения применяются к контексту основного агента; нажмите «Сохранить основного агента» для записи на диск.'}
           </span>
           <button
             type="button"
             onClick={() => void handleSaveGeneralAgentConfig()}
             className="h-9 rounded-lg bg-blue-600 px-4 text-xs font-medium text-white transition-colors hover:bg-blue-500 whitespace-nowrap"
           >
-            Сохранить общий агент
+            Сохранить основного агента
           </button>
         </div>
       </section>
@@ -277,10 +277,10 @@ export const GeneralAgentInstructionsPage: React.FC = () => {
           <div>
             <h2 className="flex items-center gap-2 font-display text-base font-semibold text-zinc-900 dark:text-zinc-100">
               <Bot className="h-4 w-4 text-blue-500" />
-              Кастомные субагенты Общего агента ({customSubagents.length})
+              Кастомные субагенты Основного агента ({customSubagents.length})
             </h2>
             <p className="mt-1 text-xs text-zinc-500 dark:text-zinc-400">
-              Субагенты, созданные самим Общим агентом через create_custom_subagent или добавленные вручную с точными правами и инструкциями.
+              Субагенты, созданные самим Основным агентом через create_custom_subagent или добавленные вручную с точными правами и инструкциями.
             </p>
           </div>
         </div>
@@ -338,7 +338,7 @@ export const GeneralAgentInstructionsPage: React.FC = () => {
 
         {customSubagents.length === 0 ? (
           <div className="rounded-lg border border-dashed border-zinc-300 px-4 py-6 text-center text-xs text-zinc-500 dark:border-zinc-700 dark:text-zinc-400">
-            Пока нет кастомных субагентов. Общий агент может создать их автоматически под задачу в чате или вы можете добавить их выше.
+            Пока нет кастомных субагентов. Основной агент может создать их автоматически под задачу в чате или вы можете добавить их выше.
           </div>
         ) : (
           <div className="grid grid-cols-1 gap-3 md:grid-cols-2">

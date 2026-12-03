@@ -599,7 +599,7 @@ export const RightInspectorPane: React.FC<RightInspectorPaneProps> = ({ mobileOp
               {([
                 { label: 'Чтение файлов', icon: FileText, available: true, connected: activeProject.allowedTools?.includes('read_file') ?? true },
                 { label: 'Изменение файлов', icon: FilePenLine, available: true, connected: activeProject.allowedTools?.includes('write_file') ?? true },
-                { label: 'Удаление файлов (GOD с подтверждением / GodPro)', icon: Trash2, available: true, connected: Boolean(activeProject.folderPath) },
+                { label: 'Удаление файлов (EXPERT с подтверждением / PROFI)', icon: Trash2, available: true, connected: Boolean(activeProject.folderPath) },
                 { label: 'Терминал', icon: TerminalSquare, available: true, connected: activeProject.allowedTools?.includes('run_command') ?? true },
                 { label: 'Git', icon: GitBranch, available: true, connected: activeProject.allowedTools?.includes('git') ?? true },
                 { label: 'SSH (не подключено к инструментам проектного агента)', icon: Server, available: false, connected: false },
@@ -613,7 +613,7 @@ export const RightInspectorPane: React.FC<RightInspectorPaneProps> = ({ mobileOp
               ))}
             </div>}
             {showRight('right.project.hint') && <p className="text-[10px] text-zinc-500 leading-relaxed">
-              Подсвеченные — подключено и разрешено (удаление файлов доступно в GOD с подтверждением и GodPro). Бледные — не подключено к инструментам проектного агента (SSH и прямые GitHub-действия).
+              Подсвеченные — подключено и разрешено (удаление файлов доступно в EXPERT с подтверждением и PROFI). Бледные — не подключено к инструментам проектного агента (SSH и прямые GitHub-действия).
             </p>}
           </>
         ) : (

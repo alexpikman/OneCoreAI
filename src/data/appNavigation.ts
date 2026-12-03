@@ -10,6 +10,7 @@ import type {
   InstructionsSectionId,
   IntelligenceSectionId,
   LlamaModelsSectionId,
+  OccSubPageId,
   ProjectsSectionId,
   SettingsSectionId,
   SkillsSectionId,
@@ -41,6 +42,7 @@ export type NavigationSubItem = {
   gatewayPlatform?: GatewayPlatform;
   toolsHooksSection?: ToolsHooksSectionId;
   systemSection?: SystemSectionId;
+  occSubPage?: OccSubPageId;
 };
 
 export type NavigationItem = {
@@ -178,7 +180,7 @@ export const NAV_GROUPS: NavigationGroup[] = [
     id: 'ai-agents',
     label: 'Агенты',
     icon: 'robot',
-    description: 'General Agent и SUB Agents.',
+    description: 'General Agent, SUB Agents и One Core Construct.',
     items: [
       {
         id: 'agent-roles',
@@ -204,6 +206,19 @@ export const NAV_GROUPS: NavigationGroup[] = [
           { id: 'sub-pipeline', label: 'Субагенты и делегирование', icon: 'workflow', tab: 'models', section: 'subagents-delegation', subAgentsTab: 'delegation', initialSection: 'delegation', agentFocus: 'pipeline' },
           { id: 'sub-orchestration', label: 'Командное выполнение', icon: 'users', tab: 'models', section: 'subagents-delegation', subAgentsTab: 'team-execution', initialSection: 'team-execution', agentFocus: 'orchestration' },
           { id: 'sub-registry', label: 'Реестр субагентов', icon: 'robot', tab: 'models', section: 'subagents-delegation', subAgentsTab: 'registry' },
+        ],
+      },
+      {
+        id: 'one-core-construct',
+        label: 'One Core Construct',
+        icon: 'workflow',
+        tab: 'one-core-construct',
+        subItems: [
+          { id: 'sub-occ-player', label: 'Плеер «СОЗДАЙ ФАЙЛ»', icon: 'workflow', tab: 'one-core-construct', occSubPage: 'player' },
+          { id: 'sub-occ-constructor', label: 'Конструктор прав и UI', icon: 'shield', tab: 'one-core-construct', occSubPage: 'constructor' },
+          { id: 'sub-occ-explorer', label: 'Документы и код', icon: 'files', tab: 'one-core-construct', occSubPage: 'explorer' },
+          { id: 'sub-occ-diagnostics', label: 'Диагностика и история', icon: 'history', tab: 'one-core-construct', occSubPage: 'diagnostics' },
+          { id: 'sub-occ-modules', label: 'Модульная карта ядра', icon: 'cpu', tab: 'one-core-construct', occSubPage: 'modules' },
         ],
       },
     ],

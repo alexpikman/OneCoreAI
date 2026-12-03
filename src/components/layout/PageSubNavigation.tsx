@@ -31,6 +31,7 @@ export const PageSubNavigation: React.FC = () => {
     setSubAgentsTab,
     setAgentTeamFocus,
     setActiveNavSubItemId,
+    setOccSubPage,
   } = useOneCoreStore();
 
   if (activeTab === 'workstation') return null;
@@ -93,6 +94,9 @@ export const PageSubNavigation: React.FC = () => {
             setSubAgentsTab('delegation');
             setAgentTeamSection('delegation');
             setAgentTeamFocus('pipeline');
+          }
+          if (item.id === 'one-core-construct') {
+            setOccSubPage('player');
           }
           if (item.id === 'intelligence-library') {
             setIntelligenceSection('all');

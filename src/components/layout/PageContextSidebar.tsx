@@ -37,6 +37,7 @@ const CONTEXT_TITLES: Record<string, string> = {
   memory: 'Память и профиль агента',
   'tasks-history': 'История задач',
   'agent-journal': 'История диалогов',
+  'one-core-construct': 'One Core Construct',
 };
 
 export const PageContextSidebar: React.FC<PageContextSidebarProps> = ({
@@ -66,6 +67,10 @@ export const PageContextSidebar: React.FC<PageContextSidebarProps> = ({
     skills,
     permissions,
     teamExecutionResult,
+    occState,
+    occSubPage,
+    setOccSubPage,
+    generalAgentConfig,
     setActiveTab,
   } = useOneCoreStore();
 
@@ -356,6 +361,98 @@ export const PageContextSidebar: React.FC<PageContextSidebarProps> = ({
                 </div>
               </div>
             )}
+          </>
+        )}
+
+        {activeTab === 'one-core-construct' && (
+          <>
+            <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 p-3 space-y-2">
+              <div className="text-[11px] text-zinc-500">Полномочия Основного агента</div>
+              {(() => {
+                const mode = generalAgentConfig.authorityMode ?? occState?.authorityMode ?? 'god';
+                return (
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">
+                      {mode === 'god-pro'
+                        ? 'PROFI (Максимум без ограничений)'
+                        : mode === 'god'
+                          ? 'EXPERT (Опасный с подтверждением)'
+                          : 'LITE (Безопасный)'}
+                    </span>
+                  </div>
+                );
+              })()}
+              <button
+                type="button"
+                onClick={() => setActiveTab('permissions')}
+                className="w-full rounded-lg border border-zinc-200 bg-zinc-50 px-2.5 py-1.5 text-left text-[11px] font-medium text-zinc-700 hover:border-blue-500 hover:text-blue-600 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-300 dark:hover:text-blue-400"
+              >
+                Открыть Библиотеку разрешений →
+              </button>
+            </div>
+
+            <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 p-3 space-y-2">
+              <div className="text-[11px] text-zinc-500">Живая сводка индекса OCC</div>
+              {occState ? (
+                <div className="grid grid-cols-2 gap-2 text-[11px]">
+                  <div className="rounded-lg bg-zinc-50 p-2 dark:bg-zinc-900/70">
+                    <div className="text-zinc-400 text-[10px]">Файлов ядра</div>
+                    <div className="font-mono font-semibold tabular-nums text-zinc-900 dark:text-zinc-100">
+                      {occState.stats.totalFiles}
+                    </div>
+                  </div>
+                  <div className="rounded-lg bg-zinc-50 p-2 dark:bg-zinc-900/70">
+                    <div className="text-zinc-400 text-[10px]">Документов</div>
+                    <div className="font-mono font-semibold tabular-nums text-zinc-900 dark:text-zinc-100">
+                      {occState.stats.approvedDocsCount} / {occState.stats.draftDocsCount} черн.
+                    </div>
+                  </div>
+                  <div className="rounded-lg bg-zinc-50 p-2 dark:bg-zinc-900/70">
+                    <div className="text-zinc-400 text-[10px]">Рекомендации</div>
+                    <div className="font-mono font-semibold tabular-nums text-zinc-900 dark:text-zinc-100">
+                      {occState.recommendations.length}
+                    </div>
+                  </div>
+                  <div className="rounded-lg bg-zinc-50 p-2 dark:bg-zinc-900/70">
+                    <div className="text-zinc-400 text-[10px]">История OCC</div>
+                    <div className="font-mono font-semibold tabular-nums text-zinc-900 dark:text-zinc-100">
+                      {occState.history.length}
+                    </div>
+                  </div>
+                </div>
+              ) : (
+                <div className="text-xs text-zinc-500">Загрузка индекса ядра…</div>
+              )}
+            </div>
+
+            <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 p-3 space-y-1.5">
+              <div className="text-[11px] text-zinc-500">Быстрый переход OCC</div>
+              <div className="grid grid-cols-2 gap-1.5">
+                {(
+                  [
+                    { id: 'player', label: 'Плеер потоков' },
+                    { id: 'constructor', label: 'Конструктор' },
+                    { id: 'explorer', label: 'Документы' },
+                    { id: 'diagnostics', label: 'Диагностика' },
+                    { id: 'modules', label: 'Модули' },
+                  ] as const
+                ).map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => setOccSubPage(item.id)}
+                    className={cn(
+                      'rounded-lg border px-2 py-1.5 text-left text-[11px] font-medium transition-colors',
+                      occSubPage === item.id
+                        ? 'border-blue-500 bg-blue-500/10 text-blue-600 dark:text-blue-400'
+                        : 'border-zinc-200 text-zinc-600 hover:border-zinc-300 dark:border-zinc-800 dark:text-zinc-300 dark:hover:border-zinc-700',
+                    )}
+                  >
+                    {item.label}
+                  </button>
+                ))}
+              </div>
+            </div>
           </>
         )}
         </div>

@@ -90,12 +90,34 @@ import { loadKnowledgeSchemas } from './orchestration/contractValidator';
 import { runTeamExecution } from './orchestration/teamOrchestrator';
 import { getBuiltinLinearAuditPlaybook, validatePlaybook } from './orchestration/playbookValidator';
 import { cancelPlaybookRun, getPlaybookRun, listPlaybookRuns, runPlaybook } from './orchestration/playbookEngine';
-import { ROLE_CONTRACTS } from './orchestration/roleContracts';
+import { getEffectiveRoleContracts, ROLE_CONTRACTS } from './orchestration/roleContracts';
 import { inspectMcpServer } from './orchestration/mcpInspector';
 import { runLifecycleHooks } from './orchestration/hookRunner';
 import { buildAgentToolsRegistry } from './orchestration/toolsRegistry';
 import { readSystemGraphDocument, scanSystemWorkflowGraph } from './orchestration/workflowGraphScanner';
-import { executeConfirmedCriticalAction, rejectPendingCriticalConfirmation, resolveVerifiedAuthorityMode, verifyGodProActivationInput } from './orchestration/godModeGuard';
+import {
+  executeConfirmedCriticalAction,
+  getPendingCriticalConfirmationsCount,
+  isVerifiedGodProSettings,
+  rejectPendingCriticalConfirmation,
+  resolveVerifiedAuthorityMode,
+  verifyGodProActivationInput,
+} from './orchestration/godModeGuard';
+import {
+  appendOccHistory,
+  readOccConfig,
+  readOccHistory,
+  rollbackOccHistoryEntry,
+  saveOccConfig,
+} from './occ/occManager';
+import {
+  analyzeOccFileImpact,
+  readOccWorkspaceFile,
+  restoreOccWorkspaceFile,
+  scanOccWorkspace,
+  writeOccWorkspaceFile,
+} from './occ/occScanner';
+import { applyOccRecommendation, runOccDiagnostics } from './occ/occDiagnostics';
 import type { CustomSubagentBlueprint } from '../src/types/onecore';
 import { getOneCoreHome } from './paths';
 import { BUILTIN_NAVIGATION_ICON_IDS, getBuiltInComponentRegistry, validateBuiltInComponentRegistry } from '../src/data/componentRegistry';
@@ -586,7 +608,7 @@ export function createApiApp(
     }
     if (req.path === '/api/agents/god-pro/activate') {
       return {
-        title: 'Активировать режим GodPro',
+        title: 'Активировать режим PROFI',
         details: ['Будет запрошено повышение полномочий после серверной проверки трёх этапов подтверждения'],
       };
     }
@@ -692,6 +714,38 @@ export function createApiApp(
           `Проект ID: ${text('projectId', 'активный проект', 120)}`,
           `Порт: ${typeof body.port === 'number' ? body.port : 'порт по умолчанию'}`,
         ],
+      };
+    }
+    if (req.path === '/api/occ/config') {
+      return {
+        title: 'Сохранить конфигурацию One Core Construct',
+        details: [
+          'Будут обновлены переопределения ролей, лимиты оркестрации и настройки отображения UI/журнала',
+          'Предыдущее состояние будет сохранено в истории изменений OCC для отката',
+        ],
+      };
+    }
+    if (req.path === '/api/occ/file') {
+      return {
+        title: 'Записать файл через One Core Construct',
+        details: [
+          `Файл: ${text('path', 'не указан', 220)}`,
+          'Перед записью будет сохранена резервная копия в истории OCC',
+        ],
+      };
+    }
+    const occRecMatch = req.path.match(/^\/api\/occ\/recommendations\/([^/]+)\/apply$/);
+    if (occRecMatch) {
+      return {
+        title: 'Применить рекомендацию One Core Construct',
+        details: [`Рекомендация ID: ${normalizeApprovalResource(occRecMatch[1])}`],
+      };
+    }
+    const occRollbackMatch = req.path.match(/^\/api\/occ\/history\/([^/]+)\/rollback$/);
+    if (occRollbackMatch) {
+      return {
+        title: 'Выполнить откат изменения One Core Construct',
+        details: [`Запись истории ID: ${normalizeApprovalResource(occRollbackMatch[1])}`],
       };
     }
     return undefined;
@@ -1225,7 +1279,7 @@ export function createApiApp(
       const knowledgeRoot = path.join(rootDir, 'docs', 'knowledge');
       const documents = listKnowledgeDocuments(knowledgeRoot);
       const documentsById = new Map(documents.map((document) => [document.id, document]));
-      const roles = Object.values(ROLE_CONTRACTS).map((contract) => {
+      const roles = Object.values(getEffectiveRoleContracts()).map((contract) => {
         const summary = documentsById.get(contract.knowledgeDocId);
         let knowledgeContent: string | null = null;
         if (summary?.status === 'approved') {
@@ -3769,7 +3823,7 @@ export function createApiApp(
     const application = {
       readFiles: { available: canUse('read_file'), reason: project ? (canUse('read_file') ? 'Разрешено политикой проекта и открытием через General Agent' : 'Отключено в разрешениях проекта') : 'Нет активного проекта' },
       writeFiles: { available: canUse('write_file'), reason: project ? (canUse('write_file') ? 'Доступно через diff и подтверждение пользователя' : 'Отключено в разрешениях проекта') : 'Нет активного проекта' },
-      deleteFiles: { available: Boolean(projectWorkspaceReady && project), reason: project ? 'Доступно в режиме GOD (с подтверждением) или GodPro' : 'Нет активного проекта' },
+      deleteFiles: { available: Boolean(projectWorkspaceReady && project), reason: project ? 'Доступно в режиме EXPERT (с подтверждением) или PROFI' : 'Нет активного проекта' },
       runCommands: { available: canUse('run_command'), reason: project ? (canUse('run_command') ? 'Команды требуют явного подтверждения' : 'Отключено в разрешениях проекта') : 'Нет активного проекта' },
       git: { available: canUse('git'), reason: project ? (canUse('git') ? 'Git доступен; изменяющие операции требуют подтверждения' : 'Git отключён в разрешениях проекта') : 'Нет активного проекта' },
       ssh: { available: false, reason: 'SSH ещё не подключён к инструментам проектного агента' },
@@ -3860,14 +3914,14 @@ export function createApiApp(
         category: 'agent',
         level: 'warning',
         status: 'completed',
-        title: 'Активирован режим GodPro (полные системные права)',
+        title: 'Активирован режим PROFI (полные системные права)',
         summary: 'Пользователь прошёл 3-этапное предупреждение, ввёл контрольную фразу вручную и принял отказ от ответственности разработчика.',
         source: 'god-mode-guard',
         details: { authorityMode: 'god-pro', activatedAt: godProActivation.activatedAt },
       });
       res.json({ ok: true, authorityMode: 'god-pro', godProActivation });
     } catch (err) {
-      res.status(500).json({ ok: false, error: err instanceof Error ? err.message : 'Не удалось активировать GodPro' });
+      res.status(500).json({ ok: false, error: err instanceof Error ? err.message : 'Не удалось активировать PROFI' });
     }
   });
 
@@ -3882,13 +3936,13 @@ export function createApiApp(
         category: 'agent',
         level: 'info',
         status: 'completed',
-        title: `Режим GodPro отключён (активен ${nextMode.toUpperCase()})`,
+        title: `Режим PROFI отключён (активен ${nextMode === 'standard' ? 'LITE' : 'EXPERT'})`,
         summary: 'Ограничения безопасности восстановлены.',
         source: 'god-mode-guard',
       });
       res.json({ ok: true, authorityMode: nextMode });
     } catch (err) {
-      res.status(500).json({ ok: false, error: err instanceof Error ? err.message : 'Не удалось отключить GodPro' });
+      res.status(500).json({ ok: false, error: err instanceof Error ? err.message : 'Не удалось отключить PROFI' });
     }
   });
 
@@ -3901,7 +3955,7 @@ export function createApiApp(
     }
     if (decision === 'reject') {
       rejectPendingCriticalConfirmation(confirmationId);
-      res.json({ ok: true, status: 'rejected', output: 'Критическое действие отклонено пользователем в режиме GOD.' });
+      res.json({ ok: true, status: 'rejected', output: 'Критическое действие отклонено пользователем в режиме EXPERT.' });
       return;
     }
     if (!requireSideEffectApproval(req, res, 'agent.god-confirm', confirmationId)) return;
@@ -4107,11 +4161,21 @@ export function createApiApp(
     const providerConnection = await getProviderConnection(providerId, credentialScope, roleId);
     const settingsManifest = await readAppSettings();
     const systemConfig = normalizeSystemConfig(settingsManifest?.settings.systemConfig);
-    const isLlamaCppRequest = credentialScope === 'primary' &&
-      settingsManifest?.settings.freeProviders.some((provider) => provider.id === providerId && provider.kind === 'llama-cpp') === true;
-    const ollamaProvider = credentialScope === 'primary'
-      ? settingsManifest?.settings.freeProviders.find((provider) => provider.id === providerId && provider.kind === 'ollama')
-      : undefined;
+    const subagentProviders = settingsManifest?.settings.subagentConfig?.providers ?? [];
+    const roleProfileProviders = roleId
+      ? (settingsManifest?.settings.subagentConfig?.providerProfilesByRole?.[roleId]?.providers ?? [])
+      : [];
+    const allKnownProviders = [
+      ...(settingsManifest?.settings.freeProviders ?? []),
+      ...subagentProviders,
+      ...roleProfileProviders,
+    ];
+    const matchedProvider = allKnownProviders.find((provider) => provider.id === providerId);
+    const isLlamaCppRequest =
+      matchedProvider?.kind === 'llama-cpp' ||
+      providerId === 'prov-llama-cpp' ||
+      providerId === 'sub-prov-llama-cpp';
+    const ollamaProvider = matchedProvider?.kind === 'ollama' ? matchedProvider : undefined;
     const refreshOllamaKeepAlive = () => {
       if (!ollamaProvider) return;
       void warmOllamaModel(ollamaProvider).catch((error) => {
@@ -4951,6 +5015,215 @@ export function createApiApp(
       res.status(400).json({
         ok: false,
         error: err instanceof Error ? err.message : 'Не удалось подключить голосовой контур к проекту',
+      });
+    }
+  });
+
+  const buildOccStatePayload = async () => {
+    const manifest = await readAppSettings();
+    const settings = manifest?.settings ?? null;
+    const config = readOccConfig();
+    const files = scanOccWorkspace(rootDir);
+    const fsWritePerm = settings?.permissions?.find((rule) => rule.id === 'perm-fs-write');
+    const fsWriteDenied = fsWritePerm?.policy === 'deny';
+    const authorityMode = resolveVerifiedAuthorityMode(settings?.generalAgentConfig?.authorityMode, settings);
+    const godProVerified = isVerifiedGodProSettings(settings);
+    const recommendations = runOccDiagnostics({
+      rootDir,
+      files,
+      config,
+      fsWriteDeniedInGlobalPermissions: fsWriteDenied,
+      authorityMode,
+    });
+    const effectiveContracts = getEffectiveRoleContracts();
+    const effectiveRoles = Object.values(effectiveContracts).map((contract) => ({
+      roleKey: contract.roleKey,
+      knowledgeDocId: contract.knowledgeDocId,
+      uiRoleId: contract.uiRoleId,
+      title: contract.title,
+      readOnly: contract.readOnly,
+      modelTier: contract.modelTier,
+      allowedCapabilities: contract.allowedCapabilities,
+      overridden: Boolean(config.roleOverrides[contract.roleKey]),
+    }));
+
+    const docs = files.filter((f) => f.category === 'doc');
+    return {
+      generatedAt: new Date().toISOString(),
+      rootDir,
+      config,
+      effectiveRoles,
+      authorityMode,
+      godProVerified,
+      pendingConfirmationsCount: getPendingCriticalConfirmationsCount(config.orchestrationLimits.godModeConfirmTtlMs),
+      files,
+      stats: {
+        totalFiles: files.length,
+        docsCount: docs.length,
+        draftDocsCount: docs.filter((d) => d.frontmatter?.status?.toLowerCase() === 'draft').length,
+        approvedDocsCount: docs.filter((d) => d.frontmatter?.status?.toLowerCase() === 'approved').length,
+        orphanDocsCount: docs.filter((d) => d.isOrphan).length,
+        brokenLinksCount: files.reduce((acc, item) => acc + item.brokenRefs.length, 0),
+        schemasCount: files.filter((f) => f.category === 'schema').length,
+        backendFilesCount: files.filter((f) => f.category === 'backend').length,
+        frontendFilesCount: files.filter((f) => f.category === 'frontend').length,
+      },
+      recommendations,
+      history: readOccHistory(120),
+    };
+  };
+
+  app.get('/api/occ/state', async (_req, res) => {
+    try {
+      const state = await buildOccStatePayload();
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({ ok: true, state });
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Не удалось загрузить состояние One Core Construct',
+      });
+    }
+  });
+
+  app.get('/api/occ/file', (req, res) => {
+    try {
+      const requestedPath = typeof req.query.path === 'string' ? req.query.path : '';
+      const file = readOccWorkspaceFile(rootDir, requestedPath);
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({ ok: true, file });
+    } catch (err) {
+      res.status(400).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Не удалось прочитать файл репозитория',
+      });
+    }
+  });
+
+  app.put('/api/occ/file', async (req, res) => {
+    const requestedPath = typeof req.body?.path === 'string' ? req.body.path.trim() : '';
+    const resourceKey = requestedPath || 'occ-file';
+    if (!requireSideEffectApproval(req, res, 'occ.file.write', resourceKey)) return;
+    try {
+      const content = req.body?.content;
+      if (typeof content !== 'string') {
+        res.status(400).json({ ok: false, error: 'Поле content должно быть строкой.' });
+        return;
+      }
+      const summary = typeof req.body?.summary === 'string' && req.body.summary.trim()
+        ? req.body.summary.trim().slice(0, 200)
+        : `Редактирование ${requestedPath} через One Core Construct`;
+      const impact = analyzeOccFileImpact(rootDir, requestedPath);
+      const writeRes = writeOccWorkspaceFile(rootDir, requestedPath, content);
+      const historyEntry = appendOccHistory({
+        kind: 'file',
+        title: impact.isCriticalCoreFile ? `Критическая правка файла: ${writeRes.path}` : `Правка файла: ${writeRes.path}`,
+        target: writeRes.path,
+        summary,
+        fileBackup: {
+          path: writeRes.path,
+          existedBefore: writeRes.existedBefore,
+          previousContent: writeRes.previousContent,
+          afterContent: content,
+        },
+      });
+      recordAgentEvent({
+        category: 'system',
+        level: impact.isCriticalCoreFile ? 'warning' : 'info',
+        status: 'completed',
+        title: `OCC · Сохранение файла ${writeRes.path}`,
+        summary,
+        source: 'one-core-construct',
+        details: { path: writeRes.path, riskLevel: impact.riskLevel, historyId: historyEntry.id },
+      });
+      const state = await buildOccStatePayload();
+      res.json({ ok: true, file: writeRes, impact, historyEntry, state });
+    } catch (err) {
+      res.status(400).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Не удалось сохранить файл через One Core Construct',
+      });
+    }
+  });
+
+  app.put('/api/occ/config', async (req, res) => {
+    if (!requireSideEffectApproval(req, res, 'occ.config.write', 'occ-config')) return;
+    try {
+      const incoming = req.body?.config ?? req.body;
+      const summary = typeof req.body?.summary === 'string' ? req.body.summary.trim().slice(0, 200) : undefined;
+      const saved = saveOccConfig(incoming, { kind: 'config', summary });
+      recordAgentEvent({
+        category: 'system',
+        level: 'info',
+        status: 'completed',
+        title: 'OCC · Конфигурация ядра обновлена',
+        summary: saved.historyEntry.summary,
+        source: 'one-core-construct',
+        details: { historyId: saved.historyEntry.id },
+      });
+      const state = await buildOccStatePayload();
+      res.json({ ok: true, config: saved.config, historyEntry: saved.historyEntry, state });
+    } catch (err) {
+      res.status(400).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Не удалось сохранить конфигурацию One Core Construct',
+      });
+    }
+  });
+
+  app.post('/api/occ/recommendations/:id/apply', async (req, res) => {
+    const recId = String(req.params.id || '').trim();
+    if (!requireSideEffectApproval(req, res, 'occ.config.write', `occ-rec:${recId || 'unknown'}`)) return;
+    try {
+      const manifest = await readAppSettings();
+      const settings = manifest?.settings ?? null;
+      const fsWriteDenied = settings?.permissions?.find((rule) => rule.id === 'perm-fs-write')?.policy === 'deny';
+      const files = scanOccWorkspace(rootDir);
+      const applied = applyOccRecommendation(recId, {
+        rootDir,
+        files,
+        config: readOccConfig(),
+        fsWriteDeniedInGlobalPermissions: fsWriteDenied,
+      });
+      recordAgentEvent({
+        category: 'system',
+        level: 'info',
+        status: 'completed',
+        title: `OCC · Применена рекомендация ${recId}`,
+        summary: applied.historyEntry.summary,
+        source: 'one-core-construct',
+        details: { recommendationId: recId, historyId: applied.historyEntry.id },
+      });
+      const state = await buildOccStatePayload();
+      res.json({ ok: true, applied, state });
+    } catch (err) {
+      res.status(400).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Не удалось применить рекомендацию One Core Construct',
+      });
+    }
+  });
+
+  app.post('/api/occ/history/:id/rollback', async (req, res) => {
+    const entryId = String(req.params.id || '').trim();
+    if (!requireSideEffectApproval(req, res, 'occ.history.rollback', `occ-rollback:${entryId || 'unknown'}`)) return;
+    try {
+      const rolled = rollbackOccHistoryEntry(entryId, rootDir, restoreOccWorkspaceFile);
+      recordAgentEvent({
+        category: 'system',
+        level: 'warning',
+        status: 'completed',
+        title: `OCC · Откат изменения ${entryId}`,
+        summary: `Восстановлено состояние ${rolled.restoredTarget}`,
+        source: 'one-core-construct',
+        details: { historyId: entryId, target: rolled.restoredTarget },
+      });
+      const state = await buildOccStatePayload();
+      res.json({ ok: true, rollback: rolled, state });
+    } catch (err) {
+      res.status(400).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Не удалось выполнить откат изменения One Core Construct',
       });
     }
   });
