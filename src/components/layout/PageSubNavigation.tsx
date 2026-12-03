@@ -72,7 +72,7 @@ export const PageSubNavigation: React.FC = () => {
             id: item.id,
             label: showLabel ? item.label : '',
             ariaLabel: item.label,
-            icon: !showLabel && showIcon ? <NavTablerIcon name={item.icon} className="h-3.5 w-3.5" /> : undefined,
+            icon: showIcon ? <NavTablerIcon name={item.icon} className="h-3.5 w-3.5" /> : undefined,
           };
         })}
         selectedId={selectedItem?.id ?? null}
