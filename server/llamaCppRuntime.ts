@@ -2,7 +2,7 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { listLocalModels } from './modelsManager';
+import { listLocalModels, scanLocalModels } from './modelsManager';
 import { detectHardware } from './hardware';
 import { readAppSettings } from './settingsManager';
 import { getLlamaCppInstallationStatus } from './llamaCppInstaller';
@@ -165,11 +165,11 @@ function getSnapshot(): LlamaCppRuntimeSnapshot {
 }
 
 async function startInternal(signal: AbortSignal, autoStart = false): Promise<LlamaCppRuntimeSnapshot> {
-  const models = listLocalModels();
+  const models = autoStart ? listLocalModels() : await scanLocalModels();
   const manifest = await readAppSettings();
   const settings = manifest?.settings;
   const provider = autoStart
-    ? settings?.freeProviders.find((item) => item.id === settings.activeProviderId && item.kind === 'llama-cpp')
+    ? settings?.freeProviders.find((item) => item.id === settings?.activeProviderId && item.kind === 'llama-cpp')
     : settings?.freeProviders.find((item) => item.kind === 'llama-cpp');
   const selectedModelPath = provider?.selectedModel?.trim();
   const availableModels = models.models.filter((model) =>
