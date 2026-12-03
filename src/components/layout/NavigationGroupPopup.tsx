@@ -213,7 +213,11 @@ export const NavigationGroupPopup: React.FC<NavigationGroupPopupProps> = ({
                             : 'text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800/60 dark:hover:text-zinc-200',
                         )}
                       >
-                        <span className="h-1.5 w-1.5 rounded-full bg-zinc-400 dark:bg-zinc-600 shrink-0" />
+                        {sub.icon ? (
+                          <NavTablerIcon name={sub.icon} className="h-3.5 w-3.5 shrink-0 text-zinc-400" />
+                        ) : (
+                          <span className="h-1.5 w-1.5 rounded-full bg-zinc-400 dark:bg-zinc-600 shrink-0" />
+                        )}
                         <span className="truncate">{sub.label}</span>
                       </button>
                     );
