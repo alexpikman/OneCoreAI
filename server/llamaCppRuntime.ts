@@ -356,12 +356,12 @@ export async function autoStartLlamaCppServer(): Promise<LlamaCppRuntimeSnapshot
 
   const models = listLocalModels();
   const selected = models.models.find((model) => {
-    if (model.status !== 'ready' || model.sourceType === 'ollama' ||
+    if (model.id !== models.activeModelId || model.status !== 'ready' || model.sourceType === 'ollama' ||
       path.extname(model.localPath).toLowerCase() !== '.gguf') return false;
     const relativePath = path.relative(models.modelsDir, model.localPath).split(path.sep).join('/');
     return relativePath === selectedModelPath || model.filename === selectedModelPath || model.name === selectedModelPath;
   });
-  if (!selected || selected.id !== models.activeModelId) return null;
+  if (!selected) return null;
 
   const relativePath = path.relative(models.modelsDir, selected.localPath);
   if (relativePath.startsWith('..') || path.isAbsolute(relativePath) ||
