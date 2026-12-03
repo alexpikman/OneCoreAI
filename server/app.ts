@@ -1316,6 +1316,14 @@ export function createApiApp(rootDir: string = process.cwd()): express.Express {
     }
   });
 
+  app.get('/api/models/local/status', (_req, res) => {
+    try {
+      res.json({ ok: true, ...listLocalModels() });
+    } catch (err) {
+      res.status(500).json({ ok: false, error: err instanceof Error ? err.message : 'Не удалось получить состояние локальных моделей' });
+    }
+  });
+
   const getLocalLlamaApiBaseUrl = (): string => {
     const runtime = getLlamaCppStatus();
     if (runtime.status !== 'ready') throw new Error('llama-server не запущен или ещё не подтвердил готовность.');
