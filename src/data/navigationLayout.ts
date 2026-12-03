@@ -416,7 +416,7 @@ export function migrateNavigationLayout(value: unknown): unknown {
     legacyGroupOrder.every((id, index) => index === 0 || legacyDefaultOrder.indexOf(id) > legacyDefaultOrder.indexOf(legacyGroupOrder[index - 1]));
 
   if (preservesStandardOrder) {
-    const currentOrder = new Map(NAV_GROUPS.map((group, index) => [group.id, index]));
+    const currentOrder = new Map<string, number>(NAV_GROUPS.map((group, index) => [group.id, index] as const));
     groups.sort((left, right) => (currentOrder.get(left.id) ?? Number.MAX_SAFE_INTEGER) - (currentOrder.get(right.id) ?? Number.MAX_SAFE_INTEGER));
   }
 
