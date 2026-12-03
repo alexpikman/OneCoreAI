@@ -6506,6 +6506,20 @@ test('navigation restructuring migration upgrades saved 10-group layouts safely 
   assert.equal(customizedIntegrations?.icon, 'plug');
   assert.equal(customizedIntegrations?.items.find((item) => item.id === 'browser')?.visible, false);
 
+  const mergedLegacyLayout = structuredClone(legacyLayout);
+  mergedLegacyLayout.groups.splice(4, 0, {
+    id: 'integrations',
+    label: 'Моя интеграция',
+    icon: 'plug',
+    items: [{ id: 'mcp', label: 'MCP', icon: 'plug', visible: true }],
+  });
+  const mergedMigration = migrateNavigationLayout(mergedLegacyLayout) as NavigationLayoutConfig;
+  const mergedIntegrations = mergedMigration.groups.find((group) => group.id === 'integrations');
+  assert.equal(mergedIntegrations?.label, 'Моя интеграция');
+  assert.equal(mergedIntegrations?.icon, 'plug');
+  assert.ok(mergedIntegrations?.items.some((item) => item.id === 'terminal'));
+  assert.ok(mergedIntegrations?.items.some((item) => item.id === 'mcp'));
+
   // Invalid layout without object/groups stays rejected by validateNavigationLayout
   assert.equal(validateNavigationLayout(migrateNavigationLayout({ schemaVersion: 1, groups: [] })).valid, false);
 
