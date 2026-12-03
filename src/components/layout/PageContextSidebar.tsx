@@ -36,7 +36,7 @@ const CONTEXT_TITLES: Record<string, string> = {
   'error-log': 'Журнал ошибок',
   memory: 'Память и профиль агента',
   'tasks-history': 'История задач',
-  'agent-journal': 'Активность агента',
+  'agent-journal': 'История диалогов',
 };
 
 export const PageContextSidebar: React.FC<PageContextSidebarProps> = ({
