@@ -335,7 +335,7 @@ interface OneCoreStore {
 
   hydrateFromServer: () => Promise<void>;
   refreshHardwareProfile: (targetDir?: string) => Promise<void>;
-  refreshLocalModels: () => Promise<void>;
+  refreshLocalModels: (scan?: boolean) => Promise<void>;
   refreshLlamaCppStatus: () => Promise<void>;
   refreshProjects: () => Promise<void>;
   refreshProjectFiles: (projectId?: string) => Promise<void>;
@@ -704,7 +704,7 @@ function ensureDownloadPolling(get: () => OneCoreStore) {
       }
       return;
     }
-    void get().refreshLocalModels();
+    void get().refreshLocalModels(false);
   }, 450);
 }
 
@@ -963,9 +963,9 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
     }
   },
 
-  refreshLocalModels: async () => {
+  refreshLocalModels: async (scan = true) => {
     try {
-      const res = await fetch('/api/models/local');
+      const res = await fetch(scan ? '/api/models/local' : '/api/models/local/status');
       const data = (await res.json()) as {
         ok?: boolean;
         models?: LocalModel[];
