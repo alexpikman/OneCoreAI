@@ -1,6 +1,6 @@
 # Playbook Schema
 
-Статус: **Draft**. Структура и правила спецификации определены; Playbook Engine и runtime-валидация Playbook в OneCoreAI ещё не реализованы.
+Статус: **Draft**. Структура и правила спецификации определены; в runtime реализован экспериментальный частичный контур Playbook Engine (`playbookValidator`, условные `transitions`, ограниченный `fan_out` с защитой от runaway). Интерактивное ожидание `DecisionPoint` (pause/resume) ещё не реализовано.
 
 ## 1. Назначение и область действия
 
@@ -89,6 +89,7 @@ JSON Schema находится в `docs/intelligence-architecture/schemas/playbo
 | expected_outputs | OutputSpec[] | required |
 | budgets_override | BudgetSpec | optional |
 | retry_limit | integer >= 0 | optional |
+| fan_out | FanOutSpec | optional |
 
 Правила selection:
 - `fixed`: `fixed_specialization` обязателен; `allowed_specializations` запрещён.
@@ -106,6 +107,15 @@ JSON Schema находится в `docs/intelligence-architecture/schemas/playbo
 5. Специализация соответствует selection и, если задан, `allowed_specializations`.
 
 Набор фактических capabilities берётся из `ROLE_CONTRACTS.allowedCapabilities`; нельзя выводить права из имени роли, Skills, описания задачи или ранга. Каждый кандидат самостоятельно должен покрывать полный набор требований: суммирование компетенций нескольких кандидатов не считается допуском одного исполнителя. Ранжирование, scoring и tie-break выполняются только среди кандидатов, прошедших все проверки допуска. Если множество допущенных кандидатов пусто, фаза не запускается и применяется явно заданный путь отказа/эскалации.
+
+### 5.2 Контролируемое параллельное разветвление (`fan_out`)
+
+Опциональное поле `fan_out` (`FanOutSpec`) на фазе описывает ограниченное параллельное выполнение веток без нарушения границ безопасности:
+- обязательные лимиты: `max_concurrency` (лимит одновременных веток) и `max_branches` (лимит общего числа веток);
+- источник веток: явный массив `branches[]` (`FanOutBranch`) и/или путь `source_path` (`context.*` | `artifacts.*`);
+- запрет вложенности: `allow_nested` может быть только `false` (максимальная глубина `fan_out = 1`, вложенный `fan_out` отклоняется статически и в runtime);
+- изоляция артефактов: каждая ветка получает снимок `artifacts` и сохраняет результаты под собственным ключом (`artifacts.branches[branchId]` и агрегат `artifacts.fan_out[phaseId]`), не перезаписывая соседние ветки;
+- защита от runaway fan-out: при превышении `max_branches`, системных ограничений, вложенности или глобального бюджета `budgets.max_phases` запуск новых веток прекращается, фиксируется причина в `agentJournal` и формируется эскалация на роль `role.manager`; при 0 завершённых веток прогон переводится в `blocked`, при наличии успешно завершённых веток — в `partial`.
 
 ## 6. Переходы, граф и терминальные состояния
 
@@ -217,6 +227,6 @@ DecisionOption — закрытый объект `{ id: string, description: str
 
 ## 12. Статус и итоги
 
-Спецификация, Draft JSON Schema Draft 2020-12 и контрактные тесты созданы. Они фиксируют формат и требования к будущему валидатору. **Playbook Engine, исполнение фаз и runtime-валидация Playbook в OneCoreAI ещё не реализованы.** Наличие документа, схемы и тестов не означает, что runtime загружает или исполняет Playbook.
+Спецификация, Draft JSON Schema Draft 2020-12 и контрактные тесты созданы. В runtime работает экспериментальный частичный контур (`server/orchestration/playbookValidator.ts` и `server/orchestration/playbookEngine.ts`), поддерживающий строгую валидацию схемы и графа, условные переходы (`transitions` + Expression DSL) и контролируемое параллельное разветвление `fan_out` с защитой от runaway и эскалацией на `Manager`. Полноценное ожидание `DecisionPoint` (pause/resume) остаётся в разработке; документ сохраняет статус **Draft**.
 
 Схема намеренно расположена вне `docs/knowledge/schemas/` и не включается в `loadKnowledgeSchemas()`, который обслуживает только approved v1 runtime-контракты Agent Handoff и Worker Result.

@@ -77,6 +77,29 @@ export interface PlaybookBudgetSpec {
   max_retries: number;
 }
 
+export interface PlaybookFanOutBranch {
+  id: string;
+  name: string;
+  objective?: string;
+  phase_id?: string;
+  role?: string;
+  activity_type?: PlaybookActivityType;
+  read_only?: boolean;
+  input?: Record<string, unknown>;
+}
+
+export interface PlaybookFanOutSpec {
+  branches?: PlaybookFanOutBranch[];
+  source_path?: string;
+  branch_role?: string;
+  branch_activity_type?: PlaybookActivityType;
+  max_concurrency: number;
+  max_branches: number;
+  allow_nested?: false;
+  failure_policy?: 'fail_fast' | 'collect_all';
+  merge_key?: string;
+}
+
 export interface PlaybookPhase {
   id: string;
   name: string;
@@ -99,6 +122,7 @@ export interface PlaybookPhase {
   expected_outputs: PlaybookOutputSpec[];
   budgets_override?: PlaybookBudgetSpec;
   retry_limit?: number;
+  fan_out?: PlaybookFanOutSpec;
 }
 
 export interface PlaybookDecisionOption {
@@ -202,6 +226,10 @@ export const PLAYBOOK_TERMINAL_STATES = new Set<PlaybookTerminalState>([
   'cancelled',
   'escalated',
 ]);
+
+export const MAX_FAN_OUT_CONCURRENCY = 8;
+export const MAX_FAN_OUT_BRANCHES = 16;
+export const MAX_FAN_OUT_DEPTH = 1;
 
 const FORBIDDEN_PHASE_IDS = new Set<string>([
   ...PLAYBOOK_TERMINAL_STATES,
@@ -728,6 +756,112 @@ export function validatePlaybook(
         terminalTargetsUsed.add(phase.on_failure.target);
       } else {
         phaseTargets.push(phase.on_failure.target);
+      }
+    }
+
+    if (phase.fan_out) {
+      const fanOut = phase.fan_out;
+      if (fanOut.allow_nested !== undefined && fanOut.allow_nested !== false) {
+        errors.push(
+          `Фаза "${phase.id}": вложенный fan_out запрещён (allow_nested должен быть false, max depth=${MAX_FAN_OUT_DEPTH}).`,
+        );
+      }
+      if (!Number.isInteger(fanOut.max_concurrency) || fanOut.max_concurrency < 1 || fanOut.max_concurrency > MAX_FAN_OUT_CONCURRENCY) {
+        errors.push(
+          `Фаза "${phase.id}": fan_out.max_concurrency (${String(fanOut.max_concurrency)}) должен быть в диапазоне 1..${MAX_FAN_OUT_CONCURRENCY}.`,
+        );
+      }
+      if (!Number.isInteger(fanOut.max_branches) || fanOut.max_branches < 1 || fanOut.max_branches > MAX_FAN_OUT_BRANCHES) {
+        errors.push(
+          `Фаза "${phase.id}": fan_out.max_branches (${String(fanOut.max_branches)}) должен быть в диапазоне 1..${MAX_FAN_OUT_BRANCHES}.`,
+        );
+      }
+      if (fanOut.max_concurrency > fanOut.max_branches) {
+        warnings.push(
+          `Фаза "${phase.id}": fan_out.max_concurrency (${fanOut.max_concurrency}) превышает max_branches (${fanOut.max_branches}); фактическая параллельность будет ограничена max_branches.`,
+        );
+      }
+      if (fanOut.source_path !== undefined) {
+        if (!VALID_PATH_RE.test(fanOut.source_path) || (!fanOut.source_path.startsWith('context.') && !fanOut.source_path.startsWith('artifacts.'))) {
+          errors.push(
+            `Фаза "${phase.id}": fan_out.source_path "${fanOut.source_path}" должен указывать на context.* или artifacts.*.`,
+          );
+        }
+      }
+      const declaredBranches = Array.isArray(fanOut.branches) ? fanOut.branches : [];
+      if (declaredBranches.length === 0 && !fanOut.source_path) {
+        errors.push(`Фаза "${phase.id}": fan_out должен задавать non-empty branches или source_path.`);
+      }
+      if (declaredBranches.length > fanOut.max_branches) {
+        errors.push(
+          `Фаза "${phase.id}": количество веток fan_out (${declaredBranches.length}) превышает max_branches (${fanOut.max_branches}).`,
+        );
+      }
+      if (fanOut.branch_role && !resolveStrictRoleContract(fanOut.branch_role)) {
+        errors.push(`Фаза "${phase.id}": fan_out.branch_role "${fanOut.branch_role}" не найден в ROLE_CONTRACTS.`);
+      }
+
+      const branchIds = new Set<string>();
+      for (const branch of declaredBranches) {
+        if (!branch || typeof branch !== 'object') continue;
+        if (branchIds.has(branch.id)) {
+          errors.push(`Фаза "${phase.id}": дублирующийся ID ветки fan_out "${branch.id}".`);
+        }
+        branchIds.add(branch.id);
+
+        if (branch.input !== undefined && (typeof branch.input !== 'object' || branch.input === null || Array.isArray(branch.input))) {
+          errors.push(`Фаза "${phase.id}": fan_out ветка "${branch.id}".input должна быть JSON-объектом.`);
+        }
+        if (phase.read_only && branch.read_only === false) {
+          errors.push(
+            `Фаза "${phase.id}": ветка fan_out "${branch.id}" не может ослаблять read_only=true родительской фазы.`,
+          );
+        }
+        if (branch.phase_id) {
+          const targetPhase = phaseMap.get(branch.phase_id);
+          if (!targetPhase) {
+            errors.push(
+              `Фаза "${phase.id}": ветка fan_out "${branch.id}" ссылается на несуществующую фазу "${branch.phase_id}".`,
+            );
+          } else {
+            if (targetPhase.fan_out) {
+              errors.push(
+                `Фаза "${phase.id}": вложенный fan_out запрещён — целевая фаза "${branch.phase_id}" ветки "${branch.id}" уже содержит fan_out.`,
+              );
+            }
+            phaseTargets.push(branch.phase_id);
+          }
+        }
+
+        const effectiveRole = branch.role ?? fanOut.branch_role ?? phase.role;
+        const effectiveActivity = branch.activity_type ?? fanOut.branch_activity_type ?? phase.activity_type;
+        const effectiveReadOnly = branch.read_only ?? phase.read_only;
+        if (
+          effectiveRole !== phase.role ||
+          effectiveActivity !== phase.activity_type ||
+          effectiveReadOnly !== phase.read_only
+        ) {
+          const branchAdmission = checkPhaseRoleAdmission(
+            {
+              ...phase,
+              id: `${phase.id}:${branch.id}`,
+              role: effectiveRole,
+              activity_type: effectiveActivity,
+              read_only: effectiveReadOnly,
+            },
+            {
+              projectAllowedTools: options?.projectAllowedTools,
+              roleProfiles: options?.roleProfiles,
+            },
+          );
+          if (!branchAdmission.admitted) {
+            if (options?.strictAdmission) {
+              errors.push(...branchAdmission.reasons);
+            } else {
+              warnings.push(...branchAdmission.reasons);
+            }
+          }
+        }
       }
     }
 

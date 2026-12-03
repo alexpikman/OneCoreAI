@@ -41,7 +41,7 @@ import {
   MAX_WORKER_TOTAL_CHARS,
 } from '../server/orchestration/contextBuilder';
 import { getLatestTaskAttempts, prioritizePendingContextRetries, registerNeedsMoreContextRetry } from '../server/orchestration/teamOrchestrator';
-import { getBuiltinLinearAuditPlaybook, validatePlaybook } from '../server/orchestration/playbookValidator';
+import { getBuiltinLinearAuditPlaybook, type PlaybookDefinition, validatePlaybook } from '../server/orchestration/playbookValidator';
 import { cancelPlaybookRun, evaluatePlaybookExpression, getPlaybookRun, runPlaybook } from '../server/orchestration/playbookEngine';
 import {
   createAppearanceStylesheet,
@@ -6862,4 +6862,486 @@ test('Playbook Engine executes linear 3-phase run, handles on_failure escalation
     fs.rmSync(projectDir, { recursive: true, force: true });
   }
 });
+
+test('Playbook Engine routes conditional transitions via Expression DSL (success vs fallback/error & unmatched termination logged in agentJournal)', async () => {
+  const base = getBuiltinLinearAuditPlaybook();
+  const makeBranchingPlaybook = (withAlwaysFallback: boolean): PlaybookDefinition => ({
+    ...structuredClone(base),
+    id: 'playbook.conditional_branching_test',
+    entry_phase_id: 'evaluate_score',
+    inputs: [],
+    context_requirements: [],
+    phases: [
+      {
+        ...structuredClone(base.phases[0]),
+        id: 'evaluate_score',
+        name: 'Оценка условий перехода',
+        expected_outputs: [],
+        next: undefined,
+        transitions: [
+          {
+            when: {
+              op: 'and',
+              args: [
+                { op: 'gte', left: { path: 'artifacts.score' }, right: { value: 80 } },
+                { op: 'lte', left: { path: 'budgets.max_phases' }, right: { value: 20 } },
+              ],
+            },
+            target: 'success_branch',
+          },
+          {
+            when: { op: 'eq', left: { path: 'context.mode' }, right: { value: 'fallback_allowed' } },
+            target: 'rework_branch',
+          },
+          ...(withAlwaysFallback ? [{ when: 'always' as const, target: 'failed' }] : []),
+        ],
+        on_failure: {
+          target: 'blocked',
+          reason: 'Ни одна ветка перехода не подошла под условия.',
+        },
+      },
+      {
+        ...structuredClone(base.phases[1]),
+        id: 'success_branch',
+        name: 'Успешная ветка',
+        entry_condition: undefined,
+        expected_outputs: [],
+        next: 'completed',
+      },
+      {
+        ...structuredClone(base.phases[2]),
+        id: 'rework_branch',
+        name: 'Ветка доработки',
+        entry_condition: undefined,
+        expected_outputs: [],
+        next: undefined,
+        transitions: [{ when: 'always', target: 'completed' }],
+      },
+    ],
+  });
+
+  // 1) High score -> success_branch -> completed
+  const pbSuccess = makeBranchingPlaybook(true);
+  assert.equal(validatePlaybook(pbSuccess).ok, true);
+  const runSuccess = await runPlaybook({
+    playbook: pbSuccess,
+    context: { mode: 'strict' },
+    phaseHandler: async (ctx) => {
+      if (ctx.phase.id === 'evaluate_score') {
+        return {
+          status: 'completed',
+          summary: 'Score 92 computed',
+          artifactsPatch: { score: 92 },
+        };
+      }
+      return { status: 'completed', summary: `Executed ${ctx.phase.id}` };
+    },
+  });
+  assert.equal(runSuccess.status, 'completed');
+  assert.deepEqual(runSuccess.phaseHistory.map((p) => p.phaseId), ['evaluate_score', 'success_branch']);
+  assert.equal(runSuccess.phaseHistory[0].selectedTransition?.target, 'success_branch');
+
+  // 2) Low score + fallback_allowed context -> rework_branch -> completed
+  const runFallback = await runPlaybook({
+    playbook: pbSuccess,
+    context: { mode: 'fallback_allowed' },
+    phaseHandler: async (ctx) => {
+      if (ctx.phase.id === 'evaluate_score') {
+        return { status: 'completed', summary: 'Score 40 computed', artifactsPatch: { score: 40 } };
+      }
+      return { status: 'completed', summary: `Executed ${ctx.phase.id}` };
+    },
+  });
+  assert.equal(runFallback.status, 'completed');
+  assert.deepEqual(runFallback.phaseHistory.map((p) => p.phaseId), ['evaluate_score', 'rework_branch']);
+
+  // 3) Low score + strict mode + withAlwaysFallback=true -> 'always' selects 'failed'
+  const runAlwaysFail = await runPlaybook({
+    playbook: pbSuccess,
+    context: { mode: 'strict' },
+    phaseHandler: async () => ({
+      status: 'completed',
+      summary: 'Score 25 computed',
+      artifactsPatch: { score: 25 },
+    }),
+  });
+  assert.equal(runAlwaysFail.status, 'failed');
+  assert.equal(runAlwaysFail.phaseHistory[0].selectedTransition?.when, 'always');
+  assert.equal(runAlwaysFail.phaseHistory[0].selectedTransition?.target, 'failed');
+
+  // 4) No condition matched and no 'always' -> explicit stopped state + reason recorded in agentJournal.ts
+  const pbNoAlways = makeBranchingPlaybook(false);
+  const runUnmatched = await runPlaybook({
+    playbook: pbNoAlways,
+    context: { mode: 'strict' },
+    phaseHandler: async () => ({
+      status: 'completed',
+      summary: 'Score 10 computed',
+      artifactsPatch: { score: 10 },
+    }),
+  });
+  assert.equal(runUnmatched.status, 'blocked');
+  assert.ok(runUnmatched.transitionsHistory.some((t) => t.kind === 'unmatched_transition' && t.toTarget === 'blocked'));
+  assert.match(runUnmatched.stopReason ?? '', /Ни одно условие transitions/);
+
+  await flushAgentJournal();
+  const journalEntries = readAgentJournal(5000).filter((e) => e.details?.runId === runUnmatched.runId);
+  assert.ok(
+    journalEntries.some(
+      (e) =>
+        e.details?.playbookEvent === 'transition.evaluated' &&
+        e.details?.unmatchedTransitions === true &&
+        e.summary.includes('Ни одно условие transitions'),
+    ),
+  );
+});
+
+test('Playbook Engine executes bounded parallel fan_out with concurrency cap, branch artifact isolation, and deterministic aggregation', async () => {
+  const base = getBuiltinLinearAuditPlaybook();
+  const fanOutPlaybook: PlaybookDefinition = {
+    ...structuredClone(base),
+    id: 'playbook.bounded_fan_out_test',
+    entry_phase_id: 'parallel_checks',
+    inputs: [],
+    context_requirements: [],
+    budgets: {
+      max_phases: 12,
+      max_tool_calls: 20,
+      max_tokens: 16000,
+      max_duration_ms: 60000,
+      max_retries: 2,
+    },
+    phases: [
+      {
+        ...structuredClone(base.phases[0]),
+        id: 'parallel_checks',
+        name: 'Параллельная проверка модулей',
+        expected_outputs: [],
+        next: 'final_verify',
+        fan_out: {
+          max_concurrency: 2,
+          max_branches: 4,
+          allow_nested: false,
+          merge_key: 'merged_branch_results',
+          branches: [
+            { id: 'b1', name: 'Модуль 1 (медленный)', input: { delayMs: 45, tag: 'alpha' } },
+            { id: 'b2', name: 'Модуль 2 (быстрый)', input: { delayMs: 5, tag: 'beta' } },
+            { id: 'b3', name: 'Модуль 3 (средний)', input: { delayMs: 25, tag: 'gamma' } },
+            { id: 'b4', name: 'Модуль 4 (быстрый)', input: { delayMs: 10, tag: 'delta' } },
+          ],
+        },
+      },
+      {
+        ...structuredClone(base.phases[2]),
+        id: 'final_verify',
+        name: 'Финальная агрегация',
+        entry_condition: {
+          op: 'eq',
+          left: { path: 'artifacts.fan_out.parallel_checks.completedCount' },
+          right: { value: 4 },
+        },
+        expected_outputs: [],
+        next: undefined,
+        transitions: [{ when: 'always', target: 'completed' }],
+      },
+    ],
+  };
+
+  assert.equal(validatePlaybook(fanOutPlaybook, { strictAdmission: true }).ok, true);
+
+  let currentConcurrent = 0;
+  let peakConcurrent = 0;
+
+  const run = await runPlaybook({
+    playbook: fanOutPlaybook,
+    phaseHandler: async (ctx) => {
+      if (ctx.branchId) {
+        currentConcurrent += 1;
+        if (currentConcurrent > peakConcurrent) peakConcurrent = currentConcurrent;
+        const delayMs = Number(ctx.branchInput?.delayMs ?? 10);
+        await new Promise((r) => setTimeout(r, delayMs));
+        currentConcurrent -= 1;
+        return {
+          status: 'completed',
+          summary: `Branch ${ctx.branchId} OK`,
+          // Intentionally use identical key names across all branches to prove isolation
+          artifactsPatch: {
+            sharedResultKey: `isolated-${ctx.branchId}`,
+            tag: ctx.branchInput?.tag,
+          },
+        };
+      }
+      return {
+        status: 'completed',
+        summary: `Verified ${(ctx.artifacts.merged_branch_results as unknown[]).length} branches`,
+        artifactsPatch: { final_report: 'fan_out verified' },
+      };
+    },
+  });
+
+  assert.equal(run.status, 'completed');
+  assert.equal(peakConcurrent, 2, 'Parallel branches must respect max_concurrency=2');
+  assert.equal(run.phaseHistory.length, 2);
+  assert.equal(run.phaseHistory[0].fanOut?.maxObservedConcurrency, 2);
+  assert.equal(run.phaseHistory[0].fanOut?.branches.length, 4);
+
+  const fanOutSummary = (run.artifacts.fan_out as Record<string, any>).parallel_checks;
+  assert.equal(fanOutSummary.completedCount, 4);
+  // Deterministic order must follow declared order [b1, b2, b3, b4] even though b2 finished before b1
+  assert.deepEqual(fanOutSummary.branchesOrder, ['b1', 'b2', 'b3', 'b4']);
+  assert.deepEqual(
+    (run.artifacts.merged_branch_results as Array<{ branchId: string }>).map((r) => r.branchId),
+    ['b1', 'b2', 'b3', 'b4'],
+  );
+
+  // Artifact isolation per branchId without overwriting sibling branches
+  const branchesMap = run.artifacts.branches as Record<string, { artifacts: Record<string, unknown> }>;
+  assert.equal(branchesMap.b1.artifacts.sharedResultKey, 'isolated-b1');
+  assert.equal(branchesMap.b2.artifacts.sharedResultKey, 'isolated-b2');
+  assert.equal(branchesMap.b3.artifacts.sharedResultKey, 'isolated-b3');
+  assert.equal(branchesMap.b4.artifacts.sharedResultKey, 'isolated-b4');
+  assert.equal(Object.hasOwn(run.artifacts, 'sharedResultKey'), false);
+});
+
+test('Playbook Validator and Engine block runaway/nested fan_out with blocked or partial outcome and escalate to Manager', async () => {
+  const base = getBuiltinLinearAuditPlaybook();
+
+  // 1. Static validator blocks nested fan_out and excessive branches
+  const nestedStatic: PlaybookDefinition = {
+    ...structuredClone(base),
+    inputs: [],
+    context_requirements: [],
+    phases: [
+      {
+        ...structuredClone(base.phases[0]),
+        id: 'outer_fan',
+        expected_outputs: [],
+        next: 'completed',
+        fan_out: {
+          max_concurrency: 2,
+          max_branches: 2,
+          branches: [{ id: 'sub', name: 'Nested ref', phase_id: 'inner_fan' }],
+        },
+      },
+      {
+        ...structuredClone(base.phases[1]),
+        id: 'inner_fan',
+        entry_condition: undefined,
+        expected_outputs: [],
+        next: 'completed',
+        fan_out: {
+          max_concurrency: 1,
+          max_branches: 1,
+          branches: [{ id: 'leaf', name: 'Leaf' }],
+        },
+      },
+    ],
+  };
+  const nestedCheck = validatePlaybook(nestedStatic);
+  assert.equal(nestedCheck.ok, false);
+  assert.ok(nestedCheck.errors.some((e) => e.includes('вложенный fan_out запрещён')));
+
+  // 2. Runtime runaway via source_path exceeding max_branches -> 0 completed -> 'blocked' + Manager escalation
+  const dynamicOverflowPb: PlaybookDefinition = {
+    ...structuredClone(base),
+    id: 'playbook.fan_out_blocked_overflow',
+    entry_phase_id: 'dynamic_fan',
+    inputs: [],
+    context_requirements: [],
+    phases: [
+      {
+        ...structuredClone(base.phases[0]),
+        id: 'dynamic_fan',
+        expected_outputs: [],
+        next: 'completed',
+        fan_out: {
+          source_path: 'context.targets',
+          max_concurrency: 2,
+          max_branches: 2,
+          allow_nested: false,
+        },
+      },
+    ],
+  };
+  assert.equal(validatePlaybook(dynamicOverflowPb).ok, true);
+
+  let branchInvocations = 0;
+  const blockedRun = await runPlaybook({
+    playbook: dynamicOverflowPb,
+    context: { targets: ['t1', 't2', 't3', 't4', 't5'] },
+    phaseHandler: async () => {
+      branchInvocations += 1;
+      return { status: 'completed', summary: 'Should not execute' };
+    },
+  });
+  assert.equal(branchInvocations, 0);
+  assert.equal(blockedRun.status, 'blocked');
+  assert.equal(blockedRun.escalations.length, 1);
+  assert.equal(blockedRun.escalations[0].targetRole, 'role.manager');
+  assert.equal(blockedRun.escalations[0].outcomeStatus, 'blocked');
+  assert.equal(blockedRun.escalations[0].trigger, 'fan_out_max_branches');
+  assert.equal(getOperation(blockedRun.escalations[0].operationId)?.method, 'PLAYBOOK_ESCALATE_MANAGER');
+
+  // 3. Runtime budget exhaustion mid-fan-out (2 branches succeed, 3rd hits max_phases) -> 'partial' + Manager escalation
+  const partialBudgetPb: PlaybookDefinition = {
+    ...structuredClone(base),
+    id: 'playbook.fan_out_partial_budget',
+    entry_phase_id: 'bounded_fan',
+    inputs: [],
+    context_requirements: [],
+    budgets: {
+      max_phases: 3, // 1 for phase entry + 2 branches = 3; 3rd branch exceeds max_phases
+      max_tool_calls: 20,
+      max_tokens: 16000,
+      max_duration_ms: 60000,
+      max_retries: 2,
+    },
+    phases: [
+      {
+        ...structuredClone(base.phases[0]),
+        id: 'bounded_fan',
+        expected_outputs: [],
+        next: 'completed',
+        fan_out: {
+          max_concurrency: 1,
+          max_branches: 4,
+          allow_nested: false,
+          branches: [
+            { id: 'b1', name: 'B1' },
+            { id: 'b2', name: 'B2' },
+            { id: 'b3', name: 'B3' },
+            { id: 'b4', name: 'B4' },
+          ],
+        },
+      },
+    ],
+  };
+  const partialBudgetRun = await runPlaybook({
+    playbook: partialBudgetPb,
+    phaseHandler: async (ctx) => ({
+      status: 'completed',
+      summary: `Done ${ctx.branchId}`,
+      artifactsPatch: { ok: true },
+    }),
+  });
+  assert.equal(partialBudgetRun.status, 'partial');
+  assert.equal(partialBudgetRun.escalations.length, 1);
+  assert.equal(partialBudgetRun.escalations[0].targetRole, 'role.manager');
+  assert.equal(partialBudgetRun.escalations[0].outcomeStatus, 'partial');
+  assert.equal(partialBudgetRun.escalations[0].trigger, 'fan_out_budget_limit');
+  assert.deepEqual(partialBudgetRun.escalations[0].completedBranchIds, ['b1', 'b2']);
+  assert.deepEqual(partialBudgetRun.escalations[0].skippedBranchIds, ['b3', 'b4']);
+
+  await flushAgentJournal();
+  const partialJournal = readAgentJournal(5000).filter((e) => e.details?.runId === partialBudgetRun.runId);
+  assert.ok(
+    partialJournal.some(
+      (e) =>
+        e.details?.playbookEvent === 'playbook.escalated' &&
+        e.trace?.handoffTarget === 'role.manager' &&
+        e.details?.outcomeStatus === 'partial',
+    ),
+  );
+
+  // 4. Runtime nested fan_out attempt after first branch succeeded -> 'partial' + Manager escalation
+  const runtimeNestedPb = structuredClone(partialBudgetPb);
+  runtimeNestedPb.id = 'playbook.fan_out_runtime_nested';
+  runtimeNestedPb.budgets.max_phases = 10;
+  const runtimeNestedRun = await runPlaybook({
+    playbook: runtimeNestedPb,
+    phaseHandler: async (ctx) => {
+      if (ctx.branchId === 'b1') {
+        return { status: 'completed', summary: 'b1 ok', artifactsPatch: { step: 1 } };
+      }
+      if (ctx.branchId === 'b2') {
+        return {
+          status: 'completed',
+          summary: 'Attempted nested spawn',
+          nestedFanOut: { branches: [{ id: 'nested_1', name: 'Nested' }] },
+        };
+      }
+      return { status: 'completed', summary: 'Should not launch after nested limit' };
+    },
+  });
+  assert.equal(runtimeNestedRun.status, 'partial');
+  assert.equal(runtimeNestedRun.escalations[0].trigger, 'fan_out_nested_forbidden');
+  assert.equal(runtimeNestedRun.escalations[0].targetRole, 'role.manager');
+  assert.deepEqual(runtimeNestedRun.escalations[0].completedBranchIds, ['b1']);
+  assert.deepEqual(runtimeNestedRun.escalations[0].skippedBranchIds, ['b3', 'b4']);
+});
+
+test('Playbook Engine cascades cancellation across all active parallel fan_out branches via OperationRegistry', async () => {
+  const base = getBuiltinLinearAuditPlaybook();
+  const cancelFanOutPb: PlaybookDefinition = {
+    ...structuredClone(base),
+    id: 'playbook.fan_out_cancel_cascade',
+    entry_phase_id: 'parallel_work',
+    inputs: [],
+    context_requirements: [],
+    budgets: {
+      max_phases: 10,
+      max_tool_calls: 20,
+      max_tokens: 16000,
+      max_duration_ms: 60000,
+      max_retries: 2,
+    },
+    phases: [
+      {
+        ...structuredClone(base.phases[0]),
+        id: 'parallel_work',
+        expected_outputs: [],
+        next: 'completed',
+        fan_out: {
+          max_concurrency: 2,
+          max_branches: 4,
+          allow_nested: false,
+          branches: [
+            { id: 'w1', name: 'Worker 1' },
+            { id: 'w2', name: 'Worker 2' },
+            { id: 'w3', name: 'Worker 3' },
+            { id: 'w4', name: 'Worker 4' },
+          ],
+        },
+      },
+    ],
+  };
+
+  let targetRunId = '';
+  let enteredCount = 0;
+  let markTwoEntered!: () => void;
+  const twoEnteredPromise = new Promise<void>((resolve) => {
+    markTwoEntered = resolve;
+  });
+
+  const runPromise = runPlaybook({
+    playbook: cancelFanOutPb,
+    phaseHandler: async (ctx) => {
+      targetRunId = ctx.runId;
+      enteredCount += 1;
+      if (enteredCount >= 2) markTwoEntered();
+      await new Promise<void>((resolve) => {
+        ctx.signal.addEventListener('abort', () => resolve(), { once: true });
+        setTimeout(resolve, 4000);
+      });
+      return ctx.signal.aborted
+        ? { status: 'cancelled', summary: `Ветка ${ctx.branchId} отменена по сигналу.` }
+        : { status: 'completed', summary: 'Unexpected completion' };
+    },
+  });
+
+  await twoEnteredPromise;
+  assert.ok(targetRunId);
+  assert.equal(cancelPlaybookRun(targetRunId, 'Отмена параллельного fan_out в тесте'), true);
+
+  const cancelledRun = await runPromise;
+  assert.equal(cancelledRun.status, 'cancelled');
+  assert.equal(getOperation(cancelledRun.operationId)?.status, 'cancelled');
+
+  // Root, phase, and all launched branch child operations must be cancelled
+  assert.equal(cancelledRun.phaseHistory[0].fanOut?.launchedCount, 2);
+  for (const childOpId of cancelledRun.childOperationIds) {
+    assert.equal(getOperation(childOpId)?.status, 'cancelled', `Expected child operation ${childOpId} to be cancelled`);
+  }
+});
+
 

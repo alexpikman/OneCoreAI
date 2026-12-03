@@ -34,12 +34,20 @@ interface PlaybookRunSummary {
   playbookVersion: string;
   operationId: string;
   projectId?: string;
-  status: 'running' | 'completed' | 'failed' | 'blocked' | 'cancelled' | 'escalated';
+  status: 'running' | 'completed' | 'failed' | 'blocked' | 'cancelled' | 'escalated' | 'partial';
   stopReason: string | null;
   error: string | null;
   finalReport: string | null;
   startedAt: string;
   finishedAt: string | null;
+  escalations?: Array<{
+    id: string;
+    phaseId: string;
+    targetRole: string;
+    trigger: string;
+    reason: string;
+    outcomeStatus: 'blocked' | 'partial';
+  }>;
   budgetsUsed: {
     phasesExecuted: number;
     toolCalls: number;
@@ -72,6 +80,9 @@ interface PlaybookResponse {
   runtimeStatus?: 'experimental-partial' | 'not-implemented';
   validatorImplemented?: boolean;
   experimentalRunnerImplemented?: boolean;
+  conditionalTransitionsImplemented?: boolean;
+  fanOutImplemented?: boolean;
+  decisionPointWaitImplemented?: boolean;
   markdownPath: string;
   schemaPath: string;
   markdown: string;
@@ -461,13 +472,16 @@ export const IntelligenceLibraryPage = () => {
                       <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
                       <div>
                         <div className="text-xs font-semibold text-amber-900 dark:text-amber-200">
-                          Draft спецификация · Экспериментальный линейный Playbook Engine (partial)
+                          Draft спецификация · Экспериментальный Playbook Engine (transitions + bounded fan_out, partial)
                         </div>
                         <p className="mt-1 text-xs leading-relaxed text-amber-800/90 dark:text-amber-200/80">
-                          Статические контракты остаются в статусе <code className="font-mono">Draft</code>. В runtime добавлен
-                          первый экспериментальный контур: <code className="font-mono">playbookValidator</code>, линейный
-                          state-machine runner, интеграция с <code className="font-mono">OperationRegistry</code> и события в
-                          «Журнал операций». Полноценный ветвящийся/интерактивный planner (DecisionPoint pause/resume) ещё в разработке.
+                          Спецификация сохраняет статус <code className="font-mono">Draft</code>. Экспериментальный runtime
+                          поддерживает <code className="font-mono">playbookValidator</code>, условные переходы{' '}
+                          <code className="font-mono">transitions</code> (Expression DSL + <code className="font-mono">always</code> /{' '}
+                          <code className="font-mono">on_failure</code>), контролируемый параллельный <code className="font-mono">fan_out</code>{' '}
+                          с защитой от runaway (переход в <code className="font-mono">blocked</code>/<code className="font-mono">partial</code> и эскалация на{' '}
+                          <code className="font-mono">role.manager</code>), <code className="font-mono">OperationRegistry</code> и трассировку в
+                          «Журнал операций». Интерактивное ожидание <code className="font-mono">DecisionPoint</code> (pause/resume) ещё не реализовано.
                           Схема <code className="font-mono">docs/intelligence-architecture/schemas/playbook.v1.schema.json</code>{' '}
                           хранится отдельно от <code className="font-mono">docs/knowledge/schemas/</code>, чтобы{' '}
                           <code className="font-mono">loadKnowledgeSchemas()</code> обслуживал только утверждённые v1-контракты.
@@ -631,7 +645,7 @@ export const IntelligenceLibraryPage = () => {
 
                       <section className="rounded-xl border border-zinc-200 bg-white p-4 dark:border-zinc-800 dark:bg-zinc-950/60 space-y-2.5">
                         <h3 className="text-xs font-semibold uppercase tracking-wide text-zinc-500">
-                          4. Переходы, DSL и TerminalState
+                          4. Переходы, fan_out и TerminalState
                         </h3>
                         <ul className="space-y-1.5 text-[11px] text-zinc-600 dark:text-zinc-300">
                           <li>
@@ -644,8 +658,8 @@ export const IntelligenceLibraryPage = () => {
                             по <code className="font-mono">artifacts.* | context.* | budgets.*</code>.
                           </li>
                           <li>
-                            <strong>Статический граф</strong>: достижимость от <code className="font-mono">entry_phase_id</code>,
-                            циклы ограничены <code className="font-mono">retry_limit</code>.
+                            <strong>Ограниченный fan_out</strong>: <code className="font-mono">max_concurrency</code>,{' '}
+                            <code className="font-mono">max_branches</code>, запрет вложенности (depth=1), изоляция артефактов и эскалация на Manager.
                           </li>
                         </ul>
                         <div className="pt-1 flex flex-wrap gap-1.5">
@@ -676,7 +690,7 @@ export const IntelligenceLibraryPage = () => {
                               {playbookData?.builtinPlaybook?.name || 'Линейный аудит проекта (v1)'}
                             </h2>
                             <span className="font-mono text-[10px] text-amber-600 dark:text-amber-400">
-                              experimental · linear prototype
+                              experimental · transitions + bounded fan_out
                             </span>
                           </div>
                           <p className="mt-1 text-xs text-zinc-500 dark:text-zinc-400">
@@ -787,15 +801,18 @@ export const IntelligenceLibraryPage = () => {
                                 </div>
                                 <span
                                   className={cn(
-                                    'font-mono text-[10px] font-semibold',
+                                    'font-mono text-[10px] font-semibold tabular-nums',
                                     run.status === 'completed'
                                       ? 'text-emerald-600 dark:text-emerald-400'
                                       : run.status === 'running'
                                         ? 'text-blue-600 dark:text-blue-400'
-                                        : 'text-rose-600 dark:text-rose-400',
+                                        : run.status === 'partial' || run.status === 'escalated'
+                                          ? 'text-amber-600 dark:text-amber-400'
+                                          : 'text-rose-600 dark:text-rose-400',
                                   )}
                                 >
-                                  {run.status} ({run.budgetsUsed.phasesExecuted} фаз · {run.budgetsUsed.durationMs} мс)
+                                  {run.status} · {run.budgetsUsed.phasesExecuted} шагов · {run.budgetsUsed.durationMs} мс
+                                  {run.escalations && run.escalations.length > 0 ? ` · эскалаций: ${run.escalations.length}` : ''}
                                 </span>
                               </div>
                               {run.stopReason && (

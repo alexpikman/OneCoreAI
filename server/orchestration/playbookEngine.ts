@@ -10,6 +10,9 @@ import { validateAgentHandoff, validateWorkerResult } from './contractValidator'
 import {
   checkPhaseRoleAdmission,
   isPlaybookTerminalState,
+  MAX_FAN_OUT_BRANCHES,
+  MAX_FAN_OUT_CONCURRENCY,
+  MAX_FAN_OUT_DEPTH,
   type PhaseAdmissionResult,
   type PlaybookActivityType,
   type PlaybookDefinition,
@@ -21,7 +24,41 @@ import {
   validatePlaybook,
 } from './playbookValidator';
 
-export type PlaybookRunStatus = 'running' | PlaybookTerminalState;
+export type PlaybookTerminalOutcome = PlaybookTerminalState | 'partial';
+export type PlaybookRunStatus = 'running' | PlaybookTerminalOutcome;
+
+export interface PlaybookFanOutBranchRecord {
+  branchId: string;
+  branchName: string;
+  taskId: string;
+  phaseId: string;
+  roleId: string;
+  operationId: string;
+  status: 'completed' | 'failed' | 'blocked' | 'cancelled';
+  startedAt: string;
+  finishedAt: string;
+  durationMs: number;
+  summary: string;
+  artifacts: Record<string, unknown>;
+  error?: string;
+}
+
+export interface PlaybookEscalationRecord {
+  id: string;
+  phaseId: string;
+  targetRole: 'role.manager';
+  trigger:
+    | 'fan_out_max_branches'
+    | 'fan_out_concurrency_limit'
+    | 'fan_out_nested_forbidden'
+    | 'fan_out_budget_limit';
+  reason: string;
+  outcomeStatus: 'blocked' | 'partial';
+  completedBranchIds: string[];
+  skippedBranchIds: string[];
+  operationId: string;
+  timestamp: string;
+}
 
 export interface PlaybookPhaseExecutionRecord {
   phaseId: string;
@@ -30,7 +67,7 @@ export interface PlaybookPhaseExecutionRecord {
   roleId: string;
   operationId: string;
   attempt: number;
-  status: 'completed' | 'failed' | 'blocked' | 'cancelled';
+  status: 'completed' | 'failed' | 'blocked' | 'cancelled' | 'partial';
   startedAt: string;
   finishedAt: string;
   durationMs: number;
@@ -43,6 +80,16 @@ export interface PlaybookPhaseExecutionRecord {
     target: string;
     matched: boolean;
   };
+  fanOut?: {
+    totalRequested: number;
+    launchedCount: number;
+    maxConcurrency: number;
+    maxBranches: number;
+    maxObservedConcurrency: number;
+    truncatedByLimit: boolean;
+    limitReason?: string;
+    branches: PlaybookFanOutBranchRecord[];
+  };
   error?: string;
 }
 
@@ -53,10 +100,12 @@ export interface PlaybookTransitionRecord {
   kind:
     | 'next'
     | 'transition'
+    | 'unmatched_transition'
     | 'on_failure'
     | 'entry_blocked'
     | 'exit_blocked'
     | 'budget_limit'
+    | 'fan_out_limit'
     | 'cancelled'
     | 'admission_denied';
   conditionResult?: boolean;
@@ -75,6 +124,7 @@ export interface PlaybookRunState {
   currentPhaseId: string | null;
   phaseHistory: PlaybookPhaseExecutionRecord[];
   transitionsHistory: PlaybookTransitionRecord[];
+  escalations: PlaybookEscalationRecord[];
   context: Record<string, unknown>;
   artifacts: Record<string, unknown>;
   budgets: {
@@ -111,6 +161,10 @@ export interface PlaybookPhaseContext {
   handoff: AgentHandoffContract;
   context: Record<string, unknown>;
   artifacts: Record<string, unknown>;
+  branchId?: string;
+  branchName?: string;
+  branchInput?: Record<string, unknown>;
+  fanOutDepth: number;
   budgetsRemaining: {
     phases: number;
     toolCalls: number;
@@ -129,6 +183,8 @@ export interface PlaybookPhaseOutcome {
   toolCallsUsed?: number;
   tokensUsed?: number;
   workerResult?: Partial<WorkerResultContract>;
+  nestedFanOut?: unknown;
+  spawnBranches?: unknown[];
   error?: string;
 }
 
@@ -499,10 +555,39 @@ function buildDefaultPhaseExecutors(rootDir: string): Record<PlaybookActivityTyp
   };
 }
 
-function mapTerminalToOpStatus(status: PlaybookTerminalState): 'completed' | 'failed' | 'cancelled' {
+function mapTerminalToOpStatus(status: PlaybookTerminalOutcome): 'completed' | 'failed' | 'cancelled' {
   if (status === 'completed') return 'completed';
   if (status === 'cancelled') return 'cancelled';
   return 'failed';
+}
+
+function isTerminalOutcome(target: string): target is PlaybookTerminalOutcome {
+  return target === 'partial' || isPlaybookTerminalState(target);
+}
+
+function buildExpressionScope(
+  playbook: PlaybookDefinition,
+  state: PlaybookRunState,
+): {
+  artifacts: Record<string, unknown>;
+  context: Record<string, unknown>;
+  budgets: Record<string, unknown>;
+} {
+  return {
+    artifacts: state.artifacts,
+    context: state.context,
+    budgets: {
+      ...playbook.budgets,
+      used_phases: state.budgetsUsed.phasesExecuted,
+      used_tool_calls: state.budgetsUsed.toolCalls,
+      used_tokens: state.budgetsUsed.tokensUsed,
+      retries_used: state.budgetsUsed.retriesUsed,
+      remaining_phases: Math.max(0, state.budgets.maxPhases - state.budgetsUsed.phasesExecuted),
+      remaining_tool_calls: Math.max(0, state.budgets.maxToolCalls - state.budgetsUsed.toolCalls),
+      remaining_tokens: Math.max(0, state.budgets.maxTokens - state.budgetsUsed.tokensUsed),
+      remaining_retries: Math.max(0, state.budgets.maxRetries - state.budgetsUsed.retriesUsed),
+    },
+  };
 }
 
 export async function runPlaybook(input: RunPlaybookInput): Promise<PlaybookRunState> {
@@ -556,6 +641,7 @@ export async function runPlaybook(input: RunPlaybookInput): Promise<PlaybookRunS
     currentPhaseId: playbook.entry_phase_id,
     phaseHistory: [],
     transitionsHistory: [],
+    escalations: [],
     context: initialContext,
     artifacts: initialArtifacts,
     budgets: {
@@ -617,6 +703,10 @@ export async function runPlaybook(input: RunPlaybookInput): Promise<PlaybookRunS
       | 'phase.entered'
       | 'transition.evaluated'
       | 'phase.completed'
+      | 'fan_out.started'
+      | 'fan_out.branch_completed'
+      | 'fan_out.limit_triggered'
+      | 'playbook.escalated'
       | 'playbook.finished'
       | 'playbook.aborted';
     operationId: string;
@@ -631,6 +721,8 @@ export async function runPlaybook(input: RunPlaybookInput): Promise<PlaybookRunS
     details?: Record<string, string | number | boolean | null>;
     traceActorId?: string;
     traceActorType?: 'runtime' | 'agent' | 'verification';
+    handoffTarget?: string;
+    handoffReason?: string;
     inputSummary?: string;
     outputSummary?: string;
   }) => {
@@ -662,6 +754,8 @@ export async function runPlaybook(input: RunPlaybookInput): Promise<PlaybookRunS
         actorId: params.traceActorId ?? 'playbook-engine',
         instructionId: playbook.id,
         instructionVersion: playbook.version,
+        ...(params.handoffTarget ? { handoffTarget: params.handoffTarget } : {}),
+        ...(params.handoffReason ? { handoffReason: params.handoffReason } : {}),
         ...(params.inputSummary ? { inputSummary: params.inputSummary.slice(0, 240) } : {}),
         ...(params.outputSummary ? { outputSummary: params.outputSummary.slice(0, 240) } : {}),
       },
@@ -670,7 +764,7 @@ export async function runPlaybook(input: RunPlaybookInput): Promise<PlaybookRunS
 
   persistRunSnapshot(state);
 
-  const finalize = (terminalStatus: PlaybookTerminalState, stopReason: string, errorMsg: string | null = null): PlaybookRunState => {
+  const finalize = (terminalStatus: PlaybookTerminalOutcome, stopReason: string, errorMsg: string | null = null): PlaybookRunState => {
     clearTimeout(timeoutHandle);
     activeControllers.delete(runId);
     state.status = terminalStatus;
@@ -700,6 +794,7 @@ export async function runPlaybook(input: RunPlaybookInput): Promise<PlaybookRunS
         terminalStatus,
         phasesExecuted: state.budgetsUsed.phasesExecuted,
         retriesUsed: state.budgetsUsed.retriesUsed,
+        escalationsCount: state.escalations.length,
       },
       traceActorType: 'verification',
       outputSummary: `${terminalStatus}: ${stopReason}`,
@@ -734,11 +829,7 @@ export async function runPlaybook(input: RunPlaybookInput): Promise<PlaybookRunS
         }
       }
 
-      const initialScope = {
-        artifacts: state.artifacts,
-        context: state.context,
-        budgets: state.budgets as unknown as Record<string, unknown>,
-      };
+      const initialScope = buildExpressionScope(playbook, state);
       for (const reqSpec of playbook.context_requirements) {
         const lookup = resolveExpressionPath(reqSpec.path, initialScope);
         if (reqSpec.required && !lookup.exists) {
@@ -773,13 +864,96 @@ export async function runPlaybook(input: RunPlaybookInput): Promise<PlaybookRunS
         });
       };
 
+      const escalateToManager = (params: {
+        phase: PlaybookPhase;
+        parentOpId: string;
+        trigger: PlaybookEscalationRecord['trigger'];
+        reason: string;
+        outcomeStatus: 'blocked' | 'partial';
+        completedBranchIds: string[];
+        skippedBranchIds: string[];
+      }): PlaybookEscalationRecord => {
+        const escalationOpId = `${params.parentOpId}-escalate-manager`;
+        state.childOperationIds.push(escalationOpId);
+        startOperation({
+          id: escalationOpId,
+          parentOperationId: rootOpId,
+          sessionId: input.sessionId,
+          messageId: input.messageId,
+          method: 'PLAYBOOK_ESCALATE_MANAGER',
+          path: `/api/intelligence/playbook/run/${playbook.id}/${params.phase.id}/escalate/role.manager`,
+        });
+        finishOperation(escalationOpId, 'completed');
+
+        const escalationRecord: PlaybookEscalationRecord = {
+          id: `esc-${runId}-${state.escalations.length + 1}`,
+          phaseId: params.phase.id,
+          targetRole: 'role.manager',
+          trigger: params.trigger,
+          reason: params.reason,
+          outcomeStatus: params.outcomeStatus,
+          completedBranchIds: params.completedBranchIds,
+          skippedBranchIds: params.skippedBranchIds,
+          operationId: escalationOpId,
+          timestamp: new Date().toISOString(),
+        };
+        state.escalations.push(escalationRecord);
+        state.artifacts.escalation = escalationRecord;
+
+        recordLifecycleEvent({
+          playbookEvent: 'fan_out.limit_triggered',
+          operationId: params.parentOpId,
+          parentOperationId: rootOpId,
+          category: 'subagent',
+          level: params.outcomeStatus === 'blocked' ? 'error' : 'warning',
+          status: 'failed',
+          title: `Сработал лимит fan_out (${params.outcomeStatus}): ${params.phase.name}`,
+          summary: params.reason,
+          phaseId: params.phase.id,
+          details: {
+            trigger: params.trigger,
+            outcomeStatus: params.outcomeStatus,
+            completedBranches: params.completedBranchIds.length,
+            skippedBranches: params.skippedBranchIds.length,
+          },
+          traceActorType: 'runtime',
+        });
+
+        recordLifecycleEvent({
+          playbookEvent: 'playbook.escalated',
+          operationId: escalationOpId,
+          parentOperationId: rootOpId,
+          category: 'agent',
+          level: params.outcomeStatus === 'blocked' ? 'error' : 'warning',
+          status: 'info',
+          title: `Эскалация на Manager: ${params.phase.name}`,
+          summary: params.reason,
+          phaseId: params.phase.id,
+          details: {
+            escalationId: escalationRecord.id,
+            escalationTarget: 'role.manager',
+            trigger: params.trigger,
+            outcomeStatus: params.outcomeStatus,
+            completedBranches: params.completedBranchIds.length,
+            skippedBranches: params.skippedBranchIds.length,
+          },
+          traceActorType: 'runtime',
+          handoffTarget: 'role.manager',
+          handoffReason: params.reason,
+          outputSummary: `Manager escalation (${params.outcomeStatus}): ${params.reason}`,
+        });
+
+        return escalationRecord;
+      };
+
       const applyTarget = (
         fromPhaseId: string,
         target: string,
         kind: PlaybookTransitionRecord['kind'],
         reason?: string,
         conditionResult?: boolean,
-      ): PlaybookTerminalState | null => {
+        extraDetails?: Record<string, string | number | boolean | null>,
+      ): PlaybookTerminalOutcome | null => {
         recordTransition({
           fromPhaseId,
           toTarget: target,
@@ -790,7 +964,14 @@ export async function runPlaybook(input: RunPlaybookInput): Promise<PlaybookRunS
         recordLifecycleEvent({
           playbookEvent: 'transition.evaluated',
           operationId: rootOpId,
-          level: kind === 'on_failure' || kind === 'budget_limit' || kind === 'admission_denied' ? 'warning' : 'info',
+          level:
+            kind === 'on_failure' ||
+            kind === 'budget_limit' ||
+            kind === 'fan_out_limit' ||
+            kind === 'unmatched_transition' ||
+            kind === 'admission_denied'
+              ? 'warning'
+              : 'info',
           status: 'info',
           title: `Переход: ${fromPhaseId} -> ${target}`,
           summary: reason || `Выбран переход (${kind}) к "${target}"`,
@@ -800,11 +981,12 @@ export async function runPlaybook(input: RunPlaybookInput): Promise<PlaybookRunS
             toTarget: target,
             transitionKind: kind,
             ...(typeof conditionResult === 'boolean' ? { conditionResult } : {}),
+            ...(extraDetails ?? {}),
           },
           outputSummary: `${fromPhaseId} -> ${target} (${kind})`,
         });
 
-        if (isPlaybookTerminalState(target)) {
+        if (isTerminalOutcome(target)) {
           return target;
         }
         if (!phaseMap.has(target)) {
@@ -839,6 +1021,17 @@ export async function runPlaybook(input: RunPlaybookInput): Promise<PlaybookRunS
           // Enforce max_phases budget before entering phase
           if (state.budgetsUsed.phasesExecuted >= state.budgets.maxPhases) {
             const limitMsg = `Достигнут лимит шагов Playbook (budgets.max_phases=${state.budgets.maxPhases}).`;
+            if (phase.fan_out) {
+              escalateToManager({
+                phase,
+                parentOpId: rootOpId,
+                trigger: 'fan_out_budget_limit',
+                reason: limitMsg,
+                outcomeStatus: 'blocked',
+                completedBranchIds: [],
+                skippedBranchIds: (phase.fan_out.branches ?? []).map((b) => b.id),
+              });
+            }
             applyTarget(phase.id, 'blocked', 'budget_limit', limitMsg);
             return finalize('blocked', limitMsg, limitMsg);
           }
@@ -941,11 +1134,7 @@ export async function runPlaybook(input: RunPlaybookInput): Promise<PlaybookRunS
           }
 
           // Check entry_condition
-          const scopeNow = {
-            artifacts: state.artifacts,
-            context: state.context,
-            budgets: state.budgets as unknown as Record<string, unknown>,
-          };
+          const scopeNow = buildExpressionScope(playbook, state);
           if (phase.entry_condition) {
             const entryPassed = evaluatePlaybookExpression(phase.entry_condition, scopeNow);
             if (!entryPassed) {
@@ -1024,6 +1213,800 @@ export async function runPlaybook(input: RunPlaybookInput): Promise<PlaybookRunS
 
           state.budgetsUsed.phasesExecuted += 1;
           const phaseSignal = AbortSignal.any([combinedSignal, childSignal]);
+
+          // Controlled parallel fan_out branch execution when phase.fan_out is configured
+          if (phase.fan_out) {
+            const fanOutSpec = phase.fan_out;
+            const effectiveMaxConcurrency = Math.min(
+              fanOutSpec.max_concurrency,
+              MAX_FAN_OUT_CONCURRENCY,
+              fanOutSpec.max_branches,
+              MAX_FAN_OUT_BRANCHES,
+            );
+            const effectiveMaxBranches = Math.min(fanOutSpec.max_branches, MAX_FAN_OUT_BRANCHES);
+
+            type PlannedBranch = {
+              id: string;
+              name: string;
+              objective?: string;
+              phase_id?: string;
+              role: string;
+              activity_type: PlaybookActivityType;
+              read_only: boolean;
+              input?: Record<string, unknown>;
+            };
+
+            const plannedBranches: PlannedBranch[] = [];
+            const usedBranchIds = new Set<string>();
+            const pushBranch = (raw: {
+              id: string;
+              name: string;
+              objective?: string;
+              phase_id?: string;
+              role?: string;
+              activity_type?: PlaybookActivityType;
+              read_only?: boolean;
+              input?: Record<string, unknown>;
+            }) => {
+              let uniqueId = raw.id;
+              let suffix = 2;
+              while (usedBranchIds.has(uniqueId)) {
+                uniqueId = `${raw.id}_${suffix}`;
+                suffix += 1;
+              }
+              usedBranchIds.add(uniqueId);
+              plannedBranches.push({
+                id: uniqueId,
+                name: raw.name,
+                objective: raw.objective,
+                phase_id: raw.phase_id,
+                role: raw.role ?? fanOutSpec.branch_role ?? phase.role,
+                activity_type: raw.activity_type ?? fanOutSpec.branch_activity_type ?? phase.activity_type,
+                read_only: raw.read_only ?? phase.read_only,
+                input: raw.input,
+              });
+            };
+
+            for (const b of fanOutSpec.branches ?? []) {
+              pushBranch(b);
+            }
+            if (fanOutSpec.source_path) {
+              const sourceLookup = resolveExpressionPath(fanOutSpec.source_path, buildExpressionScope(playbook, state));
+              if (Array.isArray(sourceLookup.value)) {
+                sourceLookup.value.forEach((entry, idx) => {
+                  if (isPlainObject(entry)) {
+                    const idCandidate = typeof entry.id === 'string' && entry.id.trim()
+                      ? entry.id.trim()
+                      : `item_${idx + 1}`;
+                    const nameCandidate = typeof entry.name === 'string' && entry.name.trim()
+                      ? entry.name.trim()
+                      : idCandidate;
+                    pushBranch({
+                      id: idCandidate,
+                      name: nameCandidate,
+                      objective: typeof entry.objective === 'string' ? entry.objective : undefined,
+                      role: typeof entry.role === 'string' ? entry.role : undefined,
+                      activity_type:
+                        entry.activity_type === 'analysis' ||
+                        entry.activity_type === 'execution' ||
+                        entry.activity_type === 'verification'
+                          ? entry.activity_type
+                          : undefined,
+                      read_only: typeof entry.read_only === 'boolean' ? entry.read_only : undefined,
+                      input: entry,
+                    });
+                  } else {
+                    pushBranch({
+                      id: `item_${idx + 1}`,
+                      name: `Ветка ${idx + 1}: ${String(entry)}`,
+                      input: { item: entry, index: idx },
+                    });
+                  }
+                });
+              }
+            }
+
+            recordLifecycleEvent({
+              playbookEvent: 'fan_out.started',
+              operationId: childOpId,
+              parentOperationId: rootOpId,
+              category: 'subagent',
+              level: 'info',
+              status: 'running',
+              title: `Запуск fan_out: ${phase.name} (${plannedBranches.length} веток)`,
+              summary: `max_concurrency=${effectiveMaxConcurrency}, max_branches=${effectiveMaxBranches}`,
+              phaseId: phase.id,
+              details: {
+                totalRequested: plannedBranches.length,
+                maxConcurrency: effectiveMaxConcurrency,
+                maxBranches: effectiveMaxBranches,
+                maxDepth: MAX_FAN_OUT_DEPTH,
+              },
+              traceActorType: 'runtime',
+            });
+
+            let limitTriggered: {
+              trigger: PlaybookEscalationRecord['trigger'];
+              reason: string;
+            } | null = null;
+
+            if (fanOutSpec.allow_nested !== undefined && fanOutSpec.allow_nested !== false) {
+              limitTriggered = {
+                trigger: 'fan_out_nested_forbidden',
+                reason: `Вложенный fan_out запрещён на фазе "${phase.id}" (allow_nested=true).`,
+              };
+            } else if (plannedBranches.length > effectiveMaxBranches) {
+              limitTriggered = {
+                trigger: 'fan_out_max_branches',
+                reason: `Превышен лимит веток fan_out на фазе "${phase.id}": запрошено ${plannedBranches.length}, разрешено max_branches=${effectiveMaxBranches}.`,
+              };
+            }
+
+            const branchResultsByIndex = new Map<number, PlaybookFanOutBranchRecord>();
+            const confirmedBranchReads: string[] = [];
+            let maxObservedConcurrency = 0;
+            let launchedCount = 0;
+
+            if (!limitTriggered && plannedBranches.length > 0) {
+              let nextIdx = 0;
+              let activeCount = 0;
+              let stopLaunching = false;
+              const baseArtifactsSnapshot = structuredClone(state.artifacts);
+              const baseContextSnapshot = structuredClone(state.context);
+
+              await new Promise<void>((resolveAll) => {
+                const trySchedule = () => {
+                  if (stopLaunching || phaseSignal.aborted) {
+                    if (activeCount === 0) resolveAll();
+                    return;
+                  }
+
+                  while (!stopLaunching && !phaseSignal.aborted && activeCount < effectiveMaxConcurrency && nextIdx < plannedBranches.length) {
+                    const idx = nextIdx;
+                    const branch = plannedBranches[idx];
+
+                    // Pre-launch runaway & budget checks
+                    if (launchedCount >= effectiveMaxBranches) {
+                      limitTriggered = {
+                        trigger: 'fan_out_max_branches',
+                        reason: `Остановлен runaway fan_out на фазе "${phase.id}": достигнут лимит веток max_branches=${effectiveMaxBranches}.`,
+                      };
+                      stopLaunching = true;
+                      break;
+                    }
+                    if (state.budgetsUsed.phasesExecuted >= state.budgets.maxPhases) {
+                      limitTriggered = {
+                        trigger: 'fan_out_budget_limit',
+                        reason: `Остановлен fan_out на фазе "${phase.id}": исчерпан глобальный бюджет шагов (budgets.max_phases=${state.budgets.maxPhases}).`,
+                      };
+                      stopLaunching = true;
+                      break;
+                    }
+
+                    const targetRefPhase = branch.phase_id ? phaseMap.get(branch.phase_id) : undefined;
+                    if (targetRefPhase?.fan_out) {
+                      limitTriggered = {
+                        trigger: 'fan_out_nested_forbidden',
+                        reason: `Остановлен вложенный fan_out: ветка "${branch.id}" ссылается на фазу "${targetRefPhase.id}" с fan_out (max depth=${MAX_FAN_OUT_DEPTH}).`,
+                      };
+                      stopLaunching = true;
+                      break;
+                    }
+
+                    nextIdx += 1;
+                    launchedCount += 1;
+                    state.budgetsUsed.phasesExecuted += 1;
+                    activeCount += 1;
+                    if (activeCount > maxObservedConcurrency) {
+                      maxObservedConcurrency = activeCount;
+                    }
+
+                    const branchStartMs = Date.now();
+                    const branchStartedAt = new Date(branchStartMs).toISOString();
+                    const safeBranchId = branch.id.replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 32);
+                    const branchOpId = `${childOpId}-b${idx + 1}-${safeBranchId}`;
+                    state.childOperationIds.push(branchOpId);
+
+                    const branchOpSignal = startOperation({
+                      id: branchOpId,
+                      parentOperationId: childOpId,
+                      sessionId: input.sessionId,
+                      messageId: input.messageId,
+                      method: 'PLAYBOOK_FAN_OUT_BRANCH',
+                      path: `/api/intelligence/playbook/run/${playbook.id}/${phase.id}/branches/${branch.id}`,
+                    });
+                    const branchSignal = AbortSignal.any([phaseSignal, branchOpSignal]);
+
+                    const effectivePhaseForBranch: PlaybookPhase = {
+                      ...(targetRefPhase ?? phase),
+                      id: `${phase.id}::${branch.id}`,
+                      name: branch.name,
+                      role: branch.role,
+                      activity_type: branch.activity_type,
+                      read_only: phase.read_only ? true : branch.read_only,
+                      fan_out: undefined,
+                    };
+
+                    const branchAdmission = checkPhaseRoleAdmission(effectivePhaseForBranch, {
+                      projectAllowedTools: currentProjectTools,
+                      roleProfiles: input.roleProfiles,
+                    });
+
+                    void (async () => {
+                      let bOutcome: PlaybookPhaseOutcome;
+                      const bHandoff: AgentHandoffContract = {
+                        ...handoff,
+                        taskId: `${runId}:${phase.id}:branch:${branch.id}:${currentAttempt}`,
+                        operationId: branchOpId,
+                        parentOperationId: childOpId,
+                        toRole: branchAdmission.contract?.knowledgeDocId ?? branch.role,
+                        objective: branch.objective || `[${phase.name} / ${branch.name}] ${String(baseContextSnapshot.objective ?? playbook.description)}`,
+                        allowedCapabilities: branchAdmission.effectiveCapabilities,
+                      };
+
+                      if (!branchAdmission.admitted) {
+                        const admReason = branchAdmission.reasons.join('; ');
+                        bOutcome = {
+                          status: 'blocked',
+                          summary: `Допуск роли для ветки "${branch.id}" отклонён: ${admReason}`,
+                          error: admReason,
+                        };
+                      } else if (branch.read_only === false && phase.read_only) {
+                        bOutcome = {
+                          status: 'blocked',
+                          summary: `Ветка "${branch.id}" нарушает read_only=true родительской фазы.`,
+                          error: 'Попытка ослабить read_only в ветке fan_out.',
+                        };
+                      } else {
+                        const executor =
+                          input.phaseHandler ??
+                          input.phaseExecutors?.[effectivePhaseForBranch.activity_type] ??
+                          defaultExecutors[effectivePhaseForBranch.activity_type];
+                        try {
+                          bOutcome = await runWithAgentOperationContext(
+                            { operationId: branchOpId, sessionId: input.sessionId, messageId: input.messageId },
+                            () =>
+                              executor({
+                                runId,
+                                playbook,
+                                phase: effectivePhaseForBranch,
+                                attempt: currentAttempt,
+                                operationId: branchOpId,
+                                rootOperationId: rootOpId,
+                                projectId: input.projectId,
+                                admission: branchAdmission,
+                                handoff: bHandoff,
+                                context: {
+                                  ...structuredClone(baseContextSnapshot),
+                                  branchId: branch.id,
+                                  branchName: branch.name,
+                                  ...(branch.input ? { branchInput: structuredClone(branch.input) } : {}),
+                                  ...(branch.objective ? { objective: branch.objective } : {}),
+                                },
+                                artifacts: structuredClone(baseArtifactsSnapshot),
+                                branchId: branch.id,
+                                branchName: branch.name,
+                                branchInput: branch.input ? structuredClone(branch.input) : undefined,
+                                fanOutDepth: 1,
+                                budgetsRemaining: {
+                                  phases: Math.max(0, state.budgets.maxPhases - state.budgetsUsed.phasesExecuted),
+                                  toolCalls: Math.max(0, state.budgets.maxToolCalls - state.budgetsUsed.toolCalls),
+                                  tokens: Math.max(0, state.budgets.maxTokens - state.budgetsUsed.tokensUsed),
+                                  retries: Math.max(0, state.budgets.maxRetries - state.budgetsUsed.retriesUsed),
+                                },
+                                signal: branchSignal,
+                              }),
+                          );
+                        } catch (err) {
+                          const aborted = branchSignal.aborted || phaseSignal.aborted || combinedSignal.aborted;
+                          const errMsg = err instanceof Error ? err.message : 'Исключение при выполнении ветки fan_out';
+                          bOutcome = {
+                            status: aborted ? 'cancelled' : 'failed',
+                            summary: errMsg,
+                            error: errMsg,
+                          };
+                        }
+                      }
+
+                      state.budgetsUsed.toolCalls += Math.max(0, bOutcome.toolCallsUsed ?? 0);
+                      state.budgetsUsed.tokensUsed += Math.max(0, bOutcome.tokensUsed ?? 0);
+
+                      const bCancelled = branchSignal.aborted || phaseSignal.aborted || combinedSignal.aborted || bOutcome.status === 'cancelled';
+                      const attemptedNested =
+                        bOutcome.nestedFanOut !== undefined ||
+                        (Array.isArray(bOutcome.spawnBranches) && bOutcome.spawnBranches.length > 0);
+
+                      let finalBranchStatus: PlaybookFanOutBranchRecord['status'];
+                      let branchErr = bOutcome.error;
+
+                      if (bCancelled) {
+                        finalBranchStatus = 'cancelled';
+                        finishOperation(branchOpId, 'cancelled');
+                      } else if (attemptedNested) {
+                        finalBranchStatus = 'blocked';
+                        branchErr = `Ветка "${branch.id}" попыталась запустить вложенный fan_out (запрещено, max depth=${MAX_FAN_OUT_DEPTH}).`;
+                        finishOperation(branchOpId, 'failed');
+                        if (!limitTriggered) {
+                          limitTriggered = {
+                            trigger: 'fan_out_nested_forbidden',
+                            reason: branchErr,
+                          };
+                        }
+                        stopLaunching = true;
+                      } else {
+                        const bConfirmedReads = bOutcome.confirmedReadFiles ?? [];
+                        const bConfirmedChecks = bOutcome.confirmedChecks ?? [];
+                        const bWorker: WorkerResultContract = {
+                          schemaVersion: 1,
+                          taskId: bHandoff.taskId,
+                          operationId: branchOpId,
+                          status: bOutcome.status,
+                          summary: bOutcome.summary || `Ветка "${branch.name}" завершена (${bOutcome.status})`,
+                          findings: Array.isArray(bOutcome.workerResult?.findings) ? bOutcome.workerResult!.findings : [],
+                          filesInspected: Array.isArray(bOutcome.workerResult?.filesInspected)
+                            ? bOutcome.workerResult!.filesInspected
+                            : bConfirmedReads,
+                          checks: Array.isArray(bOutcome.workerResult?.checks) ? bOutcome.workerResult!.checks : [],
+                          unresolvedQuestions: Array.isArray(bOutcome.workerResult?.unresolvedQuestions)
+                            ? bOutcome.workerResult!.unresolvedQuestions
+                            : [],
+                          limitations: Array.isArray(bOutcome.workerResult?.limitations)
+                            ? bOutcome.workerResult!.limitations
+                            : bOutcome.error
+                              ? [bOutcome.error]
+                              : [],
+                        };
+                        const bCheck = validateWorkerResult(bWorker, bHandoff, {
+                          confirmedReadFiles: bConfirmedReads,
+                          confirmedChecks: bConfirmedChecks,
+                        });
+                        if (!bCheck.ok && bOutcome.status === 'completed') {
+                          finalBranchStatus = 'failed';
+                          branchErr = bCheck.errors.join('; ');
+                        } else {
+                          finalBranchStatus = bOutcome.status;
+                        }
+                        if (finalBranchStatus === 'completed') {
+                          for (const f of bConfirmedReads) {
+                            if (!confirmedBranchReads.includes(f)) confirmedBranchReads.push(f);
+                          }
+                        }
+                        finishOperation(branchOpId, finalBranchStatus === 'completed' ? 'completed' : 'failed');
+                      }
+
+                      const branchDuration = Date.now() - branchStartMs;
+                      const isolatedBranchArtifacts = isPlainObject(bOutcome.artifactsPatch)
+                        ? structuredClone(bOutcome.artifactsPatch)
+                        : {};
+
+                      const bRecord: PlaybookFanOutBranchRecord = {
+                        branchId: branch.id,
+                        branchName: branch.name,
+                        taskId: bHandoff.taskId,
+                        phaseId: phase.id,
+                        roleId: branchAdmission.roleId,
+                        operationId: branchOpId,
+                        status: finalBranchStatus,
+                        startedAt: branchStartedAt,
+                        finishedAt: new Date().toISOString(),
+                        durationMs: branchDuration,
+                        summary: bOutcome.summary,
+                        artifacts: isolatedBranchArtifacts,
+                        ...(branchErr ? { error: branchErr } : {}),
+                      };
+                      branchResultsByIndex.set(idx, bRecord);
+
+                      recordLifecycleEvent({
+                        playbookEvent: 'fan_out.branch_completed',
+                        operationId: branchOpId,
+                        parentOperationId: childOpId,
+                        category: 'subagent',
+                        level: finalBranchStatus === 'completed' ? 'info' : 'warning',
+                        status:
+                          finalBranchStatus === 'completed'
+                            ? 'completed'
+                            : finalBranchStatus === 'cancelled'
+                              ? 'cancelled'
+                              : 'failed',
+                        title: `Ветка fan_out [${finalBranchStatus}]: ${branch.name}`,
+                        summary: bOutcome.summary,
+                        phaseId: phase.id,
+                        durationMs: branchDuration,
+                        details: {
+                          branchId: branch.id,
+                          branchStatus: finalBranchStatus,
+                        },
+                        traceActorId: branchAdmission.roleId,
+                        traceActorType: 'agent',
+                      });
+
+                      if (fanOutSpec.failure_policy === 'fail_fast' && finalBranchStatus !== 'completed') {
+                        stopLaunching = true;
+                      }
+
+                      activeCount -= 1;
+                      if (activeCount === 0 && (stopLaunching || phaseSignal.aborted || nextIdx >= plannedBranches.length)) {
+                        resolveAll();
+                      } else {
+                        trySchedule();
+                      }
+                    })();
+                  }
+
+                  if (activeCount === 0) {
+                    resolveAll();
+                  }
+                };
+
+                trySchedule();
+              });
+            }
+
+            // Deterministic branch aggregation by input index (never clobbering across branches)
+            const orderedRecords: PlaybookFanOutBranchRecord[] = [];
+            const skippedBranchIds: string[] = [];
+            for (let i = 0; i < plannedBranches.length; i += 1) {
+              const rec = branchResultsByIndex.get(i);
+              if (rec) orderedRecords.push(rec);
+              else skippedBranchIds.push(plannedBranches[i].id);
+            }
+
+            const completedBranchIds = orderedRecords.filter((r) => r.status === 'completed').map((r) => r.branchId);
+            const failedBranchIds = orderedRecords.filter((r) => r.status === 'failed').map((r) => r.branchId);
+            const blockedBranchIds = orderedRecords.filter((r) => r.status === 'blocked').map((r) => r.branchId);
+            const cancelledBranchIds = orderedRecords.filter((r) => r.status === 'cancelled').map((r) => r.branchId);
+
+            if (!isPlainObject(state.artifacts.branches)) {
+              state.artifacts.branches = {};
+            }
+            const branchesArtifactsMap = state.artifacts.branches as Record<string, unknown>;
+            const branchesByIdSummary: Record<string, unknown> = {};
+            for (const rec of orderedRecords) {
+              const entry = {
+                branchId: rec.branchId,
+                branchName: rec.branchName,
+                taskId: rec.taskId,
+                status: rec.status,
+                summary: rec.summary,
+                artifacts: structuredClone(rec.artifacts),
+                ...(rec.error ? { error: rec.error } : {}),
+              };
+              branchesArtifactsMap[rec.branchId] = entry;
+              branchesByIdSummary[rec.branchId] = entry;
+            }
+
+            const aggregatedResults = orderedRecords.map((rec) => ({
+              branchId: rec.branchId,
+              branchName: rec.branchName,
+              taskId: rec.taskId,
+              status: rec.status,
+              summary: rec.summary,
+              artifacts: structuredClone(rec.artifacts),
+            }));
+
+            if (!isPlainObject(state.artifacts.fan_out)) {
+              state.artifacts.fan_out = {};
+            }
+            const fanOutAggregate = {
+              phaseId: phase.id,
+              totalRequested: plannedBranches.length,
+              launchedCount,
+              skippedCount: skippedBranchIds.length,
+              maxConcurrency: effectiveMaxConcurrency,
+              maxBranches: effectiveMaxBranches,
+              maxObservedConcurrency,
+              truncatedByLimit: Boolean(limitTriggered),
+              limitReason: limitTriggered?.reason ?? null,
+              completedCount: completedBranchIds.length,
+              failedCount: failedBranchIds.length,
+              blockedCount: blockedBranchIds.length,
+              cancelledCount: cancelledBranchIds.length,
+              branchesOrder: orderedRecords.map((r) => r.branchId),
+              branchesById: branchesByIdSummary,
+              aggregatedResults,
+            };
+            (state.artifacts.fan_out as Record<string, unknown>)[phase.id] = fanOutAggregate;
+            state.artifacts[`phase_${phase.id}`] = fanOutAggregate;
+            if (fanOutSpec.merge_key) {
+              state.artifacts[fanOutSpec.merge_key] = aggregatedResults;
+            }
+            if (confirmedBranchReads.length > 0) {
+              const prevFiles = Array.isArray(state.artifacts.files_read)
+                ? state.artifacts.files_read.filter((p): p is string => typeof p === 'string')
+                : [];
+              state.artifacts.files_read = [...new Set([...prevFiles, ...confirmedBranchReads])];
+            }
+
+            const phaseDurationMs = Date.now() - phaseStartedMs;
+
+            // 1) Cancellation / timeout cascade wins
+            if (combinedSignal.aborted || cancelledBranchIds.length > 0) {
+              finishOperation(childOpId, 'cancelled');
+              const cancelReason = timedOutByBudget
+                ? `Превышен бюджет длительности Playbook (${playbook.budgets.max_duration_ms} мс).`
+                : 'Выполнение параллельных веток fan_out отменено.';
+              state.phaseHistory.push({
+                phaseId: phase.id,
+                phaseName: phase.name,
+                activityType: phase.activity_type,
+                roleId: admission.roleId,
+                operationId: childOpId,
+                attempt: currentAttempt,
+                status: 'cancelled',
+                startedAt: phaseStartedAt,
+                finishedAt: new Date().toISOString(),
+                durationMs: phaseDurationMs,
+                summary: cancelReason,
+                handoff,
+                fanOut: {
+                  totalRequested: plannedBranches.length,
+                  launchedCount,
+                  maxConcurrency: effectiveMaxConcurrency,
+                  maxBranches: effectiveMaxBranches,
+                  maxObservedConcurrency,
+                  truncatedByLimit: Boolean(limitTriggered),
+                  ...(limitTriggered ? { limitReason: limitTriggered.reason } : {}),
+                  branches: orderedRecords,
+                },
+                error: cancelReason,
+              });
+              recordLifecycleEvent({
+                playbookEvent: 'phase.completed',
+                operationId: childOpId,
+                parentOperationId: rootOpId,
+                category: 'subagent',
+                level: 'warning',
+                status: 'cancelled',
+                title: `Фаза fan_out отменена: ${phase.name}`,
+                summary: cancelReason,
+                phaseId: phase.id,
+                durationMs: phaseDurationMs,
+                traceActorId: admission.roleId,
+              });
+              const targetState: PlaybookTerminalState = timedOutByBudget ? 'failed' : 'cancelled';
+              applyTarget(phase.id, targetState, timedOutByBudget ? 'budget_limit' : 'cancelled', cancelReason);
+              return finalize(targetState, cancelReason, timedOutByBudget ? cancelReason : null);
+            }
+
+            // 2) Runaway / limit protection -> blocked (0 completed) or partial (>0 completed) + Manager escalation
+            if (limitTriggered) {
+              const outcomeStatus: 'blocked' | 'partial' = completedBranchIds.length > 0 ? 'partial' : 'blocked';
+              finishOperation(childOpId, 'failed');
+
+              escalateToManager({
+                phase,
+                parentOpId: childOpId,
+                trigger: limitTriggered.trigger,
+                reason: limitTriggered.reason,
+                outcomeStatus,
+                completedBranchIds,
+                skippedBranchIds,
+              });
+
+              const fanOutPhaseRecord: PlaybookPhaseExecutionRecord = {
+                phaseId: phase.id,
+                phaseName: phase.name,
+                activityType: phase.activity_type,
+                roleId: admission.roleId,
+                operationId: childOpId,
+                attempt: currentAttempt,
+                status: outcomeStatus,
+                startedAt: phaseStartedAt,
+                finishedAt: new Date().toISOString(),
+                durationMs: phaseDurationMs,
+                summary: `${limitTriggered.reason} (завершено веток: ${completedBranchIds.length}/${plannedBranches.length})`,
+                handoff,
+                fanOut: {
+                  totalRequested: plannedBranches.length,
+                  launchedCount,
+                  maxConcurrency: effectiveMaxConcurrency,
+                  maxBranches: effectiveMaxBranches,
+                  maxObservedConcurrency,
+                  truncatedByLimit: true,
+                  limitReason: limitTriggered.reason,
+                  branches: orderedRecords,
+                },
+                error: limitTriggered.reason,
+              };
+              state.phaseHistory.push(fanOutPhaseRecord);
+
+              recordLifecycleEvent({
+                playbookEvent: 'phase.completed',
+                operationId: childOpId,
+                parentOperationId: rootOpId,
+                category: 'subagent',
+                level: outcomeStatus === 'blocked' ? 'error' : 'warning',
+                status: 'failed',
+                title: `Фаза fan_out остановлена (${outcomeStatus}): ${phase.name}`,
+                summary: fanOutPhaseRecord.summary,
+                phaseId: phase.id,
+                durationMs: phaseDurationMs,
+                details: {
+                  phaseStatus: outcomeStatus,
+                  completedBranches: completedBranchIds.length,
+                  skippedBranches: skippedBranchIds.length,
+                },
+                traceActorId: admission.roleId,
+                traceActorType: 'runtime',
+              });
+
+              applyTarget(phase.id, outcomeStatus, 'fan_out_limit', limitTriggered.reason, false, {
+                escalationTarget: 'role.manager',
+                completedBranches: completedBranchIds.length,
+                skippedBranches: skippedBranchIds.length,
+              });
+              return finalize(outcomeStatus, limitTriggered.reason, limitTriggered.reason);
+            }
+
+            // 3) Evaluate bounded fan_out completion / failure / outputs / exit_condition
+            const hasBlockingOrFailedBranch = failedBranchIds.length > 0 || blockedBranchIds.length > 0;
+            const fanOutStatus: 'completed' | 'failed' | 'blocked' =
+              blockedBranchIds.length > 0 && completedBranchIds.length === 0
+                ? 'blocked'
+                : hasBlockingOrFailedBranch
+                  ? 'failed'
+                  : 'completed';
+
+            let missingOutputErr: string | null = null;
+            if (fanOutStatus === 'completed') {
+              for (const expectedOut of phase.expected_outputs) {
+                if (expectedOut.required && !Object.hasOwn(state.artifacts, expectedOut.id)) {
+                  missingOutputErr = `Отсутствует обязательный результат фазы "${phase.id}": "${expectedOut.id}".`;
+                  break;
+                }
+              }
+            }
+            let exitErr: string | null = null;
+            if (fanOutStatus === 'completed' && !missingOutputErr && phase.exit_condition) {
+              if (!evaluatePlaybookExpression(phase.exit_condition, buildExpressionScope(playbook, state))) {
+                exitErr = `exit_condition фазы "${phase.id}" не выполнено.`;
+              }
+            }
+
+            const finalFanOutStatus: 'completed' | 'failed' | 'blocked' = missingOutputErr
+              ? 'blocked'
+              : exitErr
+                ? 'failed'
+                : fanOutStatus;
+            const fanOutSummary =
+              `Параллельный fan_out (${phase.name}): завершено ${completedBranchIds.length}/${plannedBranches.length}` +
+              (failedBranchIds.length > 0 ? `, ошибок: ${failedBranchIds.length}` : '') +
+              (blockedBranchIds.length > 0 ? `, заблокировано: ${blockedBranchIds.length}` : '') +
+              ` (maxConcurrency=${effectiveMaxConcurrency}, observed=${maxObservedConcurrency}).`;
+            const fanOutErr = missingOutputErr || exitErr || (hasBlockingOrFailedBranch ? fanOutSummary : undefined);
+
+            finishOperation(childOpId, finalFanOutStatus === 'completed' ? 'completed' : 'failed');
+
+            const phaseRecord: PlaybookPhaseExecutionRecord = {
+              phaseId: phase.id,
+              phaseName: phase.name,
+              activityType: phase.activity_type,
+              roleId: admission.roleId,
+              operationId: childOpId,
+              attempt: currentAttempt,
+              status: finalFanOutStatus,
+              startedAt: phaseStartedAt,
+              finishedAt: new Date().toISOString(),
+              durationMs: phaseDurationMs,
+              summary: fanOutSummary,
+              handoff,
+              fanOut: {
+                totalRequested: plannedBranches.length,
+                launchedCount,
+                maxConcurrency: effectiveMaxConcurrency,
+                maxBranches: effectiveMaxBranches,
+                maxObservedConcurrency,
+                truncatedByLimit: false,
+                branches: orderedRecords,
+              },
+              ...(fanOutErr ? { error: fanOutErr } : {}),
+            };
+            state.phaseHistory.push(phaseRecord);
+
+            recordLifecycleEvent({
+              playbookEvent: 'phase.completed',
+              operationId: childOpId,
+              parentOperationId: rootOpId,
+              category: 'subagent',
+              level: finalFanOutStatus === 'completed' ? 'info' : 'error',
+              status: finalFanOutStatus === 'completed' ? 'completed' : 'failed',
+              title: `Фаза fan_out ${finalFanOutStatus === 'completed' ? 'завершена' : 'остановлена'}: ${phase.name}`,
+              summary: fanOutSummary,
+              phaseId: phase.id,
+              durationMs: phaseDurationMs,
+              details: {
+                phaseStatus: finalFanOutStatus,
+                completedBranches: completedBranchIds.length,
+                failedBranches: failedBranchIds.length,
+                maxObservedConcurrency,
+              },
+              traceActorId: admission.roleId,
+              traceActorType: 'agent',
+              outputSummary: fanOutSummary,
+            });
+
+            if (finalFanOutStatus !== 'completed') {
+              const failureTarget = phase.on_failure?.target ?? (finalFanOutStatus === 'blocked' ? 'blocked' : 'failed');
+              const failureReason = phase.on_failure?.reason || fanOutErr || fanOutSummary;
+              const terminal = applyTarget(
+                phase.id,
+                failureTarget,
+                missingOutputErr ? 'exit_blocked' : 'on_failure',
+                failureReason,
+              );
+              if (terminal) {
+                return finalize(terminal, failureReason, fanOutErr || failureReason);
+              }
+              persistRunSnapshot(state);
+              continue;
+            }
+
+            // Transition routing after completed fan_out phase
+            if (phase.next) {
+              phaseRecord.selectedTransition = { when: 'next', target: phase.next, matched: true };
+              const terminal = applyTarget(phase.id, phase.next, 'next', `Последовательный переход к "${phase.next}".`, true);
+              if (terminal) {
+                return finalize(terminal, `Сценарий "${playbook.name}" успешно завершён.`);
+              }
+              persistRunSnapshot(state);
+              continue;
+            }
+
+            if (Array.isArray(phase.transitions)) {
+              const transitionScope = buildExpressionScope(playbook, state);
+              let matchedTarget: string | null = null;
+              let matchedWhen = '';
+              for (const tr of phase.transitions) {
+                if (tr.when === 'always') {
+                  matchedTarget = tr.target;
+                  matchedWhen = 'always';
+                  break;
+                }
+                if (evaluatePlaybookExpression(tr.when, transitionScope)) {
+                  matchedTarget = tr.target;
+                  matchedWhen = JSON.stringify(tr.when);
+                  break;
+                }
+              }
+
+              if (!matchedTarget) {
+                const noMatchMsg = `Ни одно условие transitions в фазе "${phase.id}" не сработало и fallback when="always" отсутствует.`;
+                const target = phase.on_failure?.target ?? 'blocked';
+                const combinedReason = phase.on_failure?.reason ? `${noMatchMsg} (${phase.on_failure.reason})` : noMatchMsg;
+                const terminal = applyTarget(phase.id, target, 'unmatched_transition', combinedReason, false, {
+                  unmatchedTransitions: true,
+                });
+                if (terminal) {
+                  return finalize(terminal, combinedReason, combinedReason);
+                }
+                persistRunSnapshot(state);
+                continue;
+              }
+
+              phaseRecord.selectedTransition = { when: matchedWhen, target: matchedTarget, matched: true };
+              const terminal = applyTarget(
+                phase.id,
+                matchedTarget,
+                'transition',
+                `Условие ${matchedWhen} -> "${matchedTarget}".`,
+                true,
+              );
+              if (terminal) {
+                return finalize(
+                  terminal,
+                  terminal === 'completed'
+                    ? `Сценарий "${playbook.name}" завершён по переходу.`
+                    : `Сценарий остановлен в состоянии "${terminal}" после фазы "${phase.id}".`,
+                  terminal === 'failed' ? `Переход к состоянию failed после фазы "${phase.id}".` : null,
+                );
+              }
+              persistRunSnapshot(state);
+              continue;
+            }
+
+            return finalize('failed', `У фазы "${phase.id}" отсутствует выходной переход.`, 'Missing phase transition');
+          }
+
           const executor =
             input.phaseHandler ??
             input.phaseExecutors?.[phase.activity_type] ??
@@ -1046,6 +2029,7 @@ export async function runPlaybook(input: RunPlaybookInput): Promise<PlaybookRunS
                   handoff,
                   context: structuredClone(state.context),
                   artifacts: structuredClone(state.artifacts),
+                  fanOutDepth: 0,
                   budgetsRemaining: {
                     phases: Math.max(0, state.budgets.maxPhases - state.budgetsUsed.phasesExecuted),
                     toolCalls: Math.max(0, state.budgets.maxToolCalls - state.budgetsUsed.toolCalls),
@@ -1163,11 +2147,7 @@ export async function runPlaybook(input: RunPlaybookInput): Promise<PlaybookRunS
           // Check exit_condition when phase reported completed
           let exitConditionFailed: string | null = null;
           if (effectiveStatus === 'completed' && !missingRequiredOutput && phase.exit_condition) {
-            const exitScope = {
-              artifacts: state.artifacts,
-              context: state.context,
-              budgets: state.budgets as unknown as Record<string, unknown>,
-            };
+            const exitScope = buildExpressionScope(playbook, state);
             if (!evaluatePlaybookExpression(phase.exit_condition, exitScope)) {
               exitConditionFailed = `exit_condition фазы "${phase.id}" не выполнено.`;
             }
@@ -1257,20 +2237,19 @@ export async function runPlaybook(input: RunPlaybookInput): Promise<PlaybookRunS
           }
 
           if (Array.isArray(phase.transitions)) {
-            const transitionScope = {
-              artifacts: state.artifacts,
-              context: state.context,
-              budgets: state.budgets as unknown as Record<string, unknown>,
-            };
+            const transitionScope = buildExpressionScope(playbook, state);
             let matchedTarget: string | null = null;
             let matchedWhen = '';
+            const evaluatedConditions: Array<{ when: string; matched: boolean }> = [];
             for (const tr of phase.transitions) {
               if (tr.when === 'always') {
                 matchedTarget = tr.target;
                 matchedWhen = 'always';
+                evaluatedConditions.push({ when: 'always', matched: true });
                 break;
               }
               const exprResult = evaluatePlaybookExpression(tr.when, transitionScope);
+              evaluatedConditions.push({ when: JSON.stringify(tr.when), matched: exprResult });
               if (exprResult) {
                 matchedTarget = tr.target;
                 matchedWhen = JSON.stringify(tr.when);
@@ -1279,11 +2258,26 @@ export async function runPlaybook(input: RunPlaybookInput): Promise<PlaybookRunS
             }
 
             if (!matchedTarget) {
-              const noMatchTarget = phase.on_failure?.target ?? 'failed';
-              const noMatchReason = phase.on_failure?.reason || `Ни одно условие transitions в фазе "${phase.id}" не сработало.`;
-              const terminal = applyTarget(phase.id, noMatchTarget, 'on_failure', noMatchReason, false);
+              const noMatchMsg = `Ни одно условие transitions в фазе "${phase.id}" не сработало и fallback when="always" отсутствует.`;
+              const noMatchTarget = phase.on_failure?.target ?? 'blocked';
+              const combinedReason = phase.on_failure?.reason
+                ? `${noMatchMsg} (${phase.on_failure.reason})`
+                : noMatchMsg;
+              const terminal = applyTarget(
+                phase.id,
+                noMatchTarget,
+                'unmatched_transition',
+                combinedReason,
+                false,
+                {
+                  unmatchedTransitions: true,
+                  ...(playbook.observability.include_expression_results
+                    ? { evaluatedCount: evaluatedConditions.length }
+                    : {}),
+                },
+              );
               if (terminal) {
-                return finalize(terminal, noMatchReason, noMatchReason);
+                return finalize(terminal, combinedReason, combinedReason);
               }
               persistRunSnapshot(state);
               continue;
@@ -1300,6 +2294,9 @@ export async function runPlaybook(input: RunPlaybookInput): Promise<PlaybookRunS
               'transition',
               `Условие ${matchedWhen} -> "${matchedTarget}".`,
               true,
+              playbook.observability.include_expression_results
+                ? { evaluatedCount: evaluatedConditions.length }
+                : undefined,
             );
             if (terminal) {
               return finalize(
