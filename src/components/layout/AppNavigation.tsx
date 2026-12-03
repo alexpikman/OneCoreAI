@@ -475,7 +475,7 @@ export const AppNavigation: React.FC = () => {
         </div>
 
         {/* PLAN/ACT & DEBUG/PROD 50/50 Split Switches (pinned at bottom) */}
-        <div className="mt-auto shrink-0 border-t border-zinc-200 pt-2.5 px-2 pb-2 dark:border-zinc-800 space-y-2">
+        <div className={cn('mt-auto shrink-0 border-t border-zinc-200 pt-2.5 px-2 pb-2 dark:border-zinc-800 space-y-2', !mobileExpanded && 'hidden lg:block')}>
           <div className="grid grid-cols-2 gap-1.5">
             {/* PLAN / ACT Switch */}
             {showNav('nav.mode-switch') && (
