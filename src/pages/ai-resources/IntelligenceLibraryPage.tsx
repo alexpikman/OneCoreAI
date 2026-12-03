@@ -1,4 +1,7 @@
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
+  AlertTriangle,
+  ArrowRight,
   ArrowUpRight,
   BookOpen,
   ClipboardCheck,
@@ -7,6 +10,7 @@ import {
   GitBranch,
   Layers3,
   Network,
+  RefreshCw,
   ShieldCheck,
   Workflow,
 } from 'lucide-react';
@@ -16,12 +20,24 @@ import { PageHeader } from '../../components/layout/PageHeader';
 import { SecondaryTabBar } from '../../components/layout/SecondaryTabBar';
 import { useOneCoreStore } from '../../store/useOneCoreStore';
 import type { IntelligenceSectionId } from '../../types/onecore';
+import { apiFetch } from '../../utils/apiFetch';
+import { cn } from '../../utils/cn';
 
 const DOCUMENT_BASE_URL =
   'https://github.com/alexpikman/OneCoreAI/blob/main/docs/intelligence-architecture/';
 
+interface PlaybookResponse {
+  ok: boolean;
+  draftOnly: boolean;
+  engineImplemented: boolean;
+  markdownPath: string;
+  schemaPath: string;
+  markdown: string;
+  schema: Record<string, unknown>;
+}
+
 const DOCUMENTS: Array<{
-  id: Exclude<IntelligenceSectionId, 'all'>;
+  id: Exclude<IntelligenceSectionId, 'all' | 'playbook'>;
   group: string;
   items: Array<{
     title: string;
@@ -30,6 +46,7 @@ const DOCUMENTS: Array<{
     url?: string;
     icon: React.ComponentType<{ className?: string }>;
     status: 'Draft' | 'Approved' | 'Canonical';
+    opensPlaybookTab?: boolean;
   }>;
 }> = [
   {
@@ -45,10 +62,11 @@ const DOCUMENTS: Array<{
       },
       {
         title: 'Playbook Schema',
-        description: 'Структура сценария, фаз, условий, переходов, outputs и бюджетов.',
+        description: 'Структура сценария, фаз, условий, переходов, outputs и бюджетов (встроенный обзор + JSON Schema v1).',
         path: 'playbook-schema.md',
         icon: FileCode2,
         status: 'Draft',
+        opensPlaybookTab: true,
       },
     ],
   },
@@ -218,13 +236,60 @@ const DOCUMENTS: Array<{
   },
 ];
 
+type PlaybookSubView = 'diagram' | 'markdown' | 'schema';
+
 export const IntelligenceLibraryPage = () => {
-  const { intelligenceSection, setIntelligenceSection } = useOneCoreStore();
+  const { intelligenceSection, setIntelligenceSection, setActiveNavSubItemId } = useOneCoreStore();
+  const [playbookSubView, setPlaybookSubView] = useState<PlaybookSubView>('diagram');
+  const [playbookData, setPlaybookData] = useState<PlaybookResponse | null>(null);
+  const [playbookLoading, setPlaybookLoading] = useState(false);
+  const [playbookError, setPlaybookError] = useState<string | null>(null);
+
+  const loadPlaybook = useCallback(async () => {
+    setPlaybookLoading(true);
+    setPlaybookError(null);
+    try {
+      const response = await apiFetch('/api/intelligence/playbook');
+      const data = (await response.json()) as PlaybookResponse & { error?: string };
+      if (!response.ok || !data.ok) {
+        throw new Error(data.error || `HTTP ${response.status}`);
+      }
+      setPlaybookData(data);
+    } catch (cause) {
+      setPlaybookError(cause instanceof Error ? cause.message : 'Не удалось загрузить спецификацию Playbook.');
+    } finally {
+      setPlaybookLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (intelligenceSection === 'playbook' && !playbookData && !playbookLoading) {
+      void loadPlaybook();
+    }
+  }, [intelligenceSection, playbookData, playbookLoading, loadPlaybook]);
+
+  const openPlaybookTab = () => {
+    setIntelligenceSection('playbook');
+    setActiveNavSubItemId('sub-intel-playbook');
+  };
 
   const visibleSections =
     intelligenceSection === 'all'
       ? DOCUMENTS
-      : DOCUMENTS.filter((section) => section.id === intelligenceSection);
+      : intelligenceSection === 'playbook'
+        ? []
+        : DOCUMENTS.filter((section) => section.id === intelligenceSection);
+
+  const schemaRequired = useMemo(() => {
+    const req = playbookData?.schema?.required;
+    return Array.isArray(req) ? req.map(String) : [];
+  }, [playbookData]);
+
+  const schemaDefs = useMemo(() => {
+    const defs = playbookData?.schema?.$defs;
+    if (!defs || typeof defs !== 'object') return [];
+    return Object.keys(defs as Record<string, unknown>);
+  }, [playbookData]);
 
   return (
     <AIResourcePageLayout>
@@ -241,6 +306,7 @@ export const IntelligenceLibraryPage = () => {
             items={[
               { id: 'all', label: 'Все разделы' },
               { id: 'fundament', label: 'Фундамент' },
+              { id: 'playbook', label: 'Playbook (Draft)' },
               { id: 'execution', label: 'Исполнение' },
               { id: 'delegation', label: 'Делегирование' },
               { id: 'context', label: 'Контекст' },
@@ -253,77 +319,397 @@ export const IntelligenceLibraryPage = () => {
           />
 
           <div className="min-h-0 flex-1 overflow-y-auto py-5 space-y-5">
+            {intelligenceSection === 'playbook' ? (
+              <div className="space-y-4">
+                <section className="rounded-xl border border-amber-300 bg-amber-50/70 p-4 dark:border-amber-800/70 dark:bg-amber-950/25">
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div className="flex items-start gap-2.5">
+                      <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
+                      <div>
+                        <div className="text-xs font-semibold text-amber-900 dark:text-amber-200">
+                          Draft — Engine не реализован
+                        </div>
+                        <p className="mt-1 text-xs leading-relaxed text-amber-800/90 dark:text-amber-200/80">
+                          Playbook Engine, исполнение фаз и runtime-валидация Playbook в ONE CORE AI ещё не реализованы.
+                          Схема <code className="font-mono">docs/intelligence-architecture/schemas/playbook.v1.schema.json</code>{' '}
+                          намеренно хранится отдельно от <code className="font-mono">docs/knowledge/schemas/</code>,
+                          чтобы <code className="font-mono">loadKnowledgeSchemas()</code> загружал только утверждённые
+                          runtime v1 контракты (<code className="font-mono">agent-handoff.v1</code>,{' '}
+                          <code className="font-mono">worker-result.v1</code>).
+                        </p>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => void loadPlaybook()}
+                      disabled={playbookLoading}
+                      className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg border border-amber-300 bg-white/80 px-3 text-xs font-medium text-amber-900 hover:bg-white dark:border-amber-700 dark:bg-zinc-900 dark:text-amber-200"
+                    >
+                      <RefreshCw className={cn('h-3.5 w-3.5', playbookLoading && 'animate-spin')} />
+                      Обновить
+                    </button>
+                  </div>
+                </section>
 
-        <section className="rounded-xl border border-zinc-200 bg-white/80 p-4 dark:border-zinc-800 dark:bg-zinc-950/50">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <h2 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
-                Библиотека архитектуры General Agent
-              </h2>
-              <p className="mt-1 max-w-3xl text-xs leading-relaxed text-zinc-500 dark:text-zinc-400">
-                Канонические документы и контракты. Источник истины — файлы в репозитории; этот экран служит
-                структурированным каталогом и навигацией.
-              </p>
-            </div>
-            <span className="text-xs font-semibold text-amber-700 dark:text-amber-300">
-              Проектирование · Draft / Approved
-            </span>
-          </div>
-        </section>
-
-        {visibleSections.map((section) => (
-          <section key={section.id} id={`intel-group-${section.id}`} className="space-y-3">
-            <div className="flex items-center justify-between gap-2">
-              <h2 className="text-xs font-semibold uppercase tracking-wide text-zinc-500 dark:text-zinc-400">
-                {section.group}
-              </h2>
-              <span className="font-mono text-[11px] text-zinc-400 tabular-nums">{section.items.length}</span>
-            </div>
-            <div className="grid gap-3 xl:grid-cols-2">
-              {section.items.map((document) => {
-                const Icon = document.icon;
-                return (
-                  <a
-                    key={document.title}
-                    href={document.url || DOCUMENT_BASE_URL + document.path}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="group flex min-w-0 items-start gap-3 rounded-xl border border-zinc-200 bg-white p-4 transition-colors hover:border-blue-400 hover:bg-blue-50/40 dark:border-zinc-800 dark:bg-zinc-950/50 dark:hover:border-blue-700 dark:hover:bg-blue-950/20"
-                  >
-                    <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-zinc-100 text-zinc-600 dark:bg-zinc-900 dark:text-zinc-300">
-                      <Icon className="h-4 w-4" />
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="inline-flex rounded-lg border border-zinc-200 bg-zinc-50 p-1 dark:border-zinc-800 dark:bg-zinc-900/60">
+                    {(
+                      [
+                        ['diagram', 'Структура (Draft Flow)'],
+                        ['markdown', 'Спецификация (playbook-schema.md)'],
+                        ['schema', 'JSON Schema v1 (playbook.v1.schema.json)'],
+                      ] as const
+                    ).map(([id, label]) => (
+                      <button
+                        key={id}
+                        type="button"
+                        onClick={() => setPlaybookSubView(id)}
+                        className={cn(
+                          'rounded-md px-3 py-1.5 text-xs font-medium transition-colors',
+                          playbookSubView === id
+                            ? 'bg-white text-zinc-900 shadow-xs dark:bg-zinc-800 dark:text-zinc-100'
+                            : 'text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100',
+                        )}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                  {playbookData && (
+                    <span className="font-mono text-[10px] text-zinc-400">
+                      {playbookData.markdownPath} · {playbookData.schemaPath}
                     </span>
-                    <span className="min-w-0 flex-1">
-                      <span className="flex flex-wrap items-center gap-2">
-                        <span className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">{document.title}</span>
-                        <span
-                          className={
-                            document.status === 'Approved'
-                              ? 'font-mono text-[10px] font-semibold text-emerald-700 dark:text-emerald-400'
-                              : document.status === 'Canonical'
-                                ? 'font-mono text-[10px] font-semibold text-blue-700 dark:text-blue-400'
-                                : 'font-mono text-[10px] font-semibold text-amber-700 dark:text-amber-400'
-                          }
-                        >
-                          {document.status}
+                  )}
+                </div>
+
+                {playbookError && (
+                  <p role="alert" className="text-xs text-rose-500">
+                    {playbookError}
+                  </p>
+                )}
+
+                {playbookSubView === 'diagram' && (
+                  <div className="space-y-4">
+                    <section className="rounded-xl border border-zinc-200 bg-white p-4 dark:border-zinc-800 dark:bg-zinc-950/60 space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <h2 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+                          1. Корневой контракт Playbook v1 (additionalProperties: false)
+                        </h2>
+                        <span className="font-mono text-[10px] text-zinc-500">
+                          schema_version: 1 · status: draft | review | approved | deprecated
                         </span>
-                      </span>
-                      <span className="mt-1 block text-xs leading-relaxed text-zinc-500 dark:text-zinc-400">
-                        {document.description}
-                      </span>
-                    </span>
-                    <ArrowUpRight className="mt-1 h-4 w-4 shrink-0 text-zinc-400 transition-colors group-hover:text-blue-500" />
-                  </a>
-                );
-              })}
-            </div>
-          </section>
-        ))}
+                      </div>
+                      <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4 text-xs">
+                        <div className="rounded-lg border border-zinc-200/80 bg-zinc-50/60 p-3 dark:border-zinc-800 dark:bg-zinc-900/40">
+                          <div className="font-mono text-[11px] font-semibold text-zinc-800 dark:text-zinc-200">
+                            intent &amp; entry_phase_id
+                          </div>
+                          <p className="mt-1 text-[11px] text-zinc-500">
+                            IntentRef (id + semver) и единственная точка входа в граф фаз.
+                          </p>
+                        </div>
+                        <div className="rounded-lg border border-zinc-200/80 bg-zinc-50/60 p-3 dark:border-zinc-800 dark:bg-zinc-900/40">
+                          <div className="font-mono text-[11px] font-semibold text-zinc-800 dark:text-zinc-200">
+                            inputs[] &amp; context_requirements[]
+                          </div>
+                          <p className="mt-1 text-[11px] text-zinc-500">
+                            Входы по SchemaRef и источники artifacts / context / budgets с политикой on_missing (block |
+                            escalate | continue).
+                          </p>
+                        </div>
+                        <div className="rounded-lg border border-zinc-200/80 bg-zinc-50/60 p-3 dark:border-zinc-800 dark:bg-zinc-900/40">
+                          <div className="font-mono text-[11px] font-semibold text-zinc-800 dark:text-zinc-200">
+                            budgets &amp; escalation
+                          </div>
+                          <p className="mt-1 text-[11px] text-zinc-500">
+                            max_phases, max_tool_calls, max_tokens, max_duration_ms, max_retries и политика эскалации
+                            без расширения прав.
+                          </p>
+                        </div>
+                        <div className="rounded-lg border border-zinc-200/80 bg-zinc-50/60 p-3 dark:border-zinc-800 dark:bg-zinc-900/40">
+                          <div className="font-mono text-[11px] font-semibold text-zinc-800 dark:text-zinc-200">
+                            observability
+                          </div>
+                          <p className="mt-1 text-[11px] text-zinc-500">
+                            level (minimal | standard | verbose), events[], include_artifact_refs, retention_days без
+                            утечки секретов.
+                          </p>
+                        </div>
+                      </div>
+                    </section>
 
-        <p className="text-[11px] leading-relaxed text-zinc-500 dark:text-zinc-400">
-          Черновые спецификации пока не являются исполняемыми runtime-контрактами. Публикация и подключение к General
-          Agent возможны только после ревью, утверждения схем и проверки реализации.
-        </p>
+                    <div className="grid gap-4 lg:grid-cols-3">
+                      <section className="rounded-xl border border-zinc-200 bg-white p-4 dark:border-zinc-800 dark:bg-zinc-950/60 space-y-2.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <h3 className="text-xs font-semibold uppercase tracking-wide text-zinc-500">
+                            2. Phase &amp; строгий допуск (hasAll)
+                          </h3>
+                          <ArrowRight className="h-3.5 w-3.5 text-zinc-400" />
+                        </div>
+                        <ul className="space-y-1.5 text-[11px] text-zinc-600 dark:text-zinc-300">
+                          <li>
+                            <strong>activity_type</strong>:{' '}
+                            <code className="font-mono">analysis | execution | verification</code>
+                          </li>
+                          <li>
+                            <strong>selection</strong>: <code className="font-mono">fixed</code> (fixed_specialization) /{' '}
+                            <code className="font-mono">agent_choice</code> / <code className="font-mono">system_choice</code>{' '}
+                            (allowed_specializations)
+                          </li>
+                          <li>
+                            <strong>Admission (hasAll до scoring)</strong>: required_competencies, skills, required_tools,
+                            required_capabilities (ROLE_CONTRACTS.allowedCapabilities)
+                          </li>
+                          <li>
+                            <strong>read_only</strong>: сверка с <code className="font-mono">ROLE_CONTRACTS.readOnly</code>
+                          </li>
+                        </ul>
+                      </section>
+
+                      <section className="rounded-xl border border-zinc-200 bg-white p-4 dark:border-zinc-800 dark:bg-zinc-950/60 space-y-2.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <h3 className="text-xs font-semibold uppercase tracking-wide text-zinc-500">
+                            3. DecisionPoint &amp; WaitPolicy
+                          </h3>
+                          <ArrowRight className="h-3.5 w-3.5 text-zinc-400" />
+                        </div>
+                        <ul className="space-y-1.5 text-[11px] text-zinc-600 dark:text-zinc-300">
+                          <li>
+                            <strong>awaits_external_input = true</strong> → обязателен{' '}
+                            <code className="font-mono">wait_policy</code> (бесконечное ожидание запрещено).
+                          </li>
+                          <li>
+                            <strong>timeout_ms ≥ 1</strong> → <code className="font-mono">on_timeout</code>: blocked |
+                            failed | escalated.
+                          </li>
+                          <li>
+                            <strong>on_cancel</strong>: всегда <code className="font-mono">cancelled</code> (AbortSignal /
+                            OperationRegistry).
+                          </li>
+                          <li>
+                            <strong>on_revoked</strong>: <code className="font-mono">blocked | escalated</code> при отзыве
+                            доступа.
+                          </li>
+                        </ul>
+                      </section>
+
+                      <section className="rounded-xl border border-zinc-200 bg-white p-4 dark:border-zinc-800 dark:bg-zinc-950/60 space-y-2.5">
+                        <h3 className="text-xs font-semibold uppercase tracking-wide text-zinc-500">
+                          4. Переходы, DSL и TerminalState
+                        </h3>
+                        <ul className="space-y-1.5 text-[11px] text-zinc-600 dark:text-zinc-300">
+                          <li>
+                            <strong>Выход фазы</strong>: строго <code className="font-mono">next</code> XOR{' '}
+                            <code className="font-mono">transitions[]</code> (<code className="font-mono">always</code> max 1
+                            и только последним).
+                          </li>
+                          <li>
+                            <strong>Expression DSL</strong>: <code className="font-mono">eq neq gt gte lt lte and or not in exists</code>{' '}
+                            по <code className="font-mono">artifacts.* | context.* | budgets.*</code>.
+                          </li>
+                          <li>
+                            <strong>Статический граф</strong>: достижимость от <code className="font-mono">entry_phase_id</code>,
+                            циклы ограничены <code className="font-mono">retry_limit</code>.
+                          </li>
+                        </ul>
+                        <div className="pt-1 flex flex-wrap gap-1.5">
+                          {(['completed', 'failed', 'blocked', 'cancelled', 'escalated'] as const).map((st) => (
+                            <span
+                              key={st}
+                              className="rounded border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 font-mono text-[10px] text-emerald-700 dark:text-emerald-300"
+                            >
+                              {st}
+                            </span>
+                          ))}
+                          <span className="rounded border border-rose-500/30 bg-rose-500/10 px-2 py-0.5 font-mono text-[10px] text-rose-700 dark:text-rose-300">
+                            done запрещено
+                          </span>
+                        </div>
+                      </section>
+                    </div>
+                  </div>
+                )}
+
+                {playbookSubView === 'markdown' && (
+                  <section className="rounded-xl border border-zinc-200 bg-white p-4 dark:border-zinc-800 dark:bg-zinc-950/60 space-y-2">
+                    {playbookLoading ? (
+                      <div className="py-8 text-center text-xs text-zinc-500">Загрузка playbook-schema.md…</div>
+                    ) : (
+                      <pre className="max-h-[620px] overflow-auto rounded-lg bg-zinc-950 p-4 font-mono text-[11px] leading-relaxed whitespace-pre-wrap text-zinc-200">
+                        {playbookData?.markdown || 'Документ не загружен.'}
+                      </pre>
+                    )}
+                  </section>
+                )}
+
+                {playbookSubView === 'schema' && (
+                  <div className="space-y-3">
+                    {playbookData && (
+                      <div className="grid gap-3 md:grid-cols-2">
+                        <section className="rounded-xl border border-zinc-200 bg-white p-3.5 dark:border-zinc-800 dark:bg-zinc-950/60">
+                          <div className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">
+                            Корневые обязательные поля ({schemaRequired.length})
+                          </div>
+                          <div className="mt-2 flex flex-wrap gap-1.5">
+                            {schemaRequired.map((field) => (
+                              <span
+                                key={field}
+                                className="rounded border border-zinc-200 bg-zinc-50 px-2 py-0.5 font-mono text-[10px] text-zinc-700 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-300"
+                              >
+                                {field}
+                              </span>
+                            ))}
+                          </div>
+                        </section>
+                        <section className="rounded-xl border border-zinc-200 bg-white p-3.5 dark:border-zinc-800 dark:bg-zinc-950/60">
+                          <div className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">
+                            Определения $defs ({schemaDefs.length})
+                          </div>
+                          <div className="mt-2 flex flex-wrap gap-1.5">
+                            {schemaDefs.map((defName) => (
+                              <span
+                                key={defName}
+                                className="rounded border border-blue-200 bg-blue-50/70 px-2 py-0.5 font-mono text-[10px] text-blue-700 dark:border-blue-900 dark:bg-blue-950/40 dark:text-blue-300"
+                              >
+                                {defName}
+                              </span>
+                            ))}
+                          </div>
+                        </section>
+                      </div>
+                    )}
+                    <section className="rounded-xl border border-zinc-200 bg-white p-4 dark:border-zinc-800 dark:bg-zinc-950/60">
+                      {playbookLoading ? (
+                        <div className="py-8 text-center text-xs text-zinc-500">Загрузка playbook.v1.schema.json…</div>
+                      ) : (
+                        <pre className="max-h-[560px] overflow-auto rounded-lg bg-zinc-950 p-4 font-mono text-[11px] leading-relaxed text-zinc-200">
+                          {playbookData?.schema
+                            ? JSON.stringify(playbookData.schema, null, 2)
+                            : 'Схема не загружена.'}
+                        </pre>
+                      )}
+                    </section>
+                  </div>
+                )}
+              </div>
+            ) : (
+              <>
+                <section className="rounded-xl border border-zinc-200 bg-white/80 p-4 dark:border-zinc-800 dark:bg-zinc-950/50">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                      <h2 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+                        Библиотека архитектуры General Agent
+                      </h2>
+                      <p className="mt-1 max-w-3xl text-xs leading-relaxed text-zinc-500 dark:text-zinc-400">
+                        Канонические документы и контракты. Источник истины — файлы в репозитории; этот экран служит
+                        структурированным каталогом и навигацией.
+                      </p>
+                    </div>
+                    <span className="text-xs font-semibold text-amber-700 dark:text-amber-300">
+                      Проектирование · Draft / Approved
+                    </span>
+                  </div>
+                </section>
+
+                {visibleSections.map((section) => (
+                  <section key={section.id} id={`intel-group-${section.id}`} className="space-y-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <h2 className="text-xs font-semibold uppercase tracking-wide text-zinc-500 dark:text-zinc-400">
+                        {section.group}
+                      </h2>
+                      <span className="font-mono text-[11px] text-zinc-400 tabular-nums">{section.items.length}</span>
+                    </div>
+                    <div className="grid gap-3 xl:grid-cols-2">
+                      {section.items.map((document) => {
+                        const Icon = document.icon;
+                        if (document.opensPlaybookTab) {
+                          return (
+                            <div
+                              key={document.title}
+                              className="flex min-w-0 items-start gap-3 rounded-xl border border-zinc-200 bg-white p-4 dark:border-zinc-800 dark:bg-zinc-950/50"
+                            >
+                              <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-zinc-100 text-zinc-600 dark:bg-zinc-900 dark:text-zinc-300">
+                                <Icon className="h-4 w-4" />
+                              </span>
+                              <div className="min-w-0 flex-1">
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <span className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+                                    {document.title}
+                                  </span>
+                                  <span className="font-mono text-[10px] font-semibold text-amber-700 dark:text-amber-400">
+                                    {document.status}
+                                  </span>
+                                </div>
+                                <p className="mt-1 text-xs leading-relaxed text-zinc-500 dark:text-zinc-400">
+                                  {document.description}
+                                </p>
+                                <div className="mt-2.5 flex flex-wrap items-center gap-3">
+                                  <button
+                                    type="button"
+                                    onClick={openPlaybookTab}
+                                    className="inline-flex items-center gap-1 rounded-md border border-blue-500/40 bg-blue-500/10 px-2.5 py-1 text-[11px] font-semibold text-blue-700 hover:bg-blue-500/20 dark:text-blue-300"
+                                  >
+                                    Открыть Playbook (Draft)
+                                  </button>
+                                  <a
+                                    href={DOCUMENT_BASE_URL + document.path}
+                                    target="_blank"
+                                    rel="noreferrer"
+                                    className="inline-flex items-center gap-1 text-[11px] text-zinc-500 hover:text-blue-600 dark:text-zinc-400"
+                                  >
+                                    GitHub <ArrowUpRight className="h-3 w-3" />
+                                  </a>
+                                </div>
+                              </div>
+                            </div>
+                          );
+                        }
+                        return (
+                          <a
+                            key={document.title}
+                            href={document.url || DOCUMENT_BASE_URL + document.path}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="group flex min-w-0 items-start gap-3 rounded-xl border border-zinc-200 bg-white p-4 transition-colors hover:border-blue-400 hover:bg-blue-50/40 dark:border-zinc-800 dark:bg-zinc-950/50 dark:hover:border-blue-700 dark:hover:bg-blue-950/20"
+                          >
+                            <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-zinc-100 text-zinc-600 dark:bg-zinc-900 dark:text-zinc-300">
+                              <Icon className="h-4 w-4" />
+                            </span>
+                            <span className="min-w-0 flex-1">
+                              <span className="flex flex-wrap items-center gap-2">
+                                <span className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+                                  {document.title}
+                                </span>
+                                <span
+                                  className={
+                                    document.status === 'Approved'
+                                      ? 'font-mono text-[10px] font-semibold text-emerald-700 dark:text-emerald-400'
+                                      : document.status === 'Canonical'
+                                        ? 'font-mono text-[10px] font-semibold text-blue-700 dark:text-blue-400'
+                                        : 'font-mono text-[10px] font-semibold text-amber-700 dark:text-amber-400'
+                                  }
+                                >
+                                  {document.status}
+                                </span>
+                              </span>
+                              <span className="mt-1 block text-xs leading-relaxed text-zinc-500 dark:text-zinc-400">
+                                {document.description}
+                              </span>
+                            </span>
+                            <ArrowUpRight className="mt-1 h-4 w-4 shrink-0 text-zinc-400 transition-colors group-hover:text-blue-500" />
+                          </a>
+                        );
+                      })}
+                    </div>
+                  </section>
+                ))}
+
+                <p className="text-[11px] leading-relaxed text-zinc-500 dark:text-zinc-400">
+                  Черновые спецификации пока не являются исполняемыми runtime-контрактами. Публикация и подключение к
+                  General Agent возможны только после ревью, утверждения схем и проверки реализации.
+                </p>
+              </>
+            )}
           </div>
         </div>
       </PageContent>

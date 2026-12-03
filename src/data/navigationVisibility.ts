@@ -22,55 +22,53 @@ export const LEFT_MENU_VISIBILITY: VisibilityGroup[] = [
     { id: 'group.chat-group', label: 'Чат', children: [
       { id: 'item.chat', label: 'Чат' },
     ]},
-    { id: 'group.tools', label: 'Инструменты', children: [
-      { id: 'item.terminal', label: 'Терминал' },
-      { id: 'item.browser', label: 'Браузер' },
-      { id: 'item.notes', label: 'Заметки' },
-    ]},
     { id: 'group.context', label: 'Контекст', children: [
       { id: 'item.projects', label: 'Проекты' },
       { id: 'item.tasks', label: 'Задачи' },
       { id: 'item.processes', label: 'Процессы' },
       { id: 'item.files', label: 'Файлы' },
       { id: 'item.project-history', label: 'История проекта' },
+      { id: 'item.memory', label: 'Память' },
     ]},
     { id: 'group.providers-group', label: 'Провайдеры', children: [
       { id: 'item.provider-local', label: 'Провайдеры' },
       { id: 'item.llama-settings', label: 'LlamaServer' },
+      { id: 'item.voice-providers', label: 'Голосовой сервер' },
     ]},
-    { id: 'group.ai-agents', label: 'Агенты OneCore', children: [
+    { id: 'group.models-group', label: 'Модели', children: [
+      { id: 'item.llama-gguf', label: 'Модели GGUF' },
+      { id: 'item.llama-models', label: 'Установленные модели' },
+      { id: 'item.voice-models', label: 'Голосовые модели' },
+    ]},
+    { id: 'group.ai-agents', label: 'Агенты', children: [
       { id: 'item.agent-roles', label: 'General Agent' },
       { id: 'item.subagents-delegation', label: 'SUB Agents' },
     ]},
-    { id: 'group.gguf-center', label: 'Центр GGUF', children: [
-      { id: 'item.llama-gguf', label: 'Модели' },
-      { id: 'item.llama-models', label: 'LLAMASERVER' },
-    ]},
-    { id: 'group.knowledge', label: 'Библиотека знаний', children: [
-      { id: 'item.skills', label: 'Библиотека навыков' },
-      { id: 'item.instructions', label: 'Регламенты и схемы' },
-      { id: 'item.intelligence-library', label: 'Intelligence Library' },
-      { id: 'item.directories', label: 'Справочники' },
+    { id: 'group.settings', label: 'Настройки', children: [
+      { id: 'item.interface', label: 'Интерфейс' },
+      { id: 'item.voice', label: 'Голос' },
+      { id: 'item.security', label: 'Безопасность' },
+      { id: 'item.system', label: 'Система' },
+      { id: 'item.updates', label: 'Обновления' },
     ]},
     { id: 'group.integrations', label: 'Интеграции', children: [
+      { id: 'item.terminal', label: 'Терминал' },
+      { id: 'item.browser', label: 'Браузер' },
+      { id: 'item.notes', label: 'Заметки' },
       { id: 'item.remote-connection', label: 'Remote connection' },
       { id: 'item.messenger-gateway', label: 'Messaging Gateway' },
       { id: 'item.execution-env', label: 'Execution Environments' },
       { id: 'item.hooks-item', label: 'Hooks' },
       { id: 'item.mcp', label: 'MCP' },
     ]},
-    { id: 'group.settings', label: 'Настройки', children: [
-      { id: 'item.interface', label: 'Интерфейс' },
-      { id: 'item.voice', label: 'Голос и модели' },
-      { id: 'item.permissions', label: 'Разрешения' },
-      { id: 'item.security', label: 'Безопасность' },
-      { id: 'item.system', label: 'Система' },
-      { id: 'item.updates', label: 'Обновления' },
+    { id: 'group.knowledge', label: 'Знания', children: [
+      { id: 'item.skills', label: 'Библиотека навыков' },
+      { id: 'item.instructions', label: 'Регламенты и схемы' },
+      { id: 'item.intelligence-library', label: 'Intelligence Library' },
+      { id: 'item.directories', label: 'Справочники' },
     ]},
     { id: 'group.logs', label: 'Журналы', children: [
       { id: 'item.operations-log', label: 'Журнал операций' },
-      { id: 'item.error-log', label: 'Журнал ошибок' },
-      { id: 'item.memory', label: 'Память' },
       { id: 'item.tasks-history', label: 'История задач' },
       { id: 'item.agent-history', label: 'История агентов' },
     ]},

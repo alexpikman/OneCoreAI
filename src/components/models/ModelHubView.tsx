@@ -105,7 +105,6 @@ export const ModelHubView: React.FC<{ title?: string }> = ({ title = 'Поиск
     ggufHubTab,
     setGgufHubTab,
     setSettingsSection,
-    setLlamaModelsSection,
     setActiveNavSubItemId,
   } = useOneCoreStore();
 
@@ -549,7 +548,7 @@ export const ModelHubView: React.FC<{ title?: string }> = ({ title = 'Поиск
       <PageContent scrollable={false} contentClassName="flex min-h-0 flex-1 flex-col">
         <div className="flex h-full min-h-0 flex-col overflow-hidden">
           <SecondaryTabBar
-            ariaLabel="Разделы центра GGUF"
+            ariaLabel="Разделы моделей GGUF"
             selectedId={hubTab}
             onSelect={(id) => setHubTab(id as HubSubTab)}
             items={[
@@ -584,9 +583,8 @@ export const ModelHubView: React.FC<{ title?: string }> = ({ title = 'Поиск
                 <button
                   type="button"
                   onClick={() => {
-                    setLlamaModelsSection('launch');
-                    setActiveNavSubItemId('sub-gguf-launch');
-                    setSettingsSection('llama-models');
+                    setActiveNavSubItemId('sub-llama-launch');
+                    setSettingsSection('llama-launch');
                     setActiveTab('models');
                   }}
                   className="inline-flex items-center gap-1 text-[11px] font-medium text-blue-600 hover:underline dark:text-blue-400 whitespace-nowrap"

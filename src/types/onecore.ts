@@ -106,15 +106,19 @@ export type SettingsSectionId =
   | 'engine-paths'
   | 'llama-models'
   | 'llama-gguf'
+  | 'llama-launch'
   | 'llama-paged-attention'
   | 'llama-openai-api'
   | 'llama-benchmark'
   | 'ssh-github'
   | 'github-download'
   | 'updates'
-  | 'voice';
+  | 'voice'
+  | 'voice-providers'
+  | 'voice-models';
 
-export type SystemSectionId = 'execution-env' | 'installation' | 'ai-config' | 'tokens';
+export type SystemSectionId = 'installation' | 'ai-config' | 'tokens';
+export type OperationsLogViewId = 'all' | 'errors' | 'warnings' | 'execution' | 'trace' | 'permissions';
 
 export type GeneralAgentTabId = 'permissions' | 'directives' | 'instructions' | 'roles' | 'tools';
 export type SubAgentsTabId = 'delegation' | 'team-execution' | 'registry';
@@ -144,6 +148,7 @@ export type InstructionsSectionId = 'catalog' | 'view' | 'edit' | 'schemas' | 'r
 export type IntelligenceSectionId =
   | 'all'
   | 'fundament'
+  | 'playbook'
   | 'execution'
   | 'delegation'
   | 'context'

@@ -687,6 +687,31 @@ export function createApiApp(rootDir: string = process.cwd()): express.Express {
     }
   });
 
+  app.get('/api/intelligence/playbook', (_req, res) => {
+    try {
+      const markdownRel = 'docs/intelligence-architecture/playbook-schema.md';
+      const schemaRel = 'docs/intelligence-architecture/schemas/playbook.v1.schema.json';
+      const markdownPath = path.join(rootDir, markdownRel);
+      const schemaPath = path.join(rootDir, schemaRel);
+      const markdown = fs.existsSync(markdownPath) ? fs.readFileSync(markdownPath, 'utf-8') : null;
+      const schema = fs.existsSync(schemaPath)
+        ? (JSON.parse(fs.readFileSync(schemaPath, 'utf-8')) as Record<string, unknown>)
+        : null;
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({
+        ok: true,
+        draftOnly: true,
+        engineImplemented: false,
+        markdownPath: markdownRel,
+        schemaPath: schemaRel,
+        markdown,
+        schema,
+      });
+    } catch (error) {
+      res.status(500).json({ ok: false, error: error instanceof Error ? error.message : 'Не удалось загрузить спецификацию Playbook.' });
+    }
+  });
+
   app.get('/api/external-references', (_req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     res.json({ ok: true, references: listExternalReferences() });

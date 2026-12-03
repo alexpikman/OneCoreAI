@@ -69,8 +69,10 @@ import {
 } from '../src/data/componentRegistry';
 import {
   createDefaultNavigationLayout,
+  migrateNavigationLayout,
   resolveNavigationLayout,
   validateNavigationLayout,
+  type NavigationLayoutConfig,
 } from '../src/data/navigationLayout';
 import {
   checkRepoSyncDiff,
@@ -293,36 +295,40 @@ test('Ollama warm-up uses the native API and keeps the selected model loaded', a
 });
 
 test('page-level navigation shares the primary catalog and resolves active destinations', () => {
-  assert.ok(NAV_GROUPS.length <= 10);
+  assert.equal(NAV_GROUPS.length, 9);
   assert.deepEqual(
     NAV_GROUPS.map((group) => group.label),
     [
       'Чат',
-      'Инструменты',
       'Контекст',
       'Провайдеры',
-      'Агенты OneCore',
-      'Центр GGUF',
-      'Библиотека знаний',
-      'Интеграции',
+      'Модели',
+      'Агенты',
       'Настройки',
+      'Интеграции',
+      'Знания',
       'Журналы',
     ],
   );
-  assert.deepEqual(NAV_GROUPS.map((group) => group.items.length), [1, 3, 5, 2, 2, 2, 4, 5, 6, 5]);
+  assert.deepEqual(NAV_GROUPS.map((group) => group.items.length), [1, 6, 3, 3, 2, 5, 8, 4, 3]);
   for (const group of NAV_GROUPS) {
-    assert.ok(group.items.length <= 6, `Group ${group.id} exceeds 6 items`);
+    assert.ok(group.items.length <= 8, `Group ${group.id} exceeds 8 items`);
   }
-  assert.equal(getActiveNavigationGroup('directories', 'ui-chat'), 'Библиотека знаний');
-  assert.equal(getActiveNavigationGroup('models', 'roles-pipeline'), 'Агенты OneCore');
-  assert.equal(getActiveNavigationGroup('models', 'subagents-delegation'), 'Агенты OneCore');
-  assert.equal(getActiveNavigationGroup('models', 'llama-gguf'), 'Центр GGUF');
-  assert.equal(getActiveNavigationGroup('models', 'model-search'), 'Центр GGUF');
-  assert.equal(getActiveNavigationGroup('models', 'llama-models'), 'Центр GGUF');
-  assert.equal(getActiveNavigationGroup('instructions', 'intelligence-library'), 'Библиотека знаний');
+  assert.equal(getActiveNavigationGroup('directories', 'ui-chat'), 'Знания');
+  assert.equal(getActiveNavigationGroup('models', 'roles-pipeline'), 'Агенты');
+  assert.equal(getActiveNavigationGroup('models', 'subagents-delegation'), 'Агенты');
+  assert.equal(getActiveNavigationGroup('models', 'llama-gguf'), 'Модели');
+  assert.equal(getActiveNavigationGroup('models', 'model-search'), 'Модели');
+  assert.equal(getActiveNavigationGroup('models', 'llama-models'), 'Модели');
+  assert.equal(getActiveNavigationGroup('models', 'voice-models'), 'Модели');
+  assert.equal(getActiveNavigationGroup('models', 'voice-providers'), 'Провайдеры');
+  assert.equal(getActiveNavigationGroup('models', 'llama-launch'), 'Провайдеры');
+  assert.equal(getActiveNavigationGroup('instructions', 'intelligence-library'), 'Знания');
+  assert.equal(getActiveNavigationGroup('settings', 'voice'), 'Настройки');
   assert.equal(getActiveNavigationGroup('settings', 'gateway'), 'Интеграции');
   assert.equal(getActiveNavigationGroup('settings', 'execution-env'), 'Интеграции');
   assert.equal(getActiveNavigationGroup('system', 'ui-chat'), 'Настройки');
+  assert.equal(getActiveNavigationGroup('memory', 'ui-chat'), 'Контекст');
   assert.equal(getActiveNavigationGroup('settings', 'engine-paths'), 'Провайдеры');
   assert.equal(getActiveNavigationGroup('models', 'engine-paths'), 'Провайдеры');
   assert.equal(getActiveNavigationGroup('models', 'llama-benchmark'), 'Провайдеры');
@@ -332,11 +338,11 @@ test('page-level navigation shares the primary catalog and resolves active desti
   const providersGroup = NAV_GROUPS.find((group) => group.id === 'providers-group');
   assert.deepEqual(
     providersGroup?.items.map((item) => item.id),
-    ['provider-local', 'llama-settings'],
+    ['provider-local', 'llama-settings', 'voice-providers'],
   );
   assert.deepEqual(
     providersGroup?.items.map((item) => item.label),
-    ['Провайдеры', 'LlamaServer'],
+    ['Провайдеры', 'LlamaServer', 'Голосовой сервер'],
   );
 
   const aiAgentsGroup = NAV_GROUPS.find((group) => group.id === 'ai-agents');
@@ -349,39 +355,45 @@ test('page-level navigation shares the primary catalog and resolves active desti
     ['General Agent', 'SUB Agents'],
   );
 
-  const ggufGroup = NAV_GROUPS.find((group) => group.id === 'gguf-center');
+  const modelsGroup = NAV_GROUPS.find((group) => group.id === 'models-group');
   assert.deepEqual(
-    ggufGroup?.items.map((item) => item.id),
-    ['llama-gguf', 'llama-models'],
+    modelsGroup?.items.map((item) => item.id),
+    ['llama-gguf', 'llama-models', 'voice-models'],
   );
   assert.deepEqual(
-    ggufGroup?.items.map((item) => item.label),
-    ['Модели', 'LLAMASERVER'],
+    modelsGroup?.items.map((item) => item.label),
+    ['Модели GGUF', 'Установленные модели', 'Голосовые модели'],
   );
   assert.deepEqual(
-    ggufGroup?.items[0]?.subItems?.map((sub) => sub.label),
+    modelsGroup?.items[0]?.subItems?.map((sub) => sub.label),
     ['Каталог', 'Библиотека', 'Импорт'],
   );
-  assert.deepEqual(
-    ggufGroup?.items[1]?.subItems?.map((sub) => sub.label),
-    ['Управление запуском', 'Установленные модели'],
-  );
+  assert.equal(modelsGroup?.items[1]?.subItems, undefined);
 
   const appSourceForRoutes = fs.readFileSync(path.resolve(process.cwd(), 'src/App.tsx'), 'utf-8');
   assert.match(appSourceForRoutes, /case 'model-search':/);
   assert.match(appSourceForRoutes, /case 'llama-models':/);
+  assert.match(appSourceForRoutes, /case 'llama-launch':[\s\S]*<LlamaServerSettingsPage \/>/);
+  assert.match(appSourceForRoutes, /case 'voice-providers':[\s\S]*<VoiceSettingsPage view="providers" \/>/);
+  assert.match(appSourceForRoutes, /case 'voice-models':[\s\S]*<VoiceSettingsPage view="models" \/>/);
+  assert.match(appSourceForRoutes, /case 'voice':[\s\S]*<VoiceSettingsPage view="settings" \/>/);
   assert.match(appSourceForRoutes, /case 'subagents-delegation':[\s\S]*<SubAgentsPage \/>/);
   assert.match(appSourceForRoutes, /case 'execution-env':[\s\S]*<ExecutionEnvPage \/>/);
   assert.match(appSourceForRoutes, /case 'directories':[\s\S]*<DirectoriesPage \/>/);
 
   const llamaSettings = providersGroup?.items.find((item) => item.id === 'llama-settings');
-  const llamaGguf = ggufGroup?.items.find((item) => item.id === 'llama-gguf');
-  const llamaModels = ggufGroup?.items.find((item) => item.id === 'llama-models');
+  const llamaGguf = modelsGroup?.items.find((item) => item.id === 'llama-gguf');
+  const llamaModels = modelsGroup?.items.find((item) => item.id === 'llama-models');
   const localProvider = providersGroup?.items.find((item) => item.id === 'provider-local');
   assert.ok(llamaSettings);
   assert.ok(llamaGguf && llamaModels);
   assert.ok(localProvider);
+  assert.deepEqual(
+    llamaSettings.subItems?.map((sub) => sub.label),
+    ['Настройки', 'Управление запуском', 'PagedAttention', 'API Console', 'Бенчмарк'],
+  );
   assert.equal(isNavigationItemActive(llamaSettings, 'models', 'engine-paths', 'ssh-hosts'), true);
+  assert.equal(isNavigationItemActive(llamaSettings, 'models', 'llama-launch', 'ssh-hosts'), true);
   assert.equal(isNavigationItemActive(llamaSettings, 'models', 'llama-paged-attention', 'ssh-hosts'), true);
   assert.equal(isNavigationItemActive(llamaSettings, 'models', 'llama-openai-api', 'ssh-hosts'), true);
   assert.equal(isNavigationItemActive(llamaSettings, 'models', 'llama-benchmark', 'ssh-hosts'), true);
@@ -397,7 +409,7 @@ test('page-level navigation shares the primary catalog and resolves active desti
   const integrations = NAV_GROUPS.find((group) => group.label === 'Интеграции');
   assert.deepEqual(
     integrations?.items.map((item) => item.label),
-    ['Remote connection', 'Messaging Gateway', 'Execution Environments', 'Hooks', 'MCP'],
+    ['Терминал', 'Браузер', 'Заметки', 'Remote connection', 'Messaging Gateway', 'Execution Environments', 'Hooks', 'MCP'],
   );
   const remoteConnection = integrations?.items.find((item) => item.id === 'remote-connection');
   const hooksItem = integrations?.items.find((item) => item.id === 'hooks-item');
@@ -413,6 +425,7 @@ test('page-level navigation shares the primary catalog and resolves active desti
     projectsItem?.subItems?.map((sub) => sub.label),
     ['Список проектов', 'Разрешённые инструменты'],
   );
+  assert.ok(contextGroup?.items.some((item) => item.id === 'memory' && item.tab === 'memory'));
   assert.equal(getActiveNavigationGroup('dashboard', 'ui-chat'), 'Дашборд');
   assert.equal(getActiveNavigationGroupId('dashboard', 'ui-chat'), null);
 });
@@ -484,11 +497,14 @@ test('remaining non-chat pages use the shared layout and explicit scroll ownersh
   assert.match(rolesSource, /AgentToolsRegistryPage/);
   assert.match(rolesSource, /Инструменты агента/);
 
-  const permissionsPageSource = readSource('src/pages/settings/PermissionsPage.tsx');
-  assert.doesNotMatch(permissionsPageSource, /setPermissionPolicy|updateProjectAllowedTools/);
-  assert.match(permissionsPageSource, /General Agent → Разрешения/);
-  assert.match(permissionsPageSource, /Проекты → Разрешённые инструменты/);
-  assert.match(permissionsPageSource, /General Agent → Инструменты агента/);
+  const operationsLogSource = readSource('src/pages/logs/OperationsLogPage.tsx');
+  assert.doesNotMatch(operationsLogSource, /setPermissionPolicy|updateProjectAllowedTools/);
+  assert.match(operationsLogSource, /General Agent → Разрешения/);
+  assert.match(operationsLogSource, /Проекты → Разрешённые инструменты/);
+  assert.match(operationsLogSource, /General Agent → Инструменты агента/);
+  assert.match(operationsLogSource, /<SecondaryTabBar/);
+  assert.match(operationsLogSource, /id: 'errors', label: 'Ошибки'/);
+  assert.match(operationsLogSource, /id: 'permissions', label: 'Разрешения'/);
 
   const projectAllowedToolsSource = readSource('src/pages/context/ProjectAllowedToolsPage.tsx');
   assert.match(projectAllowedToolsSource, /id: 'git'/);
@@ -529,6 +545,7 @@ test('remaining non-chat pages use the shared layout and explicit scroll ownersh
     'src/pages/context/ProjectsPage.tsx',
     'src/pages/integrations/SshGithubPage.tsx',
     'src/pages/integrations/ToolsHooksPage.tsx',
+    'src/pages/logs/OperationsLogPage.tsx',
   ]) {
     const src = readSource(unifiedTabbedPage);
     assert.match(src, /<PageContent scrollable=\{false\}/);
@@ -581,8 +598,8 @@ test('remaining non-chat pages use the shared layout and explicit scroll ownersh
   assert.match(providerSource, /<SecondaryTabBar/);
   assert.doesNotMatch(providerSource, /<LlamaServerWorkspace/);
   const llamaModelsSource = readSource('src/pages/ai-resources/LlamaServerModelsPage.tsx');
-  assert.match(llamaModelsSource, />Модели и запуск</);
-  assert.match(llamaModelsSource, /<LlamaServerWorkspace \/>/);
+  assert.match(llamaModelsSource, />Установленные модели</);
+  assert.match(llamaModelsSource, /<LlamaServerWorkspace mode="models" filter=\{filter\} embedded \/>/);
   assert.match(storeSource, /addFreeProvider: \(provider: FreeProviderProfile\) => void/);
   assert.match(storeSource, /deleteFreeProvider: \(providerId: string\) => void/);
   assert.match(storeSource, /assignProviderModelToRole:/);
@@ -623,30 +640,34 @@ test('remaining non-chat pages use the shared layout and explicit scroll ownersh
   assert.match(llamaSettingsSource, /<h1 className="text-xl font-semibold">LlamaServer<\/h1>/);
   assert.match(llamaSettingsSource, /<SecondaryTabBar/);
   assert.match(llamaSettingsSource, /label: 'Настройки'/);
+  assert.match(llamaSettingsSource, /label: 'Управление запуском'/);
   assert.match(llamaSettingsSource, /label: 'PagedAttention'/);
   assert.match(llamaSettingsSource, /label: 'API Console'/);
   assert.match(llamaSettingsSource, /label: 'Бенчмарк'/);
-  assert.match(appSource, /<ModelHubView title="Центр GGUF" \/>/);
+  assert.match(appSource, /<ModelHubView title="Модели GGUF" \/>/);
 
   const navigationSource = readSource('src/data/appNavigation.ts');
   assert.match(navigationSource, /label: 'Провайдеры'/);
-  assert.match(navigationSource, /label: 'Агенты OneCore'/);
-  assert.match(navigationSource, /label: 'Центр GGUF'/);
-  assert.match(navigationSource, /label: 'Библиотека знаний'/);
+  assert.match(navigationSource, /label: 'Агенты'/);
+  assert.match(navigationSource, /label: 'Модели'/);
+  assert.match(navigationSource, /label: 'Знания'/);
   assert.match(navigationSource, /label: 'LlamaServer'/);
+  assert.match(navigationSource, /label: 'Голосовой сервер'/);
   assert.match(navigationSource, /label: 'General Agent'/);
   assert.match(navigationSource, /label: 'SUB Agents'/);
   const navigationVisibilitySource = readSource('src/data/navigationVisibility.ts');
   assert.match(navigationVisibilitySource, /group\.providers-group', label: 'Провайдеры'/);
-  assert.match(navigationVisibilitySource, /group\.ai-agents', label: 'Агенты OneCore'/);
-  assert.match(navigationVisibilitySource, /group\.gguf-center', label: 'Центр GGUF'/);
-  assert.match(navigationVisibilitySource, /group\.knowledge', label: 'Библиотека знаний'/);
+  assert.match(navigationVisibilitySource, /group\.ai-agents', label: 'Агенты'/);
+  assert.match(navigationVisibilitySource, /group\.models-group', label: 'Модели'/);
+  assert.match(navigationVisibilitySource, /group\.knowledge', label: 'Знания'/);
   assert.match(navigationVisibilitySource, /item\.provider-local', label: 'Провайдеры'/);
   assert.match(navigationVisibilitySource, /item\.llama-settings', label: 'LlamaServer'/);
+  assert.match(navigationVisibilitySource, /item\.voice-providers', label: 'Голосовой сервер'/);
   assert.match(navigationVisibilitySource, /item\.agent-roles', label: 'General Agent'/);
   assert.match(navigationVisibilitySource, /item\.subagents-delegation', label: 'SUB Agents'/);
-  assert.match(navigationVisibilitySource, /item\.llama-gguf', label: 'Модели'/);
-  assert.match(navigationVisibilitySource, /item\.llama-models', label: 'LLAMASERVER'/);
+  assert.match(navigationVisibilitySource, /item\.llama-gguf', label: 'Модели GGUF'/);
+  assert.match(navigationVisibilitySource, /item\.llama-models', label: 'Установленные модели'/);
+  assert.match(navigationVisibilitySource, /item\.voice-models', label: 'Голосовые модели'/);
 
   const modelSearchSource = readSource('src/components/models/ModelHubView.tsx');
   assert.match(modelSearchSource, /Папка сохранения моделей/);
@@ -737,13 +758,11 @@ test('shared navigation ribbon uses a single-row neutral track and pages share u
     'src/pages/integrations/McpPage.tsx',
     'src/pages/integrations/ToolsHooksPage.tsx',
     'src/pages/settings/InterfaceSettingsPage.tsx',
-    'src/pages/settings/PermissionsPage.tsx',
     'src/pages/settings/SecurityPage.tsx',
     'src/pages/settings/SystemPage.tsx',
     'src/pages/settings/UpdatesSettingsPage.tsx',
     'src/pages/settings/VoiceSettingsPage.tsx',
     'src/pages/logs/OperationsLogPage.tsx',
-    'src/pages/logs/ErrorLogPage.tsx',
     'src/pages/logs/MemoryPage.tsx',
     'src/pages/logs/TasksHistoryPage.tsx',
     'src/pages/logs/AgentHistoryPage.tsx',
@@ -756,7 +775,7 @@ test('shared navigation ribbon uses a single-row neutral track and pages share u
   }
 });
 
-test('integration navigation has no legacy settings submenu and all 25 tabs route cleanly', () => {
+test('integration navigation has no legacy settings submenu and all tabs route cleanly', () => {
   const navigationSource = fs.readFileSync(
     path.resolve(process.cwd(), 'src/components/layout/AppNavigation.tsx'),
     'utf-8',
@@ -771,8 +790,8 @@ test('integration navigation has no legacy settings submenu and all 25 tabs rout
   assert.match(appSource, /case 'files':[\s\S]*<FilesPage \/>/);
   assert.match(appSource, /case 'mcp':[\s\S]*<McpPage \/>/);
   assert.match(appSource, /case 'tools-hooks':[\s\S]*<ToolsHooksPage \/>/);
-  assert.match(appSource, /case 'permissions':[\s\S]*<PermissionsPage \/>/);
-  assert.match(appSource, /case 'error-log':[\s\S]*<ErrorLogPage \/>/);
+  assert.match(appSource, /case 'permissions':[\s\S]*<OperationsLogPage initialView="permissions" \/>/);
+  assert.match(appSource, /case 'error-log':[\s\S]*<OperationsLogPage initialView="errors" \/>/);
   assert.match(appSource, /case 'memory':[\s\S]*<MemoryPage \/>/);
   assert.match(appSource, /case 'tasks-history':[\s\S]*<TasksHistoryPage \/>/);
   assert.match(appSource, /case 'directories':[\s\S]*<DirectoriesPage \/>/);
@@ -3742,13 +3761,13 @@ test('built-in component registry maps every existing navigation item and protec
 
 test('navigation layout schema permits safe reordering and grouping without changing page targets', () => {
   const layout = createDefaultNavigationLayout();
-  const tools = layout.groups.find((group) => group.id === 'tools');
+  const integrations = layout.groups.find((group) => group.id === 'integrations');
   const context = layout.groups.find((group) => group.id === 'context');
-  assert.ok(tools && context);
+  assert.ok(integrations && context);
 
-  const browser = tools.items.find((item) => item.id === 'browser');
+  const browser = integrations.items.find((item) => item.id === 'browser');
   assert.ok(browser);
-  tools.items = tools.items.filter((item) => item.id !== 'browser');
+  integrations.items = integrations.items.filter((item) => item.id !== 'browser');
   context.items.unshift(browser);
 
   assert.equal(validateNavigationLayout(layout).valid, true);
@@ -6392,4 +6411,120 @@ test('Playbook v1 Draft schema defines strict structure and rejects invalid cont
     { when: { op: 'exists', path: 'secrets.api_key' }, target: 'completed' },
   ];
   assert.equal(validateSchema(invalidSource), false);
+});
+
+test('navigation restructuring migration upgrades saved 10-group layouts safely and /api/intelligence/playbook serves Draft spec only', async () => {
+  const legacyLayout = {
+    schemaVersion: 1 as const,
+    groups: [
+      {
+        id: 'chat-group',
+        label: 'Чат',
+        icon: 'message',
+        items: [{ id: 'chat', label: 'Чат', icon: 'message', visible: true }],
+      },
+      {
+        id: 'tools',
+        label: 'Инструменты',
+        icon: 'wrench',
+        items: [
+          { id: 'terminal', label: 'Мой терминал', icon: 'terminal', visible: true },
+          { id: 'browser', label: 'Браузер', icon: 'world', visible: false },
+          { id: 'notes', label: 'Заметки', icon: 'book', visible: true },
+        ],
+      },
+      {
+        id: 'gguf-center',
+        label: 'Центр GGUF',
+        icon: 'cpu',
+        items: [
+          { id: 'llama-gguf', label: 'Модели', icon: 'files', visible: true },
+          { id: 'llama-models', label: 'LLAMASERVER', icon: 'cpu', visible: true },
+        ],
+      },
+      {
+        id: 'settings',
+        label: 'Настройки',
+        icon: 'settings',
+        items: [
+          { id: 'interface', label: 'Интерфейс', icon: 'palette', visible: true },
+          { id: 'voice', label: 'Голос и модели', icon: 'mic', visible: true },
+          { id: 'permissions', label: 'Разрешения', icon: 'shield', visible: true },
+          { id: 'security', label: 'Безопасность', icon: 'lock', visible: true },
+          { id: 'system', label: 'Система', icon: 'settings', visible: true },
+          { id: 'updates', label: 'Обновления', icon: 'refresh', visible: true },
+        ],
+      },
+      {
+        id: 'logs',
+        label: 'Журналы',
+        icon: 'journal',
+        items: [
+          { id: 'operations-log', label: 'Журнал операций', icon: 'journal', visible: true },
+          { id: 'error-log', label: 'Журнал ошибок', icon: 'warning', visible: true },
+          { id: 'memory', label: 'Память', icon: 'brain', visible: true },
+          { id: 'tasks-history', label: 'История задач', icon: 'clipboard', visible: true },
+          { id: 'agent-history', label: 'История агентов', icon: 'robot', visible: true },
+        ],
+      },
+    ],
+  };
+
+  const migrated = migrateNavigationLayout(legacyLayout) as NavigationLayoutConfig;
+  assert.ok(migrated);
+  assert.equal(validateNavigationLayout(migrated).valid, true, validateNavigationLayout(migrated).diagnostics.join('; '));
+  assert.equal(migrated.groups.length, 9);
+
+  const migratedIntegrations = migrated.groups.find((g) => g.id === 'integrations');
+  assert.equal(migratedIntegrations?.items.find((item) => item.id === 'terminal')?.label, 'Мой терминал');
+  assert.equal(migratedIntegrations?.items.find((item) => item.id === 'browser')?.visible, false);
+
+  const migratedModels = migrated.groups.find((g) => g.id === 'models-group');
+  assert.ok(migratedModels?.items.some((item) => item.id === 'voice-models'));
+  assert.equal(migratedModels?.items.find((item) => item.id === 'llama-gguf')?.label, 'Модели GGUF');
+
+  const migratedContext = migrated.groups.find((g) => g.id === 'context');
+  assert.ok(migratedContext?.items.some((item) => item.id === 'memory'));
+
+  // Invalid layout without object/groups stays rejected by validateNavigationLayout
+  assert.equal(validateNavigationLayout(migrateNavigationLayout({ schemaVersion: 1, groups: [] })).valid, false);
+
+  // SystemPage removes execution-env while Integration ExecutionEnvPage stays canonical
+  const systemPageSrc = fs.readFileSync(path.join(process.cwd(), 'src/pages/settings/SystemPage.tsx'), 'utf-8');
+  assert.doesNotMatch(systemPageSrc, /execution-env|ExecutionEnvironmentPanel/);
+
+  // VoiceSettingsPage implements 3-way split cleanly
+  const voicePageSrc = fs.readFileSync(path.join(process.cwd(), 'src/pages/settings/VoiceSettingsPage.tsx'), 'utf-8');
+  assert.match(voicePageSrc, /VoiceSettingsViewMode = 'providers' \| 'models' \| 'settings'/);
+
+  // Auth enforced + Playbook endpoint returns Draft markdown & schema while runtime schemas remain isolated
+  const unauthPlaybook = await fetch(`${apiBaseUrl}/api/intelligence/playbook`, {
+    headers: { Origin: new URL(apiBaseUrl).origin },
+  });
+  assert.equal(unauthPlaybook.status, 401);
+
+  const playbookRes = await jsonReq<{
+    ok: boolean;
+    draftOnly: boolean;
+    engineImplemented: boolean;
+    markdownPath: string;
+    schemaPath: string;
+    markdown: string;
+    schema: { $id?: string; title?: string };
+  }>('/api/intelligence/playbook');
+  assert.equal(playbookRes.status, 200);
+  assert.equal(playbookRes.data.ok, true);
+  assert.equal(playbookRes.data.draftOnly, true);
+  assert.equal(playbookRes.data.engineImplemented, false);
+  assert.equal(playbookRes.data.markdownPath, 'docs/intelligence-architecture/playbook-schema.md');
+  assert.equal(playbookRes.data.schemaPath, 'docs/intelligence-architecture/schemas/playbook.v1.schema.json');
+  assert.match(playbookRes.data.markdown, /# Playbook Schema/);
+  assert.equal(playbookRes.data.schema.$id, 'https://onecore.ai/schemas/playbook.v1.schema.json');
+
+  const runtimeSchemasRes = await jsonReq<{
+    ok: boolean;
+    schemas: Record<string, unknown>;
+  }>('/api/knowledge/schemas');
+  assert.equal(runtimeSchemasRes.status, 200);
+  assert.deepEqual(Object.keys(runtimeSchemasRes.data.schemas).sort(), ['agentHandoff', 'workerResult']);
 });

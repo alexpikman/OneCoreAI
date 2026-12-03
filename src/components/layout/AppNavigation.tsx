@@ -173,7 +173,7 @@ export const AppNavigation: React.FC = () => {
       setIntelligenceSection('all');
     }
     if (item.tab === 'system') {
-      setSystemSection('execution-env');
+      setSystemSection('installation');
     }
     setActiveNavSubItemId(item.id === 'intelligence-library' ? null : item.subItems?.[0]?.id ?? null);
     setActiveTab(item.tab);

@@ -30,12 +30,10 @@ import { McpPage } from './pages/integrations/McpPage';
 import { SshGithubPage } from './pages/integrations/SshGithubPage';
 import { ToolsHooksPage } from './pages/integrations/ToolsHooksPage';
 import { AgentHistoryPage } from './pages/logs/AgentHistoryPage';
-import { ErrorLogPage } from './pages/logs/ErrorLogPage';
 import { MemoryPage } from './pages/logs/MemoryPage';
 import { OperationsLogPage } from './pages/logs/OperationsLogPage';
 import { TasksHistoryPage } from './pages/logs/TasksHistoryPage';
 import { InterfaceSettingsPage } from './pages/settings/InterfaceSettingsPage';
-import { PermissionsPage } from './pages/settings/PermissionsPage';
 import { SecurityPage } from './pages/settings/SecurityPage';
 import { SystemPage } from './pages/settings/SystemPage';
 import { UpdatesSettingsPage } from './pages/settings/UpdatesSettingsPage';
@@ -161,9 +159,14 @@ export default function App() {
       case 'model-search':
         return <ModelHubView />;
       case 'llama-gguf':
-        return <ModelHubView title="Центр GGUF" />;
+        return <ModelHubView title="Модели GGUF" />;
       case 'llama-models':
         return <LlamaServerModelsPage />;
+      case 'voice-providers':
+        return <VoiceSettingsPage view="providers" />;
+      case 'voice-models':
+        return <VoiceSettingsPage view="models" />;
+      case 'llama-launch':
       case 'llama-paged-attention':
       case 'llama-openai-api':
       case 'llama-benchmark':
@@ -193,9 +196,10 @@ export default function App() {
       case 'execution-env':
         return <ExecutionEnvPage />;
       case 'engine-paths':
+      case 'llama-launch':
         return <LlamaServerSettingsPage />;
       case 'voice':
-        return <VoiceSettingsPage />;
+        return <VoiceSettingsPage view="settings" />;
       case 'ui-chat':
       default:
         return <InterfaceSettingsPage />;
@@ -264,7 +268,7 @@ export default function App() {
       case 'settings':
         return renderSettingsTab();
       case 'permissions':
-        return <PermissionsPage />;
+        return <OperationsLogPage initialView="permissions" />;
       case 'security':
         return <SecurityPage />;
       case 'system':
@@ -272,7 +276,7 @@ export default function App() {
       case 'operations-log':
         return <OperationsLogPage />;
       case 'error-log':
-        return <ErrorLogPage />;
+        return <OperationsLogPage initialView="errors" />;
       case 'memory':
         return <MemoryPage />;
       case 'tasks-history':

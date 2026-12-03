@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { getOneCoreHome } from './paths';
-import { validateNavigationLayout } from '../src/data/navigationLayout';
+import { migrateNavigationLayout, validateNavigationLayout } from '../src/data/navigationLayout';
 import { validateAppearanceTokens } from '../src/data/appearanceTokens';
 import {
   analyzeConfigurationDraft,
@@ -71,6 +71,11 @@ function readDocument(filePath: string, expectedScope: ConfigurationScope): Conf
     document.scope.projectId !== expectedScope.projectId
   ) {
     throw new Error('Область сохранённой конфигурации не совпадает с запрошенной');
+  }
+  if (document.config.navigation !== undefined) {
+    document.config.navigation = migrateNavigationLayout(
+      document.config.navigation,
+    ) as ConfigurationDocument['config']['navigation'];
   }
   assertDesignerConfigurationValid(document.config);
   return document;

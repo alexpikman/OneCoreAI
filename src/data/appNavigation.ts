@@ -74,16 +74,6 @@ export const NAV_GROUPS: NavigationGroup[] = [
     ],
   },
   {
-    id: 'tools',
-    label: 'Инструменты',
-    icon: 'terminal',
-    items: [
-      { id: 'terminal', label: 'Терминал', icon: 'terminal', tab: 'terminal' },
-      { id: 'browser', label: 'Браузер', icon: 'world', tab: 'browser' },
-      { id: 'notes', label: 'Заметки', icon: 'book', tab: 'notes' },
-    ],
-  },
-  {
     id: 'context',
     label: 'Контекст',
     icon: 'folder',
@@ -103,6 +93,7 @@ export const NAV_GROUPS: NavigationGroup[] = [
       { id: 'processes', label: 'Процессы', icon: 'workflow', tab: 'processes' },
       { id: 'files', label: 'Файлы', icon: 'files', tab: 'files' },
       { id: 'project-history', label: 'История проекта', icon: 'history', tab: 'project-history' },
+      { id: 'memory', label: 'Память', icon: 'brain', tab: 'memory' },
     ],
   },
   {
@@ -131,16 +122,60 @@ export const NAV_GROUPS: NavigationGroup[] = [
         section: 'engine-paths',
         subItems: [
           { id: 'sub-engine', label: 'Настройки', tab: 'models', section: 'engine-paths' },
+          { id: 'sub-llama-launch', label: 'Управление запуском', tab: 'models', section: 'llama-launch' },
           { id: 'sub-paged', label: 'PagedAttention', tab: 'models', section: 'llama-paged-attention' },
           { id: 'sub-api', label: 'API Console', tab: 'models', section: 'llama-openai-api' },
           { id: 'sub-bench', label: 'Бенчмарк', tab: 'models', section: 'llama-benchmark' },
         ],
       },
+      {
+        id: 'voice-providers',
+        label: 'Голосовой сервер',
+        icon: 'mic',
+        tab: 'models',
+        section: 'voice-providers',
+      },
+    ],
+  },
+  {
+    id: 'models-group',
+    label: 'Модели',
+    icon: 'cpu',
+    description: 'Модели GGUF, установленные модели и голосовые модели.',
+    items: [
+      {
+        id: 'llama-gguf',
+        label: 'Модели GGUF',
+        icon: 'files',
+        tab: 'models',
+        section: 'llama-gguf',
+        ggufTab: 'search',
+        subItems: [
+          { id: 'sub-gguf-catalog', label: 'Каталог', tab: 'models', section: 'llama-gguf', ggufTab: 'search' },
+          { id: 'sub-gguf-library', label: 'Библиотека', tab: 'models', section: 'llama-gguf', ggufTab: 'library' },
+          { id: 'sub-gguf-import', label: 'Импорт', tab: 'models', section: 'llama-gguf', ggufTab: 'import' },
+        ],
+      },
+      {
+        id: 'llama-models',
+        label: 'Установленные модели',
+        icon: 'cpu',
+        tab: 'models',
+        section: 'llama-models',
+        llamaModelsSection: 'installed',
+      },
+      {
+        id: 'voice-models',
+        label: 'Голосовые модели',
+        icon: 'mic',
+        tab: 'models',
+        section: 'voice-models',
+      },
     ],
   },
   {
     id: 'ai-agents',
-    label: 'Агенты OneCore',
+    label: 'Агенты',
     icon: 'robot',
     description: 'General Agent и SUB Agents.',
     items: [
@@ -173,41 +208,68 @@ export const NAV_GROUPS: NavigationGroup[] = [
     ],
   },
   {
-    id: 'gguf-center',
-    label: 'Центр GGUF',
-    icon: 'cpu',
-    description: 'Модели GGUF (каталог, библиотека, импорт) и запуск LLAMASERVER.',
+    id: 'settings',
+    label: 'Настройки',
+    icon: 'settings',
     items: [
+      { id: 'interface', label: 'Интерфейс', icon: 'palette', tab: 'settings', section: 'ui-chat' },
+      { id: 'voice', label: 'Голос', icon: 'mic', tab: 'settings', section: 'voice' },
+      { id: 'security', label: 'Безопасность', icon: 'lock', tab: 'security' },
       {
-        id: 'llama-gguf',
-        label: 'Модели',
-        icon: 'files',
-        tab: 'models',
-        section: 'llama-gguf',
-        ggufTab: 'search',
+        id: 'system',
+        label: 'Система',
+        icon: 'settings',
+        tab: 'system',
         subItems: [
-          { id: 'sub-gguf-catalog', label: 'Каталог', tab: 'models', section: 'llama-gguf', ggufTab: 'search' },
-          { id: 'sub-gguf-library', label: 'Библиотека', tab: 'models', section: 'llama-gguf', ggufTab: 'library' },
-          { id: 'sub-gguf-import', label: 'Импорт', tab: 'models', section: 'llama-gguf', ggufTab: 'import' },
+          { id: 'sub-system-install', label: 'Установка приложения', tab: 'system', systemSection: 'installation' },
+          { id: 'sub-system-ai', label: 'AI и диагностика', tab: 'system', systemSection: 'ai-config' },
+          { id: 'sub-system-tokens', label: 'Токены и контекст', tab: 'system', systemSection: 'tokens' },
+        ],
+      },
+      { id: 'updates', label: 'Обновления', icon: 'refresh', tab: 'settings', section: 'updates' },
+    ],
+  },
+  {
+    id: 'integrations',
+    label: 'Интеграции',
+    icon: 'puzzle',
+    items: [
+      { id: 'terminal', label: 'Терминал', icon: 'terminal', tab: 'terminal' },
+      { id: 'browser', label: 'Браузер', icon: 'world', tab: 'browser' },
+      { id: 'notes', label: 'Заметки', icon: 'book', tab: 'notes' },
+      {
+        id: 'remote-connection',
+        label: 'Remote connection',
+        icon: 'terminal',
+        tab: 'settings',
+        section: 'ssh-github',
+        subItems: [
+          { id: 'github', label: 'GitHub', tab: 'settings', section: 'ssh-github', sshGithubSection: 'github' },
+          { id: 'ssh-hosts', label: 'SSH-ХОСТЫ', tab: 'settings', section: 'ssh-github', sshGithubSection: 'ssh-hosts' },
+          { id: 'ssh', label: 'SSH-Ключи', tab: 'settings', section: 'ssh-github', sshGithubSection: 'ssh-keys' },
+          { id: 'ssh-config', label: 'Configuration', tab: 'settings', section: 'ssh-github', sshGithubSection: 'configuration' },
         ],
       },
       {
-        id: 'llama-models',
-        label: 'LLAMASERVER',
-        icon: 'cpu',
-        tab: 'models',
-        section: 'llama-models',
-        llamaModelsSection: 'launch',
+        id: 'messenger-gateway',
+        label: 'Messaging Gateway',
+        icon: 'message',
+        tab: 'settings',
+        section: 'gateway',
         subItems: [
-          { id: 'sub-gguf-launch', label: 'Управление запуском', tab: 'models', section: 'llama-models', llamaModelsSection: 'launch' },
-          { id: 'sub-gguf-installed', label: 'Установленные модели', tab: 'models', section: 'llama-models', llamaModelsSection: 'installed' },
+          { id: 'tg-gateway', label: 'Telegram', tab: 'settings', section: 'gateway', gatewayPlatform: 'telegram' },
+          { id: 'dc-gateway', label: 'Discord', tab: 'settings', section: 'gateway', gatewayPlatform: 'discord' },
+          { id: 'slack-gateway', label: 'Slack', tab: 'settings', section: 'gateway', gatewayPlatform: 'slack' },
         ],
       },
+      { id: 'execution-env', label: 'Execution Environments', icon: 'cpu', tab: 'settings', section: 'execution-env' },
+      { id: 'hooks-item', label: 'Hooks', icon: 'hook', tab: 'tools-hooks', toolsHooksSection: 'hooks' },
+      { id: 'mcp', label: 'MCP', icon: 'plug', tab: 'mcp' },
     ],
   },
   {
     id: 'knowledge',
-    label: 'Библиотека знаний',
+    label: 'Знания',
     icon: 'brain',
     description: 'Навыки, регламенты, схемы, справочники и архитектурные контракты.',
     items: [
@@ -243,6 +305,7 @@ export const NAV_GROUPS: NavigationGroup[] = [
         section: 'intelligence-library',
         subItems: [
           { id: 'sub-intel-fund', label: 'Фундамент', tab: 'instructions', section: 'intelligence-library', intelligenceSection: 'fundament' },
+          { id: 'sub-intel-playbook', label: 'Playbook (Draft)', tab: 'instructions', section: 'intelligence-library', intelligenceSection: 'playbook' },
           { id: 'sub-intel-exec', label: 'Исполнение', tab: 'instructions', section: 'intelligence-library', intelligenceSection: 'execution' },
           { id: 'sub-intel-deleg', label: 'Делегирование', tab: 'instructions', section: 'intelligence-library', intelligenceSection: 'delegation' },
           { id: 'sub-intel-ctx', label: 'Контекст', tab: 'instructions', section: 'intelligence-library', intelligenceSection: 'context' },
@@ -266,72 +329,11 @@ export const NAV_GROUPS: NavigationGroup[] = [
     ],
   },
   {
-    id: 'integrations',
-    label: 'Интеграции',
-    icon: 'puzzle',
-    items: [
-      {
-        id: 'remote-connection',
-        label: 'Remote connection',
-        icon: 'terminal',
-        tab: 'settings',
-        section: 'ssh-github',
-        subItems: [
-          { id: 'github', label: 'GitHub', tab: 'settings', section: 'ssh-github', sshGithubSection: 'github' },
-          { id: 'ssh-hosts', label: 'SSH-ХОСТЫ', tab: 'settings', section: 'ssh-github', sshGithubSection: 'ssh-hosts' },
-          { id: 'ssh', label: 'SSH-Ключи', tab: 'settings', section: 'ssh-github', sshGithubSection: 'ssh-keys' },
-          { id: 'ssh-config', label: 'Configuration', tab: 'settings', section: 'ssh-github', sshGithubSection: 'configuration' },
-        ],
-      },
-      {
-        id: 'messenger-gateway',
-        label: 'Messaging Gateway',
-        icon: 'message',
-        tab: 'settings',
-        section: 'gateway',
-        subItems: [
-          { id: 'tg-gateway', label: 'Telegram', tab: 'settings', section: 'gateway', gatewayPlatform: 'telegram' },
-          { id: 'dc-gateway', label: 'Discord', tab: 'settings', section: 'gateway', gatewayPlatform: 'discord' },
-          { id: 'slack-gateway', label: 'Slack', tab: 'settings', section: 'gateway', gatewayPlatform: 'slack' },
-        ],
-      },
-      { id: 'execution-env', label: 'Execution Environments', icon: 'cpu', tab: 'settings', section: 'execution-env' },
-      { id: 'hooks-item', label: 'Hooks', icon: 'hook', tab: 'tools-hooks', toolsHooksSection: 'hooks' },
-      { id: 'mcp', label: 'MCP', icon: 'plug', tab: 'mcp' },
-    ],
-  },
-  {
-    id: 'settings',
-    label: 'Настройки',
-    icon: 'settings',
-    items: [
-      { id: 'interface', label: 'Интерфейс', icon: 'palette', tab: 'settings', section: 'ui-chat' },
-      { id: 'voice', label: 'Голос и модели', icon: 'mic', tab: 'settings', section: 'voice' },
-      { id: 'permissions', label: 'Разрешения', icon: 'shield', tab: 'permissions' },
-      { id: 'security', label: 'Безопасность', icon: 'lock', tab: 'security' },
-      {
-        id: 'system',
-        label: 'Система',
-        icon: 'settings',
-        tab: 'system',
-        subItems: [
-          { id: 'sub-system-env', label: 'Среды выполнения', tab: 'system', systemSection: 'execution-env' },
-          { id: 'sub-system-install', label: 'Установка приложения', tab: 'system', systemSection: 'installation' },
-          { id: 'sub-system-ai', label: 'AI и диагностика', tab: 'system', systemSection: 'ai-config' },
-          { id: 'sub-system-tokens', label: 'Токены и контекст', tab: 'system', systemSection: 'tokens' },
-        ],
-      },
-      { id: 'updates', label: 'Обновления', icon: 'refresh', tab: 'settings', section: 'updates' },
-    ],
-  },
-  {
     id: 'logs',
     label: 'Журналы',
     icon: 'journal',
     items: [
       { id: 'operations-log', label: 'Журнал операций', icon: 'journal', tab: 'operations-log' },
-      { id: 'error-log', label: 'Журнал ошибок', icon: 'alert', tab: 'error-log' },
-      { id: 'memory', label: 'Память', icon: 'brain', tab: 'memory' },
       { id: 'tasks-history', label: 'История задач', icon: 'clipboard', tab: 'tasks-history' },
       { id: 'agent-history', label: 'История агентов', icon: 'robot', tab: 'agent-journal' },
     ],
@@ -390,8 +392,8 @@ export function isNavigationItemActive(
   settingsSection: SettingsSectionId,
   sshGithubSection: SshGithubSectionId,
   _aiSettingsCategory?: AiProviderCategory,
-  toolsHooksSection?: ToolsHooksSectionId,
-  ggufHubTab: GgufHubTabId = 'search',
+  _toolsHooksSection?: ToolsHooksSectionId,
+  _ggufHubTab: GgufHubTabId = 'search',
 ): boolean {
   if (item.id === 'skills' && activeTab === 'models' && settingsSection === 'skills-memory') {
     return true;
@@ -402,8 +404,14 @@ export function isNavigationItemActive(
   if (item.id === 'llama-settings') {
     return (
       (activeTab === 'models' || activeTab === 'settings') &&
-      ['engine-paths', 'llama-paged-attention', 'llama-openai-api', 'llama-benchmark'].includes(settingsSection)
+      ['engine-paths', 'llama-launch', 'llama-paged-attention', 'llama-openai-api', 'llama-benchmark'].includes(settingsSection)
     );
+  }
+  if (item.id === 'voice-providers') {
+    return activeTab === 'models' && settingsSection === 'voice-providers';
+  }
+  if (item.id === 'voice-models') {
+    return activeTab === 'models' && settingsSection === 'voice-models';
   }
   if (item.id === 'llama-gguf') {
     return activeTab === 'models' && (settingsSection === 'llama-gguf' || settingsSection === 'model-search');
@@ -419,6 +427,9 @@ export function isNavigationItemActive(
   }
   if (item.id === 'remote-connection') {
     return activeTab === 'settings' && settingsSection === 'ssh-github';
+  }
+  if (item.id === 'operations-log') {
+    return activeTab === 'operations-log' || activeTab === 'error-log' || activeTab === 'permissions';
   }
   if (item.tab === 'tools-hooks' && activeTab === 'tools-hooks') {
     return item.id === 'hooks-item';

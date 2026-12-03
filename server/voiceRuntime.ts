@@ -527,13 +527,13 @@ export async function transcribeAudioBuffer(input: {
   const { models } = listVoiceModels();
   const model = selectActiveVoiceModel('stt', config.sttModelId, models, 'whisper-cpp');
   if (!model || model.status !== 'ready' || !fs.existsSync(model.localPath)) {
-    throw new Error('Локальная модель распознавания речи не загружена или отсутствует на диске. Откройте Настройки → Голос и модели.');
+    throw new Error('Локальная модель распознавания речи не загружена или отсутствует на диске. Откройте Модели → Голосовые модели.');
   }
 
   const binary = await resolveVoiceBinary(config.sttBinaryPath, 'stt');
   if (!binary.found || !binary.resolvedPath) {
     throw new Error(
-      `Не найден локальный раннер «${config.sttBinaryPath}» (whisper.cpp). Установите whisper-cli или переключитесь на HTTP STT-endpoint в настройках голоса.`,
+      `Не найден локальный раннер «${config.sttBinaryPath}» (whisper.cpp). Установите whisper-cli или переключитесь на HTTP STT-endpoint в Провайдеры → Голосовой сервер.`,
     );
   }
 
@@ -663,7 +663,7 @@ export async function synthesizeSpeechAudio(input: {
   const model = selectActiveVoiceModel('tts', config.ttsModelId, models, 'piper');
   if (!model || model.status !== 'ready' || !fs.existsSync(model.localPath)) {
     throw new Error(
-      'Локальная модель нейроголоса (Piper ONNX) не загружена или отсутствует на диске. Откройте Настройки → Голос и модели.',
+      'Локальная модель нейроголоса (Piper ONNX) не загружена или отсутствует на диске. Откройте Модели → Голосовые модели.',
     );
   }
   const configPath = model.configPath && fs.existsSync(model.configPath)
@@ -678,7 +678,7 @@ export async function synthesizeSpeechAudio(input: {
   const binary = await resolveVoiceBinary(config.ttsBinaryPath, 'tts');
   if (!binary.found || !binary.resolvedPath) {
     throw new Error(
-      `Локальный движок «${config.ttsBinaryPath}» (Piper) не установлен. Нажмите «Установить Piper» во вкладке «Голосовой контур» или подключите Kokoro-FastAPI / HTTP TTS-endpoint.`,
+      `Локальный движок «${config.ttsBinaryPath}» (Piper) не установлен. Нажмите «Установить Piper» в разделе «Провайдеры → Голосовой сервер» или подключите Kokoro-FastAPI / HTTP TTS-endpoint.`,
     );
   }
 

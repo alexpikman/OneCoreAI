@@ -1,6 +1,6 @@
 import { createContext, useContext, useEffect, useState, type ReactNode } from 'react';
 import { NAV_GROUPS, type NavigationGroup, type NavigationItem } from '../../data/appNavigation';
-import { resolveNavigationLayout } from '../../data/navigationLayout';
+import { migrateNavigationLayout, resolveNavigationLayout } from '../../data/navigationLayout';
 import { apiFetch } from '../../utils/apiFetch';
 
 const NavigationGroupsContext = createContext<readonly NavigationGroup[]>(NAV_GROUPS);
@@ -15,7 +15,7 @@ interface NavigationConfigurationResponse {
 }
 
 function resolveNavigationGroups(layout: unknown): NavigationGroup[] {
-  const resolved = resolveNavigationLayout(layout);
+  const resolved = resolveNavigationLayout(migrateNavigationLayout(layout));
   const originalGroups = new Map(NAV_GROUPS.map((group) => [group.id, group]));
   const originalItems = new Map<string, NavigationItem>(
     NAV_GROUPS.flatMap((group) => group.items.map((item) => [item.id, item] as const)),

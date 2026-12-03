@@ -193,6 +193,176 @@ export function validateNavigationLayout(value: unknown): NavigationLayoutValida
   return { valid: diagnostics.length === 0, diagnostics };
 }
 
+const LEGACY_REMOVED_ITEMS = new Set(['permissions', 'error-log']);
+const LEGACY_GROUP_IDS = new Set(['tools', 'gguf-center']);
+const LEGACY_ITEM_DEFAULT_LABELS: Record<string, { from: string; to: string }> = {
+  voice: { from: 'Голос и модели', to: 'Голос' },
+  'llama-gguf': { from: 'Модели', to: 'Модели GGUF' },
+  'llama-models': { from: 'LLAMASERVER', to: 'Установленные модели' },
+};
+const LEGACY_GROUP_DEFAULT_LABELS: Record<string, { from: string; to: string }> = {
+  'gguf-center': { from: 'Центр GGUF', to: 'Модели' },
+  'ai-agents': { from: 'Агенты OneCore', to: 'Агенты' },
+  knowledge: { from: 'Библиотека знаний', to: 'Знания' },
+};
+
+export function migrateNavigationLayout(value: unknown): unknown {
+  if (!isRecord(value) || !hasOnlyKeys(value, ['schemaVersion', 'groups'])) return value;
+  if (value.schemaVersion !== NAVIGATION_LAYOUT_SCHEMA_VERSION) return value;
+  if (!Array.isArray(value.groups) || value.groups.length < 1 || value.groups.length > 20) return value;
+
+  const groupIds = new Set<string>();
+  const itemIds = new Set<string>();
+
+  for (const rawGroup of value.groups) {
+    if (
+      !isRecord(rawGroup) ||
+      !hasOnlyKeys(rawGroup, ['id', 'label', 'icon', 'items']) ||
+      typeof rawGroup.id !== 'string' ||
+      !SAFE_ID.test(rawGroup.id) ||
+      typeof rawGroup.label !== 'string' ||
+      !rawGroup.label.trim() ||
+      rawGroup.label.length > 80 ||
+      typeof rawGroup.icon !== 'string' ||
+      !SAFE_ICON.test(rawGroup.icon) ||
+      (!BUILTIN_NAVIGATION_ICON_IDS.includes(rawGroup.icon) && !LEGACY_GROUP_IDS.has(rawGroup.id)) ||
+      !Array.isArray(rawGroup.items)
+    ) {
+      return value;
+    }
+    if (groupIds.has(rawGroup.id)) return value;
+    groupIds.add(rawGroup.id);
+
+    for (const rawItem of rawGroup.items) {
+      if (
+        !isRecord(rawItem) ||
+        !hasOnlyKeys(rawItem, ['id', 'label', 'icon', 'visible']) ||
+        typeof rawItem.id !== 'string' ||
+        typeof rawItem.label !== 'string' ||
+        !rawItem.label.trim() ||
+        rawItem.label.length > 80 ||
+        typeof rawItem.icon !== 'string' ||
+        !SAFE_ICON.test(rawItem.icon) ||
+        (!BUILTIN_NAVIGATION_ICON_IDS.includes(rawItem.icon) && !LEGACY_REMOVED_ITEMS.has(rawItem.id)) ||
+        typeof rawItem.visible !== 'boolean'
+      ) {
+        return value;
+      }
+      if (!NAVIGATION_BINDINGS.has(rawItem.id) && !LEGACY_REMOVED_ITEMS.has(rawItem.id)) {
+        return value;
+      }
+      if (itemIds.has(rawItem.id)) return value;
+      itemIds.add(rawItem.id);
+    }
+  }
+
+  const hasLegacySignature =
+    [...groupIds].some((id) => LEGACY_GROUP_IDS.has(id)) ||
+    [...itemIds].some((id) => LEGACY_REMOVED_ITEMS.has(id)) ||
+    !itemIds.has('voice-providers') ||
+    !itemIds.has('voice-models');
+
+  if (!hasLegacySignature) return value;
+
+  const inputGroups = (value as unknown as NavigationLayoutConfig).groups;
+  const legacyVoiceItem = inputGroups.flatMap((g) => g.items).find((i) => i.id === 'voice');
+  const voiceVisible = legacyVoiceItem?.visible ?? true;
+
+  const extractedToolItems: NavigationLayoutItem[] = [];
+  let extractedMemoryItem: NavigationLayoutItem | null = null;
+
+  const groups: NavigationLayoutGroup[] = [];
+  for (const rawGroup of inputGroups) {
+    const nextGroupId = rawGroup.id === 'gguf-center' ? 'models-group' : rawGroup.id;
+    const defaultLabelUpgrade = LEGACY_GROUP_DEFAULT_LABELS[rawGroup.id];
+    const nextGroupLabel =
+      defaultLabelUpgrade && rawGroup.label === defaultLabelUpgrade.from
+        ? defaultLabelUpgrade.to
+        : rawGroup.label;
+
+    const keptItems: NavigationLayoutItem[] = [];
+    for (const rawItem of rawGroup.items) {
+      if (LEGACY_REMOVED_ITEMS.has(rawItem.id)) continue;
+      const itemLabelUpgrade = LEGACY_ITEM_DEFAULT_LABELS[rawItem.id];
+      const normalizedItem: NavigationLayoutItem = {
+        ...rawItem,
+        label:
+          itemLabelUpgrade && rawItem.label === itemLabelUpgrade.from
+            ? itemLabelUpgrade.to
+            : rawItem.label,
+      };
+      if (rawGroup.id === 'tools' && ['terminal', 'browser', 'notes'].includes(rawItem.id)) {
+        extractedToolItems.push(normalizedItem);
+        continue;
+      }
+      if (rawGroup.id === 'logs' && rawItem.id === 'memory') {
+        extractedMemoryItem = normalizedItem;
+        continue;
+      }
+      keptItems.push(normalizedItem);
+    }
+
+    if (rawGroup.id === 'tools' && keptItems.length === 0) {
+      continue;
+    }
+
+    groups.push({
+      id: nextGroupId,
+      label: nextGroupLabel,
+      icon: rawGroup.icon,
+      items: keptItems,
+    });
+  }
+
+  const ensureGroup = (groupId: string): NavigationLayoutGroup => {
+    const existing = groups.find((g) => g.id === groupId);
+    if (existing) return existing;
+    const def = NAV_GROUPS.find((g) => g.id === groupId)!;
+    const created: NavigationLayoutGroup = {
+      id: def.id,
+      label: def.label,
+      icon: def.icon,
+      items: [],
+    };
+    groups.push(created);
+    return created;
+  };
+
+  if (extractedToolItems.length > 0) {
+    const integrations = ensureGroup('integrations');
+    integrations.items = [...extractedToolItems, ...integrations.items];
+  }
+
+  if (extractedMemoryItem) {
+    const context = ensureGroup('context');
+    if (!context.items.some((item) => item.id === 'memory')) {
+      context.items.push(extractedMemoryItem);
+    }
+  }
+
+  const presentIds = new Set(groups.flatMap((g) => g.items.map((i) => i.id)));
+  for (const binding of BUILTIN_NAVIGATION_REGISTRY) {
+    if (presentIds.has(binding.id)) continue;
+    const targetGroup = ensureGroup(binding.groupId);
+    const inheritedVisible =
+      binding.id === 'voice-providers' || binding.id === 'voice-models'
+        ? voiceVisible
+        : true;
+    targetGroup.items.push({
+      id: binding.id,
+      label: binding.label,
+      icon: binding.icon,
+      visible: inheritedVisible,
+    });
+    presentIds.add(binding.id);
+  }
+
+  return {
+    schemaVersion: NAVIGATION_LAYOUT_SCHEMA_VERSION,
+    groups,
+  };
+}
+
 export interface ResolvedNavigationLayoutGroup {
   id: string;
   label: string;

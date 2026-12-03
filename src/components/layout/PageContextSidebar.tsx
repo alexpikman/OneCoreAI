@@ -119,15 +119,23 @@ export const PageContextSidebar: React.FC<PageContextSidebarProps> = ({
               ? 'Messaging Gateway'
               : activeTab === 'settings' && settingsSection === 'ssh-github'
                 ? 'Remote connection'
-                : activeTab === 'models' && settingsSection === 'roles-pipeline'
-                  ? 'General Agent'
-                  : activeTab === 'models' && settingsSection === 'subagents-delegation'
-                    ? 'SUB Agents'
-                    : activeTab === 'models' && (settingsSection === 'llama-gguf' || settingsSection === 'model-search' || settingsSection === 'llama-models')
-                      ? 'Центр GGUF'
-                      : activeTab === 'models' && ['engine-paths', 'llama-paged-attention', 'llama-openai-api', 'llama-benchmark'].includes(settingsSection)
-                        ? 'LlamaServer'
-                        : CONTEXT_TITLES[activeTab] ?? 'Параметры приложения'}
+                : activeTab === 'settings' && settingsSection === 'voice'
+                  ? 'Голос'
+                  : activeTab === 'models' && settingsSection === 'voice-providers'
+                    ? 'Голосовой сервер'
+                    : activeTab === 'models' && settingsSection === 'voice-models'
+                      ? 'Голосовые модели'
+                      : activeTab === 'models' && settingsSection === 'roles-pipeline'
+                        ? 'General Agent'
+                        : activeTab === 'models' && settingsSection === 'subagents-delegation'
+                          ? 'SUB Agents'
+                          : activeTab === 'models' && (settingsSection === 'llama-gguf' || settingsSection === 'model-search')
+                            ? 'Модели GGUF'
+                            : activeTab === 'models' && settingsSection === 'llama-models'
+                              ? 'Установленные модели'
+                              : activeTab === 'models' && ['engine-paths', 'llama-launch', 'llama-paged-attention', 'llama-openai-api', 'llama-benchmark'].includes(settingsSection)
+                                ? 'LlamaServer'
+                                : CONTEXT_TITLES[activeTab] ?? 'Параметры приложения'}
         </h2>
       </div>
 

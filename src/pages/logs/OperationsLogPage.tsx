@@ -1,27 +1,71 @@
-import { Fragment, useEffect, useMemo, useRef, useState, type FC } from 'react';
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type FC } from 'react';
 import {
   Activity,
   AlertCircle,
+  AlertTriangle,
+  ArrowUpRight,
   Check,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
   CircleDot,
   Copy,
+  FolderCog,
   Pause,
   Play,
   Radio,
+  RefreshCw,
   Search,
+  Shield,
   Square,
+  Wrench,
 } from 'lucide-react';
 import { PageContent } from '../../components/layout/PageContent';
 import { PageHeader } from '../../components/layout/PageHeader';
+import { SecondaryTabBar } from '../../components/layout/SecondaryTabBar';
 import { PageLayout } from '../../components/layout/StandardPageLayout';
 import { useOneCoreStore } from '../../store/useOneCoreStore';
-import type { AgentJournalCategory, AgentJournalEvent, AgentJournalStatus } from '../../types/onecore';
+import type {
+  AgentJournalCategory,
+  AgentJournalEvent,
+  AgentJournalStatus,
+  OperationsLogViewId,
+  PermissionPolicy,
+} from '../../types/onecore';
 import { apiFetch } from '../../utils/apiFetch';
 import { cn } from '../../utils/cn';
 import { getPageUiTokens } from '../../utils/uiStyle';
+
+interface OperationRecord {
+  id: string;
+  kind: string;
+  label: string;
+  status: string;
+  startedAt: string;
+  finishedAt?: string;
+  error?: string;
+}
+
+interface LlamaRequestRecord {
+  id: string;
+  startedAt: string;
+  finishedAt: string;
+  providerId: string;
+  usedModel: string;
+  status: 'success' | 'error' | 'cancelled';
+  durationMs: number;
+  error?: string;
+}
+
+interface UnifiedErrorRecord {
+  id: string;
+  source: 'journal' | 'operations' | 'llama';
+  timestamp: string;
+  severity: 'error' | 'warn' | 'cancelled';
+  title: string;
+  message: string;
+  details: string;
+}
 
 const CATEGORY_LABELS: Record<AgentJournalCategory, string> = {
   agent: 'Агент',
@@ -55,6 +99,41 @@ const CATEGORIES: AgentJournalCategory[] = [
   'system',
 ];
 
+const PROJECT_TOOL_IDS = [
+  'read_file',
+  'search_code',
+  'list_files',
+  'write_file',
+  'run_command',
+  'git',
+  'web_search',
+  'web_read',
+] as const;
+
+const POLICY_META: Record<PermissionPolicy, { label: string; badgeClass: string }> = {
+  allow: {
+    label: 'Авто',
+    badgeClass: 'border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300',
+  },
+  ask: {
+    label: 'Запрос',
+    badgeClass: 'border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-300',
+  },
+  deny: {
+    label: 'Запрет',
+    badgeClass: 'border-rose-500/30 bg-rose-500/10 text-rose-700 dark:text-rose-300',
+  },
+};
+
+const VIEW_TABS: Array<{ id: OperationsLogViewId; label: string }> = [
+  { id: 'all', label: 'Все события' },
+  { id: 'errors', label: 'Ошибки' },
+  { id: 'warnings', label: 'Предупреждения' },
+  { id: 'execution', label: 'Выполнение' },
+  { id: 'trace', label: 'Трассировка' },
+  { id: 'permissions', label: 'Разрешения' },
+];
+
 function formatTimestamp(value: string): string {
   const date = new Date(value);
   return Number.isNaN(date.getTime())
@@ -74,10 +153,27 @@ function formatDuration(value?: number): string | null {
   return value < 1000 ? `${value} мс` : `${(value / 1000).toFixed(2)} с`;
 }
 
-export const OperationsLogPage: FC = () => {
-  const { uiStyle } = useOneCoreStore();
+export const OperationsLogPage: FC<{ initialView?: OperationsLogViewId }> = ({ initialView }) => {
+  const {
+    uiStyle,
+    permissions,
+    projects,
+    activeProjectId,
+    setActiveTab,
+    setSettingsSection,
+    setGeneralAgentTab,
+    setAgentTeamSection,
+    setAgentTeamFocus,
+    setProjectsSection,
+    setActiveNavSubItemId,
+  } = useOneCoreStore();
   const tokens = getPageUiTokens(uiStyle);
+
+  const [view, setView] = useState<OperationsLogViewId>(initialView ?? 'all');
   const [events, setEvents] = useState<AgentJournalEvent[]>([]);
+  const [operations, setOperations] = useState<OperationRecord[]>([]);
+  const [llamaRequests, setLlamaRequests] = useState<LlamaRequestRecord[]>([]);
+  const [sourceFilter, setSourceFilter] = useState<'all' | 'journal' | 'operations' | 'llama'>('all');
   const [category, setCategory] = useState<AgentJournalCategory | 'all'>('all');
   const [status, setStatus] = useState<AgentJournalStatus | 'all'>('all');
   const [query, setQuery] = useState('');
@@ -87,7 +183,58 @@ export const OperationsLogPage: FC = () => {
   const [paused, setPaused] = useState(false);
   const [connected, setConnected] = useState(false);
   const [loading, setLoading] = useState(true);
+  const [refreshingSources, setRefreshingSources] = useState(false);
+  const [sourcesError, setSourcesError] = useState<string | null>(null);
+  const [selectedProjectId, setSelectedProjectId] = useState(activeProjectId || projects[0]?.id || '');
   const listRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (initialView) {
+      setView(initialView);
+    }
+  }, [initialView]);
+
+  const loadAuxiliarySources = useCallback(async () => {
+    setRefreshingSources(true);
+    setSourcesError(null);
+    try {
+      const [journalRes, opsRes, reqRes] = await Promise.all([
+        apiFetch('/api/agent-journal'),
+        apiFetch('/api/operations'),
+        apiFetch('/api/models/llama-cpp/requests?limit=200'),
+      ]);
+
+      if (journalRes.ok) {
+        const jData = (await journalRes.json()) as { ok?: boolean; events?: AgentJournalEvent[] };
+        if (jData.ok && Array.isArray(jData.events)) {
+          setEvents((current) => {
+            const merged = new Map<string, AgentJournalEvent>();
+            jData.events!.forEach((event) => merged.set(event.id, event));
+            current.forEach((event) => merged.set(event.id, event));
+            return [...merged.values()].sort((a, b) => b.timestamp.localeCompare(a.timestamp));
+          });
+        }
+      }
+
+      if (opsRes.ok) {
+        const oData = (await opsRes.json()) as { ok?: boolean; operations?: OperationRecord[] };
+        if (oData.ok && Array.isArray(oData.operations)) {
+          setOperations(oData.operations);
+        }
+      }
+
+      if (reqRes.ok) {
+        const rData = (await reqRes.json()) as { ok?: boolean; history?: LlamaRequestRecord[] };
+        if (rData.ok && Array.isArray(rData.history)) {
+          setLlamaRequests(rData.history);
+        }
+      }
+    } catch (cause) {
+      setSourcesError(cause instanceof Error ? cause.message : 'Не удалось обновить источники журнала.');
+    } finally {
+      setRefreshingSources(false);
+    }
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -99,23 +246,47 @@ export const OperationsLogPage: FC = () => {
       });
     };
 
-    void apiFetch('/api/agent-journal')
-      .then(async (response) => {
-        if (!response.ok) throw new Error(`HTTP ${response.status}`);
-        return response.json() as Promise<{ ok?: boolean; events?: AgentJournalEvent[] }>;
-      })
-      .then((data) => {
-        if (active && data.ok && Array.isArray(data.events)) {
-          setEvents((current) => {
-            const merged = new Map<string, AgentJournalEvent>();
-            data.events!.forEach((event) => merged.set(event.id, event));
-            current.forEach((event) => merged.set(event.id, event));
-            return [...merged.values()].sort((a, b) => b.timestamp.localeCompare(a.timestamp));
-          });
+    void Promise.all([
+      apiFetch('/api/agent-journal'),
+      apiFetch('/api/operations'),
+      apiFetch('/api/models/llama-cpp/requests?limit=200'),
+    ])
+      .then(async ([journalRes, opsRes, reqRes]) => {
+        if (!active) return;
+
+        if (journalRes.ok) {
+          const data = (await journalRes.json()) as { ok?: boolean; events?: AgentJournalEvent[] };
+          if (active && data.ok && Array.isArray(data.events)) {
+            setEvents((current) => {
+              const merged = new Map<string, AgentJournalEvent>();
+              data.events!.forEach((event) => merged.set(event.id, event));
+              current.forEach((event) => merged.set(event.id, event));
+              return [...merged.values()].sort((a, b) => b.timestamp.localeCompare(a.timestamp));
+            });
+          }
+        } else {
+          throw new Error(`HTTP ${journalRes.status}`);
+        }
+
+        if (opsRes.ok) {
+          const oData = (await opsRes.json()) as { ok?: boolean; operations?: OperationRecord[] };
+          if (active && oData.ok && Array.isArray(oData.operations)) {
+            setOperations(oData.operations);
+          }
+        }
+
+        if (reqRes.ok) {
+          const rData = (await reqRes.json()) as { ok?: boolean; history?: LlamaRequestRecord[] };
+          if (active && rData.ok && Array.isArray(rData.history)) {
+            setLlamaRequests(rData.history);
+          }
         }
       })
-      .catch(() => {
-        if (active) setConnected(false);
+      .catch((cause) => {
+        if (active) {
+          setConnected(false);
+          setSourcesError(cause instanceof Error ? cause.message : 'Не удалось загрузить журнал.');
+        }
       })
       .finally(() => {
         if (active) setLoading(false);
@@ -157,12 +328,32 @@ export const OperationsLogPage: FC = () => {
   }, []);
 
   useEffect(() => {
-    if (!paused && listRef.current) listRef.current.scrollTo({ top: 0, behavior: 'smooth' });
-  }, [events, paused]);
+    if (!paused && listRef.current && view !== 'errors' && view !== 'permissions') {
+      listRef.current.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+  }, [events, paused, view]);
 
   const visibleEvents = useMemo(() => {
     const normalizedQuery = query.trim().toLowerCase();
     return events.filter((event) => {
+      if (
+        view === 'warnings' &&
+        event.level !== 'warning' &&
+        event.level !== 'error' &&
+        event.status !== 'failed' &&
+        event.status !== 'cancelled'
+      ) {
+        return false;
+      }
+      if (
+        view === 'execution' &&
+        !['agent', 'subagent', 'model', 'tool', 'terminal'].includes(event.category)
+      ) {
+        return false;
+      }
+      if (view === 'trace' && !event.trace) {
+        return false;
+      }
       if (category !== 'all' && event.category !== category) return false;
       if (status !== 'all' && event.status !== status) return false;
       if (!normalizedQuery) return true;
@@ -172,12 +363,91 @@ export const OperationsLogPage: FC = () => {
         event.source,
         event.projectId || '',
         JSON.stringify(event.details || {}),
+        JSON.stringify(event.trace || {}),
       ]
         .join(' ')
         .toLowerCase()
         .includes(normalizedQuery);
     });
-  }, [events, category, status, query]);
+  }, [events, view, category, status, query]);
+
+  const unifiedErrorRecords = useMemo(() => {
+    const next: UnifiedErrorRecord[] = [];
+
+    for (const ev of events) {
+      if (ev.status === 'failed' || ev.status === 'cancelled' || ev.level === 'error' || ev.level === 'warning') {
+        next.push({
+          id: `journal:${ev.id}`,
+          source: 'journal',
+          timestamp: ev.timestamp,
+          severity: ev.status === 'cancelled' ? 'cancelled' : ev.level === 'warning' ? 'warn' : 'error',
+          title: ev.title,
+          message: ev.summary,
+          details: `${ev.source} · ${ev.category} · op=${ev.operationId}`,
+        });
+      }
+    }
+
+    for (const op of operations) {
+      if (op.status === 'failed' || op.status === 'cancelled' || op.error) {
+        next.push({
+          id: `op:${op.id}`,
+          source: 'operations',
+          timestamp: op.finishedAt || op.startedAt,
+          severity: op.status === 'cancelled' ? 'cancelled' : 'error',
+          title: `${op.kind}: ${op.label}`,
+          message: op.error || `Операция завершилась со статусом ${op.status}`,
+          details: `op=${op.id}`,
+        });
+      }
+    }
+
+    for (const req of llamaRequests) {
+      if (req.status === 'error' || req.status === 'cancelled' || req.error) {
+        next.push({
+          id: `llama:${req.id}`,
+          source: 'llama',
+          timestamp: req.finishedAt || req.startedAt,
+          severity: req.status === 'cancelled' ? 'cancelled' : 'error',
+          title: `LLM запрос · ${req.providerId} / ${req.usedModel}`,
+          message: req.error || `Запрос завершился со статусом ${req.status}`,
+          details: `duration=${req.durationMs} мс`,
+        });
+      }
+    }
+
+    next.sort((a, b) => b.timestamp.localeCompare(a.timestamp));
+    return next;
+  }, [events, operations, llamaRequests]);
+
+  const visibleErrorRecords = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return unifiedErrorRecords.filter((rec) => {
+      if (sourceFilter !== 'all' && rec.source !== sourceFilter) return false;
+      if (!q) return true;
+      return `${rec.title} ${rec.message} ${rec.details}`.toLowerCase().includes(q);
+    });
+  }, [unifiedErrorRecords, sourceFilter, query]);
+
+  const permissionAuditEvents = useMemo(
+    () =>
+      events
+        .filter(
+          (event) =>
+            event.category === 'tool' ||
+            event.category === 'terminal' ||
+            /approval|permission|подтверж|запрещ|блокир/i.test(`${event.title} ${event.summary}`),
+        )
+        .slice(0, 30),
+    [events],
+  );
+
+  const selectedProject =
+    projects.find((p) => p.id === (selectedProjectId || activeProjectId)) ?? projects[0] ?? null;
+  const projectTools = selectedProject?.allowedTools ?? [];
+  const allowCount = permissions.filter((rule) => rule.policy === 'allow').length;
+  const askCount = permissions.filter((rule) => rule.policy === 'ask').length;
+  const denyCount = permissions.filter((rule) => rule.policy === 'deny').length;
 
   const runningCount = events.filter((event) => event.status === 'running').length;
   const failedCount = events.filter((event) => event.status === 'failed').length;
@@ -199,6 +469,30 @@ export const OperationsLogPage: FC = () => {
     }
   };
 
+  const openGeneralAgentPermissions = () => {
+    setActiveTab('models');
+    setSettingsSection('roles-pipeline');
+    setGeneralAgentTab('permissions');
+    setAgentTeamSection('permissions');
+    setAgentTeamFocus('permissions');
+    setActiveNavSubItemId('sub-permissions');
+  };
+
+  const openGeneralAgentTools = () => {
+    setActiveTab('models');
+    setSettingsSection('roles-pipeline');
+    setGeneralAgentTab('tools');
+    setAgentTeamSection('tools');
+    setAgentTeamFocus('tools');
+    setActiveNavSubItemId('sub-agent-tools');
+  };
+
+  const openProjectAllowedTools = () => {
+    setActiveTab('projects');
+    setProjectsSection('allowed-tools');
+    setActiveNavSubItemId('sub-projects-tools');
+  };
+
   return (
     <PageLayout>
       <PageHeader showSave={false}>
@@ -208,243 +502,643 @@ export const OperationsLogPage: FC = () => {
         </div>
       </PageHeader>
 
-      <PageContent scrollRef={listRef} contentClassName="space-y-3 py-4">
-        <div className="flex flex-wrap items-center justify-between gap-3 text-[11px] text-zinc-500 dark:text-zinc-400">
-          <span className="inline-flex items-center gap-1.5">
-            <span className={cn('h-1.5 w-1.5 rounded-full', connected ? 'bg-emerald-500' : 'bg-zinc-400')} />
-            {connected ? 'Поток подключён' : 'Нет соединения'}
-          </span>
-          <span>{events.length} событий</span>
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="relative min-w-[180px] flex-1">
-            <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-zinc-400" />
-            <input
-              value={query}
-              onChange={(event) => setQuery(event.target.value)}
-              placeholder="Поиск по журналу..."
-              className={cn(
-                'w-full h-8 pl-8 pr-2 border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950 text-xs text-zinc-800 dark:text-zinc-200',
-                tokens.inputRadius,
-              )}
-            />
-          </div>
-          <select
-            value={category}
-            onChange={(event) => setCategory(event.target.value as AgentJournalCategory | 'all')}
-            aria-label="Категория событий"
-            className={cn(
-              'h-8 px-2 border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950 text-xs text-zinc-700 dark:text-zinc-300',
-              tokens.inputRadius,
-            )}
-          >
-            <option value="all">Все категории</option>
-            {CATEGORIES.map((item) => (
-              <option key={item} value={item}>
-                {CATEGORY_LABELS[item]}
-              </option>
-            ))}
-          </select>
-          <select
-            value={status}
-            onChange={(event) => setStatus(event.target.value as AgentJournalStatus | 'all')}
-            aria-label="Статус события"
-            className={cn(
-              'h-8 px-2 border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950 text-xs text-zinc-700 dark:text-zinc-300',
-              tokens.inputRadius,
-            )}
-          >
-            <option value="all">Все статусы</option>
-            <option value="running">В процессе</option>
-            <option value="completed">Завершено</option>
-            <option value="failed">Ошибка</option>
-            <option value="info">Событие</option>
-          </select>
-          <button
-            type="button"
-            onClick={() => setPaused((value) => !value)}
-            aria-pressed={paused}
-            className={cn(
-              'h-8 px-2.5 inline-flex items-center gap-1.5 border text-xs transition-colors whitespace-nowrap',
-              tokens.inputRadius,
-              paused
-                ? tokens.activeHighlight
-                : 'border-zinc-200 dark:border-zinc-800 text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800',
-            )}
-          >
-            {paused ? <Play className="w-3.5 h-3.5" /> : <Pause className="w-3.5 h-3.5" />}
-            {paused ? 'Продолжить прокрутку' : 'Пауза прокрутки'}
-          </button>
-        </div>
-        <div className="flex items-center gap-4 text-[11px] text-zinc-500 dark:text-zinc-400">
-          <span className="inline-flex items-center gap-1.5">
-            <Radio className="w-3.5 h-3.5 text-blue-500" /> {runningCount} в процессе
-          </span>
-          <span className="inline-flex items-center gap-1.5">
-            <AlertCircle className="w-3.5 h-3.5 text-red-500" /> {failedCount} ошибок
-          </span>
-        </div>
-        <details className="text-[11px] text-zinc-500 dark:text-zinc-400">
-          <summary className="cursor-pointer select-none hover:text-zinc-800 dark:hover:text-zinc-200">
-            Правила регистрации событий
-          </summary>
-          <ul className="mt-2 ml-4 list-disc space-y-1">
-            <li>
-              Фиксируются только фактически начатые и завершённые операции; предложенные действия не считаются
-              выполненными.
-            </li>
-            <li>Начало и результат операции связываются единым ID, ошибки и отказы сохраняются.</li>
-            <li>Записываются статусы, категории, длительность и безопасные технические метаданные.</li>
-            <li>Секреты, ключи, пароли, приватное содержимое и внутренние рассуждения модели не записываются.</li>
-          </ul>
-        </details>
-        {loading ? (
-          <div className="py-12 text-center text-xs text-zinc-500">Загрузка журнала...</div>
-        ) : visibleEvents.length === 0 ? (
-          <div className="py-12 flex flex-col items-center gap-2 text-center text-zinc-500">
-            <CircleDot className="w-5 h-5 opacity-50" />
-            <span className="text-xs">
-              {events.length === 0 ? 'Событий пока нет' : 'По заданным фильтрам ничего не найдено'}
-            </span>
-          </div>
-        ) : (
-          <div className="space-y-2 py-4">
-            {visibleEvents.map((event) => {
-              const expanded = expandedIds.includes(event.id);
-              const duration = formatDuration(event.durationMs);
-              const failed = event.status === 'failed';
-              const running = event.status === 'running';
-              const cancelled = event.status === 'cancelled';
-              return (
-                <article
-                  key={event.id}
-                  className={cn(
-                    'border bg-white dark:bg-zinc-950',
-                    tokens.cardRadius,
-                    failed ? 'border-red-300 dark:border-red-900/70' : 'border-zinc-200 dark:border-zinc-800',
-                  )}
-                >
-                  <div className="flex items-start gap-3 p-3">
-                    <div className="shrink-0 flex flex-col items-center gap-1">
-                      <span
+      <PageContent scrollable={false} contentClassName="flex min-h-0 flex-1 flex-col">
+        <div className="flex h-full min-h-0 flex-col overflow-hidden">
+          <SecondaryTabBar
+            ariaLabel="Представления журнала операций"
+            items={VIEW_TABS}
+            selectedId={view}
+            onSelect={(id) => setView(id as OperationsLogViewId)}
+            rightSlot={
+              <div className="flex items-center gap-3 text-[11px] text-zinc-500 dark:text-zinc-400">
+                <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
+                  <span className={cn('h-1.5 w-1.5 rounded-full', connected ? 'bg-emerald-500' : 'bg-zinc-400')} />
+                  {connected ? 'Поток подключён' : 'Нет соединения'}
+                </span>
+                <span className="font-mono tabular-nums whitespace-nowrap">{events.length}</span>
+              </div>
+            }
+          />
+
+          <div ref={listRef} className="min-h-0 flex-1 overflow-y-auto py-4 space-y-4">
+            {view === 'errors' && (
+              <>
+                <div className="flex flex-wrap items-center gap-2">
+                  <div className="relative min-w-[200px] flex-1">
+                    <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-zinc-400" />
+                    <input
+                      value={query}
+                      onChange={(e) => setQuery(e.target.value)}
+                      placeholder="Поиск по тексту ошибки или операции…"
+                      className={cn(
+                        'w-full h-9 pl-8 pr-3 border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950 text-xs',
+                        tokens.inputRadius,
+                      )}
+                    />
+                  </div>
+                  <select
+                    value={sourceFilter}
+                    onChange={(e) => setSourceFilter(e.target.value as typeof sourceFilter)}
+                    aria-label="Источник ошибок"
+                    className={cn(
+                      'h-9 px-3 border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950 text-xs',
+                      tokens.inputRadius,
+                    )}
+                  >
+                    <option value="all">Все источники ({unifiedErrorRecords.length})</option>
+                    <option value="journal">Журнал агента</option>
+                    <option value="operations">Реестр операций</option>
+                    <option value="llama">Запросы моделей</option>
+                  </select>
+                  <button
+                    type="button"
+                    onClick={() => void loadAuxiliarySources()}
+                    disabled={refreshingSources}
+                    className={cn(
+                      'h-9 px-3 inline-flex items-center gap-1.5 border border-zinc-200 dark:border-zinc-800 text-xs font-medium text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800',
+                      tokens.inputRadius,
+                    )}
+                  >
+                    <RefreshCw className={cn('h-3.5 w-3.5', refreshingSources && 'animate-spin')} />
+                    Обновить
+                  </button>
+                </div>
+
+                {sourcesError && (
+                  <p role="alert" className="text-xs text-rose-500">
+                    {sourcesError}
+                  </p>
+                )}
+
+                {loading ? (
+                  <div className="py-12 text-center text-xs text-zinc-500">Загрузка ошибок…</div>
+                ) : visibleErrorRecords.length === 0 ? (
+                  <div className="rounded-xl border border-dashed border-zinc-300 py-12 text-center text-xs text-zinc-500 dark:border-zinc-700">
+                    <AlertTriangle className="mx-auto mb-2 h-5 w-5 text-zinc-400" />
+                    Ошибок и отказов не зарегистрировано.
+                  </div>
+                ) : (
+                  <div className="space-y-2.5">
+                    {visibleErrorRecords.map((rec) => (
+                      <article
+                        key={rec.id}
                         className={cn(
-                          'mt-0.5',
-                          failed
-                            ? 'text-red-500'
-                            : running
-                              ? 'text-blue-500'
-                              : cancelled
-                                ? 'text-zinc-500'
-                                : 'text-emerald-500',
+                          'p-4 border space-y-1.5',
+                          tokens.cardRadius,
+                          rec.severity === 'error'
+                            ? 'border-rose-300 bg-rose-50/40 dark:border-rose-900/70 dark:bg-rose-950/20'
+                            : rec.severity === 'warn'
+                              ? 'border-amber-300 bg-amber-50/40 dark:border-amber-900/70 dark:bg-amber-950/20'
+                              : 'border-zinc-200 bg-white dark:border-zinc-800 dark:bg-zinc-950',
                         )}
                       >
-                        {failed ? (
-                          <AlertCircle className="w-4 h-4" />
-                        ) : running ? (
-                          <Radio className="w-4 h-4 animate-pulse" />
-                        ) : cancelled ? (
-                          <Square className="w-4 h-4" />
-                        ) : (
-                          <CheckCircle2 className="w-4 h-4" />
-                        )}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => void copyEvent(event)}
-                        aria-label={copiedId === event.id ? 'Операция скопирована' : 'Скопировать операцию'}
-                        title={
-                          copyErrorId === event.id
-                            ? 'Не удалось скопировать'
-                            : copiedId === event.id
-                              ? 'Скопировано'
-                              : 'Скопировать операцию'
-                        }
-                        className="rounded p-1 text-zinc-400 transition-colors hover:bg-zinc-100 hover:text-zinc-700 dark:hover:bg-zinc-800 dark:hover:text-zinc-200"
-                      >
-                        {copiedId === event.id ? (
-                          <Check className="w-3.5 h-3.5 text-emerald-500" />
-                        ) : (
-                          <Copy className="w-3.5 h-3.5" />
-                        )}
-                      </button>
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                          <span className="font-semibold text-zinc-900 dark:text-zinc-100">{rec.title}</span>
+                          <span className="font-mono text-[10px] text-zinc-500">
+                            {rec.source} · {formatTimestamp(rec.timestamp)}
+                          </span>
+                        </div>
+                        <p className="text-xs text-zinc-700 dark:text-zinc-300 break-words">{rec.message}</p>
+                        <div className="font-mono text-[10px] text-zinc-400 break-all">{rec.details}</div>
+                      </article>
+                    ))}
+                  </div>
+                )}
+              </>
+            )}
+
+            {view === 'permissions' && (
+              <>
+                <section className={cn('p-5 border space-y-4', tokens.cardRadius, tokens.cardBg, tokens.cardBorder)}>
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div>
+                      <h2 className="text-base font-semibold text-zinc-900 dark:text-zinc-100">
+                        Источники настройки политик и аудит разрешений
+                      </h2>
+                      <p className="mt-1 text-xs text-zinc-500 dark:text-zinc-400">
+                        Редактирование политик выполняется в профильных разделах без дублирования форм: здесь доступен
+                        сводный контур активных правил и журнал проверок выполнения.
+                      </p>
                     </div>
                     <button
                       type="button"
-                      onClick={() => toggleExpanded(event.id)}
-                      aria-expanded={expanded}
-                      className="min-w-0 flex-1 flex items-start gap-3 text-left"
-                    >
-                      <span className="min-w-0 flex-1">
-                        <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
-                          <span className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">
-                            {event.title}
-                          </span>
-                          <span className="text-[10px] text-zinc-400">{CATEGORY_LABELS[event.category]}</span>
-                          <span
-                            className={cn(
-                              'text-[10px] font-medium',
-                              failed
-                                ? 'text-red-500'
-                                : running
-                                  ? 'text-blue-500'
-                                  : 'text-zinc-500',
-                            )}
-                          >
-                            {STATUS_LABELS[event.status]}
-                          </span>
-                        </span>
-                        <span className="mt-1 block text-xs text-zinc-600 dark:text-zinc-300 break-words">
-                          {event.summary}
-                        </span>
-                        <span className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[10px] text-zinc-400">
-                          <span>{formatTimestamp(event.timestamp)}</span>
-                          <span>{event.source}</span>
-                          {event.projectId && <span>Проект: {event.projectId}</span>}
-                          {duration && <span>{duration}</span>}
-                        </span>
-                      </span>
-                      {expanded ? (
-                        <ChevronDown className="w-3.5 h-3.5 mt-0.5 text-zinc-400" />
-                      ) : (
-                        <ChevronRight className="w-3.5 h-3.5 mt-0.5 text-zinc-400" />
+                      onClick={() => void loadAuxiliarySources()}
+                      disabled={refreshingSources}
+                      className={cn(
+                        'h-8 px-3 inline-flex items-center gap-1.5 border border-zinc-200 dark:border-zinc-800 text-xs font-medium text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800',
+                        tokens.inputRadius,
                       )}
+                    >
+                      <RefreshCw className={cn('h-3.5 w-3.5', refreshingSources && 'animate-spin')} />
+                      Обновить аудит
                     </button>
                   </div>
-                  {expanded && (
-                    <div className="px-3 pb-3 pt-2 ml-7 border-t border-zinc-100 dark:border-zinc-900">
-                      <div className="grid grid-cols-[110px_minmax(0,1fr)] gap-x-3 gap-y-1 text-[11px]">
-                        <span className="text-zinc-400">ID операции</span>
-                        <code className="text-zinc-600 dark:text-zinc-300 break-all">{event.operationId}</code>
-                        {event.parentOperationId && (
-                          <>
-                            <span className="text-zinc-400">Родительская операция</span>
-                            <code className="text-zinc-600 dark:text-zinc-300 break-all">
-                              {event.parentOperationId}
-                            </code>
-                          </>
+
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                    <button
+                      type="button"
+                      onClick={openGeneralAgentPermissions}
+                      className="text-left rounded-xl border border-zinc-200/90 bg-zinc-50/80 p-4 transition-colors hover:border-blue-400 dark:border-zinc-800 dark:bg-zinc-900/50 dark:hover:border-blue-500/60"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-zinc-900 dark:text-zinc-100">
+                          <Shield className="h-3.5 w-3.5 text-blue-500" />
+                          General Agent → Разрешения
+                        </span>
+                        <ArrowUpRight className="h-3.5 w-3.5 text-zinc-400" />
+                      </div>
+                      <p className="mt-1.5 text-[11px] text-zinc-500 dark:text-zinc-400">
+                        Редактирование глобальных правил (Авто / Запрос / Запрет) для Agent Core.
+                      </p>
+                      <div className="mt-2 font-mono text-[10px] text-zinc-500">
+                        {allowCount} авто · {askCount} запрос · {denyCount} запрет
+                      </div>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={openProjectAllowedTools}
+                      className="text-left rounded-xl border border-zinc-200/90 bg-zinc-50/80 p-4 transition-colors hover:border-blue-400 dark:border-zinc-800 dark:bg-zinc-900/50 dark:hover:border-blue-500/60"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-zinc-900 dark:text-zinc-100">
+                          <FolderCog className="h-3.5 w-3.5 text-blue-500" />
+                          Проекты → Разрешённые инструменты
+                        </span>
+                        <ArrowUpRight className="h-3.5 w-3.5 text-zinc-400" />
+                      </div>
+                      <p className="mt-1.5 text-[11px] text-zinc-500 dark:text-zinc-400">
+                        Настройка Runtime Guard (<code className="font-mono">allowedTools</code>) для конкретного проекта.
+                      </p>
+                      <div className="mt-2 font-mono text-[10px] text-zinc-500">
+                        {selectedProject ? `${selectedProject.name}: ${projectTools.length} активн.` : 'Проект не выбран'}
+                      </div>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={openGeneralAgentTools}
+                      className="text-left rounded-xl border border-zinc-200/90 bg-zinc-50/80 p-4 transition-colors hover:border-blue-400 dark:border-zinc-800 dark:bg-zinc-900/50 dark:hover:border-blue-500/60"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-zinc-900 dark:text-zinc-100">
+                          <Wrench className="h-3.5 w-3.5 text-blue-500" />
+                          General Agent → Инструменты агента
+                        </span>
+                        <ArrowUpRight className="h-3.5 w-3.5 text-zinc-400" />
+                      </div>
+                      <p className="mt-1.5 text-[11px] text-zinc-500 dark:text-zinc-400">
+                        Реестр инструментов, доступ субагентов, метки <code className="font-mono">(SYS)</code> и схемы взаимодействия.
+                      </p>
+                      <div className="mt-2 font-mono text-[10px] text-zinc-500">
+                        ROLE_CONTRACTS + привязки документов
+                      </div>
+                    </button>
+                  </div>
+                </section>
+
+                <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+                  <section
+                    className={cn(
+                      'lg:col-span-6 p-5 border space-y-4',
+                      tokens.cardRadius,
+                      tokens.cardBg,
+                      tokens.cardBorder,
+                    )}
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <h2 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+                          Сводка действующего контура безопасности
+                        </h2>
+                        <p className="text-[11px] text-zinc-500 dark:text-zinc-400 mt-0.5">
+                          Режим только для чтения. Изменения выполняются в профильных разделах выше.
+                        </p>
+                      </div>
+                      <span className="font-mono text-[11px] text-zinc-500 tabular-nums">{permissions.length} правил</span>
+                    </div>
+
+                    <div className="space-y-2">
+                      {permissions.map((rule) => {
+                        const policy = POLICY_META[rule.policy];
+                        return (
+                          <div
+                            key={rule.id}
+                            className="flex items-center justify-between gap-3 rounded-lg border border-zinc-200/80 bg-zinc-50/70 px-3 py-2 dark:border-zinc-800 dark:bg-zinc-900/40"
+                          >
+                            <div className="min-w-0">
+                              <div className="font-mono text-[10px] text-zinc-500">{rule.category}</div>
+                              <div className="text-xs font-medium text-zinc-900 dark:text-zinc-100 truncate">
+                                {rule.title}
+                              </div>
+                            </div>
+                            <span
+                              className={cn(
+                                'shrink-0 rounded-md border px-2 py-0.5 text-[10px] font-medium whitespace-nowrap',
+                                policy.badgeClass,
+                              )}
+                            >
+                              {policy.label}
+                            </span>
+                          </div>
+                        );
+                      })}
+                    </div>
+
+                    <div className="border-t border-zinc-200/80 pt-3 space-y-2.5 dark:border-zinc-800">
+                      <div className="flex items-center justify-between gap-2">
+                        <h3 className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">
+                          Активный белый список проекта
+                        </h3>
+                        {projects.length > 0 && (
+                          <select
+                            value={selectedProject?.id ?? ''}
+                            onChange={(e) => setSelectedProjectId(e.target.value)}
+                            aria-label="Выбор проекта для просмотра разрешённых инструментов"
+                            className={cn(
+                              'h-8 px-2 border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-950 text-xs',
+                              tokens.inputRadius,
+                            )}
+                          >
+                            {projects.map((p) => (
+                              <option key={p.id} value={p.id}>
+                                {p.name}
+                              </option>
+                            ))}
+                          </select>
                         )}
-                        {event.messageId && (
-                          <>
-                            <span className="text-zinc-400">Сообщение чата</span>
-                            <code className="text-zinc-600 dark:text-zinc-300 break-all">{event.messageId}</code>
-                          </>
-                        )}
-                        <span className="text-zinc-400">Уровень</span>
-                        <span className="text-zinc-600 dark:text-zinc-300">{event.level}</span>
-                        {Object.entries(event.details || {}).map(([key, value]) => (
-                          <Fragment key={key}>
-                            <span className="text-zinc-400">{key}</span>
-                            <code className="text-zinc-600 dark:text-zinc-300 break-all">{String(value ?? '—')}</code>
-                          </Fragment>
+                      </div>
+
+                      {!selectedProject ? (
+                        <p className="text-xs text-zinc-500">Нет активных проектов.</p>
+                      ) : (
+                        <div className="flex flex-wrap gap-1.5">
+                          {PROJECT_TOOL_IDS.map((toolId) => {
+                            const active = projectTools.includes(toolId);
+                            return (
+                              <span
+                                key={toolId}
+                                className={cn(
+                                  'rounded-md border px-2 py-1 font-mono text-[11px] whitespace-nowrap',
+                                  active
+                                    ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                                    : 'border-zinc-200 text-zinc-400 dark:border-zinc-800 dark:text-zinc-600',
+                                )}
+                              >
+                                {toolId}
+                              </span>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  </section>
+
+                  <section
+                    className={cn(
+                      'lg:col-span-6 p-5 border space-y-3',
+                      tokens.cardRadius,
+                      tokens.cardBg,
+                      tokens.cardBorder,
+                    )}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <div>
+                        <h2 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+                          События проверок, подтверждений и терминала
+                        </h2>
+                        <p className="text-[11px] text-zinc-500 dark:text-zinc-400 mt-0.5">
+                          Последние события из журнала операций (<code className="font-mono">/api/agent-journal</code>),
+                          связанные с инструментами и политиками доступа.
+                        </p>
+                      </div>
+                      <span className="font-mono text-[11px] text-zinc-500 tabular-nums">
+                        {permissionAuditEvents.length}
+                      </span>
+                    </div>
+
+                    {permissionAuditEvents.length === 0 ? (
+                      <p className="text-xs text-zinc-500">Записей проверок пока нет.</p>
+                    ) : (
+                      <div className="space-y-2 max-h-[30rem] overflow-y-auto pr-1">
+                        {permissionAuditEvents.map((ev) => (
+                          <div
+                            key={ev.id}
+                            className="rounded-lg border border-zinc-200 bg-zinc-50/70 p-2.5 text-xs dark:border-zinc-800 dark:bg-zinc-950/60"
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="font-semibold text-zinc-900 dark:text-zinc-100 truncate">{ev.title}</span>
+                              <span className="font-mono text-[10px] text-zinc-400 shrink-0">{ev.status}</span>
+                            </div>
+                            <p className="mt-0.5 text-[11px] text-zinc-600 dark:text-zinc-400 break-words">
+                              {ev.summary}
+                            </p>
+                          </div>
                         ))}
                       </div>
-                    </div>
-                  )}
-                </article>
-              );
-            })}
+                    )}
+                  </section>
+                </div>
+              </>
+            )}
+
+            {(view === 'all' || view === 'warnings' || view === 'execution' || view === 'trace') && (
+              <>
+                <div className="flex flex-wrap items-center gap-2">
+                  <div className="relative min-w-[180px] flex-1">
+                    <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-zinc-400" />
+                    <input
+                      value={query}
+                      onChange={(event) => setQuery(event.target.value)}
+                      placeholder="Поиск по журналу..."
+                      className={cn(
+                        'w-full h-8 pl-8 pr-2 border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950 text-xs text-zinc-800 dark:text-zinc-200',
+                        tokens.inputRadius,
+                      )}
+                    />
+                  </div>
+                  <select
+                    value={category}
+                    onChange={(event) => setCategory(event.target.value as AgentJournalCategory | 'all')}
+                    aria-label="Категория событий"
+                    className={cn(
+                      'h-8 px-2 border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950 text-xs text-zinc-700 dark:text-zinc-300',
+                      tokens.inputRadius,
+                    )}
+                  >
+                    <option value="all">Все категории</option>
+                    {CATEGORIES.map((item) => (
+                      <option key={item} value={item}>
+                        {CATEGORY_LABELS[item]}
+                      </option>
+                    ))}
+                  </select>
+                  <select
+                    value={status}
+                    onChange={(event) => setStatus(event.target.value as AgentJournalStatus | 'all')}
+                    aria-label="Статус события"
+                    className={cn(
+                      'h-8 px-2 border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950 text-xs text-zinc-700 dark:text-zinc-300',
+                      tokens.inputRadius,
+                    )}
+                  >
+                    <option value="all">Все статусы</option>
+                    <option value="running">В процессе</option>
+                    <option value="completed">Завершено</option>
+                    <option value="failed">Ошибка</option>
+                    <option value="cancelled">Отменено</option>
+                    <option value="info">Событие</option>
+                  </select>
+                  <button
+                    type="button"
+                    onClick={() => setPaused((value) => !value)}
+                    aria-pressed={paused}
+                    className={cn(
+                      'h-8 px-2.5 inline-flex items-center gap-1.5 border text-xs transition-colors whitespace-nowrap',
+                      tokens.inputRadius,
+                      paused
+                        ? tokens.activeHighlight
+                        : 'border-zinc-200 dark:border-zinc-800 text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800',
+                    )}
+                  >
+                    {paused ? <Play className="w-3.5 h-3.5" /> : <Pause className="w-3.5 h-3.5" />}
+                    {paused ? 'Продолжить прокрутку' : 'Пауза прокрутки'}
+                  </button>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-4 text-[11px] text-zinc-500 dark:text-zinc-400">
+                  <div className="flex items-center gap-4">
+                    <span className="inline-flex items-center gap-1.5">
+                      <Radio className="w-3.5 h-3.5 text-blue-500" /> {runningCount} в процессе
+                    </span>
+                    <span className="inline-flex items-center gap-1.5">
+                      <AlertCircle className="w-3.5 h-3.5 text-red-500" /> {failedCount} ошибок
+                    </span>
+                  </div>
+                  <span>Показано: {visibleEvents.length}</span>
+                </div>
+
+                <details className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                  <summary className="cursor-pointer select-none hover:text-zinc-800 dark:hover:text-zinc-200">
+                    Правила регистрации событий
+                  </summary>
+                  <ul className="mt-2 ml-4 list-disc space-y-1">
+                    <li>
+                      Фиксируются только фактически начатые и завершённые операции; предложенные действия не считаются
+                      выполненными.
+                    </li>
+                    <li>Начало и результат операции связываются единым ID, ошибки и отказы сохраняются.</li>
+                    <li>Записываются статусы, категории, длительность и безопасные технические метаданные.</li>
+                    <li>Секреты, ключи, пароли, приватное содержимое и внутренние рассуждения модели не записываются.</li>
+                  </ul>
+                </details>
+
+                {loading ? (
+                  <div className="py-12 text-center text-xs text-zinc-500">Загрузка журнала...</div>
+                ) : visibleEvents.length === 0 ? (
+                  <div className="py-12 flex flex-col items-center gap-2 text-center text-zinc-500">
+                    <CircleDot className="w-5 h-5 opacity-50" />
+                    <span className="text-xs">
+                      {view === 'trace'
+                        ? 'Событий трассировки пока нет'
+                        : events.length === 0
+                          ? 'Событий пока нет'
+                          : 'По заданным фильтрам ничего не найдено'}
+                    </span>
+                  </div>
+                ) : (
+                  <div className="space-y-2 pb-4">
+                    {visibleEvents.map((event) => {
+                      const expanded = expandedIds.includes(event.id);
+                      const duration = formatDuration(event.durationMs);
+                      const failed = event.status === 'failed';
+                      const running = event.status === 'running';
+                      const cancelled = event.status === 'cancelled';
+                      return (
+                        <article
+                          key={event.id}
+                          className={cn(
+                            'border bg-white dark:bg-zinc-950',
+                            tokens.cardRadius,
+                            failed ? 'border-red-300 dark:border-red-900/70' : 'border-zinc-200 dark:border-zinc-800',
+                          )}
+                        >
+                          <div className="flex items-start gap-3 p-3">
+                            <div className="shrink-0 flex flex-col items-center gap-1">
+                              <span
+                                className={cn(
+                                  'mt-0.5',
+                                  failed
+                                    ? 'text-red-500'
+                                    : running
+                                      ? 'text-blue-500'
+                                      : cancelled
+                                        ? 'text-zinc-500'
+                                        : 'text-emerald-500',
+                                )}
+                              >
+                                {failed ? (
+                                  <AlertCircle className="w-4 h-4" />
+                                ) : running ? (
+                                  <Radio className="w-4 h-4 animate-pulse" />
+                                ) : cancelled ? (
+                                  <Square className="w-4 h-4" />
+                                ) : (
+                                  <CheckCircle2 className="w-4 h-4" />
+                                )}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => void copyEvent(event)}
+                                aria-label={copiedId === event.id ? 'Операция скопирована' : 'Скопировать операцию'}
+                                title={
+                                  copyErrorId === event.id
+                                    ? 'Не удалось скопировать'
+                                    : copiedId === event.id
+                                      ? 'Скопировано'
+                                      : 'Скопировать операцию'
+                                }
+                                className="rounded p-1 text-zinc-400 transition-colors hover:bg-zinc-100 hover:text-zinc-700 dark:hover:bg-zinc-800 dark:hover:text-zinc-200"
+                              >
+                                {copiedId === event.id ? (
+                                  <Check className="w-3.5 h-3.5 text-emerald-500" />
+                                ) : (
+                                  <Copy className="w-3.5 h-3.5" />
+                                )}
+                              </button>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => toggleExpanded(event.id)}
+                              aria-expanded={expanded}
+                              className="min-w-0 flex-1 flex items-start gap-3 text-left"
+                            >
+                              <span className="min-w-0 flex-1">
+                                <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                                  <span className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">
+                                    {event.title}
+                                  </span>
+                                  <span className="text-[10px] text-zinc-400">{CATEGORY_LABELS[event.category]}</span>
+                                  <span
+                                    className={cn(
+                                      'text-[10px] font-medium',
+                                      failed
+                                        ? 'text-red-500'
+                                        : running
+                                          ? 'text-blue-500'
+                                          : 'text-zinc-500',
+                                    )}
+                                  >
+                                    {STATUS_LABELS[event.status]}
+                                  </span>
+                                  {event.trace && (
+                                    <span className="font-mono text-[10px] text-blue-600 dark:text-blue-400">
+                                      [{event.trace.stageLabel}]
+                                    </span>
+                                  )}
+                                </span>
+                                <span className="mt-1 block text-xs text-zinc-600 dark:text-zinc-300 break-words">
+                                  {event.summary}
+                                </span>
+                                <span className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[10px] text-zinc-400">
+                                  <span>{formatTimestamp(event.timestamp)}</span>
+                                  <span>{event.source}</span>
+                                  {event.projectId && <span>Проект: {event.projectId}</span>}
+                                  {duration && <span>{duration}</span>}
+                                </span>
+                              </span>
+                              {expanded ? (
+                                <ChevronDown className="w-3.5 h-3.5 mt-0.5 text-zinc-400" />
+                              ) : (
+                                <ChevronRight className="w-3.5 h-3.5 mt-0.5 text-zinc-400" />
+                              )}
+                            </button>
+                          </div>
+                          {expanded && (
+                            <div className="px-3 pb-3 pt-2 ml-7 border-t border-zinc-100 dark:border-zinc-900 space-y-2">
+                              <div className="grid grid-cols-[130px_minmax(0,1fr)] gap-x-3 gap-y-1 text-[11px]">
+                                <span className="text-zinc-400">ID операции</span>
+                                <code className="text-zinc-600 dark:text-zinc-300 break-all">{event.operationId}</code>
+                                {event.parentOperationId && (
+                                  <>
+                                    <span className="text-zinc-400">Родительская операция</span>
+                                    <code className="text-zinc-600 dark:text-zinc-300 break-all">
+                                      {event.parentOperationId}
+                                    </code>
+                                  </>
+                                )}
+                                {event.messageId && (
+                                  <>
+                                    <span className="text-zinc-400">Сообщение чата</span>
+                                    <code className="text-zinc-600 dark:text-zinc-300 break-all">{event.messageId}</code>
+                                  </>
+                                )}
+                                <span className="text-zinc-400">Уровень</span>
+                                <span className="text-zinc-600 dark:text-zinc-300">{event.level}</span>
+                                {event.trace && (
+                                  <>
+                                    <span className="text-zinc-400">Этап (Trace)</span>
+                                    <code className="text-zinc-600 dark:text-zinc-300 break-all">
+                                      {event.trace.stageId} · {event.trace.stageLabel} ({event.trace.actorType}
+                                      {event.trace.actorId ? `:${event.trace.actorId}` : ''})
+                                    </code>
+                                    {event.trace.providerId && (
+                                      <>
+                                        <span className="text-zinc-400">Провайдер / Модель</span>
+                                        <code className="text-zinc-600 dark:text-zinc-300 break-all">
+                                          {event.trace.providerId}
+                                          {event.trace.modelId ? ` / ${event.trace.modelId}` : ''}
+                                        </code>
+                                      </>
+                                    )}
+                                    {event.trace.toolName && (
+                                      <>
+                                        <span className="text-zinc-400">Инструмент</span>
+                                        <code className="text-zinc-600 dark:text-zinc-300 break-all">
+                                          {event.trace.toolName}
+                                        </code>
+                                      </>
+                                    )}
+                                    {event.trace.handoffTarget && (
+                                      <>
+                                        <span className="text-zinc-400">Handoff</span>
+                                        <code className="text-zinc-600 dark:text-zinc-300 break-all">
+                                          {event.trace.handoffTarget}
+                                          {event.trace.handoffReason ? ` — ${event.trace.handoffReason}` : ''}
+                                        </code>
+                                      </>
+                                    )}
+                                    {event.trace.instructionId && (
+                                      <>
+                                        <span className="text-zinc-400">Инструкция</span>
+                                        <code className="text-zinc-600 dark:text-zinc-300 break-all">
+                                          {event.trace.instructionId}
+                                          {event.trace.instructionVersion ? `@${event.trace.instructionVersion}` : ''}
+                                        </code>
+                                      </>
+                                    )}
+                                  </>
+                                )}
+                                {Object.entries(event.details || {}).map(([key, value]) => (
+                                  <Fragment key={key}>
+                                    <span className="text-zinc-400">{key}</span>
+                                    <code className="text-zinc-600 dark:text-zinc-300 break-all">
+                                      {String(value ?? '—')}
+                                    </code>
+                                  </Fragment>
+                                ))}
+                              </div>
+                            </div>
+                          )}
+                        </article>
+                      );
+                    })}
+                  </div>
+                )}
+              </>
+            )}
           </div>
-        )}
+        </div>
       </PageContent>
     </PageLayout>
   );

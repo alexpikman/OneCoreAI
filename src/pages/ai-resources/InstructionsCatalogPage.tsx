@@ -33,6 +33,10 @@ export const InstructionsCatalogPage: FC<{ defaultTab?: CatalogTab }> = ({ defau
     saveSettings,
     instructionsSection,
     setInstructionsSection,
+    setActiveTab,
+    setSettingsSection,
+    setIntelligenceSection,
+    setActiveNavSubItemId,
   } = useOneCoreStore();
 
   const [knowledgeDocuments, setKnowledgeDocuments] = useState<KnowledgeDocumentSummary[]>([]);
@@ -451,33 +455,63 @@ export const InstructionsCatalogPage: FC<{ defaultTab?: CatalogTab }> = ({ defau
 
         {/* 4. JSON-схемы контрактов */}
         {activeTab === 'schemas' && (
-          <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
-            <section className="rounded-xl border border-zinc-200 bg-white p-4 dark:border-zinc-800 dark:bg-zinc-950 space-y-2">
-              <div className="flex items-center justify-between gap-2">
-                <h2 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
-                  agent-handoff.v1.schema.json
-                </h2>
-                <span className="font-mono text-[10px] text-emerald-600 dark:text-emerald-400">
-                  {schemas.agentHandoff ? 'Загружена' : 'Отсутствует'}
-                </span>
+          <div className="space-y-4">
+            <section className="rounded-xl border border-amber-300 bg-amber-50/70 p-4 dark:border-amber-800/70 dark:bg-amber-950/25">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="space-y-1">
+                  <div className="text-xs font-semibold text-amber-900 dark:text-amber-200">
+                    Draft: Playbook v1 Schema (Engine не реализован)
+                  </div>
+                  <p className="text-[11px] text-amber-800/90 dark:text-amber-200/80">
+                    <code className="font-mono">loadKnowledgeSchemas()</code> загружает только утверждённые runtime v1
+                    схемы ниже. Проектная схема{' '}
+                    <code className="font-mono">docs/intelligence-architecture/schemas/playbook.v1.schema.json</code>{' '}
+                    доступна для обзора в Intelligence Library.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveTab('instructions');
+                    setSettingsSection('intelligence-library');
+                    setIntelligenceSection('playbook');
+                    setActiveNavSubItemId('sub-intel-playbook');
+                  }}
+                  className="inline-flex h-8 shrink-0 items-center rounded-lg border border-amber-400 bg-white/90 px-3 text-xs font-semibold text-amber-900 hover:bg-white dark:border-amber-700 dark:bg-zinc-900 dark:text-amber-200"
+                >
+                  Открыть Playbook (Draft)
+                </button>
               </div>
-              <pre className="max-h-[540px] overflow-auto rounded-lg bg-zinc-950 p-3 font-mono text-[11px] leading-relaxed text-zinc-200">
-                {schemas.agentHandoff ? JSON.stringify(schemas.agentHandoff, null, 2) : 'Схема не найдена'}
-              </pre>
             </section>
-            <section className="rounded-xl border border-zinc-200 bg-white p-4 dark:border-zinc-800 dark:bg-zinc-950 space-y-2">
-              <div className="flex items-center justify-between gap-2">
-                <h2 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
-                  worker-result.v1.schema.json
-                </h2>
-                <span className="font-mono text-[10px] text-emerald-600 dark:text-emerald-400">
-                  {schemas.workerResult ? 'Загружена' : 'Отсутствует'}
-                </span>
-              </div>
-              <pre className="max-h-[540px] overflow-auto rounded-lg bg-zinc-950 p-3 font-mono text-[11px] leading-relaxed text-zinc-200">
-                {schemas.workerResult ? JSON.stringify(schemas.workerResult, null, 2) : 'Схема не найдена'}
-              </pre>
-            </section>
+
+            <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
+              <section className="rounded-xl border border-zinc-200 bg-white p-4 dark:border-zinc-800 dark:bg-zinc-950 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <h2 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+                    agent-handoff.v1.schema.json
+                  </h2>
+                  <span className="font-mono text-[10px] text-emerald-600 dark:text-emerald-400">
+                    {schemas.agentHandoff ? 'Загружена' : 'Отсутствует'}
+                  </span>
+                </div>
+                <pre className="max-h-[540px] overflow-auto rounded-lg bg-zinc-950 p-3 font-mono text-[11px] leading-relaxed text-zinc-200">
+                  {schemas.agentHandoff ? JSON.stringify(schemas.agentHandoff, null, 2) : 'Схема не найдена'}
+                </pre>
+              </section>
+              <section className="rounded-xl border border-zinc-200 bg-white p-4 dark:border-zinc-800 dark:bg-zinc-950 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <h2 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+                    worker-result.v1.schema.json
+                  </h2>
+                  <span className="font-mono text-[10px] text-emerald-600 dark:text-emerald-400">
+                    {schemas.workerResult ? 'Загружена' : 'Отсутствует'}
+                  </span>
+                </div>
+                <pre className="max-h-[540px] overflow-auto rounded-lg bg-zinc-950 p-3 font-mono text-[11px] leading-relaxed text-zinc-200">
+                  {schemas.workerResult ? JSON.stringify(schemas.workerResult, null, 2) : 'Схема не найдена'}
+                </pre>
+              </section>
+            </div>
           </div>
           )}
           </div>
