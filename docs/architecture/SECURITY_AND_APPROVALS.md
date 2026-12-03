@@ -20,10 +20,12 @@ Confirmed in `server/app.ts`:
 - The API accepts only loopback Host values: `localhost`, `127.0.0.1`, and `::1`.
 - Browser Origin checks allow the matching loopback host and local port, plus the configured Tauri origins.
 - Cross-site Fetch Metadata values are rejected, except for the configured Tauri origins.
-- The CORS allow-header list includes `Content-Type`, `Authorization`, and `X-OneCore-Approval`.
-- Bearer authentication protects `/api` routes except the intentionally public `/api/health` probe and `/api/auth/session` bootstrap.
+- The CORS allow-header list includes `Content-Type`, `Authorization`, `X-OneCore-Approval-Ticket`, and `X-Archive-Name`.
+- Bearer authentication protects `/api` routes except the method-scoped `GET /api/health` probe, `GET /api/auth/session` bootstrap, and `POST /api/designer/session` pairing-code exchange. Other methods at those paths remain authenticated and are covered by the integration test.
+- `GET /api/auth/session` issues a session only when the non-production browser bootstrap fixture is explicitly enabled and the request has a trusted client origin. The Designer exchange requires a valid, short-lived pairing code and a trusted Tauri origin.
 - Packaged Tauri generates a 256-bit token in Rust, passes it to the backend process, and exposes it to the frontend only through a native Tauri command.
-- Browser development and Tauri debug still use an Origin-trusted bootstrap and do not authenticate arbitrary local processes.
+- Normal browser-development startup no longer issues API sessions from an Origin alone; browser dev therefore cannot use the authenticated API by default. Tauri desktop/debug obtains its bearer token through native IPC.
+- The integration-test harness can explicitly enable browser session bootstrap for its local fixture; this option is disabled by default and cannot override production mode.
 
 These controls reduce exposure to remote websites and non-loopback network access. They do not authenticate a local process and are not a substitute for a server-issued session credential.
 
@@ -46,28 +48,35 @@ Confirmed in `server/permissionManager.ts` and `server/app.ts`:
 - A missing project is denied.
 - Legacy projects without an `allowedTools` array receive the legacy default allowlist.
 - `evaluateSideEffectApproval` records actor, scope, resource, decision, and timestamp for approved/denied side-effect requests.
-- The route-level approval is still a client-controlled `approved: true` boolean or `X-OneCore-Approval: user-confirmed` header. This is an auditable UI convention, not a cryptographically bound consent ticket.
+- Guarded Class C routes use server-issued, expiring, single-use Approval Tickets. The challenge and ticket are bound to the authenticated session principal, permission scope, resource, and a server-computed hash of method, path, query, and canonical request body.
+- Approval resource text and server-generated preview fields are sanitized before they are shown in the confirmation UI or written to the permission journal: URL user-info, common token/key/password query parameters, bearer values, and common command-line secret flags are redacted. The action hash still binds the original request body. Project command/file, Git, browser, SSH, GitHub, and MCP routes now show route-specific details, labeling unvalidated request values as such and omitting file content and credentials.
 
-The approval check is currently a client-controlled boolean, not proof of user consent. A caller can send `approved: true` without a separate confirmation ceremony. It is therefore a UI convention, not a strong authorization mechanism.
+Legacy `approved: true` and `X-OneCore-Approval` values are not accepted as approval. `src/utils/apiFetch.ts` handles the challenge/confirmation/ticket retry flow. Repo-sync confirmation includes a route-specific summary of target, repository, branch, strategy, commit message, and force-push state. Local model/runtime operations identify the model, runtime transition, or installer action; credentials and download URLs are excluded. Other guarded routes still generally show scope/resource and method/path rather than a complete validated operation manifest, so exact-action ticket binding should not be confused with a fully informed preview. Route-wide permission coverage remains under audit.
 
 Confirmed approval checks in `server/app.ts`:
 - Model download, pause/resume, import, activation, and deletion routes.
 - `POST /api/fs/mkdir` and `DELETE /api/projects/:id`.
 - SSH connection tests, browser search/read, GitHub verification, and Telegram verification.
-- `PUT /api/projects/:id/file`, `POST /api/projects/:id/exec`, `POST /api/projects/:id/undo`, and `POST /api/projects/:id/task` for `/undo`.
+- Repo-sync diff inspection, pull, and push; selected local model/runtime operations also show safe route-specific summaries.
+- `PUT /api/projects/:id/file`, `POST /api/projects/:id/exec`, `POST /api/projects/:id/undo`, `POST /api/projects/:id/tasks/apply-agent-proposal`, and `POST /api/projects/:id/task` for `/undo`.
 - `POST /api/projects/:id/git` for `commit`, `fetch`, `push`, and `init`.
+- GodPro activation, after server-side validation of the three-stage confirmation fields.
+- Agent-generated task creates/status changes are returned as proposals. They are applied only after the user reviews the task card and confirms through `project.task.mutate`; stale update proposals are rejected without changing project tasks.
 
 Git `status`, `diff`, and `log` do not require approval. The project allowlist and approval checks are separate checks and both must remain enforced.
 
 ### 2.4 File integrity and path containment
 
-Confirmed in `server/projectAgent.ts`:
+Confirmed in `server/projectAgent.ts` and `server/app.ts`:
 
 - Project file paths are resolved against the project root.
 - Path traversal and existing symlink escapes are checked by the path resolver.
-- `writeProjectFile` reads the previous file content for the action log and then writes the new content.
-- The write API does not accept or validate an expected SHA-256 fingerprint.
-- The file write path has no optimistic concurrency contract; concurrent or stale edits can overwrite newer content.
+- `writeProjectFile` reads the previous file content for the action log and requires the expected SHA-256 or explicit absent-file marker from every caller.
+- `readProjectFile()` returns a SHA-256 fingerprint of the bytes read.
+- `PUT /api/projects/:id/file` requires that fingerprint for existing files or an explicit `null` marker for a new file.
+- A mismatch returns HTTP 409 before replacing the target. The API writes through a same-directory temporary file and rechecks the expected version before replacement.
+- Agent and model-memory writes capture and recheck the expected version; delayed critical-write confirmations retain the original fingerprint. Undo stores the SHA-256 of the written version and refuses to replace/delete a file that has since changed. Same-directory temporary files are used for writes and restores.
+- Writes, deletes, undo, and action-log updates acquire a project-scoped `proper-lockfile` lock, serializing cooperating OneCore processes. This is not a mandatory OS lock: external applications that ignore the lock can still race the final check/rename window.
 
 The existing path containment checks must be preserved and tested when adding any new file-integrity layer. A hash check does not replace path validation.
 
@@ -85,11 +94,11 @@ The journal is useful operational telemetry, but the current implementation is n
 
 ### 2.6 Client behavior
 
-Confirmed in `src/store/useOneCoreStore.ts`:
+Confirmed in `src/store/useOneCoreStore.ts` and `src/utils/apiFetch.ts`:
 
-- File writes, direct command execution, Git actions, and undo currently send `approved: true` from the client.
-- The client has no Approval Ticket request/confirm/replay flow.
-- These call sites must be migrated together with the server contract. Changing only the server would break existing project operations; changing only the client would not establish security.
+- Guarded API calls use the `apiFetch` challenge, confirmation, and single-use ticket flow.
+- File writes include the expected SHA-256 (or `null` when creating a file) so the server can reject stale edits.
+- Internal agent/model-memory writes and undo carry expected SHA-256 versions. Extend route-specific previews to remaining guarded actions; internal/non-API writes and the complete route permission matrix still require follow-up.
 
 ## 3. Risk classification
 
@@ -150,7 +159,7 @@ Read-only Git operations and file reads are not Class C solely because they use 
 
 ## 4. Local Session Token status and remaining design
 
-Packaged Tauri now has a native-issued bearer token boundary. The remaining weakness is browser development/Tauri debug: the session bootstrap still trusts a matching local Origin and does not distinguish OneCoreAI from another local process.
+Tauri desktop/debug has a native-issued bearer-token boundary. Browser-development session bootstrap is disabled by default because a browser cannot distinguish OneCoreAI from another process running as the same OS user. A future browser-dev API must use a trusted launcher or native handshake; restoring Origin-only bootstrap would reintroduce the weakness.
 
 Required properties for the remaining bootstrap work:
 
@@ -165,7 +174,7 @@ Required properties for the remaining bootstrap work:
 - Require exact Origin policy and Fetch Metadata checks in addition to authentication for browser-facing requests.
 - Preserve a documented path for non-browser local clients and automated integration tests.
 
-A token handshake is security-sensitive. It must not become an unauthenticated endpoint that returns the token to any webpage able to reach localhost. The exact Tauri and browser-development bootstrap mechanism must be checked against `server.ts`, Vite configuration, and Tauri startup before implementation.
+A token handshake is security-sensitive. It must not become an unauthenticated endpoint that returns the token to any webpage able to reach localhost. The current supported authenticated development path is Tauri debug; standalone browser development intentionally has no authenticated API access until a trusted launcher/native handshake is designed.
 
 ## 5. Recommended Approval Ticket protocol
 
@@ -176,8 +185,8 @@ The existing `approved: true` flag and `X-OneCore-Approval` header are not suffi
 1. The client submits the proposed operation without a ticket.
 2. The server authenticates the session and checks project permissions.
 3. The server validates the complete request schema and target context.
-4. The server creates a canonical operation description and computes its cryptographic hash.
-5. The server stores a random ticket with the hash, session binding, method, route, project/resource identity, creation time, and expiry.
+4. The server canonicalizes method, path, query, and request body and computes its cryptographic hash.
+5. The server stores a short-lived challenge with the hash and session/scope/resource binding.
 6. The server returns a structured `APPROVAL_REQUIRED` response. No side effect may begin in this phase.
 
 ### Phase 2 — user consent
@@ -190,7 +199,7 @@ The existing `approved: true` flag and `X-OneCore-Approval` header are not suffi
 
 1. The client repeats the operation with the approval ticket in a dedicated header.
 2. The server re-authenticates the session and revalidates permissions and current resource context.
-3. The server verifies ticket existence, expiry, single-use state, session binding, method, route, project/resource identity, and canonical payload hash.
+3. The server verifies ticket existence, expiry, single-use state, session binding, scope, resource, and the canonical action hash.
 4. The server atomically consumes the ticket before handing the operation to the executor.
 5. The executor runs the original validated operation; a consumed ticket is never restored after failure or interruption.
 
@@ -204,7 +213,7 @@ An in-memory ticket registry is a reasonable first implementation for a single b
 - Expired and consumed records must be cleaned up without allowing ticket reuse.
 - The ticket must be bound to the authenticated session and exact action scope.
 
-A 30-second TTL is a candidate default, not yet a fixed contract. It should be selected after measuring the actual UI confirmation flow and should remain short.
+The current registry uses a 120-second ticket TTL and a bounded in-memory registry. Revisit this duration after measuring the UI confirmation flow; keep it short.
 
 ### Canonical payload requirements
 
@@ -217,7 +226,7 @@ Do not hash raw JSON text: key ordering and equivalent encodings can differ. Has
 - Content or command bytes as interpreted by the executor.
 - Relevant execution options that materially change the effect.
 
-The UI summary must be derived from the same validated operation description that is bound to the ticket. A hash supplied by the client is never authoritative.
+The UI summary should be derived from the same validated operation description that is bound to the ticket. The current prompt does not yet expose a complete operation manifest. A hash supplied by the client is never authoritative.
 
 ### Response semantics
 
@@ -233,9 +242,9 @@ For file writes and restores:
 4. Compare the server-computed fingerprint with the fingerprint reviewed by the user.
 5. Return HTTP 409 on mismatch and do not write.
 6. Bind the expected fingerprint and proposed new content to the Approval Ticket.
-7. Recheck the target state immediately before the write to reduce the race window.
+7. Recheck the target state immediately before the atomic replacement; undo must compare against the recorded post-write fingerprint before restoring or deleting.
 
-A simple read-hash-then-write sequence still has a time-of-check/time-of-use race against external processes. The implementation should use the strongest practical atomic strategy supported by the target platforms and document any residual limitation.
+A simple read-hash-then-write sequence still has a time-of-check/time-of-use race against external processes. Current code uses same-directory temporary files, expected-version rechecks, and a cooperative project-scoped lock shared by OneCore processes. It does not claim a mandatory OS lock; the residual race against non-cooperating applications remains documented.
 
 ## 7. Audit event requirements
 

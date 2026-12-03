@@ -5,6 +5,10 @@ export interface SideEffectApprovalChallenge {
   resource: string;
   method?: string;
   path?: string;
+  preview?: {
+    title: string;
+    details: string[];
+  };
 }
 
 export interface SideEffectApprovalRequest extends SideEffectApprovalChallenge {
@@ -24,6 +28,7 @@ const SCOPE_LABELS_RU: Record<string, string> = {
   'project.terminal': 'Выполнение команды в терминале проекта',
   'project.git.mutate': 'Изменяющая операция Git в репозитории',
   'project.undo': 'Откат последнего изменения в проекте',
+  'project.task.mutate': 'Сохранение предложенных агентом задач проекта',
   'agent.team-run': 'Запуск командной оркестрации агентов',
   'agent.playbook-run': 'Запуск или отмена Playbook Engine',
   'agent.god-confirm': 'Выполнение подтверждённой операции режима GOD',

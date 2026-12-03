@@ -24,6 +24,8 @@ import {
   listProjectFiles,
   readProjectActionLog,
   readProjectFile,
+  ProjectFileConflictError,
+  ProjectFileLockError,
   recordProjectMemory,
   recordProjectPlanMemory,
   runProjectGit,
@@ -40,6 +42,8 @@ import {
   getProjectWorkspaceData,
   listProjects,
   saveProjectPlan,
+  applyProjectTaskProposal,
+  ProjectTaskProposalConflictError,
   saveProjectTask,
   setActiveProjectId,
   verifySshConnectionAndPath,
@@ -63,7 +67,6 @@ import {
   createApprovalTicketRegistry,
   evaluateSideEffectApproval,
   isProjectToolAllowed,
-  isSideEffectPermissionScope,
   normalizeApprovalResource,
   type SideEffectPermissionScope,
 } from './permissionManager';
@@ -201,7 +204,12 @@ function estimateParamsBillions(id: string): number {
   return 7;
 }
 
-export function createApiApp(rootDir: string = process.cwd()): express.Express {
+export function createApiApp(
+  rootDir: string = process.cwd(),
+  options: { allowBrowserDevBootstrap?: boolean } = {},
+): express.Express {
+  const allowBrowserDevBootstrap =
+    options.allowBrowserDevBootstrap === true && process.env.NODE_ENV !== 'production';
   const app = express();
   recordAgentEvent({
     category: 'system',
@@ -222,6 +230,459 @@ export function createApiApp(rootDir: string = process.cwd()): express.Express {
   const DESIGNER_PAIRING_MAX_ATTEMPTS = 5;
   const configuredApiToken = process.env.ONECORE_API_TOKEN?.trim() || undefined;
   const approvalTickets = createApprovalTicketRegistry();
+  const hashApprovalAction = (req: express.Request): string => {
+    const canonicalize = (value: unknown): string => {
+      if (Buffer.isBuffer(value)) {
+        return JSON.stringify({
+          binarySha256: crypto.createHash('sha256').update(value).digest('hex'),
+        });
+      }
+      if (Array.isArray(value)) {
+        return `[${value.map(canonicalize).join(',')}]`;
+      }
+      if (value && typeof value === 'object') {
+        const record = value as Record<string, unknown>;
+        const entries = Object.keys(record)
+          .sort()
+          .filter((key) => !(value === req.body && key === 'approvalTicket'))
+          .map((key) => `${JSON.stringify(key)}:${canonicalize(record[key])}`);
+        return `{${entries.join(',')}}`;
+      }
+      return JSON.stringify(value) ?? 'null';
+    };
+
+    const action = {
+      method: req.method.toUpperCase(),
+      path: req.path,
+      query: req.query,
+      body: req.body,
+    };
+    return crypto.createHash('sha256').update(canonicalize(action)).digest('hex');
+  };
+  const buildApprovalPreview = (
+    req: express.Request,
+  ): { title: string; details: string[] } | undefined => {
+    const body = req.body && typeof req.body === 'object'
+      ? req.body as Record<string, unknown>
+      : {};
+    const text = (key: string, fallback: string, limit = 180): string => {
+      const value = body[key];
+      return typeof value === 'string' && value.trim()
+        ? normalizeApprovalResource(value.trim()).slice(0, limit)
+        : fallback;
+    };
+    if (
+      req.path === '/api/repo-sync/check' ||
+      req.path === '/api/repo-sync/pull' ||
+      req.path === '/api/repo-sync/push'
+    ) {
+      const target = body.targetType === 'project' ? 'Проект' : 'Приложение';
+      const details = [
+        `Назначение: ${target}`,
+        `Репозиторий: ${text('repo', 'из сохранённых настроек')}`,
+        `Ветка: ${text('branch', 'из сохранённых настроек')}`,
+      ];
+
+      if (req.path === '/api/repo-sync/check') {
+        return { title: 'Проверить синхронизацию с GitHub', details };
+      }
+      if (req.path === '/api/repo-sync/pull') {
+        const strategy = body.strategy === 'rebase-stash' || body.strategy === 'overwrite-from-remote'
+          ? body.strategy
+          : 'ff-only';
+        details.push(`Стратегия получения: ${strategy}`);
+        if (strategy === 'overwrite-from-remote') {
+          details.push('Локальные файлы могут быть перезаписаны');
+        }
+        return { title: 'Получить изменения из GitHub', details };
+      }
+
+      details.push(`Сообщение коммита: ${text('commitMessage', 'автоматическое')}`);
+      details.push(`Принудительная отправка: ${body.forcePush === true ? 'да' : 'нет'}`);
+      return { title: 'Отправить изменения в GitHub', details };
+    }
+
+    const llamaCppActions: Record<string, { title: string; details: string[] }> = {
+      '/api/models/llama-cpp/start': {
+        title: 'Запустить локальный llama-server',
+        details: ['Будет запущен настроенный runtime и активная GGUF-модель'],
+      },
+      '/api/models/llama-cpp/stop': {
+        title: 'Остановить локальный llama-server',
+        details: ['Активный inference runtime будет остановлен'],
+      },
+      '/api/models/llama-cpp/download': {
+        title: 'Скачать runtime llama.cpp',
+        details: ['Будут загружены исполняемые файлы runtime для этой системы'],
+      },
+      '/api/models/llama-cpp/download/remove': {
+        title: 'Удалить загруженный архив llama.cpp',
+        details: ['Будет удалён локальный архив runtime'],
+      },
+      '/api/models/llama-cpp/uninstall': {
+        title: 'Удалить установленный runtime llama.cpp',
+        details: ['Локальные файлы установленного runtime будут удалены'],
+      },
+      '/api/models/llama-cpp/install': {
+        title: 'Установить runtime llama.cpp',
+        details: ['Будет установлен локальный runtime из подготовленного пакета'],
+      },
+    };
+    if (req.path === '/api/models/llama-cpp/archive') {
+      const archiveName = req.header('X-Archive-Name')?.slice(0, 180) || 'имя не указано';
+      return {
+        title: 'Установить загруженный архив llama.cpp',
+        details: [
+          `Архив: ${archiveName}`,
+          'Содержимое архива будет распаковано в папку runtime',
+        ],
+      };
+    }
+    if (llamaCppActions[req.path]) return llamaCppActions[req.path];
+
+    const localAppMatch = req.path.match(/^\/api\/models\/local-apps\/([^/]+)\/download$/);
+    if (localAppMatch) {
+      return {
+        title: 'Скачать установщик локального AI-приложения',
+        details: [`Приложение: ${localAppMatch[1].slice(0, 100)}`],
+      };
+    }
+    if (req.path === '/api/models/download') {
+      return {
+        title: 'Скачать локальную модель',
+        details: [
+          `Модель: ${text('repoId', text('filename', 'идентификатор из формы', 120), 120)}`,
+          'Источник и параметры загрузки будут обработаны сервером',
+        ],
+      };
+    }
+    if (req.path === '/api/models/ollama/pull') {
+      return {
+        title: 'Загрузить модель через Ollama',
+        details: [`Модель: ${text('modelName', 'имя не указано', 120)}`],
+      };
+    }
+    if (req.path === '/api/models/import') {
+      return {
+        title: 'Импортировать локальную модель',
+        details: [`Файл: ${text('filePath', 'путь не указан', 240)}`],
+      };
+    }
+    const modelActionMatch = req.path.match(/^\/api\/models\/local\/([^/]+)$/);
+    if (modelActionMatch && req.method === 'DELETE') {
+      return {
+        title: 'Удалить локальную модель',
+        details: [`Модель ID: ${modelActionMatch[1].slice(0, 120)}`],
+      };
+    }
+    const activationMatch = req.path.match(/^\/api\/models\/local\/([^/]+)\/activate$/);
+    if (activationMatch) {
+      return {
+        title: 'Активировать локальную модель',
+        details: [`Модель ID: ${activationMatch[1].slice(0, 120)}`],
+      };
+    }
+    const modelDownloadActionMatch = req.path.match(/^\/api\/models\/download\/([^/]+)\/(pause|resume)$/);
+    if (modelDownloadActionMatch) {
+      return {
+        title: modelDownloadActionMatch[2] === 'pause' ? 'Приостановить загрузку модели' : 'Продолжить загрузку модели',
+        details: [`Загрузка ID: ${modelDownloadActionMatch[1].slice(0, 120)}`],
+      };
+    }
+
+    const projectRouteMatch = req.path.match(/^\/api\/projects\/([^/]+)(?:\/(.*))?$/);
+    if (projectRouteMatch) {
+      const projectId = normalizeApprovalResource(projectRouteMatch[1]);
+      const projectRoute = projectRouteMatch[2] ?? '';
+      if (req.method === 'DELETE' && !projectRoute) {
+        const projectName = getProjectById(projectRouteMatch[1])?.name;
+        return {
+          title: 'Удалить запись проекта',
+          details: [
+            `Проект: ${normalizeApprovalResource(projectName || projectId)}`,
+            'Рабочая папка проекта не удаляется',
+          ],
+        };
+      }
+      if (req.method === 'PUT' && projectRoute === 'file') {
+        return {
+          title: 'Записать файл проекта',
+          details: [
+            `Проект ID: ${projectId}`,
+            `Путь из запроса (будет проверен сервером): ${text('path', 'не указан', 240)}`,
+          ],
+        };
+      }
+      if (projectRoute === 'models/memory') {
+        return {
+          title: req.method === 'DELETE' ? 'Удалить модель из памяти проекта' : 'Добавить модель в память проекта',
+          details: [
+            `Проект ID: ${projectId}`,
+            `Модель: ${text(req.method === 'DELETE' ? 'localPath' : 'modelId', 'не указана', 180)}`,
+          ],
+        };
+      }
+      if (req.method === 'POST' && projectRoute === 'exec') {
+        return {
+          title: 'Запустить команду проекта',
+          details: [
+            `Проект ID: ${projectId}`,
+            `Команда из запроса (будет проверена сервером): ${text('command', 'не указана', 240)}`,
+          ],
+        };
+      }
+      if (req.method === 'POST' && projectRoute === 'git') {
+        return {
+          title: 'Выполнить Git-операцию проекта',
+          details: [
+            `Проект ID: ${projectId}`,
+            `Операция: ${text('action', 'не указана', 80)}`,
+            ...(body.action === 'commit' ? [`Сообщение коммита: ${text('message', 'не указано', 180)}`] : []),
+          ],
+        };
+      }
+      if (req.method === 'POST' && projectRoute === 'undo') {
+        return { title: 'Откатить последнее изменение файла проекта', details: [`Проект ID: ${projectId}`] };
+      }
+      if (req.method === 'POST' && projectRoute === 'task' && body.prompt === '/undo') {
+        return { title: 'Откатить последнее изменение файла проекта', details: [`Проект ID: ${projectId}`] };
+      }
+      if (req.method === 'POST' && projectRoute === 'tasks/apply-agent-proposal') {
+        const createCount = Array.isArray(body.createTasks) ? body.createTasks.length : 0;
+        const updateCount = Array.isArray(body.updateTasks) ? body.updateTasks.length : 0;
+        return {
+          title: 'Применить подтверждённое предложение задач',
+          details: [
+            `Проект ID: ${projectId}`,
+            `Новые задачи: ${createCount}; обновления: ${updateCount}`,
+            'Содержимое предложения также показано в карточке задач',
+          ],
+        };
+      }
+    }
+
+    if (req.path === '/api/browser/search') {
+      const query = typeof req.query.q === 'string'
+        ? normalizeApprovalResource(req.query.q).slice(0, 180)
+        : 'не указан';
+      return {
+        title: 'Выполнить публичный веб-поиск',
+        details: [`Поисковый запрос (будет проверен сервером): ${query}`],
+      };
+    }
+    if (req.path === '/api/browser/read') {
+      const url = typeof req.query.url === 'string'
+        ? normalizeApprovalResource(req.query.url).slice(0, 240)
+        : 'не указан';
+      return {
+        title: 'Прочитать публичную веб-страницу',
+        details: [`URL из запроса (будет проверен сервером): ${url}`],
+      };
+    }
+    if (req.path === '/api/ssh/test') {
+      return {
+        title: 'Проверить SSH-подключение',
+        details: [
+          `Хост: ${text('hostName', text('host', 'не указан', 160), 160)}`,
+          `Пользователь: ${text('user', 'не указан', 100)}`,
+          `Удалённый путь: ${text('remotePath', '/tmp', 180)}`,
+          'Ключ и пароль в подтверждение не включаются',
+        ],
+      };
+    }
+    if (req.path === '/api/github/verify') {
+      return {
+        title: 'Проверить доступ к GitHub',
+        details: [`Репозиторий из запроса: ${text('repo', 'не указан', 160)}`],
+      };
+    }
+    if (req.path === '/api/mcp/inspect') {
+      let endpointHost = 'не указан';
+      if (typeof body.endpoint === 'string') {
+        try {
+          const endpoint = new URL(body.endpoint);
+          endpointHost = `${endpoint.protocol}//${endpoint.host}`;
+        } catch {
+          endpointHost = 'адрес из запроса (будет проверен сервером)';
+        }
+      }
+      return {
+        title: 'Подключиться к MCP-серверу для инспекции',
+        details: [
+          `Транспорт: ${body.transport === 'stdio' ? 'stdio' : 'HTTP'}`,
+          `Сервер: ${normalizeApprovalResource(endpointHost)}`,
+          'Секреты и параметры URL не показываются',
+        ],
+      };
+    }
+    if (req.path === '/api/fs/mkdir') {
+      return {
+        title: 'Создать папку',
+        details: [
+          `Родительский путь из запроса: ${text('parentDir', 'не указан', 180)}`,
+          `Имя папки из запроса: ${text('name', 'не указано', 120)}`,
+          'Путь будет проверен сервером до создания',
+        ],
+      };
+    }
+    if (req.path === '/api/intelligence/playbook/run') {
+      const playbook = body.playbook && typeof body.playbook === 'object'
+        ? body.playbook as Record<string, unknown>
+        : {};
+      const playbookId = typeof playbook.id === 'string'
+        ? normalizeApprovalResource(playbook.id).slice(0, 100)
+        : body.useBuiltin === true || body.playbook === undefined
+          ? 'builtin-linear-audit'
+          : 'custom-playbook';
+      return {
+        title: 'Запустить Playbook',
+        details: [
+          `Playbook: ${playbookId}`,
+          `Проект ID: ${text('projectId', 'контекст без проекта', 120)}`,
+          'Playbook проходит серверную валидацию перед выполнением',
+        ],
+      };
+    }
+    const playbookCancelMatch = req.path.match(/^\/api\/intelligence\/playbook\/runs\/([^/]+)\/cancel$/);
+    if (playbookCancelMatch) {
+      return {
+        title: 'Отменить выполнение Playbook',
+        details: [`Запуск ID: ${normalizeApprovalResource(playbookCancelMatch[1])}`],
+      };
+    }
+    if (req.path === '/api/designer/pairing') {
+      return {
+        title: 'Подключить OneCore Designer',
+        details: ['Будет создан одноразовый код подключения с ограниченным сроком действия'],
+      };
+    }
+    if (req.path === '/api/designer/configuration/apply') {
+      const draft = body.draft && typeof body.draft === 'object'
+        ? body.draft as Record<string, unknown>
+        : {};
+      const scope = draft.scope && typeof draft.scope === 'object'
+        ? draft.scope as Record<string, unknown>
+        : {};
+      return {
+        title: 'Применить конфигурацию Designer',
+        details: [
+          `Область: ${scope.type === 'project' ? `проект ${normalizeApprovalResource(String(scope.projectId ?? 'не указан'))}` : 'глобальная'}`,
+          'Содержимое конфигурации можно проверить в окне Designer; сервер проверит схему и ревизию',
+        ],
+      };
+    }
+    if (req.path === '/api/designer/configuration/restore') {
+      return {
+        title: 'Восстановить ревизию конфигурации Designer',
+        details: [
+          `Целевая ревизия: ${text('targetRevision', 'не указана', 80)}`,
+          `Ожидаемая текущая ревизия: ${text('expectedCurrentRevision', 'не указана', 80)}`,
+        ],
+      };
+    }
+    if (req.path === '/api/agents/god-pro/activate') {
+      return {
+        title: 'Активировать режим GodPro',
+        details: ['Будет запрошено повышение полномочий после серверной проверки трёх этапов подтверждения'],
+      };
+    }
+    if (req.path === '/api/agents/god-confirm') {
+      return {
+        title: body.decision === 'reject' ? 'Отклонить критическое действие' : 'Подтвердить критическое действие',
+        details: [`Подтверждение ID: ${text('confirmationId', 'не указано', 120)}`],
+      };
+    }
+    if (req.path === '/api/agents/team-run') {
+      const roles = Array.isArray(body.requestedRoles)
+        ? body.requestedRoles
+            .filter((role): role is string => typeof role === 'string')
+            .map((role) => normalizeApprovalResource(role).slice(0, 80))
+            .slice(0, 8)
+        : [];
+      return {
+        title: 'Запустить командную работу агентов',
+        details: [
+          `Проект ID: ${text('projectId', 'контекст без проекта', 120)}`,
+          `Роли: ${roles.length ? roles.join(', ') : 'автоматический выбор'}`,
+          'Цель и контекст остаются в запросе и не копируются в журнал подтверждений',
+        ],
+      };
+    }
+    if (req.path === '/api/gateway/telegram/verify') {
+      return {
+        title: 'Проверить Telegram-бота',
+        details: ['Сервер использует сохранённый токен; токен не показывается в подтверждении'],
+      };
+    }
+    if (req.path === '/api/voice/models/download') {
+      return {
+        title: 'Скачать голосовую модель',
+        details: [
+          `Тип: ${text('kind', 'не указан', 24)}`,
+          `Модель: ${text('name', text('catalogId', text('filename', 'не указана', 120), 120), 120)}`,
+          'URL загрузки и ключи не отображаются',
+        ],
+      };
+    }
+    if (req.path === '/api/voice/models/import') {
+      return {
+        title: 'Импортировать локальную голосовую модель',
+        details: [
+          `Тип: ${text('kind', 'tts', 24)}`,
+          `Файл из запроса (будет проверен сервером): ${text('filePath', 'не указан', 220)}`,
+        ],
+      };
+    }
+    const voiceDownloadMatch = req.path.match(/^\/api\/voice\/models\/download\/([^/]+)\/(pause|resume)$/);
+    if (voiceDownloadMatch) {
+      return {
+        title: voiceDownloadMatch[2] === 'pause' ? 'Приостановить загрузку голосовой модели' : 'Продолжить загрузку голосовой модели',
+        details: [`Модель ID: ${normalizeApprovalResource(voiceDownloadMatch[1])}`],
+      };
+    }
+    const voiceModelMatch = req.path.match(/^\/api\/voice\/models\/([^/]+)$/);
+    if (voiceModelMatch && req.method === 'DELETE') {
+      return {
+        title: 'Удалить голосовую модель',
+        details: [`Модель ID: ${normalizeApprovalResource(voiceModelMatch[1])}`],
+      };
+    }
+    const voiceSecretMatch = req.path.match(/^\/api\/voice\/secrets\/([^/]+)$/);
+    if (voiceSecretMatch) {
+      return {
+        title: 'Удалить голосовой ключ из хранилища',
+        details: [`Тип секрета: ${normalizeApprovalResource(voiceSecretMatch[1])}`],
+      };
+    }
+    if (req.path === '/api/voice/stt' || req.path === '/api/voice/tts') {
+      return {
+        title: req.path.endsWith('/stt') ? 'Распознать речь из аудио' : 'Синтезировать голосовое аудио',
+        details: ['Аудио и текстовое содержимое не копируются в подтверждение'],
+      };
+    }
+    if (req.path === '/api/voice/runtime/install') {
+      return {
+        title: 'Установить голосовой runtime',
+        details: [`Движок из запроса (будет проверен сервером): ${text('engine', 'не указан', 24)}`],
+      };
+    }
+    if (req.path === '/api/voice/server/start' || req.path === '/api/voice/server/stop') {
+      return {
+        title: req.path.endsWith('/start') ? 'Запустить голосовой сервер' : 'Остановить голосовой сервер',
+        details: ['Будут изменены состояние локального runtime и его процесс'],
+      };
+    }
+    if (req.path === '/api/voice/project/connect') {
+      return {
+        title: 'Подключить проект к голосовому runtime',
+        details: [
+          `Проект ID: ${text('projectId', 'активный проект', 120)}`,
+          `Порт: ${typeof body.port === 'number' ? body.port : 'порт по умолчанию'}`,
+        ],
+      };
+    }
+    return undefined;
+  };
   const requireSideEffectApproval = (
     req: express.Request,
     res: express.Response,
@@ -241,6 +702,7 @@ export function createApiApp(rootDir: string = process.cwd()): express.Express {
       sessionPrincipal,
       scope,
       resource: effectiveResource,
+      actionHash: hashApprovalAction(req),
     });
     const decision = evaluateSideEffectApproval({
       approved: ticketResult.ok,
@@ -269,16 +731,20 @@ export function createApiApp(rootDir: string = process.cwd()): express.Express {
       },
     });
     if (!ticketResult.ok) {
+      const challenge = ticketResult.reason === 'replayed'
+        ? undefined
+        : approvalTickets.createChallenge({
+            sessionPrincipal,
+            scope,
+            resource: effectiveResource,
+            actionHash: hashApprovalAction(req),
+          });
       if (ticketResult.reason === 'replayed') {
         res.status(409).json({
           ok: false,
           code: 'approval_ticket_replayed',
           reason: ticketResult.reason,
           error: 'Одноразовый тикет подтверждения уже использован. Запросите новое подтверждение действия пользователем.',
-          challenge: {
-            scope,
-            resource: effectiveResource,
-          },
           permission: decision,
         });
         return false;
@@ -291,6 +757,8 @@ export function createApiApp(rootDir: string = process.cwd()): express.Express {
         challenge: {
           scope,
           resource: effectiveResource,
+          challengeId: challenge?.challengeId,
+          preview: buildApprovalPreview(req),
         },
         permission: decision,
       });
@@ -315,7 +783,9 @@ export function createApiApp(rootDir: string = process.cwd()): express.Express {
     const origin = req.header('Origin');
     const fetchSite = req.header('Sec-Fetch-Site');
     const isTauriOrigin = origin ? tauriOrigins.has(origin) : false;
-    const isDesignerDevOrigin = process.env.NODE_ENV !== 'production' && Boolean(origin && designerDevOrigins.has(origin));
+    const isDesignerDevOrigin =
+      allowBrowserDevBootstrap &&
+      Boolean(origin && designerDevOrigins.has(origin));
     let isAllowedOrigin = isTauriOrigin || isDesignerDevOrigin;
 
     const matchesRequestAuthority = (parsed: URL): boolean => {
@@ -401,7 +871,11 @@ export function createApiApp(rootDir: string = process.cwd()): express.Express {
   app.use(express.json({ limit: '5mb' }));
 
   app.use('/api', (req, res, next) => {
-    if (req.path === '/auth/session' || req.path === '/designer/session' || req.path === '/health') {
+    if (
+      (req.path === '/auth/session' && req.method === 'GET') ||
+      (req.path === '/designer/session' && req.method === 'POST') ||
+      (req.path === '/health' && req.method === 'GET')
+    ) {
       next();
       return;
     }
@@ -434,13 +908,20 @@ export function createApiApp(rootDir: string = process.cwd()): express.Express {
     res.locals.oneCoreSessionScope = apiSession.scope;
 
     const isDesignerConfigurationRoute =
-      req.path === '/designer/registry' ||
-      req.path === '/designer/navigation/validate' ||
-      req.path === '/designer/appearance/validate' ||
-      req.path === '/designer/theme.css' ||
-      req.path === '/designer/configuration' ||
-      req.path.startsWith('/designer/configuration/') ||
-      (req.path === '/approvals/tickets' && req.method === 'POST');
+      (req.method === 'GET' && [
+        '/designer/registry',
+        '/designer/theme.css',
+        '/designer/configuration',
+        '/designer/configuration/history',
+      ].includes(req.path)) ||
+      (req.method === 'POST' && [
+        '/designer/navigation/validate',
+        '/designer/appearance/validate',
+        '/designer/configuration/drafts',
+        '/designer/configuration/apply',
+        '/designer/configuration/restore',
+        '/approvals/tickets',
+      ].includes(req.path));
     if (apiSession.scope === 'designer' && !isDesignerConfigurationRoute) {
       res.status(403).json({ ok: false, error: 'Сессия Designer не имеет доступа к этому API-разделу' });
       return;
@@ -450,7 +931,7 @@ export function createApiApp(rootDir: string = process.cwd()): express.Express {
 
   app.post('/api/designer/session', (req, res) => {
     const origin = req.header('Origin');
-    if (!origin || (!tauriOrigins.has(origin) && !(process.env.NODE_ENV !== 'production' && designerDevOrigins.has(origin))) || res.locals.oneCoreTrustedClient !== true) {
+    if (!origin || (!tauriOrigins.has(origin) && !(allowBrowserDevBootstrap && designerDevOrigins.has(origin))) || res.locals.oneCoreTrustedClient !== true) {
       res.status(403).json({ ok: false, error: 'Связать Designer можно только из доверенного desktop-приложения' });
       return;
     }
@@ -494,6 +975,13 @@ export function createApiApp(rootDir: string = process.cwd()): express.Express {
   app.get('/api/auth/session', (_req, res) => {
     if (configuredApiToken) {
       res.status(403).json({ ok: false, error: 'Выпуск сессий выполняется через нативный интерфейс приложения' });
+      return;
+    }
+    if (!allowBrowserDevBootstrap) {
+      res.status(403).json({
+        ok: false,
+        error: 'Браузерный dev-bootstrap отключён. Используйте desktop-клиент с нативной API-сессией.',
+      });
       return;
     }
     if (res.locals.oneCoreTrustedClient !== true) {
@@ -618,8 +1106,6 @@ export function createApiApp(rootDir: string = process.cwd()): express.Express {
   });
 
   app.post('/api/approvals/tickets', (req, res) => {
-    const scope = req.body?.scope;
-    const resource = typeof req.body?.resource === 'string' ? req.body.resource : '';
     const confirmed = req.body?.confirmed === true;
     const sessionPrincipal =
       typeof res.locals.oneCoreSessionPrincipal === 'string' && res.locals.oneCoreSessionPrincipal
@@ -635,41 +1121,35 @@ export function createApiApp(rootDir: string = process.cwd()): express.Express {
       res.status(403).json({ ok: false, error: 'Для выпуска одноразового тикета требуется подтверждение пользователя.' });
       return;
     }
-    if (!isSideEffectPermissionScope(scope)) {
-      res.status(400).json({ ok: false, error: 'Недопустимая область разрешения (scope) для тикета подтверждения.' });
-      return;
-    }
-    if (sessionScope === 'designer' && scope !== 'configuration.apply') {
-      res.status(403).json({ ok: false, error: 'Сессия Designer может получать тикеты только для configuration.apply.' });
-      return;
-    }
-
-    const normalizedResource = normalizeApprovalResource(resource);
-    if (!normalizedResource) {
-      res.status(400).json({ ok: false, error: 'Укажите целевой ресурс (resource) для одноразового тикета подтверждения.' });
-      return;
-    }
-
     const issued = approvalTickets.issue({
+      challengeId: req.body?.challengeId,
       sessionPrincipal,
-      scope,
-      resource: normalizedResource,
+      allowedScopes: sessionScope === 'designer' ? ['configuration.apply'] : undefined,
     });
+    if (!issued.ok) {
+      res.status(403).json({
+        ok: false,
+        code: 'approval_challenge_rejected',
+        reason: issued.reason,
+        error: 'Запрос подтверждения недействителен, истёк или принадлежит другой сессии.',
+      });
+      return;
+    }
     recordAgentEvent({
       category: 'tool',
       level: 'info',
       status: 'completed',
       title: 'Approval Ticket Issued',
-      summary: `Выпущен одноразовый тикет подтверждения для ${issued.scope}`,
+      summary: `Выпущен одноразовый тикет подтверждения для ${issued.ticket.scope}`,
       source: 'permission-manager',
       details: {
-        scope: issued.scope,
-        resource: issued.resource,
-        expiresAt: issued.expiresAt,
+        scope: issued.ticket.scope,
+        resource: issued.ticket.resource,
+        expiresAt: issued.ticket.expiresAt,
       },
     });
     res.setHeader('Cache-Control', 'no-store');
-    res.json({ ok: true, ...issued });
+    res.json({ ok: true, ...issued.ticket });
   });
 
   app.get('/api/system-map', (_req, res) => {
@@ -2440,6 +2920,31 @@ export function createApiApp(rootDir: string = process.cwd()): express.Express {
     }
   });
 
+  app.post('/api/projects/:id/tasks/apply-agent-proposal', (req, res) => {
+    const createTasks = req.body?.createTasks;
+    const updateTasks = req.body?.updateTasks;
+    if (!Array.isArray(createTasks) || !Array.isArray(updateTasks) || createTasks.length + updateTasks.length === 0) {
+      res.status(400).json({ ok: false, error: 'Укажите непустое предложение задач в поддерживаемом формате.' });
+      return;
+    }
+    if (!requireSideEffectApproval(req, res, 'project.task.mutate', req.params.id)) return;
+    try {
+      const result = applyProjectTaskProposal(req.params.id, { createTasks, updateTasks });
+      recordProjectMemory(
+        req.params.id,
+        `Агентское предложение задач подтверждено: создано ${result.createdTasks.length}, обновлено ${result.updatedTasks.length}`,
+      );
+      res.json({ ok: true, ...result });
+    } catch (error) {
+      const conflict = error instanceof ProjectTaskProposalConflictError;
+      res.status(conflict ? 409 : 400).json({
+        ok: false,
+        ...(conflict ? { code: 'task_proposal_conflict' } : {}),
+        error: error instanceof Error ? error.message : 'Не удалось применить предложение задач.',
+      });
+    }
+  });
+
   app.put('/api/projects/:id/plan', (req, res) => {
     try {
       const hadPlan = Boolean(getProjectWorkspaceData(req.params.id).plan);
@@ -2494,17 +2999,33 @@ export function createApiApp(rootDir: string = process.cwd()): express.Express {
       res.status(403).json({ ok: false, error: 'Запись файлов отключена в разрешениях проекта' });
       return;
     }
+    if (
+      !Object.prototype.hasOwnProperty.call(req.body ?? {}, 'expectedSha256') ||
+      (req.body.expectedSha256 !== null &&
+        (typeof req.body.expectedSha256 !== 'string' || !/^[a-f0-9]{64}$/i.test(req.body.expectedSha256)))
+    ) {
+      res.status(400).json({
+        ok: false,
+        error: 'Перед записью требуется SHA-256 исходного файла или null для создания нового файла.',
+      });
+      return;
+    }
     try {
       assertProjectToolAllowed(req.params.id, 'write_file');
       const filePath = typeof req.body?.path === 'string' ? req.body.path : '';
       const content = typeof req.body?.content === 'string' ? req.body.content : '';
       const summary = typeof req.body?.summary === 'string' ? req.body.summary : undefined;
       await runLifecycleHooks({ event: 'pre_file_write', projectId: req.params.id, signal: res.locals.operationSignal as AbortSignal | undefined });
-      const result = writeProjectFile(req.params.id, filePath, content, summary);
+      const result = writeProjectFile(req.params.id, filePath, content, summary, req.body.expectedSha256);
       const hookOutcomes = await runLifecycleHooks({ event: 'post_file_write', projectId: req.params.id, signal: res.locals.operationSignal as AbortSignal | undefined });
       res.json({ ok: true, ...result, ...(hookOutcomes.length > 0 ? { hookOutcomes } : {}) });
     } catch (err) {
-      res.status(400).json({ ok: false, error: err instanceof Error ? err.message : 'Ошибка записи файла' });
+      const conflict = err instanceof ProjectFileConflictError || err instanceof ProjectFileLockError;
+      res.status(conflict ? 409 : 400).json({
+        ok: false,
+        ...(conflict ? { code: err instanceof ProjectFileLockError ? 'file_lock_conflict' : 'file_version_conflict' } : {}),
+        error: err instanceof Error ? err.message : 'Ошибка записи файла',
+      });
     }
   });
 
@@ -2559,9 +3080,15 @@ export function createApiApp(rootDir: string = process.cwd()): express.Express {
       }
 
       const memoryFullPath = safeResolveInside(project.folderPath, 'MEMORY.md');
-      const existingContent = fs.existsSync(memoryFullPath) && fs.statSync(memoryFullPath).isFile()
-        ? fs.readFileSync(memoryFullPath, 'utf-8')
+      const existingBytes = fs.existsSync(memoryFullPath) && fs.statSync(memoryFullPath).isFile()
+        ? fs.readFileSync(memoryFullPath)
+        : null;
+      const existingContent = existingBytes
+        ? existingBytes.toString('utf-8')
         : `# Память проекта ${project.name}\n`;
+      const expectedSha256 = existingBytes
+        ? crypto.createHash('sha256').update(existingBytes).digest('hex')
+        : null;
 
       const dateTag = new Date().toISOString().slice(0, 10);
       const shaLabel = model.computedSha256 ? ` · SHA256 ${model.computedSha256.slice(0, 12)}` : '';
@@ -2594,6 +3121,7 @@ export function createApiApp(rootDir: string = process.cwd()): express.Express {
         'MEMORY.md',
         nextContent,
         `Установка GGUF модели в память проекта: ${model.name} (${model.quant})`,
+        expectedSha256,
       );
       recordProjectMemory(req.params.id, `Модель ${model.name} (${model.quant}) записана в MEMORY.md`);
       await runLifecycleHooks({ event: 'post_file_write', projectId: req.params.id, signal: res.locals.operationSignal as AbortSignal | undefined });
@@ -2607,7 +3135,12 @@ export function createApiApp(rootDir: string = process.cwd()): express.Express {
 
       res.json({ ok: true, ...result, registeredPaths });
     } catch (err) {
-      res.status(400).json({ ok: false, error: err instanceof Error ? err.message : 'Ошибка записи модели в память проекта' });
+      const conflict = err instanceof ProjectFileConflictError || err instanceof ProjectFileLockError;
+      res.status(conflict ? 409 : 400).json({
+        ok: false,
+        ...(conflict ? { code: err instanceof ProjectFileLockError ? 'file_lock_conflict' : 'file_version_conflict' } : {}),
+        error: err instanceof Error ? err.message : 'Ошибка записи модели в память проекта',
+      });
     }
   });
 
@@ -2634,10 +3167,18 @@ export function createApiApp(rootDir: string = process.cwd()): express.Express {
         res.json({ ok: true, registeredPaths: [] });
         return;
       }
-      const current = fs.readFileSync(memoryFullPath, 'utf-8');
+      const currentBytes = fs.readFileSync(memoryFullPath);
+      const current = currentBytes.toString('utf-8');
+      const expectedSha256 = crypto.createHash('sha256').update(currentBytes).digest('hex');
       const nextLines = current.split(/\r?\n/).filter((line) => !line.includes(`\`${localPath}\``));
       const nextContent = `${nextLines.join('\n').trimEnd()}\n`;
-      writeProjectFile(req.params.id, 'MEMORY.md', nextContent, `Удаление модели из памяти проекта: ${path.basename(localPath)}`);
+      writeProjectFile(
+        req.params.id,
+        'MEMORY.md',
+        nextContent,
+        `Удаление модели из памяти проекта: ${path.basename(localPath)}`,
+        expectedSha256,
+      );
       const registeredPaths: string[] = [];
       for (const line of nextContent.split(/\r?\n/)) {
         if (!line.trim().startsWith('- ')) continue;
@@ -2646,7 +3187,12 @@ export function createApiApp(rootDir: string = process.cwd()): express.Express {
       }
       res.json({ ok: true, registeredPaths });
     } catch (err) {
-      res.status(400).json({ ok: false, error: err instanceof Error ? err.message : 'Ошибка обновления памяти проекта' });
+      const conflict = err instanceof ProjectFileConflictError || err instanceof ProjectFileLockError;
+      res.status(conflict ? 409 : 400).json({
+        ok: false,
+        ...(conflict ? { code: err instanceof ProjectFileLockError ? 'file_lock_conflict' : 'file_version_conflict' } : {}),
+        error: err instanceof Error ? err.message : 'Ошибка обновления памяти проекта',
+      });
     }
   });
 
@@ -2725,7 +3271,12 @@ export function createApiApp(rootDir: string = process.cwd()): express.Express {
       const result = undoLastProjectAction(req.params.id);
       res.status(result.ok ? 200 : 400).json(result);
     } catch (err) {
-      res.status(400).json({ ok: false, message: err instanceof Error ? err.message : 'Ошибка отката' });
+      const conflict = err instanceof ProjectFileConflictError || err instanceof ProjectFileLockError;
+      res.status(conflict ? 409 : 400).json({
+        ok: false,
+        ...(conflict ? { code: err instanceof ProjectFileLockError ? 'file_lock_conflict' : 'file_version_conflict' } : {}),
+        message: err instanceof Error ? err.message : 'Ошибка отката',
+      });
     }
   });
 
@@ -2828,7 +3379,12 @@ export function createApiApp(rootDir: string = process.cwd()): express.Express {
       });
       res.json({ ok: true, ...result });
     } catch (err) {
-      res.status(400).json({ ok: false, error: err instanceof Error ? err.message : 'Ошибка выполнения задачи' });
+      const conflict = err instanceof ProjectFileConflictError || err instanceof ProjectFileLockError;
+      res.status(conflict ? 409 : 400).json({
+        ok: false,
+        ...(conflict ? { code: err instanceof ProjectFileLockError ? 'file_lock_conflict' : 'file_version_conflict' } : {}),
+        error: err instanceof Error ? err.message : 'Ошибка выполнения задачи',
+      });
     }
   });
 
@@ -3267,6 +3823,7 @@ export function createApiApp(rootDir: string = process.cwd()): express.Express {
         res.status(400).json({ ok: false, error: check.error });
         return;
       }
+      if (!requireSideEffectApproval(req, res, 'agent.god-pro', 'god-pro-activation')) return;
       const godProActivation = {
         activatedAt: new Date().toISOString(),
         controlPhraseVerified: true,

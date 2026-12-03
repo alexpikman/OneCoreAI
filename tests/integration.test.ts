@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { after, before, test } from 'node:test';
 import { promisify } from 'node:util';
 
@@ -241,6 +241,35 @@ test('llama.cpp API reports stopped state and rejects start without an active GG
   assert.ok(requestHistory.data.history.some((item) => item.totalTokens === 58));
   assert.equal(benchmarkHistory.status, 200);
   assert.ok(Array.isArray(benchmarkHistory.data.history));
+
+  const startPreview = await jsonReq<{
+    ok: boolean;
+    challenge?: { preview?: { title: string; details: string[] } };
+  }>('/api/models/llama-cpp/start', {
+    method: 'POST',
+    body: JSON.stringify({}),
+  });
+  assert.equal(startPreview.status, 403);
+  assert.equal(startPreview.data.challenge?.preview?.title, 'Запустить локальный llama-server');
+  assert.ok(startPreview.data.challenge?.preview?.details.some((detail) => /активная GGUF-модель/i.test(detail)));
+
+  const downloadPreview = await jsonReq<{
+    ok: boolean;
+    challenge?: { preview?: { title: string; details: string[] } };
+  }>('/api/models/download', {
+    method: 'POST',
+    body: JSON.stringify({
+      repoId: 'org/model',
+      filename: 'model.gguf',
+      url: 'https://user:secret@example.com/model.gguf?token=private',
+    }),
+  });
+  assert.equal(downloadPreview.status, 403);
+  assert.equal(downloadPreview.data.challenge?.preview?.title, 'Скачать локальную модель');
+  const modelPreviewText = JSON.stringify(downloadPreview.data.challenge?.preview);
+  assert.match(modelPreviewText, /org\/model/);
+  assert.equal(modelPreviewText.includes('secret'), false);
+  assert.equal(modelPreviewText.includes('private'), false);
 
   const started = await jsonReqApproved<{ ok: boolean; error: string }>(
     '/api/models/llama-cpp/start',
@@ -993,26 +1022,31 @@ test('ONECORE_HOME overrides the default application data directory', () => {
   }
 });
 
-async function jsonReq<T = Record<string, unknown>>(
+async function jsonReqWithOptions<T = Record<string, unknown>>(
   urlPath: string,
   init?: RequestInit,
+  opts?: { token?: string; origin?: string; baseUrl?: string },
 ): Promise<{ status: number; data: T }> {
-  if (!testApiToken) {
-    const sessionResponse = await fetch(`${apiBaseUrl}/api/auth/session`, {
-      headers: { Origin: new URL(apiBaseUrl).origin },
+  const targetBaseUrl = opts?.baseUrl ?? apiBaseUrl;
+  const origin = opts?.origin ?? new URL(targetBaseUrl).origin;
+  let activeToken = opts?.token ?? (targetBaseUrl === apiBaseUrl ? testApiToken : undefined);
+  if (!activeToken) {
+    const sessionResponse = await fetch(`${targetBaseUrl}/api/auth/session`, {
+      headers: { Origin: origin },
     });
     const sessionData = (await sessionResponse.json()) as { token?: string };
     assert.equal(sessionResponse.status, 200);
     assert.ok(sessionData.token);
-    testApiToken = sessionData.token;
+    if (targetBaseUrl === apiBaseUrl) testApiToken = sessionData.token;
+    activeToken = sessionData.token;
   }
 
-  const res = await fetch(`${apiBaseUrl}${urlPath}`, {
+  const res = await fetch(`${targetBaseUrl}${urlPath}`, {
     ...init,
     headers: {
       'Content-Type': 'application/json',
-      Origin: new URL(apiBaseUrl).origin,
-      Authorization: `Bearer ${testApiToken}`,
+      Origin: origin,
+      Authorization: `Bearer ${activeToken}`,
       ...(init?.headers ?? {}),
     },
   });
@@ -1020,9 +1054,15 @@ async function jsonReq<T = Record<string, unknown>>(
   return { status: res.status, data };
 }
 
+async function jsonReq<T = Record<string, unknown>>(
+  urlPath: string,
+  init?: RequestInit,
+): Promise<{ status: number; data: T }> {
+  return jsonReqWithOptions<T>(urlPath, init);
+}
+
 async function issueApprovalTicket(
-  scope: string,
-  resource: string,
+  challengeId: string,
   opts?: { token?: string; origin?: string; baseUrl?: string },
 ): Promise<string> {
   const targetBaseUrl = opts?.baseUrl ?? apiBaseUrl;
@@ -1046,12 +1086,29 @@ async function issueApprovalTicket(
       Origin: origin,
       Authorization: `Bearer ${activeToken}`,
     },
-    body: JSON.stringify({ scope, resource, confirmed: true }),
+    body: JSON.stringify({ challengeId, confirmed: true }),
   });
   const data = (await res.json()) as { ok?: boolean; ticket?: string; error?: string };
-  assert.equal(res.status, 200, `Failed to mint approval ticket (${scope}:${resource}): ${data.error}`);
+  assert.equal(res.status, 200, `Failed to mint approval ticket (${challengeId}): ${data.error}`);
   assert.ok(data.ticket);
   return data.ticket;
+}
+
+async function prepareApprovalTicket(
+  urlPath: string,
+  init: RequestInit,
+  opts?: { token?: string; origin?: string; baseUrl?: string },
+): Promise<string> {
+  const preflight = await jsonReqWithOptions<{
+    ok?: boolean;
+    code?: string;
+    challenge?: { challengeId?: string };
+  }>(urlPath, init, opts);
+  assert.equal(preflight.status, 403, 'Approval preflight must not perform the protected action');
+  assert.equal(preflight.data.code, 'approval_required');
+  const challengeId = preflight.data.challenge?.challengeId;
+  assert.ok(challengeId);
+  return issueApprovalTicket(challengeId, opts);
 }
 
 async function jsonReqApproved<T = Record<string, unknown>>(
@@ -1060,7 +1117,18 @@ async function jsonReqApproved<T = Record<string, unknown>>(
   resource: string,
   init?: RequestInit,
 ): Promise<{ status: number; data: T }> {
-  const ticket = await issueApprovalTicket(scope, resource);
+  const preflight = await jsonReq<{
+    ok?: boolean;
+    code?: string;
+    challenge?: { scope?: string; resource?: string; challengeId?: string };
+  }>(urlPath, init);
+  assert.equal(preflight.status, 403, 'Approval preflight must not perform the protected action');
+  assert.equal(preflight.data.code, 'approval_required');
+  assert.equal(preflight.data.challenge?.scope, scope);
+  assert.equal(preflight.data.challenge?.resource, resource);
+  const challengeId = preflight.data.challenge?.challengeId;
+  assert.ok(challengeId);
+  const ticket = await issueApprovalTicket(challengeId);
   return jsonReq<T>(urlPath, {
     ...init,
     headers: {
@@ -1190,12 +1258,57 @@ test('model and project side effects reject requests without explicit approval',
     body: JSON.stringify({}),
   });
   assert.equal(missingProject.status, 403);
+
+  const commandPreview = await jsonReq<{
+    ok: boolean;
+    challenge?: { preview?: { title: string; details: string[] } };
+  }>('/api/projects/preview-test/exec', {
+    method: 'POST',
+    body: JSON.stringify({ command: 'tool --api-key do-not-display' }),
+  });
+  assert.equal(commandPreview.status, 403);
+  assert.equal(commandPreview.data.challenge?.preview?.title, 'Запустить команду проекта');
+  const commandPreviewText = JSON.stringify(commandPreview.data.challenge?.preview);
+  assert.match(commandPreviewText, /\[скрыто\]/);
+  assert.equal(commandPreviewText.includes('do-not-display'), false);
 });
 
 test('local API requires a bearer session for protected endpoints', async () => {
   const origin = new URL(apiBaseUrl).origin;
   const unauthenticated = await fetch(`${apiBaseUrl}/api/projects`, { headers: { Origin: origin } });
   assert.equal(unauthenticated.status, 401);
+
+  const notesBefore = await jsonReq<{ notes: unknown[] }>('/api/notes');
+  const referencesBefore = await jsonReq<{ references: unknown[] }>('/api/external-references');
+  for (const [path, method, body] of [
+    ['/api/notes', 'POST', { title: 'unauthenticated mutation', content: 'must not persist' }],
+    ['/api/external-references', 'POST', { title: 'unauthenticated reference', sourceUrl: 'https://example.invalid/research' }],
+    ['/api/settings', 'PUT', { settings: {} }],
+    ['/api/models/download', 'POST', { url: 'https://example.invalid/model.gguf' }],
+  ] as const) {
+    const mutation = await fetch(`${apiBaseUrl}${path}`, {
+      method,
+      headers: { Origin: origin, 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    assert.equal(mutation.status, 401, `${method} ${path} must require a bearer session`);
+  }
+  const notesAfter = await jsonReq<{ notes: unknown[] }>('/api/notes');
+  const referencesAfter = await jsonReq<{ references: unknown[] }>('/api/external-references');
+  assert.deepEqual(notesAfter.data.notes, notesBefore.data.notes);
+  assert.deepEqual(referencesAfter.data.references, referencesBefore.data.references);
+
+  for (const [path, method] of [
+    ['/api/auth/session', 'POST'],
+    ['/api/health', 'POST'],
+    ['/api/designer/session', 'GET'],
+  ] as const) {
+    const wrongMethod = await fetch(`${apiBaseUrl}${path}`, {
+      method,
+      headers: { Origin: origin },
+    });
+    assert.equal(wrongMethod.status, 401, `${method} ${path} must not inherit a public route exemption`);
+  }
 
   const session = await fetch(`${apiBaseUrl}/api/auth/session`, { headers: { Origin: origin } });
   assert.equal(session.status, 200);
@@ -1206,6 +1319,25 @@ test('local API requires a bearer session for protected endpoints', async () => 
     headers: { Origin: origin, Authorization: `Bearer ${payload.token}` },
   });
   assert.equal(authenticated.status, 200);
+});
+
+test('browser development session bootstrap is disabled unless explicitly enabled by a test host', async () => {
+  const server = createApiApp(process.cwd()).listen(0, '127.0.0.1');
+  await new Promise<void>((resolve) => server.once('listening', resolve));
+  const address = server.address();
+  assert.ok(address && typeof address === 'object');
+  const baseUrl = `http://127.0.0.1:${address.port}`;
+
+  try {
+    const response = await fetch(`${baseUrl}/api/auth/session`, {
+      headers: { Origin: baseUrl },
+    });
+    assert.equal(response.status, 403);
+    const result = await response.json() as { error?: string };
+    assert.match(result.error ?? '', /dev-bootstrap отключён/i);
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
 });
 
 test('local API accepts only the native configured token when one is set', async () => {
@@ -1237,7 +1369,10 @@ test('local API accepts only the native configured token when one is set', async
     });
     assert.equal(validToken.status, 200);
 
-    const pairingTicket = await issueApprovalTicket('configuration.pair', 'designer-pairing', {
+    const pairingTicket = await prepareApprovalTicket('/api/designer/pairing', {
+      method: 'POST',
+      body: JSON.stringify({}),
+    }, {
       baseUrl,
       token,
       origin: new URL(baseUrl).origin,
@@ -1267,6 +1402,17 @@ test('local API accepts only the native configured token when one is set', async
       headers: { Origin: 'tauri://localhost', Authorization: `Bearer ${designerSession.token}` },
     });
     assert.equal(designerAccess.status, 200);
+
+    for (const [path, method] of [
+      ['/api/designer/configuration/unregistered', 'DELETE'],
+      ['/api/designer/registry', 'POST'],
+    ] as const) {
+      const wrongMethod = await fetch(`${baseUrl}${path}`, {
+        method,
+        headers: { Origin: 'tauri://localhost', Authorization: `Bearer ${designerSession.token}` },
+      });
+      assert.equal(wrongMethod.status, 403, `${method} ${path} must not inherit Designer access`);
+    }
 
     const deniedDesignerAccess = await fetch(`${baseUrl}/api/projects`, {
       headers: { Origin: 'tauri://localhost', Authorization: `Bearer ${designerSession.token}` },
@@ -1321,7 +1467,7 @@ test('project terminal permission UI uses the backend identifier and normalizes 
 });
 
 test('side-effect permission approval requires an explicit affirmative decision', async () => {
-  const { evaluateSideEffectApproval } = await import('../server/permissionManager');
+  const { evaluateSideEffectApproval, normalizeApprovalResource } = await import('../server/permissionManager');
   const denied = evaluateSideEffectApproval({ approved: false, scope: 'project.delete', resource: 'project-1' });
   const missing = evaluateSideEffectApproval({ approved: undefined, scope: 'ssh.connect', resource: 'host-1' });
   const allowed = evaluateSideEffectApproval({ approved: true, scope: 'model.download', resource: 'model.gguf' });
@@ -1330,6 +1476,11 @@ test('side-effect permission approval requires an explicit affirmative decision'
   assert.equal(missing.allowed, false);
   assert.equal(allowed.allowed, true);
   assert.equal(allowed.actor, 'local-user');
+  assert.equal(
+    normalizeApprovalResource('https://user:password@example.invalid/mcp?token=abc&api_key=xyz'),
+    'https://[скрыто]@example.invalid/mcp?token=[скрыто]&api_key=[скрыто]',
+  );
+  assert.equal(normalizeApprovalResource('run --api-key secret-value'), 'run --api-key [скрыто]');
   assert.equal(allowed.scope, 'model.download');
 });
 
@@ -2153,7 +2304,7 @@ before(async () => {
   });
 
   // 2. Start OneCore Express backend
-  const app = createApiApp(process.cwd());
+  const app = createApiApp(process.cwd(), { allowBrowserDevBootstrap: true });
   apiServer = app.listen(0, '127.0.0.1');
   await new Promise<void>((resolve) => {
     apiServer.once('listening', () => {
@@ -2652,6 +2803,7 @@ test('4. Mandatory folder validation, real command execution, action log, /undo,
           path: 'hello.py',
           content: 'print("Hello from OneCore")\n',
           summary: 'Create hello.py',
+          expectedSha256: null,
         }),
         headers: {
           'X-OneCore-Operation-Id': 'agent-file-write-test',
@@ -2716,6 +2868,15 @@ test('4. Mandatory folder validation, real command execution, action log, /undo,
     assert.equal(directRunPrompt.data.commandResult, undefined);
     assert.equal(fs.existsSync(path.join(workdir, 'direct-run-ran.txt')), false);
 
+    const taskForProposal = await jsonReq<{ ok: boolean; task: { id: string; title: string; status: string } }>(
+      `/api/projects/${encodeURIComponent(projectId)}/tasks`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ title: 'Existing task', description: 'Keep current details', status: 'todo' }),
+      },
+    );
+    assert.equal(taskForProposal.status, 201);
+
     const proposedCommand = `node -e "require('fs').writeFileSync('agent-command-ran.txt','ran')"`;
     const modelServer = http.createServer((_req, res) => {
       res.writeHead(200, { 'Content-Type': 'application/json' });
@@ -2729,6 +2890,8 @@ test('4. Mandatory folder validation, real command execution, action log, /undo,
               content: 'pending agent edit',
               summary: 'Test pending agent edit',
             },
+            createTasks: [{ title: 'Model proposed task', description: 'Review the model suggestion.', status: 'todo' }],
+            updateTasks: [{ id: taskForProposal.data.task.id, status: 'done' }],
           }) } }],
         }),
       );
@@ -2743,6 +2906,11 @@ test('4. Mandatory folder validation, real command execution, action log, /undo,
         proposedCommand?: string;
         commandResult?: unknown;
         diff?: { filePath: string; oldContent: string; newContent: string; summary: string };
+        taskProposal?: {
+          projectId: string;
+          createTasks: Array<{ title: string; description: string; status: string }>;
+          updateTasks: Array<{ id: string; expectedTitle: string; expectedStatus: string; status: string }>;
+        };
       };
     };
     try {
@@ -2751,6 +2919,11 @@ test('4. Mandatory folder validation, real command execution, action log, /undo,
         proposedCommand?: string;
         commandResult?: unknown;
         diff?: { filePath: string; oldContent: string; newContent: string; summary: string };
+        taskProposal?: {
+          projectId: string;
+          createTasks: Array<{ title: string; description: string; status: string }>;
+          updateTasks: Array<{ id: string; expectedTitle: string; expectedStatus: string; status: string }>;
+        };
       }>(
         `/api/projects/${encodeURIComponent(projectId)}/task`,
         {
@@ -2773,8 +2946,74 @@ test('4. Mandatory folder validation, real command execution, action log, /undo,
     assert.equal(taskRes.data.commandResult, undefined);
     assert.equal(taskRes.data.diff?.filePath, 'agent-created.txt');
     assert.equal(taskRes.data.diff?.newContent, 'pending agent edit');
+    assert.equal(taskRes.data.taskProposal?.createTasks[0]?.title, 'Model proposed task');
+    assert.equal(taskRes.data.taskProposal?.updateTasks[0]?.expectedTitle, 'Existing task');
+    const unchangedWorkspace = await jsonReq<{ workspace: { tasks: Array<{ title: string; status: string }> } }>(
+      `/api/projects/${encodeURIComponent(projectId)}/workspace`,
+    );
+    assert.deepEqual(unchangedWorkspace.data.workspace.tasks.map(({ title, status }) => ({ title, status })), [
+      { title: 'Existing task', status: 'todo' },
+    ]);
     assert.equal(fs.existsSync(path.join(workdir, 'agent-created.txt')), false);
     assert.equal(fs.existsSync(path.join(workdir, 'agent-command-ran.txt')), false);
+
+    const proposal = taskRes.data.taskProposal;
+    assert.ok(proposal);
+    const deniedProposalApply = await jsonReq<{ ok: boolean; code?: string }>(
+      `/api/projects/${encodeURIComponent(projectId)}/tasks/apply-agent-proposal`,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          createTasks: proposal.createTasks,
+          updateTasks: proposal.updateTasks,
+        }),
+      },
+    );
+    assert.equal(deniedProposalApply.status, 403);
+    assert.equal(deniedProposalApply.data.code, 'approval_required');
+    const deniedWorkspace = await jsonReq<{ workspace: { tasks: Array<{ title: string; status: string }> } }>(
+      `/api/projects/${encodeURIComponent(projectId)}/workspace`,
+    );
+    assert.deepEqual(deniedWorkspace.data.workspace.tasks.map(({ title, status }) => ({ title, status })), [
+      { title: 'Existing task', status: 'todo' },
+    ]);
+
+    const staleTaskProposal = await jsonReqApproved<{ ok: boolean; code?: string }>(
+      `/api/projects/${encodeURIComponent(projectId)}/tasks/apply-agent-proposal`,
+      'project.task.mutate',
+      projectId,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          createTasks: proposal.createTasks,
+          updateTasks: proposal.updateTasks.map((task) => ({ ...task, expectedTitle: 'Changed elsewhere' })),
+        }),
+      },
+    );
+    assert.equal(staleTaskProposal.status, 409);
+    assert.equal(staleTaskProposal.data.code, 'task_proposal_conflict');
+    const unchangedAfterConflict = await jsonReq<{ workspace: { tasks: Array<{ title: string; status: string }> } }>(
+      `/api/projects/${encodeURIComponent(projectId)}/workspace`,
+    );
+    assert.deepEqual(unchangedAfterConflict.data.workspace.tasks.map(({ title, status }) => ({ title, status })), [
+      { title: 'Existing task', status: 'todo' },
+    ]);
+
+    const applyProposal = await jsonReqApproved<{ ok: boolean; createdTasks: Array<{ title: string }>; updatedTasks: Array<{ status: string }> }>(
+      `/api/projects/${encodeURIComponent(projectId)}/tasks/apply-agent-proposal`,
+      'project.task.mutate',
+      projectId,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          createTasks: proposal.createTasks,
+          updateTasks: proposal.updateTasks,
+        }),
+      },
+    );
+    assert.equal(applyProposal.status, 200);
+    assert.equal(applyProposal.data.createdTasks[0]?.title, 'Model proposed task');
+    assert.equal(applyProposal.data.updatedTasks[0]?.status, 'done');
 
     const approvedCommand = await jsonReqApproved<{ ok: boolean; exitCode: number }>(
       `/api/projects/${encodeURIComponent(projectId)}/exec`,
@@ -3014,11 +3253,24 @@ test('7. Knowledge schemas, approved-only document isolation, and multi-agent te
 });
 
 test('8. Live HTTP MCP server inspector requires approval and discovers real JSON-RPC tools', async () => {
-  const denied = await jsonReq<{ ok: boolean }>('/api/mcp/inspect', {
+  const secretEndpoint = 'https://mcp-user:mcp-password@example.invalid/mcp?api_key=mcp-api-key';
+  const denied = await jsonReq<{
+    ok: boolean;
+    challenge?: { resource?: string; preview?: { title: string; details: string[] } };
+  }>('/api/mcp/inspect', {
     method: 'POST',
-    body: JSON.stringify({ transport: 'http', endpoint: 'http://127.0.0.1:1/mcp' }),
+    body: JSON.stringify({ transport: 'http', endpoint: secretEndpoint }),
   });
   assert.equal(denied.status, 403);
+  const approvalResource = denied.data.challenge?.resource ?? '';
+  assert.ok(approvalResource.includes('[скрыто]'));
+  assert.equal(approvalResource.includes('mcp-password'), false);
+  assert.equal(approvalResource.includes('mcp-api-key'), false);
+  const mcpPreview = JSON.stringify(denied.data.challenge?.preview);
+  assert.match(mcpPreview, /example\.invalid/);
+  assert.equal(mcpPreview.includes('mcp-user'), false);
+  assert.equal(mcpPreview.includes('mcp-password'), false);
+  assert.equal(mcpPreview.includes('mcp-api-key'), false);
 
   const mcpServer = http.createServer(async (req, res) => {
     let raw = '';
@@ -3212,12 +3464,25 @@ test('11. GitHub repository sync checks diffs, pulls updates, pushes changes, an
 
   // Protected mutation/check routes must require explicit side-effect approval
   for (const endpoint of ['/api/repo-sync/check', '/api/repo-sync/pull', '/api/repo-sync/push']) {
-    const unapproved = await jsonReq<{ ok: boolean }>(endpoint, {
+    const unapproved = await jsonReq<{
+      ok: boolean;
+      challenge?: { preview?: { title: string; details: string[] } };
+    }>(endpoint, {
       method: 'POST',
-      body: JSON.stringify({ targetType: 'app', repo: 'alexpikman/OneCoreAI', branch: 'main' }),
+      body: JSON.stringify({
+        targetType: 'app',
+        repo: 'alexpikman/OneCoreAI',
+        branch: 'main',
+        commitMessage: 'Sync preview test token=commit-secret',
+        token: 'must-not-appear-in-preview',
+      }),
     });
     assert.equal(unapproved.status, 403);
     assert.equal(unapproved.data.ok, false);
+    assert.ok(unapproved.data.challenge?.preview?.title);
+    assert.ok(unapproved.data.challenge?.preview?.details.length);
+    assert.equal(JSON.stringify(unapproved.data.challenge.preview).includes('must-not-appear-in-preview'), false);
+    assert.equal(JSON.stringify(unapproved.data.challenge.preview).includes('commit-secret'), false);
   }
 
   const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), 'onecore-repo-sync-'));
@@ -3789,7 +4054,11 @@ test('Designer pairing issues a one-time desktop session only after explicit app
   const appearanceDraftData = await appearanceDraftResponse.json() as { ok: boolean; draft: unknown };
   assert.equal(appearanceDraftData.ok, true);
 
-  const applyTicket1 = await issueApprovalTicket('configuration.apply', 'designer-configuration', {
+  const firstApplyBody = JSON.stringify({ draft: appearanceDraftData.draft });
+  const applyTicket1 = await prepareApprovalTicket('/api/designer/configuration/apply', {
+    method: 'POST',
+    body: firstApplyBody,
+  }, {
     token: session.token,
     origin: 'tauri://localhost',
   });
@@ -3801,7 +4070,7 @@ test('Designer pairing issues a one-time desktop session only after explicit app
       'Content-Type': 'application/json',
       'X-OneCore-Approval-Ticket': applyTicket1,
     },
-    body: JSON.stringify({ draft: appearanceDraftData.draft }),
+    body: firstApplyBody,
   });
   assert.equal(appearanceApplyResponse.status, 200);
 
@@ -3830,7 +4099,11 @@ test('Designer pairing issues a one-time desktop session only after explicit app
   };
   assert.equal(invalidDashboardDraft.layoutValidation.valid, false);
 
-  const applyTicket2 = await issueApprovalTicket('configuration.apply', 'designer-configuration', {
+  const secondApplyBody = JSON.stringify({ draft: invalidDashboardDraft.draft });
+  const applyTicket2 = await prepareApprovalTicket('/api/designer/configuration/apply', {
+    method: 'POST',
+    body: secondApplyBody,
+  }, {
     token: session.token,
     origin: 'tauri://localhost',
   });
@@ -3842,7 +4115,7 @@ test('Designer pairing issues a one-time desktop session only after explicit app
       'Content-Type': 'application/json',
       'X-OneCore-Approval-Ticket': applyTicket2,
     },
-    body: JSON.stringify({ draft: invalidDashboardDraft.draft }),
+    body: secondApplyBody,
   });
   assert.equal(rejectedDashboardApply.status, 400);
 
@@ -5035,8 +5308,10 @@ test('GodPro requires 3-stage verification with exact control phrase, unlocks un
   });
   assert.equal(badWaiver.status, 400);
 
-  const okActivate = await jsonReq<{ ok: boolean; authorityMode: string; godProActivation: { controlPhraseVerified: boolean } }>(
+  const okActivate = await jsonReqApproved<{ ok: boolean; authorityMode: string; godProActivation: { controlPhraseVerified: boolean } }>(
     '/api/agents/god-pro/activate',
+    'agent.god-pro',
+    'god-pro-activation',
     {
       method: 'POST',
       body: JSON.stringify({
@@ -5849,17 +6124,27 @@ test('Voice API enforces auth, approval, SSRF guard, honest runtime probe, local
 
   // Side-effect endpoints without user approval must return 403
   for (const [routePath, payload] of [
-    ['/api/voice/models/download', { kind: 'tts', engine: 'piper', filename: 'x.onnx', downloadUrl: 'https://huggingface.co/x.onnx' }],
+    ['/api/voice/models/download', { kind: 'tts', engine: 'piper', filename: 'x.onnx', downloadUrl: 'https://user:voice-password@example.invalid/x.onnx?token=voice-token' }],
     ['/api/voice/models/import', { kind: 'tts', engine: 'piper', filePath: '/tmp/nonexistent.onnx' }],
     ['/api/voice/stt', { audioBase64: '', mimeType: 'audio/wav' }],
     ['/api/voice/tts', { text: 'Тест' }],
   ] as const) {
-    const unapproved = await jsonReq<{ ok: boolean; error: string }>(routePath, {
+    const unapproved = await jsonReq<{
+      ok: boolean;
+      error: string;
+      challenge?: { preview?: { title: string; details: string[] } };
+    }>(routePath, {
       method: 'POST',
       body: JSON.stringify(payload),
     });
     assert.equal(unapproved.status, 403, `Expected 403 without approval on ${routePath}`);
     assert.equal(unapproved.data.ok, false);
+    if (routePath === '/api/voice/models/download') {
+      const previewText = JSON.stringify(unapproved.data.challenge?.preview);
+      assert.equal(previewText.includes('voice-password'), false);
+      assert.equal(previewText.includes('voice-token'), false);
+      assert.match(previewText, /x\.onnx/);
+    }
   }
 
   // SSRF check rejects private/link-local URLs even when approved
@@ -6116,14 +6401,9 @@ test('Voice runtime checks, managed Voice Server lifecycle, and project auto-con
   assert.equal(checksRes.data.server.host, '127.0.0.1');
 
   // Invalid engine name must return 400
-  const invalidEngineRes = await jsonReqApproved<{ ok: boolean; error: string }>(
+  const invalidEngineRes = await jsonReq<{ ok: boolean; error: string }>(
     '/api/voice/runtime/install',
-    'voice.server-manage',
-    'voice-install-unknown-engine',
-    {
-      method: 'POST',
-      body: JSON.stringify({ engine: 'unknown-engine' }),
-    },
+    { method: 'POST', body: JSON.stringify({ engine: 'unknown-engine' }) },
   );
   assert.equal(invalidEngineRes.status, 400);
   assert.equal(invalidEngineRes.data.ok, false);
@@ -7577,7 +7857,7 @@ test('P0: approval tickets reject legacy bypasses, forged/mismatched scope/resou
     const legacyBypass = await jsonReq<{
       ok: boolean;
       code?: string;
-      challenge?: { scope: string; resource: string };
+      challenge?: { scope: string; resource: string; challengeId: string };
     }>(`/api/projects/${encodeURIComponent(projectId)}/file`, {
       method: 'PUT',
       headers: { 'X-OneCore-Approval': 'user-confirmed' },
@@ -7586,13 +7866,18 @@ test('P0: approval tickets reject legacy bypasses, forged/mismatched scope/resou
     assert.equal(legacyBypass.status, 403);
     assert.equal(legacyBypass.data.ok, false);
     assert.equal(legacyBypass.data.code, 'approval_required');
-    assert.deepEqual(legacyBypass.data.challenge, { scope: 'project.file.write', resource: projectId });
+    assert.equal(legacyBypass.data.challenge?.scope, 'project.file.write');
+    assert.equal(legacyBypass.data.challenge?.resource, projectId);
+    assert.ok(legacyBypass.data.challenge?.challengeId);
     assert.equal(fs.existsSync(path.join(workdir, 'bypass.txt')), false);
 
     // 2. Issuing a ticket requires confirmed === true
     const unconfirmedMint = await jsonReq<{ ok: boolean }>('/api/approvals/tickets', {
       method: 'POST',
-      body: JSON.stringify({ scope: 'project.file.write', resource: projectId, confirmed: false }),
+      body: JSON.stringify({
+        challengeId: legacyBypass.data.challenge?.challengeId,
+        confirmed: false,
+      }),
     });
     assert.equal(unconfirmedMint.status, 403);
 
@@ -7608,8 +7893,22 @@ test('P0: approval tickets reject legacy bypasses, forged/mismatched scope/resou
     assert.equal(forgedTicketRes.status, 403);
     assert.equal(forgedTicketRes.data.code, 'approval_required');
 
-    // 4. Mint a valid single-use ticket for ('project.file.write', projectId)
-    const ticket = await issueApprovalTicket('project.file.write', projectId);
+    // 4. Prepare a ticket for one exact file-write request.
+    const fileRoute = `/api/projects/${encodeURIComponent(projectId)}/file`;
+    const validWriteBody = JSON.stringify({
+      path: 'ticket-ok.txt',
+      content: 'single-use ok\n',
+      expectedSha256: null,
+    });
+    const writePreflight = await jsonReq<{
+      code?: string;
+      challenge?: { challengeId?: string };
+    }>(fileRoute, { method: 'PUT', body: validWriteBody });
+    assert.equal(writePreflight.status, 403);
+    assert.equal(writePreflight.data.code, 'approval_required');
+    const writeChallengeId = writePreflight.data.challenge?.challengeId;
+    assert.ok(writeChallengeId);
+    const ticket = await issueApprovalTicket(writeChallengeId);
 
     // 5a. Wrong scope (/exec requires 'project.terminal') -> 403 WITHOUT consuming ticket
     const wrongScope = await jsonReq<{ ok: boolean; code?: string }>(
@@ -7653,20 +7952,165 @@ test('P0: approval tickets reject legacy bypasses, forged/mismatched scope/resou
     assert.equal(wrongSession.status, 403);
     assert.equal(fs.existsSync(path.join(workdir, 'cross-session.txt')), false);
 
-    // 6. Exact matching principal + scope + resource succeeds once
-    const validWrite = await jsonReq<{ ok: boolean }>(
-      `/api/projects/${encodeURIComponent(projectId)}/file`,
+    // 6. A changed target or payload is rejected without consuming the ticket.
+    const changedPayload = await jsonReq<{ ok: boolean; code?: string; reason?: string }>(
+      fileRoute,
       {
         method: 'PUT',
         headers: { 'X-OneCore-Approval-Ticket': ticket },
-        body: JSON.stringify({ path: 'ticket-ok.txt', content: 'single-use ok\n' }),
+        body: JSON.stringify({ path: 'ticket-other.txt', content: 'not approved' }),
+      },
+    );
+    assert.equal(changedPayload.status, 403);
+    assert.equal(changedPayload.data.code, 'approval_required');
+    assert.equal(changedPayload.data.reason, 'action_mismatch');
+    assert.equal(fs.existsSync(path.join(workdir, 'ticket-other.txt')), false);
+
+    // 7. Exact matching session, scope, resource, route, and payload succeeds once.
+    const validWrite = await jsonReq<{ ok: boolean }>(
+      fileRoute,
+      {
+        method: 'PUT',
+        headers: { 'X-OneCore-Approval-Ticket': ticket },
+        body: validWriteBody,
       },
     );
     assert.equal(validWrite.status, 200);
     assert.equal(validWrite.data.ok, true);
     assert.equal(fs.readFileSync(path.join(workdir, 'ticket-ok.txt'), 'utf-8'), 'single-use ok\n');
 
-    // 7. Replaying the exact same consumed ticket -> 409 Conflict
+    const safeProjectId = projectId.replace(/[^a-zA-Z0-9._-]+/g, '_');
+    const actionLogPath = path.join(getOneCoreHome(), 'logs', `${safeProjectId}.json`);
+    const lockfilePath = `${actionLogPath}.workspace-lock`;
+    const lockHolder = spawn(process.execPath, [
+      '-e',
+      [
+        "const lockfile = require('proper-lockfile');",
+        'const [resourcePath, lockfilePath] = process.argv.slice(1);',
+        'const release = lockfile.lockSync(resourcePath, { realpath: false, lockfilePath, stale: 300000, update: 60000 });',
+        "process.stdout.write('ready\\n');",
+        "process.stdin.once('data', () => { release(); process.exit(0); });",
+      ].join('\n'),
+      actionLogPath,
+      lockfilePath,
+    ], { cwd: process.cwd(), stdio: ['pipe', 'pipe', 'pipe'] });
+    let childOutput = '';
+    const lockReady = new Promise<void>((resolve, reject) => {
+      lockHolder.stdout.on('data', (chunk: Buffer) => {
+        childOutput += chunk.toString('utf-8');
+        if (childOutput.includes('ready')) resolve();
+      });
+      lockHolder.stderr.on('data', (chunk: Buffer) => {
+        childOutput += chunk.toString('utf-8');
+      });
+      lockHolder.once('error', reject);
+      lockHolder.once('exit', (code) => {
+        if (!childOutput.includes('ready')) reject(new Error(`Lock holder exited before locking (${code}): ${childOutput}`));
+      });
+    });
+    await lockReady;
+    try {
+      const lockedWrite = await jsonReqApproved<{ ok: boolean; code?: string }>(
+        fileRoute,
+        'project.file.write',
+        projectId,
+        {
+          method: 'PUT',
+          body: JSON.stringify({ path: 'locked.txt', content: 'must not write\n', expectedSha256: null }),
+        },
+      );
+      assert.equal(lockedWrite.status, 409);
+      assert.equal(lockedWrite.data.code, 'file_lock_conflict');
+      assert.equal(fs.existsSync(path.join(workdir, 'locked.txt')), false);
+    } finally {
+      lockHolder.stdin.write('release\n');
+      await new Promise<void>((resolve) => lockHolder.once('exit', () => resolve()));
+    }
+
+    const undoTargetBody = JSON.stringify({
+      path: 'undo-stale.txt',
+      content: 'written by OneCore\n',
+      expectedSha256: null,
+    });
+    const undoTarget = await jsonReqApproved<{ ok: boolean }>(
+      fileRoute,
+      'project.file.write',
+      projectId,
+      { method: 'PUT', body: undoTargetBody },
+    );
+    assert.equal(undoTarget.status, 200);
+    fs.writeFileSync(path.join(workdir, 'undo-stale.txt'), 'newer external content\n', 'utf-8');
+    const staleUndo = await jsonReqApproved<{ ok: boolean; code?: string }>(
+      `/api/projects/${encodeURIComponent(projectId)}/undo`,
+      'project.undo',
+      projectId,
+      { method: 'POST', body: JSON.stringify({}) },
+    );
+    assert.equal(staleUndo.status, 409);
+    assert.equal(staleUndo.data.code, 'file_version_conflict');
+    assert.equal(fs.readFileSync(path.join(workdir, 'undo-stale.txt'), 'utf-8'), 'newer external content\n');
+
+    // A changed existing file must not be overwritten after approval.
+    const staleFilePath = path.join(workdir, 'stale.txt');
+    fs.writeFileSync(staleFilePath, 'before approval\n', 'utf-8');
+    const staleFileRead = await jsonReq<{ ok: boolean; sha256: string }>(
+      `${fileRoute}?path=${encodeURIComponent('stale.txt')}`,
+    );
+    assert.equal(staleFileRead.status, 200);
+    const staleWriteBody = JSON.stringify({
+      path: 'stale.txt',
+      content: 'approved but stale\n',
+      expectedSha256: staleFileRead.data.sha256,
+    });
+    const stalePreflight = await jsonReq<{ challenge?: { challengeId?: string } }>(
+      fileRoute,
+      { method: 'PUT', body: staleWriteBody },
+    );
+    assert.equal(stalePreflight.status, 403);
+    const staleChallengeId = stalePreflight.data.challenge?.challengeId;
+    assert.ok(staleChallengeId);
+    const staleTicket = await issueApprovalTicket(staleChallengeId);
+    fs.writeFileSync(staleFilePath, 'newer external content\n', 'utf-8');
+    const staleWrite = await jsonReq<{ ok: boolean; code?: string }>(
+      fileRoute,
+      {
+        method: 'PUT',
+        headers: { 'X-OneCore-Approval-Ticket': staleTicket },
+        body: staleWriteBody,
+      },
+    );
+    assert.equal(staleWrite.status, 409);
+    assert.equal(staleWrite.data.code, 'file_version_conflict');
+    assert.equal(fs.readFileSync(staleFilePath, 'utf-8'), 'newer external content\n');
+
+    // A target created after the user approved a new-file write must also conflict.
+    const appearedBody = JSON.stringify({
+      path: 'appeared.txt',
+      content: 'approved new file\n',
+      expectedSha256: null,
+    });
+    const appearedPreflight = await jsonReq<{ challenge?: { challengeId?: string } }>(
+      fileRoute,
+      { method: 'PUT', body: appearedBody },
+    );
+    assert.equal(appearedPreflight.status, 403);
+    const appearedChallengeId = appearedPreflight.data.challenge?.challengeId;
+    assert.ok(appearedChallengeId);
+    const appearedTicket = await issueApprovalTicket(appearedChallengeId);
+    fs.writeFileSync(path.join(workdir, 'appeared.txt'), 'created elsewhere\n', 'utf-8');
+    const appearedWrite = await jsonReq<{ ok: boolean; code?: string }>(
+      fileRoute,
+      {
+        method: 'PUT',
+        headers: { 'X-OneCore-Approval-Ticket': appearedTicket },
+        body: appearedBody,
+      },
+    );
+    assert.equal(appearedWrite.status, 409);
+    assert.equal(appearedWrite.data.code, 'file_version_conflict');
+    assert.equal(fs.readFileSync(path.join(workdir, 'appeared.txt'), 'utf-8'), 'created elsewhere\n');
+
+    // Replay the consumed ticket -> 409 Conflict
     const replayWrite = await jsonReq<{ ok: boolean; code?: string }>(
       `/api/projects/${encodeURIComponent(projectId)}/file`,
       {
@@ -7734,10 +8178,12 @@ test('P0: execSystemCommandDirect strips secret env vars and terminates full pro
       `fs.writeFileSync(${JSON.stringify(pidFile)}, JSON.stringify({ childPid: process.pid, grandchildPid: grandchild.pid }));`,
       'setInterval(() => {}, 1000);',
     ].join(' ');
+    const childScriptPath = path.join(workdir, 'spawn-tree.js');
+    fs.writeFileSync(childScriptPath, childScript);
 
     const abortController = new AbortController();
     const runPromise = execSystemCommandDirect(
-      `node -e ${JSON.stringify(childScript)}`,
+      `node "${childScriptPath}"`,
       workdir,
       15000,
       abortController.signal,

@@ -168,6 +168,88 @@ export function saveProjectTask(
   return task;
 }
 
+export class ProjectTaskProposalConflictError extends Error {
+  constructor(taskId: string) {
+    super(`Задача ${taskId} изменилась после формирования предложения. Обновите контекст и повторите.`);
+    this.name = 'ProjectTaskProposalConflictError';
+  }
+}
+
+export function applyProjectTaskProposal(
+  projectId: string,
+  input: {
+    createTasks: unknown;
+    updateTasks: unknown;
+  },
+): { createdTasks: ProjectTask[]; updatedTasks: ProjectTask[] } {
+  const manifest = readProjectsManifest();
+  requireProject(manifest, projectId);
+  if (!Array.isArray(input.createTasks) || !Array.isArray(input.updateTasks)) {
+    throw new Error('Предложение задач имеет неверный формат.');
+  }
+  if (input.createTasks.length > 10 || input.updateTasks.length > 20) {
+    throw new Error('Предложение превышает допустимое число изменений задач.');
+  }
+
+  const statuses: ProjectTaskStatus[] = ['todo', 'in-progress', 'done'];
+  const workspace = getWorkspaceData(manifest, projectId);
+  const createInputs = input.createTasks.map((value) => {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) {
+      throw new Error('Предложение содержит некорректную новую задачу.');
+    }
+    const task = value as Record<string, unknown>;
+    const title = typeof task.title === 'string' ? task.title.trim() : '';
+    const description = typeof task.description === 'string' ? task.description.trim() : '';
+    const status = task.status;
+    if (!title || title.length > 160 || description.length > 10000 || !statuses.includes(status as ProjectTaskStatus)) {
+      throw new Error('Поля новой задачи не прошли проверку.');
+    }
+    return { title, description, status: status as ProjectTaskStatus };
+  });
+
+  const seenUpdates = new Set<string>();
+  const updateInputs = input.updateTasks.map((value) => {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) {
+      throw new Error('Предложение содержит некорректное обновление задачи.');
+    }
+    const update = value as Record<string, unknown>;
+    const id = typeof update.id === 'string' ? update.id.trim() : '';
+    const expectedTitle = typeof update.expectedTitle === 'string' ? update.expectedTitle : '';
+    const expectedStatus = update.expectedStatus;
+    const status = update.status;
+    if (!id || seenUpdates.has(id) || !statuses.includes(status as ProjectTaskStatus)) {
+      throw new Error('Поля обновления задачи не прошли проверку.');
+    }
+    seenUpdates.add(id);
+    const existing = workspace.tasks.find((task) => task.id === id);
+    if (!existing || existing.title !== expectedTitle || existing.status !== expectedStatus) {
+      throw new ProjectTaskProposalConflictError(id);
+    }
+    return { existing, status: status as ProjectTaskStatus };
+  });
+
+  const now = new Date().toISOString();
+  const createdTasks: ProjectTask[] = createInputs.map((task) => ({
+    ...task,
+    id: `task-${Date.now().toString(36)}-${crypto.randomBytes(3).toString('hex')}`,
+    createdAt: now,
+    updatedAt: now,
+  }));
+  const updatedTasks: ProjectTask[] = updateInputs.map(({ existing, status }) => ({
+    ...existing,
+    status,
+    updatedAt: now,
+  }));
+  const updatedById = new Map(updatedTasks.map((task) => [task.id, task]));
+  workspace.tasks = [
+    ...createdTasks,
+    ...workspace.tasks.map((task) => updatedById.get(task.id) ?? task),
+  ];
+  manifest.workspaceData[projectId] = workspace;
+  writeProjectsManifest(manifest);
+  return { createdTasks, updatedTasks };
+}
+
 export function deleteProjectTask(projectId: string, taskId: string): ProjectWorkspaceData {
   const manifest = readProjectsManifest();
   requireProject(manifest, projectId);

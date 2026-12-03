@@ -45,6 +45,7 @@ export const SIDE_EFFECT_PERMISSION_SCOPES = [
   'project.terminal',
   'project.git.mutate',
   'project.undo',
+  'project.task.mutate',
   'agent.team-run',
   'agent.playbook-run',
   'agent.god-confirm',
@@ -66,7 +67,21 @@ export function isSideEffectPermissionScope(value: unknown): value is SideEffect
 }
 
 export function normalizeApprovalResource(resource: string): string {
-  return resource.trim().slice(0, 180);
+  const secretName = '(?:api[-_]?key|access[-_]?token|refresh[-_]?token|token|password|passwd|secret|authorization|credential|private[-_]?key|client[-_]?secret|auth|key)';
+  return resource
+    .trim()
+    .replace(/(https?:\/\/)[^\s/@]+@/gi, '$1[скрыто]@')
+    .replace(new RegExp(`([?&][^=&#]*${secretName}[^=&#]*=)[^&#\\s]*`, 'gi'), '$1[скрыто]')
+    .replace(
+      new RegExp(`((?:^|[\\s,;])(?:--)?${secretName}\\s*[:=]\\s*)(?:"[^"]*"|'[^']*'|[^\\s&,;]+)`, 'gi'),
+      '$1[скрыто]',
+    )
+    .replace(
+      new RegExp(`((?:^|[\\s,;])--${secretName}\\s+)(?:"[^"]*"|'[^']*'|[^\\s&,;]+)`, 'gi'),
+      '$1[скрыто]',
+    )
+    .replace(/\bBearer\s+[A-Za-z0-9._~+/-]+=*/gi, 'Bearer [скрыто]')
+    .slice(0, 180);
 }
 
 export interface PermissionDecision {
@@ -100,6 +115,13 @@ export interface ApprovalTicketIssueResult {
   expiresAt: string;
 }
 
+export interface ApprovalChallengeResult {
+  challengeId: string;
+  scope: SideEffectPermissionScope;
+  resource: string;
+  expiresAt: string;
+}
+
 export type ApprovalTicketRejectReason =
   | 'missing'
   | 'invalid'
@@ -107,7 +129,14 @@ export type ApprovalTicketRejectReason =
   | 'replayed'
   | 'session_mismatch'
   | 'scope_mismatch'
-  | 'resource_mismatch';
+  | 'resource_mismatch'
+  | 'action_mismatch';
+
+export type ApprovalChallengeRejectReason = 'missing' | 'invalid' | 'expired' | 'session_mismatch';
+
+export type ApprovalChallengeIssueResult =
+  | { ok: true; ticket: ApprovalTicketIssueResult }
+  | { ok: false; reason: ApprovalChallengeRejectReason };
 
 export type ApprovalTicketConsumeResult =
   | {
@@ -130,9 +159,19 @@ interface ApprovalTicketRecord {
   sessionPrincipal: string;
   scope: SideEffectPermissionScope;
   resource: string;
+  actionHash: string;
   createdAt: number;
   expiresAt: number;
   consumedAt?: number;
+}
+
+interface ApprovalChallengeRecord {
+  sessionPrincipal: string;
+  scope: SideEffectPermissionScope;
+  resource: string;
+  actionHash: string;
+  createdAt: number;
+  expiresAt: number;
 }
 
 function hashApprovalTicket(ticket: string): string {
@@ -150,8 +189,12 @@ export function createApprovalTicketRegistry(options?: {
   const maxEntries = options?.maxEntries ?? 512;
   const nowFn = options?.now ?? (() => Date.now());
   const tickets = new Map<string, ApprovalTicketRecord>();
+  const challenges = new Map<string, ApprovalChallengeRecord>();
 
   const prune = (now: number) => {
+    for (const [hash, record] of challenges) {
+      if (record.expiresAt <= now) challenges.delete(hash);
+    }
     for (const [hash, record] of tickets) {
       if (record.consumedAt !== undefined) {
         if (now - record.consumedAt > replayRetentionMs) {
@@ -161,7 +204,12 @@ export function createApprovalTicketRegistry(options?: {
         tickets.delete(hash);
       }
     }
-    while (tickets.size > maxEntries) {
+    while (tickets.size + challenges.size > maxEntries) {
+      const oldestChallenge = challenges.keys().next().value;
+      if (oldestChallenge) {
+        challenges.delete(oldestChallenge);
+        continue;
+      }
       const oldest = tickets.keys().next().value;
       if (!oldest) break;
       tickets.delete(oldest);
@@ -169,29 +217,78 @@ export function createApprovalTicketRegistry(options?: {
   };
 
   return {
-    issue(input: {
+    createChallenge(input: {
       sessionPrincipal: string;
       scope: SideEffectPermissionScope;
       resource: string;
-    }): ApprovalTicketIssueResult {
+      actionHash: string;
+    }): ApprovalChallengeResult {
       const now = nowFn();
       prune(now);
       const resource = normalizeApprovalResource(input.resource);
-      const ticket = crypto.randomBytes(24).toString('base64url');
+      const challengeId = crypto.randomBytes(24).toString('base64url');
       const expiresAt = now + ttlMs;
-      tickets.set(hashApprovalTicket(ticket), {
+      challenges.set(hashApprovalTicket(challengeId), {
         sessionPrincipal: input.sessionPrincipal,
         scope: input.scope,
         resource,
+        actionHash: input.actionHash,
         createdAt: now,
         expiresAt,
       });
       prune(now);
       return {
-        ticket,
+        challengeId,
         scope: input.scope,
         resource,
         expiresAt: new Date(expiresAt).toISOString(),
+      };
+    },
+
+    issue(input: {
+      challengeId: unknown;
+      sessionPrincipal: string;
+      allowedScopes?: readonly SideEffectPermissionScope[];
+    }): ApprovalChallengeIssueResult {
+      const now = nowFn();
+      prune(now);
+      const rawChallengeId = typeof input.challengeId === 'string' ? input.challengeId.trim() : '';
+      if (!rawChallengeId) return { ok: false, reason: 'missing' };
+
+      const challengeHash = hashApprovalTicket(rawChallengeId);
+      const challenge = challenges.get(challengeHash);
+      if (!challenge) return { ok: false, reason: 'invalid' };
+      if (challenge.expiresAt <= now) {
+        challenges.delete(challengeHash);
+        return { ok: false, reason: 'expired' };
+      }
+      if (challenge.sessionPrincipal !== input.sessionPrincipal) {
+        return { ok: false, reason: 'session_mismatch' };
+      }
+      if (input.allowedScopes && !input.allowedScopes.includes(challenge.scope)) {
+        return { ok: false, reason: 'session_mismatch' };
+      }
+
+      challenges.delete(challengeHash);
+      const ticket = crypto.randomBytes(24).toString('base64url');
+      const expiresAt = now + ttlMs;
+      tickets.set(hashApprovalTicket(ticket), {
+        sessionPrincipal: challenge.sessionPrincipal,
+        scope: challenge.scope,
+        resource: challenge.resource,
+        actionHash: challenge.actionHash,
+        createdAt: now,
+        expiresAt,
+      });
+      prune(now);
+      return {
+        ok: true,
+        ticket: {
+          ticket,
+          scope: challenge.scope,
+          resource: challenge.resource,
+          expiresAt: new Date(expiresAt).toISOString(),
+        },
       };
     },
 
@@ -200,6 +297,7 @@ export function createApprovalTicketRegistry(options?: {
       sessionPrincipal: string;
       scope: SideEffectPermissionScope;
       resource: string;
+      actionHash: string;
     }): ApprovalTicketConsumeResult {
       const now = nowFn();
       const resource = normalizeApprovalResource(input.resource);
@@ -244,6 +342,10 @@ export function createApprovalTicketRegistry(options?: {
 
       if (record.resource !== resource) {
         return { ok: false, reason: 'resource_mismatch', scope: input.scope, resource };
+      }
+
+      if (record.actionHash !== input.actionHash) {
+        return { ok: false, reason: 'action_mismatch', scope: input.scope, resource };
       }
 
       record.consumedAt = now;

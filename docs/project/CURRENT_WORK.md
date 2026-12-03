@@ -19,6 +19,8 @@
 
 ## 3. Implemented capabilities
 - Local API Host/Origin/Fetch Metadata validation, short-lived bearer sessions for protected routes, and canonical project path checks.
+- Public bearer-auth exceptions are method-scoped to the health probe, gated session bootstrap, and trusted Tauri pairing-code exchange; alternate methods remain protected and have regression coverage.
+- Browser development launch smoke test: app route returned HTTP 200 and `/api/auth/session` returned HTTP 403 as intended. Native Tauri compile/runtime remains unverified because MSVC `link.exe` is not installed on the current host.
 - Windows-specific project-path rejection for reserved names, alternate data streams, trailing dots/spaces, and invalid path characters.
 - Central project tool permissions and explicit approvals for file writes, terminal commands, mutating Git operations, and undo.
 - OS credential storage integrations for Windows Credential Manager, macOS Keychain, and Linux Secret Service.
@@ -36,12 +38,13 @@
 - Multi-agent roles and procedures are available as knowledge; full Manager/Dispatcher orchestration is not implemented.
 
 ## 4. Unfinished work
-- Packaged Tauri now uses a Rust-generated CSPRNG bearer token delivered through native IPC; browser development and Tauri debug still use origin-trusted bootstrap and do not authenticate arbitrary local processes.
+- Tauri desktop/debug uses a Rust-generated CSPRNG bearer token delivered through native IPC. Browser-development session bootstrap is disabled by default because Origin cannot authenticate a same-user process; browser dev has no API access until a trusted launcher/native handshake is added.
 - Primary/global/role-scoped subagent provider keys, GitHub PAT, Telegram gateway tokens, and cloud-fallback key use server-side Vault references and Security controls. Provider base URLs are resolved from the settings manifest, not request payloads. SSH private keys remain path references managed by the OS agent; passphrase lifecycle remains to be audited.
-- Extend permission enforcement to all remaining side-effect endpoints and replace client-controlled approval booleans with one-time server-issued Approval Tickets.
-- Side-effect approvals now cover model download/manage, directory creation, project deletion, SSH tests, browser network calls, GitHub/Telegram verification, project file writes, terminal commands, mutating Git, and undo; decisions are journaled with actor/scope/resource/result.
-- Approval identity is currently inferred from an authenticated local request plus an affirmative client flag; it is not yet a cryptographically bound consent ticket.
-- Complete one-time Approval Tickets, optimistic file conflict detection, parent-waits-for-children semantics, Windows process-tree cancellation, and restart recovery.
+- Complete the route-by-route permission audit and close any remaining side-effect gaps. Guarded operations now use one-time tickets bound to the authenticated session, scope, resource, and canonical method/path/query/body hash.
+- ACT-generated task changes now appear as a proposal card and are saved only after user confirmation through an action-bound ticket; batch validation checks each task's expected state before persisting.
+- GodPro activation now requires a ticket after the three-stage warning checks; legacy approval booleans and `X-OneCore-Approval` no longer authorize guarded actions.
+- Project file API, agent/model-memory writes, confirmed deletes, undo, and action-log mutations now share a project-scoped `proper-lockfile` lock across OneCore processes; expected SHA-256 checks and same-directory replacement remain. Lock contention returns HTTP 409. Non-cooperating external apps can still race; this is not a mandatory OS-level lock.
+- Repo-sync and selected local model/runtime approval dialogs now show the action and relevant target/model parameters without exposing credentials or download URLs. Extend action previews to remaining guarded routes, finish the route policy matrix, decide whether to add a trusted browser-dev launcher, implement parent-waits-for-children semantics, and add restart recovery.
 - Extend Verification Gate to task acceptance criteria, Git post-state, and pipeline artifacts; make server operation events authoritative across all execution paths.
 - Implement or explicitly disable unsupported SSH/Docker execution paths and remaining agent tools.
 - Complete Project Agent/Subagent streaming and end-to-end delegation.
@@ -49,7 +52,7 @@
 - Audit SSRF, file browser, model downloads, provider proxies, request validation, and rate limits.
 
 ## 5. Known problems and limitations
-- Packaged Tauri uses a native-issued bearer token. Browser development/Tauri debug still use origin-trusted session bootstrap and do not authenticate arbitrary local processes.
+- Tauri desktop/debug uses a native-issued bearer token. Browser-development session bootstrap is disabled by default; same-user process authentication requires a trusted launcher/native channel before browser dev can regain API access.
 - Primary provider secrets are no longer returned by `/api/settings`; provider proxy routes resolve them by configured provider ID. Subagent provider resolution is now included; GitHub PAT, Telegram gateway tokens, cloud-fallback key, and provider/subagent keys have server-side Vault APIs; SSH agent/passphrase lifecycle and broader request-path/SSRF audit remain unfinished.
 - Parent-directory swap races are not fully eliminated by current Node path revalidation.
 - Fallback vault migration uses per-vault salt and scrypt N=32768; the machine-bound seed remains weaker than OS keychain storage and cannot be recovered on another machine without re-entering secrets.

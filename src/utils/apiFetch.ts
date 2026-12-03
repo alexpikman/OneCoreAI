@@ -63,8 +63,7 @@ async function getSessionToken(apiBaseUrl?: string): Promise<string> {
 
 async function requestOneTimeApprovalTicket(
   apiBaseUrl: string | undefined,
-  scope: string,
-  resource: string,
+  challengeId: string,
 ): Promise<string | null> {
   const ticketEndpoint = apiBaseUrl ? new URL('/api/approvals/tickets', apiBaseUrl) : '/api/approvals/tickets';
   const postTicket = async (): Promise<Response> => {
@@ -76,7 +75,7 @@ async function requestOneTimeApprovalTicket(
         'Content-Type': 'application/json',
         Accept: 'application/json',
       },
-      body: JSON.stringify({ scope, resource, confirmed: true }),
+      body: JSON.stringify({ challengeId, confirmed: true }),
     });
   };
 
@@ -118,11 +117,24 @@ export async function apiFetch(input: RequestInfo | URL, init?: RequestInit): Pr
   if (response.status === 403 && !init?.signal?.aborted) {
     const payload = (await response.clone().json().catch(() => null)) as {
       code?: string;
-      challenge?: { scope?: string; resource?: string };
+      challenge?: {
+        scope?: string;
+        resource?: string;
+        challengeId?: string;
+        preview?: { title?: string; details?: unknown };
+      };
     } | null;
     const scope = typeof payload?.challenge?.scope === 'string' ? payload.challenge.scope : '';
     const resource = typeof payload?.challenge?.resource === 'string' ? payload.challenge.resource : '';
-    if (payload?.code === 'approval_required' && scope && resource) {
+    const challengeId = typeof payload?.challenge?.challengeId === 'string' ? payload.challenge.challengeId : '';
+    const previewDetails = payload?.challenge?.preview?.details;
+    const preview =
+      typeof payload?.challenge?.preview?.title === 'string' &&
+      Array.isArray(previewDetails) &&
+      previewDetails.every((detail): detail is string => typeof detail === 'string')
+        ? { title: payload.challenge.preview.title, details: previewDetails }
+        : undefined;
+    if (payload?.code === 'approval_required' && scope && resource && challengeId) {
       const confirmed =
         consumeScopedSideEffectClickApproval(scope, resource) ||
         (await requestSideEffectApproval({
@@ -130,9 +142,10 @@ export async function apiFetch(input: RequestInfo | URL, init?: RequestInit): Pr
           resource,
           method: init?.method || 'GET',
           path: typeof input === 'string' ? input : undefined,
+          preview,
         }));
       if (confirmed) {
-        const ticket = await requestOneTimeApprovalTicket(apiBaseUrl, scope, resource);
+        const ticket = await requestOneTimeApprovalTicket(apiBaseUrl, challengeId);
         if (ticket) {
           response = await send(ticket);
         }

@@ -10,6 +10,7 @@ import {
 import { INITIAL_SESSIONS } from '../data/workspaceSeed';
 import { PROJECT_AGENT_INSTRUCTIONS } from '../data/projectAgentInstructions';
 import { apiFetch as fetch } from '../utils/apiFetch';
+import { grantScopedSideEffectClickApproval } from '../utils/sideEffectApproval';
 import { getProviderCategory } from '../utils/providerCategories';
 import { inferAgentMode, routeAgentPrompt } from '../utils/agentRouter';
 import {
@@ -356,7 +357,8 @@ interface OneCoreStore {
   createOrWriteProjectFile: (
     filePath: string,
     content: string,
-    summary?: string,
+    summary: string,
+    expectedSha256: string | null,
     operationContext?: { operationId?: string; messageId?: string; sessionId?: string },
   ) => Promise<{ ok: boolean; error?: string }>;
   execDirectCommand: (
@@ -445,6 +447,8 @@ interface OneCoreStore {
   resumePendingProjectPrompt: () => Promise<void>;
   applyDiff: (messageId: string) => Promise<void>;
   rejectDiff: (messageId: string) => void;
+  applyProjectTaskProposal: (messageId: string) => Promise<void>;
+  rejectProjectTaskProposal: (messageId: string) => void;
   runCommand: (messageId: string) => Promise<void>;
   skipCommand: (messageId: string) => void;
   diagnoseCommandError: (messageId: string) => void;
@@ -1375,7 +1379,7 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
     }
   },
 
-  createOrWriteProjectFile: async (filePath, content, summary, operationContext) => {
+  createOrWriteProjectFile: async (filePath, content, summary, expectedSha256, operationContext) => {
     const projectId = get().activeProjectId;
     if (!projectId) {
       return { ok: false, error: 'Сначала выберите или создайте проект с папкой' };
@@ -1390,7 +1394,7 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
           ...(operationContext?.messageId ? { 'X-OneCore-Message-Id': operationContext.messageId } : {}),
           ...(operationContext?.sessionId ? { 'X-OneCore-Session-Id': operationContext.sessionId } : {}),
         },
-        body: JSON.stringify({ path: filePath, content, summary }),
+        body: JSON.stringify({ path: filePath, content, summary, expectedSha256 }),
       });
       const data = (await res.json()) as { ok?: boolean; error?: string };
       if (!res.ok || !data.ok) {
@@ -2176,9 +2180,12 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
           },
         },
       );
-      const data = (await res.json()) as { ok?: boolean; content?: string; error?: string };
+      const data = (await res.json()) as { ok?: boolean; content?: string; sha256?: string; error?: string };
       if (!res.ok || !data.ok || typeof data.content !== 'string') {
         throw new Error(data.error || `Не удалось открыть файл (HTTP ${res.status})`);
+      }
+      if (typeof data.sha256 !== 'string' || !/^[a-f0-9]{64}$/i.test(data.sha256)) {
+        throw new Error('Сервер не вернул корректный SHA-256 исходного файла.');
       }
       if (get().activeProjectId !== projectId || get().selectedFilePath !== filePath) return;
       const fileContent = data.content;
@@ -2189,6 +2196,7 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
                 ...file,
                 content: fileContent,
                 originalContent: fileContent,
+                sha256: data.sha256,
                 tokensEstimate: Math.max(1, Math.round(fileContent.length / 4)),
               }
             : file,
@@ -2279,6 +2287,7 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
         readFiles?: string[];
         openedFiles?: string[];
         criticalConfirmations?: CriticalActionConfirmationRequest[];
+        taskProposal?: ChatSession['messages'][number]['taskProposal'];
         webSources?: ChatSession['messages'][number]['webSources'];
         diff?: ChatSession['messages'][number]['diff'];
         command?: ChatSession['messages'][number]['command'];
@@ -2303,6 +2312,7 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
             readFiles: opts.readFiles,
             openedFiles: opts.openedFiles,
             criticalConfirmations: opts.criticalConfirmations,
+            taskProposal: opts.taskProposal,
             webSources: opts.webSources,
             diff: opts.diff,
             command: opts.command,
@@ -2831,7 +2841,8 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
             exitCode: number;
           };
           proposedCommand?: string;
-          diff?: { filePath: string; oldContent: string; newContent: string; summary: string };
+          diff?: { filePath: string; oldContent: string; expectedSha256: string | null; newContent: string; summary: string };
+          taskProposal?: NonNullable<ChatSession['messages'][number]['taskProposal']>;
           usedLiveLlm?: boolean;
           usage?: { promptTokens?: number | null; completionTokens?: number | null; totalTokens?: number | null; tokensPerSecond?: number | null };
         };
@@ -2881,6 +2892,7 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
               filePath: data.diff.filePath,
               summary: data.diff.summary,
               oldContent: data.diff.oldContent,
+              expectedSha256: data.diff.expectedSha256,
               newContent: data.diff.newContent,
               status: 'pending' as const,
             }
@@ -2900,6 +2912,9 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
             : `Проект: ${activeProj.name}`,
           readFiles: data.readFiles,
           diff: diffObj,
+          taskProposal: data.taskProposal
+            ? { ...data.taskProposal, status: 'pending' }
+            : undefined,
           command: cmdObj,
           tokenUsage: data.usage
             ? {
@@ -3265,11 +3280,17 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
     if (!diff || diff.status !== 'pending') return;
 
     set({ agentActivity: 'editing' });
-    const writeRes = await get().createOrWriteProjectFile(diff.filePath, diff.newContent, diff.summary, {
-      operationId: targetMsg?.operationId,
-      messageId,
-      sessionId: activeSession?.id,
-    });
+    const writeRes = await get().createOrWriteProjectFile(
+      diff.filePath,
+      diff.newContent,
+      diff.summary,
+      diff.expectedSha256,
+      {
+        operationId: targetMsg?.operationId,
+        messageId,
+        sessionId: activeSession?.id,
+      },
+    );
     if (!writeRes.ok) {
       set({ agentActivity: 'idle' });
       return;
@@ -3300,6 +3321,107 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
               ),
             }
           : sess,
+      ),
+    }));
+  },
+
+  applyProjectTaskProposal: async (messageId) => {
+    const state = get();
+    const sessionId = state.activeSessionId;
+    const target = state.sessions.find((session) => session.id === sessionId)
+      ?.messages.find((message) => message.id === messageId);
+    const proposal = target?.taskProposal;
+    if (!proposal || proposal.status !== 'pending') return;
+
+    set((current) => ({
+      sessions: current.sessions.map((session) =>
+        session.id !== sessionId
+          ? session
+          : {
+              ...session,
+              messages: session.messages.map((message) =>
+                message.id === messageId && message.taskProposal
+                  ? { ...message, taskProposal: { ...message.taskProposal, status: 'applying', error: undefined } }
+                  : message,
+              ),
+            },
+      ),
+    }));
+
+    let taskProposalConflict = false;
+    try {
+      const response = await fetch(
+        `/api/projects/${encodeURIComponent(proposal.projectId)}/tasks/apply-agent-proposal`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            createTasks: proposal.createTasks,
+            updateTasks: proposal.updateTasks,
+          }),
+        },
+      );
+      const result = (await response.json()) as { ok?: boolean; error?: string };
+      if (!response.ok || !result.ok) {
+        taskProposalConflict = response.status === 409;
+        throw new Error(result.error || `HTTP ${response.status}`);
+      }
+
+      await get().refreshProjectWorkspace(proposal.projectId);
+      set((current) => ({
+        sessions: current.sessions.map((session) =>
+          session.id !== sessionId
+            ? session
+            : {
+                ...session,
+                messages: session.messages.map((message) =>
+                  message.id === messageId && message.taskProposal
+                    ? { ...message, taskProposal: { ...message.taskProposal, status: 'applied', error: undefined } }
+                    : message,
+                ),
+              },
+        ),
+      }));
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Не удалось сохранить предложение задач.';
+      set((current) => ({
+        sessions: current.sessions.map((session) =>
+          session.id !== sessionId
+            ? session
+            : {
+                ...session,
+                messages: session.messages.map((item) =>
+                  item.id === messageId && item.taskProposal
+                    ? {
+                        ...item,
+                        taskProposal: {
+                          ...item.taskProposal,
+                          status: taskProposalConflict ? 'conflicted' : 'pending',
+                          error: message,
+                        },
+                      }
+                    : item,
+                ),
+              },
+        ),
+      }));
+    }
+  },
+
+  rejectProjectTaskProposal: (messageId) => {
+    const sessionId = get().activeSessionId;
+    set((state) => ({
+      sessions: state.sessions.map((session) =>
+        session.id !== sessionId
+          ? session
+          : {
+              ...session,
+              messages: session.messages.map((message) =>
+                message.id === messageId && message.taskProposal?.status === 'pending'
+                  ? { ...message, taskProposal: { ...message.taskProposal, status: 'rejected' } }
+                  : message,
+              ),
+            },
       ),
     }));
   },
@@ -5074,6 +5196,7 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
 
   activateGodProMode: async ({ stage1Accepted, typedPhrase, stage3WaiverAccepted }) => {
     try {
+      grantScopedSideEffectClickApproval('agent.god-pro', 'god-pro-activation');
       const res = await fetch('/api/agents/god-pro/activate', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },

@@ -14,7 +14,7 @@ This file records completed project milestones, not every commit. Git history re
 - Added a regression test for missing/valid bearer sessions.
 - Added cross-platform rejection of Windows-reserved path components, alternate data streams, invalid characters, trailing dots/spaces, drive-relative paths, and UNC paths.
 - Packaged Tauri now supplies a Rust-generated 256-bit bearer token through a native command; the backend rejects HTTP session bootstrapping when this token is configured.
-- Browser development/Tauri debug bootstrap, server-side provider secret resolution, and parent-directory race elimination remain outstanding.
+- Browser-development API bootstrap is disabled by default; Tauri desktop/debug uses native IPC for its bearer token. A trusted launcher/native handshake is still needed before standalone browser development can access the API. Server-side provider secret resolution and parent-directory race elimination remain outstanding.
 
 ## Project workspace and model controls
 - Added persistent project-agent context, task creation/status operations, ranked project-file context, and explicit PLAN-mode read-only behavior.

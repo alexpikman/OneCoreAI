@@ -37,6 +37,7 @@ import { grantScopedSideEffectClickApproval } from '../../utils/sideEffectApprov
 import { estimateChatMessagesTokens, estimateTextTokens, recommendContextSize } from '../../utils/tokenEstimator';
 import { getUiTokens } from '../../utils/uiStyle';
 import { GitDiffViewer } from '../agent/GitDiffViewer';
+import { ProjectTaskProposalCard } from '../agent/ProjectTaskProposalCard';
 import { MarkdownLite } from '../agent/MarkdownLite';
 import { TerminalBlock } from '../agent/TerminalBlock';
 import { ModelMascot } from '../agent/ModelMascot';
@@ -81,6 +82,8 @@ export const CenterAgentPane: React.FC<CenterAgentPaneProps> = ({ onToggleInspec
     canCancelActiveChat,
     applyDiff,
     rejectDiff,
+    applyProjectTaskProposal,
+    rejectProjectTaskProposal,
     runCommand,
     skipCommand,
     diagnoseCommandError,
@@ -418,6 +421,7 @@ export const CenterAgentPane: React.FC<CenterAgentPaneProps> = ({ onToggleInspec
       selectedFile.path,
       fileDraft,
       `Ручное редактирование ${selectedFile.path}`,
+      selectedFile.sha256 ?? null,
     );
     if (res.ok) {
       setEditingFile(false);
@@ -1142,6 +1146,14 @@ export const CenterAgentPane: React.FC<CenterAgentPaneProps> = ({ onToggleInspec
                     onApply={() => void applyDiff(msg.id)}
                     onReject={() => rejectDiff(msg.id)}
                     onRollback={(cpId) => void rollbackToCheckpoint(cpId)}
+                  />
+                )}
+
+                {msg.taskProposal && (
+                  <ProjectTaskProposalCard
+                    proposal={msg.taskProposal}
+                    onApply={() => void applyProjectTaskProposal(msg.id)}
+                    onReject={() => rejectProjectTaskProposal(msg.id)}
                   />
                 )}
 
