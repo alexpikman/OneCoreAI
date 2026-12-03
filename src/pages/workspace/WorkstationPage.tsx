@@ -4,14 +4,10 @@ import { CenterAgentPane } from '../../components/workstation/CenterAgentPane';
 import { RightInspectorPane } from '../../components/workstation/RightInspectorPane';
 
 export const WorkstationPage: React.FC = () => {
-  const { chatVisibility, updateChatVisibility } = useOneCoreStore();
+  const { chatVisibility } = useOneCoreStore();
   const [mobileInspectorOpen, setMobileInspectorOpen] = useState(false);
 
   const toggleInspector = () => {
-    if (window.matchMedia('(min-width: 1024px)').matches) {
-      updateChatVisibility({ showRightInspector: !chatVisibility.showRightInspector });
-      return;
-    }
     setMobileInspectorOpen((open) => !open);
   };
 
