@@ -10,7 +10,7 @@
 - [ ] Complete the authenticated session/token model, including process-authenticated session issuance.
   - [x] Require short-lived bearer sessions for protected API routes and journal streaming.
   - [x] Use a Rust-generated CSPRNG token for the packaged backend and expose it to the frontend only through a Tauri command.
-  - [ ] Replace origin-trusted bootstrap in browser development/Tauri debug mode; it does not authenticate arbitrary local processes.
+  - [ ] Keep browser-development API bootstrap disabled unless a trusted launcher/native handshake is available; Tauri desktop/debug uses native IPC for its bearer token.
 - [x] Keep primary AI provider API keys in server-side Vault references; `/api/settings` returns blank secret fields plus configured metadata. `/api/providers/*` and agent chat resolve credentials by validated provider ID.
 - [x] Extend server-side secret resolution to global and role-scoped subagent providers; add explicit replace/revoke controls in Settings → Security.
 - [x] Move GitHub PAT, Telegram gateway tokens, cloud-fallback key, primary provider keys, and global/role-scoped subagent keys behind explicit server-side secret APIs; settings GET/PUT responses expose no secret values.
@@ -32,7 +32,7 @@
 - [x] Keep agent-generated file diffs and commands pending until user confirmation.
 - [x] Add route-level approval checks to the currently covered side effects: model download/pause/resume/import/activation/deletion, directory creation, project deletion, SSH connection tests, browser search/read, GitHub/Telegram verification, file writes, terminal execution, undo, and mutating Git operations.
 - [ ] Complete a route-by-route audit of every API endpoint and close remaining approval gaps; coverage is not yet universal.
-- [ ] Replace client-boolean approval with one-time Approval Tickets bound to the authenticated session, exact action/payload, and expiry.
+- [ ] Complete one-time Approval Ticket coverage for every Class C route, including the validated operation preview, session binding, exact canonical action, expiry, replay protection, and no-side-effect rejection checks.
 - [ ] Record authoritative approval identity, scope, decision, and result in the operation log.
 
 ## Phase 5 — Secret storage
@@ -117,7 +117,7 @@
 - [x] Record command exit, timeout, and cancellation checks in a verification report.
 - [ ] Enforce parent-waits-for-required-children completion semantics across all orchestrators.
 - [ ] Propagate cancellation through all pipeline/subagent paths and terminate Windows process trees.
-- [ ] Add optimistic file conflict detection and Approval Tickets.
+- [ ] Extend optimistic file conflict detection beyond the project file API and complete Approval Ticket coverage across Class C routes.
 - [ ] Verify Git post-state, pipeline artifacts, and project-task acceptance criteria before marking work complete.
 - [ ] Add restart recovery, idempotency, and authoritative server-side operation events.
 

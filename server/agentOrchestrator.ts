@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {
   buildSanitizedChildEnv,
+  getProjectFileSha256,
   listProjectFiles,
   readProjectFile,
   runProjectGit,
@@ -975,7 +976,7 @@ async function runScopedSubagentTurn(input: {
                 const req = createPendingCriticalConfirmation({
                   projectId,
                   toolName: 'write_project_file',
-                  toolArgs: { path: normPath, content, summary },
+                  toolArgs: { path: normPath, content, summary, expectedSha256: getProjectFileSha256(projectId, normPath) },
                   rule: risk.rule!,
                   targetSummary: normPath,
                   operationId,
@@ -1001,7 +1002,7 @@ async function runScopedSubagentTurn(input: {
                 const req = createPendingCriticalConfirmation({
                   projectId,
                   toolName: 'write_project_file',
-                  toolArgs: { path: normPath, content, summary },
+                  toolArgs: { path: normPath, content, summary, expectedSha256: getProjectFileSha256(projectId, normPath) },
                   rule: risk.rule,
                   targetSummary: risk.targetSummary,
                   operationId,
@@ -1029,7 +1030,7 @@ async function runScopedSubagentTurn(input: {
                   const req = createPendingCriticalConfirmation({
                     projectId,
                     toolName: 'write_project_file',
-                    toolArgs: { path: normPath, content, summary },
+                    toolArgs: { path: normPath, content, summary, expectedSha256: getProjectFileSha256(projectId, normPath) },
                     rule: risk.rule!,
                     targetSummary: normPath,
                     operationId,
@@ -1047,7 +1048,7 @@ async function runScopedSubagentTurn(input: {
                 const req = createPendingCriticalConfirmation({
                   projectId,
                   toolName: 'write_project_file',
-                  toolArgs: { path: normPath, content, summary },
+                  toolArgs: { path: normPath, content, summary, expectedSha256: getProjectFileSha256(projectId, normPath) },
                   rule: {
                     id: 'perm-fs-write',
                     actionType: 'file_write',
@@ -1071,7 +1072,13 @@ async function runScopedSubagentTurn(input: {
               }
             }
 
-            const writeRes = writeProjectFile(projectId, normPath, content, summary);
+            const writeRes = writeProjectFile(
+              projectId,
+              normPath,
+              content,
+              summary,
+              getProjectFileSha256(projectId, normPath),
+            );
             subWrittenFiles.add(writeRes.path);
             subReadFiles.add(writeRes.path);
             recordAgentEvent({
@@ -1389,7 +1396,7 @@ async function executeTool(options: {
         const req = createPendingCriticalConfirmation({
           projectId,
           toolName: 'write_project_file',
-          toolArgs: { path: normPath, content, summary },
+          toolArgs: { path: normPath, content, summary, expectedSha256: getProjectFileSha256(projectId, normPath) },
           rule: risk.rule,
           targetSummary: risk.targetSummary,
           operationId,
@@ -1425,7 +1432,7 @@ async function executeTool(options: {
           const req = createPendingCriticalConfirmation({
             projectId,
             toolName: 'write_project_file',
-            toolArgs: { path: normPath, content, summary },
+            toolArgs: { path: normPath, content, summary, expectedSha256: getProjectFileSha256(projectId, normPath) },
             rule: risk.rule!,
             targetSummary: normPath,
             operationId,
@@ -1449,7 +1456,7 @@ async function executeTool(options: {
         const req = createPendingCriticalConfirmation({
           projectId,
           toolName: 'write_project_file',
-          toolArgs: { path: normPath, content, summary },
+          toolArgs: { path: normPath, content, summary, expectedSha256: getProjectFileSha256(projectId, normPath) },
           rule: {
             id: 'perm-fs-write',
             actionType: 'file_write',
@@ -1479,7 +1486,13 @@ async function executeTool(options: {
       }
     }
 
-    const res = writeProjectFile(projectId, normPath, content, summary);
+    const res = writeProjectFile(
+      projectId,
+      normPath,
+      content,
+      summary,
+      getProjectFileSha256(projectId, normPath),
+    );
     return {
       content: JSON.stringify({ ok: true, path: res.path, existedBefore: res.existedBefore, verified: res.verification.verified }),
       readFiles: [res.path],
@@ -1503,7 +1516,7 @@ async function executeTool(options: {
       const req = createPendingCriticalConfirmation({
         projectId,
         toolName: 'delete_project_file',
-        toolArgs: { path: normPath },
+        toolArgs: { path: normPath, expectedSha256: getProjectFileSha256(projectId, normPath) },
         rule: risk.rule!,
         targetSummary: normPath,
         operationId,

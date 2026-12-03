@@ -77,6 +77,18 @@ export const SideEffectApprovalHost: React.FC = () => {
               {describeSideEffectScope(pending.scope)}
             </p>
             <div className="mt-2.5 space-y-1 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 font-mono text-[11px] text-slate-700 dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-300">
+              {pending.preview && (
+                <div className="mb-2 border-b border-slate-200 pb-2 dark:border-zinc-800">
+                  <div className="font-sans text-xs font-semibold text-slate-800 dark:text-zinc-100">
+                    {pending.preview.title}
+                  </div>
+                  {pending.preview.details.map((detail, index) => (
+                    <div key={`${index}-${detail}`} className="mt-1 break-words font-sans text-[11px]">
+                      {detail}
+                    </div>
+                  ))}
+                </div>
+              )}
               <div className="truncate">
                 <span className="text-slate-400">scope: </span>
                 <span>{pending.scope}</span>

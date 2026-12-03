@@ -12,6 +12,7 @@ import type {
 } from '../../src/types/onecore';
 import { recordAgentEvent } from '../agentJournal';
 import {
+  deleteProjectFile,
   execProjectCommand,
   readProjectFile,
   runProjectGit,
@@ -19,7 +20,6 @@ import {
   writeProjectFile,
 } from '../projectAgent';
 import { getProjectById } from '../projectsManager';
-import { verifyFileRemoved } from '../verificationGate';
 import { assertProjectToolAllowed } from '../permissionManager';
 
 const pendingConfirmations = new Map<string, CriticalActionConfirmationRequest & { createdAtMs: number }>();
@@ -270,15 +270,11 @@ export async function executeConfirmedCriticalAction(input: {
   if (toolName === 'delete_project_file') {
     assertProjectToolAllowed(projectId, 'write_file');
     const relPath = typeof toolArgs.path === 'string' ? toolArgs.path.trim().replace(/^\.\//, '') : '';
-    const full = safeResolveInside(project.folderPath, relPath);
-    if (!fs.existsSync(full)) {
-      throw new Error(`Файл не найден для удаления: ${relPath}`);
+    const expectedSha256 = typeof toolArgs.expectedSha256 === 'string' ? toolArgs.expectedSha256 : null;
+    if (!expectedSha256) {
+      throw new Error(`Файл ${relPath} изменился после запроса подтверждения. Обновите контекст и повторите действие.`);
     }
-    fs.unlinkSync(full);
-    const verification = verifyFileRemoved(full);
-    if (!verification.verified) {
-      throw new Error(`Не удалось подтвердить удаление файла ${relPath}`);
-    }
+    deleteProjectFile(projectId, relPath, expectedSha256);
     recordAgentEvent({
       category: 'project',
       level: 'warning',
@@ -302,7 +298,11 @@ export async function executeConfirmedCriticalAction(input: {
     const summary = typeof toolArgs.summary === 'string' && toolArgs.summary.trim()
       ? toolArgs.summary.trim()
       : 'GOD · подтверждённая запись критического файла';
-    const result = writeProjectFile(projectId, relPath, content, summary);
+    const expectedSha256 = toolArgs.expectedSha256;
+    if (expectedSha256 !== null && typeof expectedSha256 !== 'string') {
+      throw new Error('В запросе подтверждения отсутствует корректная исходная версия файла.');
+    }
+    const result = writeProjectFile(projectId, relPath, content, summary, expectedSha256);
     return {
       ok: true,
       filePath: result.path,

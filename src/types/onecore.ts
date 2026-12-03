@@ -347,6 +347,19 @@ export interface ProjectTask {
   updatedAt: string;
 }
 
+export interface ProjectTaskProposal {
+  projectId: string;
+  createTasks: Array<Pick<ProjectTask, 'title' | 'description' | 'status'>>;
+  updateTasks: Array<{
+    id: string;
+    expectedTitle: string;
+    expectedStatus: ProjectTaskStatus;
+    status: ProjectTaskStatus;
+  }>;
+  status: 'pending' | 'applying' | 'applied' | 'rejected' | 'conflicted';
+  error?: string;
+}
+
 export interface ProjectPlan {
   content: string;
   progress: number;
@@ -686,6 +699,7 @@ export interface ProjectFile {
   originalContent: string;
   inContext: boolean;
   tokensEstimate: number;
+  sha256?: string;
 }
 
 export interface Checkpoint {
@@ -701,6 +715,7 @@ export interface DiffProposal {
   filePath: string;
   summary: string;
   oldContent: string;
+  expectedSha256: string | null;
   newContent: string;
   status: 'pending' | 'applied' | 'rejected';
   checkpointId?: string;
@@ -744,6 +759,7 @@ export interface AgentMessage {
   webSources?: Array<{ title: string; url: string }>;
   diff?: DiffProposal;
   command?: CommandProposal;
+  taskProposal?: ProjectTaskProposal;
   checkpointId?: string;
   subagentRun?: SubagentRun;
   criticalConfirmations?: CriticalActionConfirmationRequest[];

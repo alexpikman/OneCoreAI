@@ -1,11 +1,14 @@
 import { execFile, spawn } from 'child_process';
+import crypto from 'crypto';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
+import { lockSync } from 'proper-lockfile';
 import { promisify } from 'util';
 import { ensureOneCoreDirs } from './paths';
-import { getProjectById, getProjectWorkspaceData, saveProjectTask, type ProjectRecord } from './projectsManager';
+import { getProjectById, getProjectWorkspaceData, type ProjectRecord } from './projectsManager';
 import { PROJECT_AGENT_INSTRUCTIONS } from '../src/data/projectAgentInstructions';
+import type { ProjectTaskProposal } from '../src/types/onecore';
 import { assertProjectToolAllowed, isProjectToolAllowed } from './permissionManager';
 import { recordAgentEvent } from './agentJournal';
 import { verifyCommandResult, verifyFileContent, verifyFileRemoved, type VerificationReport } from './verificationGate';
@@ -31,6 +34,7 @@ export interface ProjectActionLogEntry {
   filePath?: string;
   existedBefore?: boolean;
   previousContent?: string | null;
+  writtenSha256?: string;
   command?: string;
   exitCode?: number;
   stdout?: string;
@@ -48,6 +52,20 @@ export interface ExecCommandResult {
   timedOut: boolean;
   cancelled: boolean;
   verification: VerificationReport;
+}
+
+export class ProjectFileConflictError extends Error {
+  constructor(filePath: string) {
+    super(`Файл ${filePath} изменился после чтения. Обновите его и повторите запись.`);
+    this.name = 'ProjectFileConflictError';
+  }
+}
+
+export class ProjectFileLockError extends Error {
+  constructor() {
+    super('Файлы проекта сейчас изменяются другим процессом OneCore. Повторите операцию позже.');
+    this.name = 'ProjectFileLockError';
+  }
 }
 
 const IGNORED_DIRS = new Set([
@@ -68,9 +86,35 @@ function getLogFilePath(projectId: string): string {
   return path.join(logsDir, `${safeId}.json`);
 }
 
-export function deleteProjectActionLog(projectId: string): void {
+function withProjectFileLock<T>(projectId: string, action: () => T): T {
   const logPath = getLogFilePath(projectId);
-  if (fs.existsSync(logPath)) fs.unlinkSync(logPath);
+  let release: (() => void);
+  try {
+    release = lockSync(logPath, {
+      realpath: false,
+      lockfilePath: `${logPath}.workspace-lock`,
+      stale: 5 * 60_000,
+      update: 60_000,
+    });
+  } catch (error) {
+    if (error && typeof error === 'object' && 'code' in error && error.code === 'ELOCKED') {
+      throw new ProjectFileLockError();
+    }
+    throw error;
+  }
+
+  try {
+    return action();
+  } finally {
+    release();
+  }
+}
+
+export function deleteProjectActionLog(projectId: string): void {
+  withProjectFileLock(projectId, () => {
+    const logPath = getLogFilePath(projectId);
+    if (fs.existsSync(logPath)) fs.unlinkSync(logPath);
+  });
 }
 
 export function readProjectActionLog(projectId: string): ProjectActionLogEntry[] {
@@ -92,47 +136,53 @@ function writeProjectActionLog(projectId: string, entries: ProjectActionLogEntry
   fs.renameSync(tmp, p);
 }
 
-function appendActionLog(entry: Omit<ProjectActionLogEntry, 'id' | 'timestamp'>): ProjectActionLogEntry {
-  const list = readProjectActionLog(entry.projectId);
-  const full: ProjectActionLogEntry = {
-    ...entry,
-    id: `act-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
-    timestamp: new Date().toISOString(),
-  };
-  list.unshift(full);
-  writeProjectActionLog(entry.projectId, list);
-  recordAgentEvent({
-    category: entry.kind === 'command' ? 'terminal' : entry.kind === 'git' ? 'git' : 'project',
-    level: typeof entry.exitCode === 'number' && entry.exitCode !== 0 ? 'error' : 'info',
-    status: typeof entry.exitCode === 'number' && entry.exitCode !== 0 ? 'failed' : 'completed',
-    title: entry.kind === 'file_write'
-      ? 'Изменение файла проекта'
-      : entry.kind === 'command'
-        ? 'Команда проекта'
+function appendActionLog(
+  entry: Omit<ProjectActionLogEntry, 'id' | 'timestamp'>,
+  lockAlreadyHeld = false,
+): ProjectActionLogEntry {
+  const append = () => {
+    const list = readProjectActionLog(entry.projectId);
+    const full: ProjectActionLogEntry = {
+      ...entry,
+      id: `act-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+      timestamp: new Date().toISOString(),
+    };
+    list.unshift(full);
+    writeProjectActionLog(entry.projectId, list);
+    recordAgentEvent({
+      category: entry.kind === 'command' ? 'terminal' : entry.kind === 'git' ? 'git' : 'project',
+      level: typeof entry.exitCode === 'number' && entry.exitCode !== 0 ? 'error' : 'info',
+      status: typeof entry.exitCode === 'number' && entry.exitCode !== 0 ? 'failed' : 'completed',
+      title: entry.kind === 'file_write'
+        ? 'Изменение файла проекта'
+        : entry.kind === 'command'
+          ? 'Команда проекта'
+          : entry.kind === 'git'
+            ? 'Операция Git'
+            : entry.kind === 'undo'
+              ? 'Откат изменения'
+              : 'Событие проекта',
+      summary: entry.kind === 'command'
+        ? `Команда завершена с кодом ${entry.exitCode ?? '—'}`
         : entry.kind === 'git'
-          ? 'Операция Git'
-          : entry.kind === 'undo'
-            ? 'Откат изменения'
-            : 'Событие проекта',
-    summary: entry.kind === 'command'
-      ? `Команда завершена с кодом ${entry.exitCode ?? '—'}`
-      : entry.kind === 'git'
-        ? `Операция Git завершена с кодом ${entry.exitCode ?? '—'}`
-        : entry.kind === 'file_write'
-          ? 'Файл проекта записан'
-          : entry.kind === 'undo'
-            ? 'Изменение проекта отменено'
-            : 'Обновлено состояние проекта',
-    source: 'project-agent',
-    projectId: entry.projectId,
-    details: {
-      projectLogId: full.id,
-      kind: entry.kind,
-      ...(entry.filePath ? { filePath: entry.filePath } : {}),
-      ...(typeof entry.exitCode === 'number' ? { exitCode: entry.exitCode } : {}),
-    },
-  });
-  return full;
+          ? `Операция Git завершена с кодом ${entry.exitCode ?? '—'}`
+          : entry.kind === 'file_write'
+            ? 'Файл проекта записан'
+            : entry.kind === 'undo'
+              ? 'Изменение проекта отменено'
+              : 'Обновлено состояние проекта',
+      source: 'project-agent',
+      projectId: entry.projectId,
+      details: {
+        projectLogId: full.id,
+        kind: entry.kind,
+        ...(entry.filePath ? { filePath: entry.filePath } : {}),
+        ...(typeof entry.exitCode === 'number' ? { exitCode: entry.exitCode } : {}),
+      },
+    });
+    return full;
+  };
+  return lockAlreadyHeld ? append() : withProjectFileLock(entry.projectId, append);
 }
 
 export function recordProjectMemory(projectId: string, summary: string): void {
@@ -309,7 +359,12 @@ function formatProjectReadError(error: unknown, relPath: string): Error {
   return new Error(`Не удалось прочитать файл проекта ${relPath}: ${error instanceof Error ? error.message : 'неизвестная ошибка'}`);
 }
 
-export function readProjectFile(projectId: string, relPath: string, signal?: AbortSignal): { path: string; content: string; sizeBytes: number } {
+export function readProjectFile(projectId: string, relPath: string, signal?: AbortSignal): {
+  path: string;
+  content: string;
+  sizeBytes: number;
+  sha256: string;
+} {
   assertReadNotAborted(signal);
   const project = requireLocalProject(projectId);
   assertReadNotAborted(signal);
@@ -325,12 +380,13 @@ export function readProjectFile(projectId: string, relPath: string, signal?: Abo
     throw new Error(`Файл слишком большой для чтения в контекст (${stat.size} байт)`);
   }
   assertReadNotAborted(signal);
-  let content: string;
+  let fileBytes: Buffer;
   try {
-    content = fs.readFileSync(full, 'utf-8');
+    fileBytes = fs.readFileSync(full);
   } catch (error) {
     throw formatProjectReadError(error, relPath);
   }
+  const content = fileBytes.toString('utf-8');
   assertReadNotAborted(signal);
   const normalizedPath = path.relative(project.folderPath, full).split(path.sep).join('/');
   recordAgentEvent({
@@ -346,48 +402,133 @@ export function readProjectFile(projectId: string, relPath: string, signal?: Abo
   return {
     path: normalizedPath,
     content,
-    sizeBytes: stat.size,
+    sizeBytes: fileBytes.length,
+    sha256: crypto.createHash('sha256').update(fileBytes).digest('hex'),
   };
+}
+
+export function getProjectFileSha256(projectId: string, relPath: string): string | null {
+  const project = requireLocalProject(projectId);
+  assertProjectToolAllowed(projectId, 'write_file');
+  const full = safeResolveInside(project.folderPath, relPath);
+  try {
+    const stats = fs.lstatSync(full);
+    if (!stats.isFile()) throw new ProjectFileConflictError(relPath);
+    return crypto.createHash('sha256').update(fs.readFileSync(full)).digest('hex');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw error;
+  }
 }
 
 export function writeProjectFile(
   projectId: string,
   relPath: string,
   newContent: string,
-  summary = 'Обновление файла',
+  summary: string,
+  expectedSha256: string | null,
 ): { path: string; existedBefore: boolean; verification: VerificationReport; logEntry: ProjectActionLogEntry } {
   const project = requireLocalProject(projectId);
   assertProjectToolAllowed(projectId, 'write_file');
-  const full = safeResolveInside(project.folderPath, relPath);
-  const normalizedRel = path.relative(path.resolve(project.folderPath), full).split(path.sep).join('/');
+  return withProjectFileLock(projectId, () => {
+    const full = safeResolveInside(project.folderPath, relPath);
+    const normalizedRel = path.relative(path.resolve(project.folderPath), full).split(path.sep).join('/');
 
-  const existedBefore = fs.existsSync(full) && fs.statSync(full).isFile();
-  const previousContent = existedBefore ? fs.readFileSync(full, 'utf-8') : null;
+    const getCurrentFile = (): { bytes: Buffer; content: string } | null => {
+      try {
+        const currentPath = safeResolveInside(project.folderPath, relPath);
+        const stats = fs.lstatSync(currentPath);
+        if (!stats.isFile()) throw new ProjectFileConflictError(normalizedRel);
+        const bytes = fs.readFileSync(currentPath);
+        return { bytes, content: bytes.toString('utf-8') };
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+        throw error;
+      }
+    };
+    const assertExpectedVersion = () => {
+      if (expectedSha256 !== null && !/^[a-f0-9]{64}$/i.test(expectedSha256)) {
+        throw new Error('Ожидаемый SHA-256 файла имеет неверный формат.');
+      }
+      const current = getCurrentFile();
+      const currentSha256 = current
+        ? crypto.createHash('sha256').update(current.bytes).digest('hex')
+        : null;
+      if (currentSha256 !== (expectedSha256?.toLowerCase() ?? null)) {
+        throw new ProjectFileConflictError(normalizedRel);
+      }
+    };
 
-  fs.mkdirSync(path.dirname(full), { recursive: true });
-  const verifiedFull = safeResolveInside(project.folderPath, relPath);
-  fs.writeFileSync(verifiedFull, newContent, 'utf-8');
-  const verification = verifyFileContent(verifiedFull, newContent);
-  if (!verification.verified) {
-    throw new Error('Verification Gate: запись файла не прошла проверку содержимого.');
-  }
+    assertExpectedVersion();
+    const previousFile = getCurrentFile();
+    if ((previousFile
+      ? crypto.createHash('sha256').update(previousFile.bytes).digest('hex')
+      : null) !== (expectedSha256?.toLowerCase() ?? null)) {
+      throw new ProjectFileConflictError(normalizedRel);
+    }
+    const existedBefore = previousFile !== null;
+    const previousContent = previousFile?.content ?? null;
 
-  const logEntry = appendActionLog({
-    projectId,
-    kind: 'file_write',
-    summary: `${summary}: ${normalizedRel}`,
-    filePath: normalizedRel,
-    existedBefore,
-    previousContent,
-    undone: false,
+    fs.mkdirSync(path.dirname(full), { recursive: true });
+    const verifiedFull = safeResolveInside(project.folderPath, relPath);
+    assertExpectedVersion();
+    const temporaryPath = `${verifiedFull}.onecore-${crypto.randomBytes(8).toString('hex')}.tmp`;
+    try {
+      fs.writeFileSync(temporaryPath, newContent, { encoding: 'utf-8', flag: 'wx' });
+      assertExpectedVersion();
+      fs.renameSync(temporaryPath, verifiedFull);
+    } finally {
+      if (fs.existsSync(temporaryPath)) fs.unlinkSync(temporaryPath);
+    }
+    const verification = verifyFileContent(verifiedFull, newContent);
+    if (!verification.verified) {
+      throw new Error('Verification Gate: запись файла не прошла проверку содержимого.');
+    }
+
+    const logEntry = appendActionLog({
+      projectId,
+      kind: 'file_write',
+      summary: `${summary}: ${normalizedRel}`,
+      filePath: normalizedRel,
+      existedBefore,
+      previousContent,
+      writtenSha256: crypto.createHash('sha256').update(Buffer.from(newContent, 'utf-8')).digest('hex'),
+      undone: false,
+    }, true);
+
+    return {
+      path: normalizedRel,
+      existedBefore,
+      verification,
+      logEntry,
+    };
   });
+}
 
-  return {
-    path: normalizedRel,
-    existedBefore,
-    verification,
-    logEntry,
-  };
+export function deleteProjectFile(
+  projectId: string,
+  relPath: string,
+  expectedSha256: string,
+): { path: string; verification: VerificationReport } {
+  const project = requireLocalProject(projectId);
+  assertProjectToolAllowed(projectId, 'write_file');
+  return withProjectFileLock(projectId, () => {
+    const full = safeResolveInside(project.folderPath, relPath);
+    const current = fs.readFileSync(full);
+    const currentSha256 = crypto.createHash('sha256').update(current).digest('hex');
+    if (currentSha256 !== expectedSha256) {
+      throw new ProjectFileConflictError(relPath);
+    }
+    fs.unlinkSync(full);
+    const verification = verifyFileRemoved(full);
+    if (!verification.verified) {
+      throw new Error('Verification Gate: удаление файла не прошло проверку результата.');
+    }
+    return {
+      path: path.relative(path.resolve(project.folderPath), full).split(path.sep).join('/'),
+      verification,
+    };
+  });
 }
 
 export function undoLastProjectAction(projectId: string): {
@@ -399,61 +540,82 @@ export function undoLastProjectAction(projectId: string): {
 } {
   const project = requireLocalProject(projectId);
   assertProjectToolAllowed(projectId, 'write_file');
-  const log = readProjectActionLog(projectId);
-  const target = log.find((entry) => entry.kind === 'file_write' && !entry.undone && entry.filePath);
+  return withProjectFileLock(projectId, () => {
+    const log = readProjectActionLog(projectId);
+    const target = log.find((entry) => entry.kind === 'file_write' && !entry.undone && entry.filePath);
 
-  if (!target || !target.filePath) {
-    return {
-      ok: false,
-      message: 'Нет активных изменений файлов для отката (/undo).',
-    };
-  }
-
-  const full = safeResolveInside(project.folderPath, target.filePath);
-  let action: 'restored' | 'deleted';
-  let verification: VerificationReport;
-
-  if (target.existedBefore && target.previousContent !== null && target.previousContent !== undefined) {
-    fs.mkdirSync(path.dirname(full), { recursive: true });
-    const verifiedFull = safeResolveInside(project.folderPath, target.filePath);
-    fs.writeFileSync(verifiedFull, target.previousContent, 'utf-8');
-    verification = verifyFileContent(verifiedFull, target.previousContent);
-    action = 'restored';
-  } else {
-    if (fs.existsSync(full)) {
-      fs.unlinkSync(full);
+    if (!target || !target.filePath) {
+      return {
+        ok: false,
+        message: 'Нет активных изменений файлов для отката (/undo).',
+      };
     }
-    verification = verifyFileRemoved(full);
-    action = 'deleted';
-  }
 
-  if (!verification.verified) {
-    throw new Error('Verification Gate: откат файла не прошёл проверку результата.');
-  }
+    if (!target.writtenSha256 || getProjectFileSha256(projectId, target.filePath) !== target.writtenSha256) {
+      throw new ProjectFileConflictError(target.filePath);
+    }
 
-  target.undone = true;
-  writeProjectActionLog(projectId, log);
+    const full = safeResolveInside(project.folderPath, target.filePath);
+    let action: 'restored' | 'deleted';
+    let verification: VerificationReport;
 
-  appendActionLog({
-    projectId,
-    kind: 'undo',
-    summary:
-      action === 'deleted'
-        ? `/undo: удалён созданный файл ${target.filePath}`
-        : `/undo: восстановлено прежнее содержимое ${target.filePath}`,
-    filePath: target.filePath,
+    if (target.existedBefore && target.previousContent !== null && target.previousContent !== undefined) {
+      fs.mkdirSync(path.dirname(full), { recursive: true });
+      const verifiedFull = safeResolveInside(project.folderPath, target.filePath);
+      const currentBytes = fs.readFileSync(verifiedFull);
+      const currentSha256 = crypto.createHash('sha256').update(currentBytes).digest('hex');
+      if (currentSha256 !== target.writtenSha256) {
+        throw new ProjectFileConflictError(target.filePath);
+      }
+      const temporaryPath = `${verifiedFull}.onecore-${crypto.randomBytes(8).toString('hex')}.tmp`;
+      try {
+        fs.writeFileSync(temporaryPath, target.previousContent, { encoding: 'utf-8', flag: 'wx' });
+        if (getProjectFileSha256(projectId, target.filePath) !== target.writtenSha256) {
+          throw new ProjectFileConflictError(target.filePath);
+        }
+        fs.renameSync(temporaryPath, verifiedFull);
+      } finally {
+        if (fs.existsSync(temporaryPath)) fs.unlinkSync(temporaryPath);
+      }
+      verification = verifyFileContent(verifiedFull, target.previousContent);
+      action = 'restored';
+    } else {
+      if (getProjectFileSha256(projectId, target.filePath) !== target.writtenSha256) {
+        throw new ProjectFileConflictError(target.filePath);
+      }
+      fs.unlinkSync(full);
+      verification = verifyFileRemoved(full);
+      action = 'deleted';
+    }
+
+    if (!verification.verified) {
+      throw new Error('Verification Gate: откат файла не прошёл проверку результата.');
+    }
+
+    target.undone = true;
+    writeProjectActionLog(projectId, log);
+
+    appendActionLog({
+      projectId,
+      kind: 'undo',
+      summary:
+        action === 'deleted'
+          ? `/undo: удалён созданный файл ${target.filePath}`
+          : `/undo: восстановлено прежнее содержимое ${target.filePath}`,
+      filePath: target.filePath,
+    }, true);
+
+    return {
+      ok: true,
+      restoredFile: target.filePath,
+      action,
+      verification,
+      message:
+        action === 'deleted'
+          ? `Откат выполнен: файл ${target.filePath} удалён с диска.`
+          : `Откат выполнен: восстановлено прежнее содержимое ${target.filePath}.`,
+    };
   });
-
-  return {
-    ok: true,
-    restoredFile: target.filePath,
-    action,
-    verification,
-    message:
-      action === 'deleted'
-        ? `Откат выполнен: файл ${target.filePath} удалён с диска.`
-        : `Откат выполнен: восстановлено прежнее содержимое ${target.filePath}.`,
-  };
 }
 
 export function searchProjectCode(
@@ -563,7 +725,7 @@ export async function execProjectCommand(
   const cwd = path.resolve(project.folderPath);
   const start = Date.now();
 
-  return new Promise((resolve) => {
+  return new Promise((resolve, reject) => {
     const isWin = os.platform() === 'win32';
     const shellBin = isWin ? 'powershell.exe' : '/bin/sh';
     const shellArgs = isWin ? ['-NoProfile', '-Command', command] : ['-c', command];
@@ -654,15 +816,20 @@ export async function execProjectCommand(
         cancelled,
         verification: verifyCommandResult({ exitCode: 127, timedOut, cancelled }),
       };
-      appendActionLog({
-        projectId,
-        kind: 'command',
-        summary: `Команда завершилась с ошибкой: ${command}`,
-        command,
-        exitCode: result.exitCode,
-        stdout: result.stdout.slice(0, 1000),
-        stderr: result.stderr.slice(0, 1000),
-      });
+      try {
+        appendActionLog({
+          projectId,
+          kind: 'command',
+          summary: `Команда завершилась с ошибкой: ${command}`,
+          command,
+          exitCode: result.exitCode,
+          stdout: result.stdout.slice(0, 1000),
+          stderr: result.stderr.slice(0, 1000),
+        });
+      } catch (error) {
+        reject(error);
+        return;
+      }
       resolve(result);
     });
 
@@ -682,15 +849,20 @@ export async function execProjectCommand(
         cancelled,
         verification: verifyCommandResult({ exitCode, timedOut, cancelled }),
       };
-      appendActionLog({
-        projectId,
-        kind: 'command',
-        summary: `Выполнено (${exitCode}): ${command}`,
-        command,
-        exitCode,
-        stdout: result.stdout.slice(0, 1000),
-        stderr: result.stderr.slice(0, 1000),
-      });
+      try {
+        appendActionLog({
+          projectId,
+          kind: 'command',
+          summary: `Выполнено (${exitCode}): ${command}`,
+          command,
+          exitCode,
+          stdout: result.stdout.slice(0, 1000),
+          stderr: result.stderr.slice(0, 1000),
+        });
+      } catch (error) {
+        reject(error);
+        return;
+      }
       resolve(result);
     });
   });
@@ -737,6 +909,7 @@ export async function runProjectGit(
     });
     return { stdout: stdout.trimEnd(), stderr: stderr.trimEnd(), exitCode: 0 };
   } catch (err) {
+    if (err instanceof ProjectFileLockError) throw err;
     const e = err as { stdout?: string; stderr?: string; code?: number; message?: string };
     const exitCode = typeof e.code === 'number' ? e.code : 1;
     const stderr = (e.stderr || e.message || 'Ошибка git').trim();
@@ -771,9 +944,14 @@ export async function executeProjectTask(input: {
   readFiles: string[];
   commandResult?: ExecCommandResult;
   proposedCommand?: string;
-  diff?: { filePath: string; oldContent: string; newContent: string; summary: string };
-  createdTasks?: Array<{ id: string; title: string }>;
-  updatedTasks?: Array<{ id: string; status: string }>;
+  diff?: {
+    filePath: string;
+    oldContent: string;
+    expectedSha256: string | null;
+    newContent: string;
+    summary: string;
+  };
+  taskProposal?: Omit<ProjectTaskProposal, 'status'>;
   usage?: { promptTokens: number | null; completionTokens: number | null; totalTokens: number | null };
   usedLiveLlm: boolean;
 }> {
@@ -923,10 +1101,15 @@ export async function executeProjectTask(input: {
           const actionMatch = rawContent.match(/```onecore-action\s*([\s\S]*?)```/);
           const jsonCandidate = actionMatch ? actionMatch[1].trim() : rawContent.startsWith('{') ? rawContent : null;
 
-          let diff: { filePath: string; oldContent: string; newContent: string; summary: string } | undefined;
+          let diff: {
+            filePath: string;
+            oldContent: string;
+            expectedSha256: string | null;
+            newContent: string;
+            summary: string;
+          } | undefined;
           let proposedCommand: string | undefined;
-          let createdTasks: Array<{ id: string; title: string }> = [];
-          let updatedTasks: Array<{ id: string; status: string }> = [];
+          let taskProposal: Omit<ProjectTaskProposal, 'status'> | undefined;
           let replyText = rawContent;
 
           if (jsonCandidate && input.mode === 'act') {
@@ -942,30 +1125,65 @@ export async function executeProjectTask(input: {
               if (parsed.writeFile?.path && typeof parsed.writeFile.content === 'string') {
                 assertProjectToolAllowed(project.id, 'write_file');
                 const full = safeResolveInside(project.folderPath, parsed.writeFile.path);
-                const oldContent = fs.existsSync(full) ? fs.readFileSync(full, 'utf-8') : '';
+                const existingBytes = fs.existsSync(full) ? fs.readFileSync(full) : null;
+                const oldContent = existingBytes?.toString('utf-8') ?? '';
                 diff = {
                   filePath: parsed.writeFile.path,
                   oldContent,
+                  expectedSha256: existingBytes
+                    ? crypto.createHash('sha256').update(existingBytes).digest('hex')
+                    : null,
                   newContent: parsed.writeFile.content,
                   summary: parsed.writeFile.summary || 'Правка от ИИ-агента',
                 };
               }
               if (parsed.runCommand?.trim() && isProjectToolAllowed(project.id, 'run_command')) proposedCommand = parsed.runCommand.trim();
               if (Array.isArray(parsed.createTasks) && input.mode === 'act') {
-                createdTasks = parsed.createTasks.filter((task) => typeof task.title === 'string' && task.title.trim()).slice(0, 10).map((task) => {
-                  const saved = saveProjectTask(project.id, { title: task.title, description: task.description ?? '', status: task.status ?? 'todo' });
-                  recordProjectMemory(project.id, `Агент добавил задачу: ${saved.title}`);
-                  return { id: saved.id, title: saved.title };
-                });
+                const createTasks = parsed.createTasks
+                  .filter((task) =>
+                    typeof task.title === 'string' &&
+                    task.title.trim() &&
+                    task.title.trim().length <= 160 &&
+                    (task.description === undefined ||
+                      (typeof task.description === 'string' && task.description.trim().length <= 10000)) &&
+                    (task.status === undefined || ['todo', 'in-progress', 'done'].includes(task.status)),
+                  )
+                  .slice(0, 10)
+                  .map((task) => ({
+                    title: task.title.trim(),
+                    description: typeof task.description === 'string' ? task.description.trim() : '',
+                    status: task.status ?? 'todo',
+                  }));
+                taskProposal = {
+                  projectId: project.id,
+                  createTasks,
+                  updateTasks: [],
+                };
               }
               if (Array.isArray(parsed.updateTasks) && input.mode === 'act') {
                 const currentTasks = getProjectWorkspaceData(project.id).tasks;
-                updatedTasks = parsed.updateTasks.filter((task) => currentTasks.some((item) => item.id === task.id)).slice(0, 20).map((task) => {
-                  const current = currentTasks.find((item) => item.id === task.id)!;
-                  const saved = saveProjectTask(project.id, { title: current.title, description: current.description, status: task.status, id: current.id });
-                  recordProjectMemory(project.id, `Агент обновил статус задачи «${saved.title}»: ${saved.status}`);
-                  return { id: saved.id, status: saved.status };
-                });
+                const updateTasks = parsed.updateTasks
+                  .filter((task) =>
+                    currentTasks.some((item) => item.id === task.id) &&
+                    ['todo', 'in-progress', 'done'].includes(task.status),
+                  )
+                  .slice(0, 20)
+                  .flatMap((task) => {
+                    const current = currentTasks.find((item) => item.id === task.id);
+                    return current
+                      ? [{
+                          id: current.id,
+                          expectedTitle: current.title,
+                          expectedStatus: current.status,
+                          status: task.status,
+                        }]
+                      : [];
+                  });
+                taskProposal = {
+                  projectId: project.id,
+                  createTasks: taskProposal?.createTasks ?? [],
+                  updateTasks,
+                };
               }
             } catch {
               // keep raw markdown reply
@@ -977,8 +1195,9 @@ export async function executeProjectTask(input: {
             readFiles: readFilesList,
             diff,
             proposedCommand,
-            createdTasks,
-            updatedTasks,
+            ...(taskProposal && (taskProposal.createTasks.length > 0 || taskProposal.updateTasks.length > 0)
+              ? { taskProposal }
+              : {}),
             usage: { promptTokens: typeof json.usage?.prompt_tokens === 'number' ? json.usage.prompt_tokens : null, completionTokens: typeof json.usage?.completion_tokens === 'number' ? json.usage.completion_tokens : null, totalTokens: typeof json.usage?.total_tokens === 'number' ? json.usage.total_tokens : null },
             usedLiveLlm: true,
           };

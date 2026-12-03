@@ -105,6 +105,7 @@ export const WorkspaceControlsModal: React.FC<WorkspaceControlsModalProps> = ({
       newFilePath.trim(),
       newFileContent,
       `Создание файла ${newFilePath.trim()}`,
+      null,
     );
     if (res.ok) {
       setNewFileOpen(false);

@@ -89,6 +89,7 @@ export const FilesPage: React.FC = () => {
         selectedFilePath,
         draftContent,
         `Редактирование ${selectedFilePath}`,
+        currentFile?.sha256 ?? null,
       );
       if (!res.ok) throw new Error(res.error || 'Не удалось сохранить файл');
       setDirty(false);
@@ -110,7 +111,7 @@ export const FilesPage: React.FC = () => {
     setSaving(true);
     setFeedback(null);
     try {
-      const res = await createOrWriteProjectFile(trimmed, '', `Создание файла ${trimmed}`);
+      const res = await createOrWriteProjectFile(trimmed, '', `Создание файла ${trimmed}`, null);
       if (!res.ok) throw new Error(res.error || 'Не удалось создать файл');
       setNewFileOpen(false);
       setNewFilePath('');
