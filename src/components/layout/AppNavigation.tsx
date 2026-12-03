@@ -239,7 +239,7 @@ export const AppNavigation: React.FC = () => {
         {/* Top Brand + Mascot + Status + AI Settings */}
         <div className="shrink-0 pb-3">
           {showNav('brand.logo') && (showNav('brand.logo.icon') || showNav('brand.logo.label')) && (
-            <div className="flex h-9 items-center pt-1 pb-3 gap-2 border-b border-zinc-200 dark:border-zinc-800 px-2 lg:px-3 overflow-hidden">
+            <div className="flex h-9 items-center justify-center lg:justify-start pt-1 pb-3 gap-2 border-b border-zinc-200 dark:border-zinc-800 px-2 lg:px-3 overflow-hidden">
               <img
                 src="/public/assets/aistudio/OneCoreAI_300px_5d88fd24.png"
                 alt="ONE CORE AI"
@@ -251,7 +251,7 @@ export const AppNavigation: React.FC = () => {
               </span>
             </div>
           )}
-          <div className="mt-2 flex min-w-0 items-center gap-2 px-2 pt-1 lg:px-3">
+          <div className={cn('mt-2 flex min-w-0 items-center gap-2 px-2 pt-1 lg:px-3', mobileExpanded ? 'justify-start' : 'justify-center lg:justify-start')}>
             {activeRole && showNav('brand.mascot') && showNav('brand.mascot.icon') && (
               <ModelMascot
                 compact
@@ -298,7 +298,7 @@ export const AppNavigation: React.FC = () => {
                 }}
                 title="Выбор модели ИИ"
                 aria-label="Открыть выбор модели ИИ"
-                className="ml-1 h-8 w-8 shrink-0 inline-flex items-center justify-center rounded-lg border border-zinc-200 dark:border-zinc-800 text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800/70 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/70 focus-visible:ring-offset-2 dark:focus-visible:ring-offset-zinc-950"
+                className={cn('ml-1 h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-zinc-200 dark:border-zinc-800 text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800/70 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/70 focus-visible:ring-offset-2 dark:focus-visible:ring-offset-zinc-950', mobileExpanded ? 'inline-flex' : 'hidden lg:inline-flex')}
               >
                 <Settings className="h-4 w-4" />
               </button>
@@ -367,7 +367,7 @@ export const AppNavigation: React.FC = () => {
                           : 'text-zinc-600 hover:bg-white/70 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800/70 dark:hover:text-zinc-100',
                       )}
                     >
-                      <span className="inline-flex min-w-0 items-center gap-2">
+                      <span className={cn('inline-flex min-w-0 items-center gap-2', mobileExpanded ? 'justify-start' : 'justify-center lg:justify-start')}>
                         {showGroupIcon && (
                           <NavTablerIcon
                             name={group.icon}
