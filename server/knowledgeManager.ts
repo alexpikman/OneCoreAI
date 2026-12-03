@@ -106,7 +106,12 @@ export function readApprovedKnowledgeDocument(knowledgeRoot: string, id: string)
   if (!normalizedId || normalizedId.length > 120) throw new Error('Некорректный идентификатор документа знаний.');
 
   const summary = listKnowledgeDocuments(knowledgeRoot).find((document) => document.id === normalizedId);
-  if (!summary) throw new Error(`Документ знаний не найден: ${normalizedId}`);
+  if (!summary) {
+    throw new Error(
+      `Утверждённый документ знаний не найден по ID: ${normalizedId}. ` +
+      'Используйте точный ID из list_knowledge_documents; для файлов проекта используйте read_project_file.',
+    );
+  }
   if (summary.status !== 'approved') {
     throw new Error(`Документ ${normalizedId} не утверждён и недоступен для автоматического применения.`);
   }

@@ -770,6 +770,7 @@ export interface AgentMessage {
 
 export interface ChatSession {
   id: string;
+  projectId?: string;
   title: string;
   updatedAt: string;
   mode: AgentMode;

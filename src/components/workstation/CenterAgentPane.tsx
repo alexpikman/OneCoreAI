@@ -19,6 +19,7 @@ import {
   Paperclip,
   PanelRight,
   Radio,
+  RotateCcw,
   Settings,
   ShieldAlert,
   Sliders,
@@ -142,6 +143,18 @@ export const CenterAgentPane: React.FC<CenterAgentPaneProps> = ({ onToggleInspec
   const [copiedMessageId, setCopiedMessageId] = useState<string | null>(null);
   const [fileSaveMsg, setFileSaveMsg] = useState<string | null>(null);
   const [journalEvents, setJournalEvents] = useState<AgentJournalEvent[]>([]);
+
+  const copyMessage = (messageId: string, content: string) => {
+    void navigator.clipboard?.writeText(content);
+    setCopiedMessageId(messageId);
+    window.setTimeout(() => {
+      setCopiedMessageId((current) => current === messageId ? null : current);
+    }, 1600);
+  };
+  const repeatMessage = (content: string) => {
+    if (serverStatus === 'generating') return;
+    void sendPrompt(content, { sessionId: activeSessionId });
+  };
 
   const streamEndRef = useRef<HTMLDivElement>(null);
   const chatScrollRef = useRef<HTMLDivElement>(null);
@@ -902,45 +915,11 @@ export const CenterAgentPane: React.FC<CenterAgentPaneProps> = ({ onToggleInspec
                       {chatVisibility.showTimestamps && (
                         <span className="font-mono tabular-nums text-[11px]">{msg.timestamp}</span>
                       )}
-                      {!msg.isStreaming && msg.content && (
+                      {msg.role === 'user' && !msg.isStreaming && msg.content && (
                         <>
-                          {msg.role === 'assistant' && (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                if (voiceState === 'speaking' && speakingMessageId === msg.id) {
-                                  stopSpeaking();
-                                  setSpeakingMessageId(null);
-                                } else {
-                                  setSpeakingMessageId(msg.id);
-                                  void speakText(msg.content);
-                                }
-                              }}
-                              aria-label={voiceState === 'speaking' && speakingMessageId === msg.id ? 'Остановить озвучку' : 'Озвучить ответ'}
-                              title={voiceState === 'speaking' && speakingMessageId === msg.id ? 'Остановить озвучку' : 'Озвучить нейросетевым голосом'}
-                              className={cn(
-                                'inline-flex h-6 w-6 items-center justify-center rounded-md transition-colors',
-                                voiceState === 'speaking' && speakingMessageId === msg.id
-                                  ? 'bg-violet-500/15 text-violet-600 dark:text-violet-300'
-                                  : 'text-zinc-400 hover:bg-zinc-100 hover:text-violet-600 dark:hover:bg-zinc-800 dark:hover:text-violet-300',
-                              )}
-                            >
-                              {voiceState === 'speaking' && speakingMessageId === msg.id ? (
-                                <Square className="h-3 w-3" />
-                              ) : (
-                                <Volume2 className="h-3.5 w-3.5" />
-                              )}
-                            </button>
-                          )}
                           <button
                             type="button"
-                            onClick={() => {
-                              void navigator.clipboard?.writeText(msg.content);
-                              setCopiedMessageId(msg.id);
-                              window.setTimeout(() => {
-                                setCopiedMessageId((current) => current === msg.id ? null : current);
-                              }, 1600);
-                            }}
+                            onClick={() => copyMessage(msg.id, msg.content)}
                             aria-label={copiedMessageId === msg.id ? 'Сообщение скопировано' : 'Копировать сообщение'}
                             title={copiedMessageId === msg.id ? 'Скопировано' : 'Копировать сообщение'}
                             className="inline-flex h-6 w-6 items-center justify-center rounded-md text-zinc-400 hover:bg-zinc-100 hover:text-zinc-700 dark:hover:bg-zinc-800 dark:hover:text-zinc-200 transition-colors"
@@ -948,6 +927,16 @@ export const CenterAgentPane: React.FC<CenterAgentPaneProps> = ({ onToggleInspec
                             {copiedMessageId === msg.id
                               ? <Check className="h-3.5 w-3.5 text-emerald-500" />
                               : <Copy className="h-3.5 w-3.5" />}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => repeatMessage(msg.content)}
+                            disabled={serverStatus === 'generating' || Boolean(msg.attachments?.length)}
+                            aria-label="Повторить сообщение"
+                            title={msg.attachments?.length ? 'Для повтора прикрепите файлы заново' : 'Повторить сообщение'}
+                            className="inline-flex h-6 w-6 items-center justify-center rounded-md text-zinc-400 transition-colors hover:bg-zinc-100 hover:text-blue-600 disabled:cursor-not-allowed disabled:opacity-40 dark:hover:bg-zinc-800 dark:hover:text-blue-300"
+                          >
+                            <RotateCcw className="h-3.5 w-3.5" />
                           </button>
                         </>
                       )}
@@ -1219,31 +1208,72 @@ export const CenterAgentPane: React.FC<CenterAgentPaneProps> = ({ onToggleInspec
                   </div>
                 )}
 
-                {msg.role === 'assistant' && !msg.isStreaming && !msg.subagentRun && (
-                  <div className="mt-3 pt-2 border-t border-zinc-200/70 dark:border-zinc-800/70 flex items-center justify-end">
-                    <button
-                      type="button"
-                      disabled={msg.skillLearned}
-                      onClick={() => learnSkillFromMessage(msg.id)}
-                      className={cn(
-                        'text-[11px] font-medium inline-flex items-center gap-1 transition-colors',
-                        msg.skillLearned
-                          ? 'text-emerald-600 dark:text-emerald-400 cursor-default'
-                          : 'text-zinc-500 hover:text-blue-600 dark:hover:text-blue-400',
-                      )}
-                    >
-                      {msg.skillLearned ? (
-                        <>
-                          <Check className="w-3 h-3" />
-                          <span>Сохранено в SKILL.md</span>
-                        </>
-                      ) : (
-                        <>
-                          <BookmarkPlus className="w-3 h-3" />
-                          <span>Сохранить как навык</span>
-                        </>
-                      )}
-                    </button>
+                {msg.role === 'assistant' && !msg.isStreaming && msg.content && (
+                  <div className="mt-3 flex items-center justify-between border-t border-zinc-200/70 pt-2 dark:border-zinc-800/70">
+                    <div className="inline-flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (voiceState === 'speaking' && speakingMessageId === msg.id) {
+                            stopSpeaking();
+                            setSpeakingMessageId(null);
+                          } else {
+                            setSpeakingMessageId(msg.id);
+                            void speakText(msg.content);
+                          }
+                        }}
+                        aria-label={voiceState === 'speaking' && speakingMessageId === msg.id ? 'Остановить озвучку' : 'Озвучить ответ'}
+                        title={voiceState === 'speaking' && speakingMessageId === msg.id ? 'Остановить озвучку' : 'Озвучить нейросетевым голосом'}
+                        className={cn(
+                          'inline-flex h-6 w-6 items-center justify-center rounded-md transition-colors',
+                          voiceState === 'speaking' && speakingMessageId === msg.id
+                            ? 'bg-violet-500/15 text-violet-600 dark:text-violet-300'
+                            : 'text-zinc-400 hover:bg-zinc-100 hover:text-violet-600 dark:hover:bg-zinc-800 dark:hover:text-violet-300',
+                        )}
+                      >
+                        {voiceState === 'speaking' && speakingMessageId === msg.id ? (
+                          <Square className="h-3 w-3" />
+                        ) : (
+                          <Volume2 className="h-3.5 w-3.5" />
+                        )}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => copyMessage(msg.id, msg.content)}
+                        aria-label={copiedMessageId === msg.id ? 'Сообщение скопировано' : 'Копировать сообщение'}
+                        title={copiedMessageId === msg.id ? 'Скопировано' : 'Копировать сообщение'}
+                        className="inline-flex h-6 w-6 items-center justify-center rounded-md text-zinc-400 transition-colors hover:bg-zinc-100 hover:text-zinc-700 dark:hover:bg-zinc-800 dark:hover:text-zinc-200"
+                      >
+                        {copiedMessageId === msg.id
+                          ? <Check className="h-3.5 w-3.5 text-emerald-500" />
+                          : <Copy className="h-3.5 w-3.5" />}
+                      </button>
+                    </div>
+                    {!msg.subagentRun && (
+                      <button
+                        type="button"
+                        disabled={msg.skillLearned}
+                        onClick={() => learnSkillFromMessage(msg.id)}
+                        className={cn(
+                          'text-[11px] font-medium inline-flex items-center gap-1 transition-colors',
+                          msg.skillLearned
+                            ? 'text-emerald-600 dark:text-emerald-400 cursor-default'
+                            : 'text-zinc-500 hover:text-blue-600 dark:hover:text-blue-400',
+                        )}
+                      >
+                        {msg.skillLearned ? (
+                          <>
+                            <Check className="w-3 h-3" />
+                            <span>Сохранено в SKILL.md</span>
+                          </>
+                        ) : (
+                          <>
+                            <BookmarkPlus className="w-3 h-3" />
+                            <span>Сохранить как навык</span>
+                          </>
+                        )}
+                      </button>
+                    )}
                   </div>
                 )}
               </div>

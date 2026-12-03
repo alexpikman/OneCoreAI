@@ -10,6 +10,7 @@ import {
 import { INITIAL_SESSIONS } from '../data/workspaceSeed';
 import { PROJECT_AGENT_INSTRUCTIONS } from '../data/projectAgentInstructions';
 import { apiFetch as fetch } from '../utils/apiFetch';
+import { createChatSession, selectChatForProject } from '../utils/projectChatSessions';
 import { grantScopedSideEffectClickApproval } from '../utils/sideEffectApproval';
 import { getProviderCategory } from '../utils/providerCategories';
 import { inferAgentMode, routeAgentPrompt } from '../utils/agentRouter';
@@ -1311,10 +1312,19 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
       );
       const data = (await res.json()) as { ok?: boolean };
       if (!res.ok || !data.ok) return;
+      const state = get();
+      const chatSelection = selectChatForProject(
+        state.sessions,
+        state.activeSessionId,
+        state.activeProjectId,
+        clearingProject ? '' : projectId,
+        state.agentMode,
+      );
 
       if (clearingProject) {
         set({
           activeProjectId: '',
+          ...chatSelection,
           files: [],
           selectedFilePath: '',
           projectLogs: [],
@@ -1326,6 +1336,7 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
 
       const proj = get().projects.find((p) => p.id === projectId);
       set((s) => ({
+        ...chatSelection,
         activeProjectId: projectId,
         executionEnv: proj ? { ...s.executionEnv, localWorkdir: proj.folderPath } : s.executionEnv,
       }));
@@ -1348,9 +1359,18 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
       );
       const data = (await res.json()) as { ok?: boolean };
       if (!res.ok || !data.ok) return;
+      const state = get();
+      const chatSelection = selectChatForProject(
+        state.sessions,
+        state.activeSessionId,
+        state.activeProjectId,
+        projectId,
+        state.agentMode,
+      );
 
       const proj = get().projects.find((p) => p.id === projectId);
       set((s) => ({
+        ...chatSelection,
         activeProjectId: projectId,
         executionEnv: proj
           ? { ...s.executionEnv, localWorkdir: proj.folderPath }
@@ -1881,17 +1901,11 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
   },
 
   createNewSession: () => {
-    const id = `session-${Date.now()}`;
-    const newSession: ChatSession = {
-      id,
-      title: 'Новый чат',
-      updatedAt: 'Сейчас',
-      mode: get().agentMode,
-      messages: [],
-    };
+    const state = get();
+    const newSession = createChatSession(state.agentMode, state.activeProjectId || undefined);
     set((state) => ({
       sessions: [newSession, ...state.sessions],
-      activeSessionId: id,
+      activeSessionId: newSession.id,
       centerPaneMode: 'chat',
     }));
   },
@@ -1900,14 +1914,9 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
     const target = state.sessions.find((session) => session.id === sessionId);
     if (!target || target.archivedAt) return;
     const remaining = state.sessions.filter((session) => session.id !== sessionId && !session.archivedAt);
-    const fallback: ChatSession | null = state.activeSessionId === sessionId && remaining.length === 0
-      ? {
-          id: `session-${Date.now()}`,
-          title: 'Новый чат',
-          updatedAt: 'Сейчас',
-          mode: state.agentMode,
-          messages: [],
-        }
+    const sameProjectSession = remaining.find((session) => session.projectId === target.projectId);
+    const fallback = state.activeSessionId === sessionId && !sameProjectSession
+      ? createChatSession(state.agentMode, target.projectId)
       : null;
     set({
       sessions: [
@@ -1917,7 +1926,11 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
           : session),
       ],
       ...(state.activeSessionId === sessionId
-        ? { activeSessionId: remaining[0]?.id ?? fallback!.id, centerPaneMode: 'chat' as const }
+        ? {
+            activeSessionId: sameProjectSession?.id ?? fallback!.id,
+            agentMode: sameProjectSession?.mode ?? fallback!.mode,
+            centerPaneMode: 'chat' as const,
+          }
         : {}),
     });
     await get().saveChatHistory();
@@ -1934,16 +1947,12 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
   },
   deleteSession: async (sessionId) => {
     const state = get();
-    if (!state.sessions.some((session) => session.id === sessionId)) return;
+    const target = state.sessions.find((session) => session.id === sessionId);
+    if (!target) return;
     const remaining = state.sessions.filter((session) => session.id !== sessionId && !session.archivedAt);
-    const fallback: ChatSession | null = state.activeSessionId === sessionId && remaining.length === 0
-      ? {
-          id: `session-${Date.now()}`,
-          title: 'Новый чат',
-          updatedAt: 'Сейчас',
-          mode: state.agentMode,
-          messages: [],
-        }
+    const sameProjectSession = remaining.find((session) => session.projectId === target.projectId);
+    const fallback = state.activeSessionId === sessionId && !sameProjectSession
+      ? createChatSession(state.agentMode, target.projectId)
       : null;
     set({
       sessions: [
@@ -1951,7 +1960,11 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
         ...state.sessions.filter((session) => session.id !== sessionId),
       ],
       ...(state.activeSessionId === sessionId
-        ? { activeSessionId: remaining[0]?.id ?? fallback!.id, centerPaneMode: 'chat' as const }
+        ? {
+            activeSessionId: sameProjectSession?.id ?? fallback!.id,
+            agentMode: sameProjectSession?.mode ?? fallback!.mode,
+            centerPaneMode: 'chat' as const,
+          }
         : {}),
     });
     await get().saveChatHistory();

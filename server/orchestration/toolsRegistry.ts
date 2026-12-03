@@ -119,12 +119,7 @@ function buildRoleAccessForCapability(
 
 export function buildAgentToolsRegistry(rootDir: string): AgentToolsRegistryPayload {
   const knowledgeRoot = path.join(rootDir, 'docs', 'knowledge');
-  let knowledgeDocs: KnowledgeDocumentSummary[] = [];
-  try {
-    knowledgeDocs = listKnowledgeDocuments(knowledgeRoot);
-  } catch {
-    knowledgeDocs = [];
-  }
+  const knowledgeDocs: KnowledgeDocumentSummary[] = listKnowledgeDocuments(knowledgeRoot);
   const docsById = new Map(knowledgeDocs.map((doc) => [doc.id, doc]));
   const docsByRelPath = new Map(
     knowledgeDocs.map((doc) => [`docs/knowledge/${doc.relativePath.replace(/\\/g, '/')}`, doc]),

@@ -80,6 +80,8 @@ Each loaded document must start at byte zero with YAML frontmatter containing `i
 
 The `schemas/`, `proposals/`, and `lessons/` directories are repository-managed knowledge assets, but they are not currently loaded by this runtime catalog. Do not describe them as runtime-available or move them into a scanned category without a separately tested loader change.
 
+Run `npm run diagnose:agent-docs` to check runtime-loaded documents for invalid UTF-8, frontmatter problems, duplicate IDs, unsafe symbolic links, oversized documents, and minor formatting issues. Use `npm run diagnose:agent-docs -- --fix` to repair only a leading UTF-8 BOM, mixed line endings, or a missing final newline. Metadata and content errors are reported but never guessed or rewritten automatically.
+
 ## Lifecycle and authority
 
 1. Drafts may be proposed by any role, but are not automatically executable.

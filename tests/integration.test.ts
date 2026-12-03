@@ -31,6 +31,7 @@ import { deleteExternalReference, listExternalReferences, saveExternalReference 
 import { readProjectFile, recordProjectMemory, safeResolveInside } from '../server/projectAgent';
 import { verifyCommandResult, verifyFileContent, verifyFileRemoved } from '../server/verificationGate';
 import { inferAgentMode, routeAgentPrompt } from '../src/utils/agentRouter';
+import { createChatSession, selectChatForProject } from '../src/utils/projectChatSessions';
 import { getActiveNavigationGroup, getActiveNavigationGroupId, isNavigationItemActive, NAV_GROUPS } from '../src/data/appNavigation';
 import { LEFT_MENU_VISIBILITY, type VisibilityElement } from '../src/data/navigationVisibility';
 import { validateAgentHandoff, validateWorkerResult } from '../server/orchestration/contractValidator';
@@ -1701,9 +1702,83 @@ test('settings can be saved and loaded from the local settings store', async () 
   assert.equal(persistedFile.includes(gatewayToken), false);
 });
 
+test('agent documentation diagnostics repair formatting but leave metadata problems untouched', async () => {
+  const { diagnoseAgentDocumentation } = await import('../server/agentDocumentationDiagnostics');
+  const rootDir = fs.mkdtempSync(path.join(os.tmpdir(), 'onecore-agent-doc-diagnostics-'));
+  const knowledgeDir = path.join(rootDir, 'docs', 'knowledge', 'procedures');
+  fs.mkdirSync(knowledgeDir, { recursive: true });
+  const repairablePath = path.join(knowledgeDir, 'repairable.md');
+  const invalidPath = path.join(knowledgeDir, 'invalid.md');
+  const oversizedPath = path.join(knowledgeDir, 'oversized.md');
+  const expectedContent = '---\nid: procedure.diagnostic-repair\nversion: 1.0.0\nstatus: draft\nowner_role: qa\n---\n# Safe formatting repair\n';
+  const mixedLineEndings = expectedContent
+    .slice(0, -1)
+    .replace(/\n/g, '\r\n')
+    .replace('version: 1.0.0\r\n', 'version: 1.0.0\n');
+  fs.writeFileSync(repairablePath, `\uFEFF${mixedLineEndings}`, 'utf8');
+  const invalidContent = '---\nid: procedure.invalid-metadata\nversion: nope\nstatus: unknown\n---\n# Manual fix required\n';
+  fs.writeFileSync(invalidPath, invalidContent, 'utf8');
+  const oversizedContent = `${expectedContent}${'x'.repeat(65 * 1024)}`;
+  fs.writeFileSync(oversizedPath, oversizedContent, 'utf8');
+
+  try {
+    const dryRun = diagnoseAgentDocumentation(rootDir);
+    assert.equal(dryRun.filesScanned, 3);
+    assert.ok(dryRun.issues.some((issue) => issue.code === 'utf8-bom'));
+    assert.ok(dryRun.issues.some((issue) => issue.code === 'line-endings'));
+    assert.ok(dryRun.issues.some((issue) => issue.code === 'missing-final-newline'));
+    assert.ok(dryRun.issues.some((issue) => issue.code === 'invalid-frontmatter' && issue.path.endsWith('invalid.md')));
+    assert.ok(dryRun.issues.some((issue) => issue.code === 'oversized-document' && issue.path.endsWith('oversized.md')));
+
+    const repaired = diagnoseAgentDocumentation(rootDir, { fixMinorFormatting: true });
+    assert.deepEqual(repaired.fixedFiles, ['docs/knowledge/procedures/repairable.md']);
+    assert.equal(fs.readFileSync(repairablePath, 'utf8'), expectedContent);
+    assert.equal(fs.readFileSync(invalidPath, 'utf8'), invalidContent);
+    assert.equal(fs.readFileSync(oversizedPath, 'utf8'), oversizedContent);
+    assert.equal(repaired.ok, false);
+  } finally {
+    fs.rmSync(rootDir, { recursive: true, force: true });
+  }
+});
+
+test('agent tools registry surfaces duplicate knowledge IDs instead of returning an empty catalog', async () => {
+  const { buildAgentToolsRegistry } = await import('../server/orchestration/toolsRegistry');
+  const rootDir = fs.mkdtempSync(path.join(os.tmpdir(), 'onecore-agent-tools-registry-'));
+  const knowledgeDir = path.join(rootDir, 'docs', 'knowledge', 'architecture');
+  fs.mkdirSync(knowledgeDir, { recursive: true });
+  const duplicateDocument = (title: string) =>
+    `---\nid: duplicate.catalog-entry\nversion: 1.0.0\nstatus: approved\nowner_role: role.architect\n---\n# ${title}\n`;
+  fs.writeFileSync(path.join(knowledgeDir, 'first.md'), duplicateDocument('First'));
+  fs.writeFileSync(path.join(knowledgeDir, 'second.md'), duplicateDocument('Second'));
+
+  try {
+    assert.throws(() => buildAgentToolsRegistry(rootDir), /Повторяется идентификатор документа знаний/);
+  } finally {
+    fs.rmSync(rootDir, { recursive: true, force: true });
+  }
+});
+
+test('knowledge document lookup errors distinguish document IDs from repository paths', () => {
+  assert.throws(
+    () => readApprovedKnowledgeDocument(
+      path.join(process.cwd(), 'docs', 'knowledge'),
+      'docs/architecture/SYSTEM_MAP.md',
+    ),
+    /точный ID из list_knowledge_documents.*read_project_file/,
+  );
+  const orchestratorSource = fs.readFileSync(
+    path.join(process.cwd(), 'server', 'agentOrchestrator.ts'),
+    'utf-8',
+  );
+  assert.match(orchestratorSource, /только его точный стабильный ID из этого списка/);
+  assert.match(orchestratorSource, /Этот инструмент не принимает пути файлов/);
+  assert.match(orchestratorSource, /Не вызывай list_knowledge_documents или read_knowledge_document/);
+});
+
 test('chat sessions are persisted and restored independently from application settings', async () => {
   const session = {
     id: 'persisted-chat-session',
+    projectId: 'persisted-chat-project',
     title: 'Persistent chat',
     updatedAt: '2026-11-15T10:00:00.000Z',
     archivedAt: '2026-11-16T12:00:00.000Z',
@@ -1783,6 +1858,68 @@ test('chat sessions are persisted and restored independently from application se
 
   const afterInvalidSave = await jsonReq<{ sessions: Array<typeof session> }>('/api/chats');
   assert.deepEqual(afterInvalidSave.data.sessions, [restoredSession]);
+});
+
+test('switching projects restores each project chat and new chats inherit the active project', async () => {
+  const generalSession = {
+    id: 'general-chat',
+    title: 'General chat',
+    updatedAt: '2026-11-15T10:00:00.000Z',
+    mode: 'act' as const,
+    messages: [],
+  };
+  const projectASession = {
+    id: 'project-a-chat',
+    projectId: 'project-a',
+    title: 'Project A chat',
+    updatedAt: '2026-11-15T10:00:00.000Z',
+    mode: 'plan' as const,
+    messages: [],
+  };
+  const projectA = selectChatForProject(
+    [generalSession, projectASession],
+    generalSession.id,
+    '',
+    'project-a',
+    'act',
+  );
+  assert.equal(projectA.activeSessionId, projectASession.id);
+  assert.equal(projectA.agentMode, 'plan');
+
+  const projectB = selectChatForProject(
+    projectA.sessions,
+    projectA.activeSessionId,
+    'project-a',
+    'project-b',
+    projectA.agentMode,
+  );
+  const projectBSession = projectB.sessions.find((session) => session.projectId === 'project-b');
+  assert.ok(projectBSession);
+  assert.equal(projectB.activeSessionId, projectBSession.id);
+
+  const returnedToProjectA = selectChatForProject(
+    projectB.sessions,
+    projectB.activeSessionId,
+    'project-b',
+    'project-a',
+    projectB.agentMode,
+  );
+  assert.equal(returnedToProjectA.activeSessionId, projectASession.id);
+
+  const returnedToGeneralChat = selectChatForProject(
+    returnedToProjectA.sessions,
+    returnedToProjectA.activeSessionId,
+    'project-a',
+    '',
+    returnedToProjectA.agentMode,
+  );
+  assert.equal(returnedToGeneralChat.activeSessionId, generalSession.id);
+  assert.equal(createChatSession('act', 'project-a').projectId, 'project-a');
+
+  const legacySession = { ...generalSession, id: 'legacy-chat' };
+  const migrated = selectChatForProject([legacySession], legacySession.id, 'project-old', 'project-new', 'act');
+  assert.equal(migrated.sessions.find((session) => session.id === legacySession.id)?.projectId, 'project-old');
+  assert.equal(migrated.sessions.find((session) => session.id === migrated.activeSessionId)?.projectId, 'project-new');
 });
 
 test('OpenAI-compatible cloud chat forwards conversation history and auth to the provider', async () => {
@@ -5527,6 +5664,95 @@ test('GodProWarningModal renders 3 bilingual RU+EN stages, no-paste control phra
   assert.match(modesSrc, /DEVELOPER LIABILITY WAIVER/);
 });
 
+test('General Agent rejects file-completion claims without matching verified writes', async () => {
+  const projectDir = fs.mkdtempSync(path.join(os.tmpdir(), 'onecore-agent-write-gate-'));
+  const projectResponse = await jsonReq<{ ok: boolean; project: { id: string } }>('/api/projects', {
+    method: 'POST',
+    body: JSON.stringify({
+      name: 'File Verification Gate Test',
+      folderSource: 'local',
+      folderPath: projectDir,
+    }),
+  });
+  assert.equal(projectResponse.status, 201);
+  const projectId = projectResponse.data.project.id;
+  let scenario: 'claim-only' | 'failed-write' | 'wrong-path-write' = 'claim-only';
+  let failedWriteRound = 0;
+  const providerServer = http.createServer((_req, res) => {
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    if (scenario !== 'claim-only' && failedWriteRound++ === 0) {
+      res.end(JSON.stringify({
+        choices: [{
+          message: {
+            content: null,
+            tool_calls: [{
+              id: 'failed-write-1',
+              type: 'function',
+              function: {
+                name: 'write_project_file',
+                arguments: JSON.stringify({
+                  path: scenario === 'failed-write' ? '../report.md' : 'other.md',
+                  content: '# Not written\n',
+                }),
+              },
+            }],
+          },
+        }],
+      }));
+      return;
+    }
+    res.end(JSON.stringify({
+      choices: [{ message: { content: 'Файл report.md создан и сохранён.' } }],
+    }));
+  });
+  await new Promise<void>((resolve) => providerServer.listen(0, '127.0.0.1', resolve));
+  const address = providerServer.address();
+  if (!address || typeof address === 'string') throw new Error('Mock write-gate provider failed to bind');
+
+  try {
+    await configureTestProvider('write-gate-test', `http://127.0.0.1:${address.port}/v1`);
+    const requestAgent = () => jsonReq<{ ok: boolean; error?: string; content?: string }>('/api/agents/chat', {
+      method: 'POST',
+      body: JSON.stringify({
+        projectId,
+        mode: 'act',
+        authorityMode: 'standard',
+        provider: { providerId: 'write-gate-test', model: 'mock-write-gate-model' },
+        messages: [{ role: 'user', content: 'Создай файл «report.md».' }],
+      }),
+    });
+
+    const claimWithoutTool = await requestAgent();
+    assert.equal(claimWithoutTool.status, 502);
+    assert.equal(claimWithoutTool.data.ok, false);
+    assert.match(claimWithoutTool.data.error ?? '', /Verification Gate/);
+    assert.equal(fs.existsSync(path.join(projectDir, 'report.md')), false);
+
+    scenario = 'failed-write';
+    failedWriteRound = 0;
+    const claimAfterFailedTool = await requestAgent();
+    assert.equal(claimAfterFailedTool.status, 502);
+    assert.equal(claimAfterFailedTool.data.ok, false);
+    assert.match(claimAfterFailedTool.data.error ?? '', /Verification Gate/);
+    assert.equal(fs.existsSync(path.join(projectDir, 'report.md')), false);
+
+    scenario = 'wrong-path-write';
+    failedWriteRound = 0;
+    const claimAfterWrongPathWrite = await requestAgent();
+    assert.equal(claimAfterWrongPathWrite.status, 502);
+    assert.equal(claimAfterWrongPathWrite.data.ok, false);
+    assert.match(claimAfterWrongPathWrite.data.error ?? '', /Verification Gate/);
+    assert.equal(fs.existsSync(path.join(projectDir, 'other.md')), true);
+    assert.equal(fs.existsSync(path.join(projectDir, 'report.md')), false);
+  } finally {
+    await new Promise<void>((resolve, reject) =>
+      providerServer.close((error) => (error ? reject(error) : resolve())),
+    );
+    await jsonReq(`/api/projects/${encodeURIComponent(projectId)}`, { method: 'DELETE' });
+    fs.rmSync(projectDir, { recursive: true, force: true });
+  }
+});
+
 test('General Agent creates a file-writing subagent in Standard ACT mode and delegates real-time file creation on disk', async () => {
   const projectDir = fs.mkdtempSync(path.join(os.tmpdir(), 'onecore-subagent-write-'));
   fs.writeFileSync(path.join(projectDir, 'README.md'), '# Subagent Write Test\n', 'utf-8');
@@ -5905,6 +6131,14 @@ test('Chat composer UI, Permissions Library rules, and instruction conflict audi
   assert.match(composerSrc, /M21\.94 3\.46/);
   assert.equal(/\bGlobe\b/.test(composerSrc), false);
   assert.equal(/\bTerminal\b/.test(composerSrc), false);
+  assert.match(composerSrc, /<RotateCcw className="h-3\.5 w-3\.5" \/>/);
+  assert.match(composerSrc, /disabled=\{serverStatus === 'generating' \|\| Boolean\(msg\.attachments\?\.length\)\}/);
+  assert.match(composerSrc, /sendPrompt\(content, \{ sessionId: activeSessionId \}\)/);
+  const assistantMessageActions = composerSrc.slice(
+    composerSrc.indexOf("{msg.role === 'assistant' && !msg.isStreaming && msg.content"),
+  );
+  assert.ok(assistantMessageActions.indexOf('Volume2') < assistantMessageActions.indexOf('Сохранить как навык'));
+  assert.ok(assistantMessageActions.indexOf('Копировать сообщение') < assistantMessageActions.indexOf('Сохранить как навык'));
 
   // Permissions Library & non-conflicting rules
   assert.match(rulesSrc, /id:\s*'perm-subagent-exec'/);
@@ -5917,6 +6151,9 @@ test('Chat composer UI, Permissions Library rules, and instruction conflict audi
   // Store skips conflicting legacy proposal rules when General Tool Runtime is active and supports attachments
   assert.match(storeSrc, /attachments\?: ChatAttachment\[\]/);
   assert.match(storeSrc, /useGeneralToolRuntime\s*\?\s*\[\]\s*:\s*\[PROJECT_AGENT_INSTRUCTIONS\]/);
+  assert.match(storeSrc, /selectProject: async[\s\S]*?selectChatForProject/);
+  assert.match(storeSrc, /connectProject: async[\s\S]*?selectChatForProject/);
+  assert.match(storeSrc, /createChatSession\(state\.agentMode, state\.activeProjectId \|\| undefined\)/);
 });
 
 test('Token usage history API records agent runs, supports auto-compaction on exceed_context_size_error, and returns structured 400 when disabled', async () => {
