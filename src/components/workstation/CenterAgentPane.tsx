@@ -17,6 +17,7 @@ import {
   Loader2,
   Mic,
   Paperclip,
+  PanelRight,
   Radio,
   Settings,
   ShieldAlert,
@@ -48,7 +49,12 @@ const QUICK_PROMPTS = [
   '/undo',
 ];
 
-export const CenterAgentPane: React.FC = () => {
+interface CenterAgentPaneProps {
+  onToggleInspector?: () => void;
+  mobileInspectorOpen?: boolean;
+}
+
+export const CenterAgentPane: React.FC<CenterAgentPaneProps> = ({ onToggleInspector, mobileInspectorOpen = false }) => {
   const {
     projects,
     activeProjectId,
@@ -422,6 +428,20 @@ export const CenterAgentPane: React.FC = () => {
 
   return (
     <section className="flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden">
+      {centerPaneMode === 'chat' && onToggleInspector && (
+        <div className="flex h-9 shrink-0 items-center justify-end border-b border-zinc-200 px-3 dark:border-zinc-800 lg:hidden">
+          <button
+            type="button"
+            onClick={onToggleInspector}
+            aria-expanded={mobileInspectorOpen}
+            aria-controls="chat-right-inspector"
+            className="inline-flex h-7 items-center gap-1.5 rounded-lg border border-zinc-200 px-2.5 text-[11px] font-medium text-zinc-600 transition-colors hover:bg-zinc-100 dark:border-zinc-800 dark:text-zinc-300 dark:hover:bg-zinc-800"
+          >
+            <PanelRight className="h-3.5 w-3.5" />
+            Панели
+          </button>
+        </div>
+      )}
       {/* Task Banner */}
       {chatVisibility.showTaskBanner && centerPaneMode === 'chat' && (
         <div className={cn('px-4 py-2 border-b text-xs flex flex-wrap items-center justify-between gap-2', tokens.taskBannerBg)}>
@@ -731,7 +751,7 @@ export const CenterAgentPane: React.FC = () => {
           <div
             ref={chatScrollRef}
             onScroll={updateActiveChatMessage}
-            className="flex-1 min-w-0 overflow-y-auto bg-transparent px-4 py-6 space-y-5 sm:px-6 lg:px-8"
+            className="flex-1 min-w-0 overflow-y-auto bg-transparent px-3 py-4 space-y-5 sm:px-6 sm:py-6 lg:px-8"
           >
           {(!activeSession || activeSession.messages.length === 0) && (
             <div className={cn('max-w-2xl mx-auto my-8 p-6 border', tokens.cardRadius, tokens.cardBg, tokens.cardBorder)}>
