@@ -15,7 +15,12 @@ const BACKEND_OPTIONS: { value: GpuBackend; label: string }[] = [
   { value: 'cpu', label: 'Только CPU AVX2' },
 ];
 
-export const RightInspectorPane: React.FC = () => {
+interface RightInspectorPaneProps {
+  mobileOpen?: boolean;
+  onCloseMobile?: () => void;
+}
+
+export const RightInspectorPane: React.FC<RightInspectorPaneProps> = ({ mobileOpen = false, onCloseMobile }) => {
   const {
     files,
     checkpoints,
@@ -170,16 +175,43 @@ export const RightInspectorPane: React.FC = () => {
   };
 
   return (
-    <aside className={cn('w-full max-h-[40vh] lg:max-h-none lg:w-[288px] xl:w-[312px] shrink-0 min-h-0 border flex flex-col overflow-y-auto rounded-2xl shadow-[0_4px_20px_-2px_rgba(30,41,59,0.06)]', uiStyle === 'mica-windows' && 'mica-panel', tokens.sidebarBg, 'border-slate-200/80 dark:border-zinc-800')}>
+    <aside
+      id="chat-right-inspector"
+      className={cn(
+        'shrink-0 min-h-0 border flex flex-col overflow-y-auto rounded-2xl shadow-[0_4px_20px_-2px_rgba(30,41,59,0.06)]',
+        mobileOpen
+          ? 'fixed inset-x-3 top-3 bottom-3 z-50 max-h-none w-auto lg:static lg:inset-auto lg:z-auto lg:max-h-none lg:w-[288px] xl:w-[312px]'
+          : 'hidden lg:flex lg:max-h-none lg:w-[288px] xl:w-[312px]',
+        uiStyle === 'mica-windows' && 'mica-panel',
+        tokens.sidebarBg,
+        'border-slate-200/80 dark:border-zinc-800',
+      )}
+    >
+      {mobileOpen && (
+        <div className="flex shrink-0 items-center justify-between border-b border-zinc-200 px-4 py-2.5 dark:border-zinc-800 lg:hidden">
+          <span className="text-xs font-semibold text-zinc-800 dark:text-zinc-100">Панели чата</span>
+          <button
+            type="button"
+            onClick={onCloseMobile}
+            aria-label="Закрыть панели чата"
+            className="inline-flex h-7 w-7 items-center justify-center rounded-lg text-zinc-500 hover:bg-zinc-100 dark:hover:bg-zinc-800"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+      )}
       {showRight('right.checkpoints') && <div className="relative flex items-center justify-between border-b border-zinc-200 px-4 py-2.5 dark:border-zinc-800">{showRight('right.checkpoints.title') && showRight('right.checkpoints.title.label') && <span className="text-[11px] font-semibold text-zinc-600 dark:text-zinc-300">Checkpoints <span className="font-mono text-zinc-400">({checkpoints.length})</span></span>}{showRight('right.checkpoints.open') && <button type="button" onClick={() => setCheckpointMenuOpen((value) => !value)} aria-expanded={checkpointMenuOpen} title="История контрольных точек" className="inline-flex h-7 w-7 items-center justify-center rounded-lg text-zinc-500 hover:bg-zinc-100 hover:text-zinc-900 dark:hover:bg-zinc-800 dark:hover:text-zinc-100">{showRight('right.checkpoints.icon') && showRight('right.checkpoints.icon.icon') && <History className="h-4 w-4" />}</button>}{checkpointMenuOpen && <div className={cn('absolute right-3 top-full z-40 mt-1 w-80 border p-3 shadow-xl', tokens.cardRadius, tokens.cardBg, tokens.cardBorder)}><div className="mb-2 flex items-center justify-between border-b border-zinc-200 pb-2 dark:border-zinc-800"><span className="text-xs font-semibold">Контрольные точки</span><button type="button" onClick={() => setCheckpointMenuOpen(false)} aria-label="Закрыть"><X className="h-3.5 w-3.5" /></button></div><div className="max-h-64 space-y-1.5 overflow-y-auto">{checkpoints.length === 0 ? <p className="py-2 text-xs text-zinc-500">Контрольные точки появятся после изменений проекта.</p> : checkpoints.map((checkpoint, index) => <div key={checkpoint.id} className="flex items-center justify-between gap-2 rounded-lg border border-zinc-200 p-2 text-xs dark:border-zinc-800"><div className="min-w-0"><div className="truncate font-medium">{checkpoint.label}</div><div className="font-mono text-[10px] text-zinc-500">{checkpoint.id} · {checkpoint.timestamp}</div></div><button type="button" onClick={() => { void rollbackToCheckpoint(checkpoint.id); setCheckpointMenuOpen(false); }} className="inline-flex shrink-0 items-center gap-1 rounded-md bg-zinc-100 px-2 py-1 text-[10px] hover:bg-blue-600 hover:text-white dark:bg-zinc-800"><RotateCcw className="h-3 w-3" />{index === 0 ? 'Откат' : 'Восст.'}</button></div>)}</div></div>}</div>
       }
       <details open className="border-b border-zinc-200 dark:border-zinc-800/90 group">
         <summary className="flex cursor-pointer list-none items-center justify-between gap-2 px-4 py-3 hover:bg-zinc-100/70 dark:hover:bg-zinc-800/50">
-          <span className="inline-flex items-center gap-2 text-xs font-semibold text-zinc-800 dark:text-zinc-100"><History className="h-3.5 w-3.5 text-zinc-500" />Чаты <span className="font-mono text-[10px] text-zinc-400">({sessions.filter((session) => !session.archivedAt).length})</span></span>
+          <span className="inline-flex items-center gap-2 text-xs font-semibold text-zinc-800 dark:text-zinc-100"><History className="h-3.5 w-3.5 text-zinc-500" />История диалогов <span className="font-mono text-[10px] text-zinc-400">({sessions.filter((session) => !session.archivedAt).length})</span></span>
           <ChevronDown className="h-3.5 w-3.5 text-zinc-500 transition-transform group-open:rotate-180" />
         </summary>
         <div className="px-3 pb-3">
-          <button type="button" onClick={createNewSession} title="Новый чат" aria-label="Новый чат" className="mb-2 inline-flex h-7 items-center gap-1 rounded-lg px-2 text-[11px] font-medium text-blue-600 hover:bg-blue-50 dark:text-blue-300 dark:hover:bg-blue-950/40"><MessageSquarePlus className="h-3.5 w-3.5" />Новый чат</button>
+          <div className="mb-2 flex flex-wrap items-center justify-between gap-1">
+            <button type="button" onClick={createNewSession} title="Новый чат" aria-label="Новый чат" className="inline-flex h-7 items-center gap-1 rounded-lg px-2 text-[11px] font-medium text-blue-600 hover:bg-blue-50 dark:text-blue-300 dark:hover:bg-blue-950/40"><MessageSquarePlus className="h-3.5 w-3.5" />Новый чат</button>
+            <button type="button" onClick={() => setActiveTab('agent-journal')} title="Открыть подробную историю диалогов" className="inline-flex h-7 items-center gap-1 rounded-lg px-2 text-[11px] font-medium text-zinc-600 hover:bg-zinc-100 dark:text-zinc-300 dark:hover:bg-zinc-800"><FileText className="h-3.5 w-3.5" />Полная история</button>
+          </div>
           <div className="relative mb-2"><Search className="absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-zinc-400" /><input value={sessionQuery} onChange={(event) => setSessionQuery(event.target.value)} placeholder="Поиск по чатам..." className="h-8 w-full rounded-lg border border-zinc-200 bg-white pl-8 pr-2 text-xs text-zinc-800 placeholder:text-zinc-400 focus:border-blue-500 focus:outline-none dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-200" /></div>
           <div className="max-h-64 space-y-1 overflow-y-auto">
             {sessions.filter((session) => !session.archivedAt && (!sessionQuery.trim() || session.title.toLowerCase().includes(sessionQuery.trim().toLowerCase()) || session.messages.some((message) => message.content.toLowerCase().includes(sessionQuery.trim().toLowerCase())))).map((session) => {
