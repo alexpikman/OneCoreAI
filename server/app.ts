@@ -208,8 +208,12 @@ export function createApiApp(
   rootDir: string = process.cwd(),
   options: { allowBrowserDevBootstrap?: boolean } = {},
 ): express.Express {
+  const browserDevBootstrapDisabled =
+    process.env.ONECORE_ALLOW_BROWSER_DEV_BOOTSTRAP?.trim().toLowerCase() === 'false';
   const allowBrowserDevBootstrap =
-    options.allowBrowserDevBootstrap === true && process.env.NODE_ENV !== 'production';
+    options.allowBrowserDevBootstrap === true &&
+    process.env.NODE_ENV !== 'production' &&
+    !browserDevBootstrapDisabled;
   const app = express();
   recordAgentEvent({
     category: 'system',
@@ -779,7 +783,8 @@ export function createApiApp(
 
   app.use((req, res, next) => {
     const requestHost = req.hostname.toLowerCase();
-    const strictLoopback = process.env.ONECORE_STRICT_LOOPBACK === 'true';
+    const strictLoopback =
+      process.env.ONECORE_STRICT_LOOPBACK === 'true' || allowBrowserDevBootstrap;
     if (strictLoopback && !loopbackHosts.has(requestHost)) {
       res.status(403).json({ ok: false, error: 'The local OneCore API only accepts loopback hosts' });
       return;

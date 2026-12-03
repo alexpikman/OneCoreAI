@@ -1,6 +1,6 @@
 # Architecture Audit and Stabilization Roadmap
 
-> **Source-status update (2026-12-03):** This document preserves earlier audit findings and historical recommendations. For current implementation evidence, see [Source Audit by Implementation Stage](./IMPLEMENTATION_AUDIT_BY_STAGE.md). Approval Tickets now bind guarded requests to an exact canonical action, and the project file API rejects stale writes. Browser-development API bootstrap is disabled by default; complete route coverage, internal write/restore concurrency, trusted browser-dev launch support, and durable operation recovery remain open.
+> **Source-status update (2026-12-03):** This document preserves earlier audit findings and historical recommendations. For current implementation evidence, see [Source Audit by Implementation Stage](./IMPLEMENTATION_AUDIT_BY_STAGE.md). Approval Tickets now bind guarded requests to an exact canonical action, and the project file API rejects stale writes. Browser development now uses a non-production, loopback-bound session bootstrap; it does not authenticate same-user processes, and production bootstrap remains disabled. Complete route coverage, internal write/restore concurrency, and durable operation recovery remain open.
 
 Audit basis: original source audit on `main` (2026-11-14 / 2026-11-15); **Stage 1–2 hardening, dependency audit, and regression verification updated on 2026-12-02**.
 Scope: compare target contracts with current implementation and define small, independently verifiable work packages.

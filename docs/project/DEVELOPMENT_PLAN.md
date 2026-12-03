@@ -1,5 +1,7 @@
 # Development Plan
 
+> **Canonical 13-phase progress:** [English dashboard](./ROADMAP_PROGRESS.md) · [Русская версия](./ROADMAP_PROGRESS.ru.md). The numbered phases below are the project's execution order. The separate seven-stage architecture audit is a higher-level source audit; do not use its stage numbers as a replacement for these phases.
+
 ## Phase 1 — Stabilization and encoding
 - [x] Restore UTF-8 Russian strings in the affected frontend files.
 - [x] Add an automated encoding regression check.
@@ -10,7 +12,7 @@
 - [ ] Complete the authenticated session/token model, including process-authenticated session issuance.
   - [x] Require short-lived bearer sessions for protected API routes and journal streaming.
   - [x] Use a Rust-generated CSPRNG token for the packaged backend and expose it to the frontend only through a Tauri command.
-  - [ ] Keep browser-development API bootstrap disabled unless a trusted launcher/native handshake is available; Tauri desktop/debug uses native IPC for its bearer token.
+  - [x] Restore standalone browser development with an in-memory same-origin API session; force the non-production server to bind to `127.0.0.1`, support `ONECORE_ALLOW_BROWSER_DEV_BOOTSTRAP=false`, and keep production/native-token bootstrap closed. Tauri desktop/debug continues using native IPC.
 - [x] Keep primary AI provider API keys in server-side Vault references; `/api/settings` returns blank secret fields plus configured metadata. `/api/providers/*` and agent chat resolve credentials by validated provider ID.
 - [x] Extend server-side secret resolution to global and role-scoped subagent providers; add explicit replace/revoke controls in Settings → Security.
 - [x] Move GitHub PAT, Telegram gateway tokens, cloud-fallback key, primary provider keys, and global/role-scoped subagent keys behind explicit server-side secret APIs; settings GET/PUT responses expose no secret values.
@@ -119,7 +121,9 @@
 - [ ] Propagate cancellation through all pipeline/subagent paths and terminate Windows process trees.
 - [ ] Extend optimistic file conflict detection beyond the project file API and complete Approval Ticket coverage across Class C routes.
 - [ ] Verify Git post-state, pipeline artifacts, and project-task acceptance criteria before marking work complete.
-- [ ] Add restart recovery, idempotency, and authoritative server-side operation events.
+- [x] Recover running operations and journal events as interrupted at startup without replay; test persisted records.
+- [ ] Define idempotency keys, duplicate detection, and safe retry classes.
+- [ ] Make server-side operation events authoritative and durable across supported paths.
 
 
 ## Phase 11 — Project workspace and global registries
@@ -173,7 +177,7 @@ The architecture contract is defined in [Live System Map and External References
 - [x] Add an isolated local external-reference store with server-side validation and CRUD API.
 - [x] Expose the versioned knowledge catalog separately and display both catalogs without mixing their authority.
 - [x] Add integration coverage for trace metadata and external-reference isolation.
-- [ ] Run source-encoding check, TypeScript/lint, integration tests, and production build on the current commit.
+- [x] Run source-encoding check, TypeScript/lint, integration tests, and production build on the current commit.
 - [ ] Verify the live map with a real project-agent request and verify reference CRUD in the running app, including light/dark themes and responsive widths.
 - [ ] Extend instrumentation to standard provider chat, task/pipeline execution, subagents, verification stages, and explicit instruction handoffs before claiming complete route coverage.
 - [ ] Add evidence-backed role/instruction binding and safe redacted input/output summaries to every supported execution path.

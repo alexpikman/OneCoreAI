@@ -98,8 +98,13 @@ jobs:
 
           $target = Join-Path $env:RUNNER_TEMP "onecore-ai-smoke"
           $extractLog = Join-Path $env:RUNNER_TEMP "onecore-ai-msi-extract.log"
-          & msiexec.exe /a $msi.FullName /qn "TARGETDIR=$target" /l*v $extractLog
-          if ($LASTEXITCODE -ne 0) { throw "Could not extract the Windows MSI (exit $LASTEXITCODE)" }
+          $extract = Start-Process -FilePath "msiexec.exe" -ArgumentList @(
+            "/a", $msi.FullName, "/qn", "TARGETDIR=$target", "/l*v", $extractLog
+          ) -Wait -PassThru
+          if ($extract.ExitCode -notin @(0, 3010)) {
+            if (Test-Path $extractLog) { Get-Content $extractLog -Tail 80 }
+            throw "Could not extract the Windows MSI (exit $($extract.ExitCode))"
+          }
 
           $app = Get-ChildItem $target -Filter "onecore-ai.exe" -Recurse | Select-Object -First 1
           if (-not $app) { throw "Installed application executable was not found" }

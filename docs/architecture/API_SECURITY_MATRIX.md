@@ -10,7 +10,7 @@ Source-based inventory of routes registered in **server/app.ts**, checked agains
 
 Audit baseline: **main**, 2026-11-15. Route inventory below retains the original source-audit context; implementation deltas are recorded in section 3.
 
-**Important:** bearer authentication protects API routes except the method-scoped `GET /api/health`, `GET /api/auth/session`, and `POST /api/designer/session` endpoints. The Designer exchange additionally requires a trusted Tauri origin and valid pairing code; browser-development session bootstrap is disabled by default, and only the integration-test fixture can opt in outside production. Other methods at those public paths remain authenticated. Tauri desktop/debug uses a native-issued token. The route table's “current controls” column is an earlier baseline and has not yet been rewritten row-by-row; use the implementation delta below for current side-effect approval coverage.
+**Important:** bearer authentication protects API routes except the method-scoped `GET /api/health`, `GET /api/auth/session`, and `POST /api/designer/session` endpoints. The Designer exchange additionally requires a trusted Tauri origin and valid pairing code. The non-production dev server enables browser session bootstrap by default, binds to `127.0.0.1`, and checks the local same-origin/Fetch Metadata; `ONECORE_ALLOW_BROWSER_DEV_BOOTSTRAP=false` disables it. Production mode and a configured native `ONECORE_API_TOKEN` keep HTTP bootstrap closed. Other methods at those public paths remain authenticated. Tauri desktop/debug uses a native-issued token. The route table's “current controls” column is an earlier baseline and has not yet been rewritten row-by-row; use the implementation delta below for current side-effect approval coverage.
 
 Risk classes:
 - **Read** — read-only route; still requires authentication in the target design.
@@ -110,7 +110,7 @@ This is the current classification of registered route templates. The caller/han
 
 ## 3. Original implementation baseline (2026-11-15)
 
-- Bearer sessions protect API routes; Tauri desktop/debug obtains its 256-bit token through native IPC. Normal browser-development startup has no authenticated API session.
+- Bearer sessions protect API routes; Tauri desktop/debug obtains its 256-bit token through native IPC. The non-production browser dev server issues an in-memory session on loopback; production remains closed.
 - `X-OneCore-Approval` is allowed by CORS and is used by browser search/read calls.
 - `evaluateSideEffectApproval` records actor, scope, resource, decision, and timestamp in the agent journal.
 - Explicit approval is now checked for model download/manage, filesystem directory creation, project-record deletion, SSH connection tests, browser network reads/searches, GitHub/Telegram verification, project file writes, terminal execution, mutating Git, and undo.
@@ -128,7 +128,7 @@ The current implementation extends the earlier client-controlled approval baseli
 - Project file reads return the SHA-256 of the bytes read. File writes require that hash, or `null` for a new file, and reject changed targets with HTTP 409 before replacement.
 - Internal agent/model-memory writes and delayed confirmations also carry expected file versions; undo checks the logged post-write hash before restore/delete.
 - Agent task changes are proposals until accepted through the ticket-gated task proposal route.
-- This is not yet a complete API permission policy: full route-to-caller classification and the validated operation preview remain open. Browser development stays fail-closed until a trusted bootstrap exists; Tauri desktop/debug uses native IPC.
+- This is not yet a complete API permission policy: full route-to-caller classification and the validated operation preview remain open. Browser development is restricted to the loopback-bound non-production server, but this does not authenticate same-user local processes; Tauri desktop/debug uses native IPC.
 
 ## 4. Cross-cutting controls and gaps
 
@@ -158,7 +158,7 @@ Regression coverage in `tests/integration.test.ts` asserts the canonical UI iden
 
 ## 4. High-priority findings
 
-1. **Browser-development API remains unavailable:** Origin-only bootstrap is disabled because it cannot distinguish OneCoreAI from another same-user process; a trusted launcher/native handshake is required before re-enabling it.
+1. **Browser-development bootstrap is dev-only:** the non-production server binds to loopback and checks same-origin/Fetch Metadata, but does not distinguish another process running as the same user. Keep production and native-token bootstrap closed and do not widen the bind/origin policy.
 2. **Route coverage and operation preview remain incomplete:** guarded Class C routes use action-bound tickets, but not every mutating route has an explicit, reviewed policy and the confirmation UI does not show a complete validated operation manifest.
 3. **Agent task writes now require confirmation:** `executeProjectTask()` returns create/update proposals without persisting them. The user reviews the proposal card; the apply route requires an action-bound `project.task.mutate` ticket and rejects stale task state. Direct task CRUD routes remain authenticated Class B operations initiated by the project/task UI.
 4. **Journal trust boundary:** client-submitted journal events must not be treated as authoritative security evidence.
@@ -172,7 +172,7 @@ Regression coverage in `tests/integration.test.ts` asserts the canonical UI iden
 - Missing, malformed, expired, and incorrect token.
 - Token is not accepted from query parameters.
 - Allowed and disallowed Origin/Fetch Metadata combinations.
-- Tauri desktop/debug native-token startup and browser-development bootstrap denial by default.
+- Tauri desktop/debug native-token startup, browser-development bootstrap denial in production, and explicit opt-out coverage.
 - Wrong HTTP methods at public auth/health paths remain authenticated.
 - Journal read, SSE, and event ingestion access policy.
 - No token value in logs, settings files, or URLs.

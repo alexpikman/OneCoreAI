@@ -810,7 +810,7 @@ export async function scanSystemWorkflowGraph(rootDir: string): Promise<SystemWo
       emittedEvents: ['auth:session_verified', 'dead:401_403_auth'],
       microFeatures: [
         'Packaged Tauri: нативный токен без Origin-bootstrap (/api/auth/session -> 403)',
-        'Dev/Browser режим: Origin-trusted bootstrap сессии (отмечен как weak gap в матрице)',
+        'Dev/Browser режим: bootstrap только для same-origin на loopback; production выключен, same-user процессы не аутентифицируются',
         'Designer session token изолирован только на /api/designer/*',
       ],
       sourceFiles: ['server/app.ts'],

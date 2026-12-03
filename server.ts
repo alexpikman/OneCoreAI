@@ -41,17 +41,20 @@ async function startServer() {
   initializeOperationRegistry();
   recoverAgentJournal();
   const appRoot = process.env.ONECORE_APP_ROOT?.trim() || process.cwd();
-  const app = createApiApp(appRoot);
-  const PORT = resolvePort();
-  const requestedHost = process.env.HOST?.trim() || '';
-  const backendOnly = process.env.ONECORE_BACKEND_ONLY === 'true';
-  const strictLoopback = process.env.ONECORE_STRICT_LOOPBACK === 'true';
   const isBundledBackend =
     typeof __filename === 'string' && path.basename(__filename) === 'backend.cjs';
   const isProduction =
     process.env.NODE_ENV === 'production' ||
     process.argv.includes('--production') ||
     isBundledBackend;
+  const allowBrowserDevBootstrap =
+    !isProduction && process.env.ONECORE_ALLOW_BROWSER_DEV_BOOTSTRAP?.trim().toLowerCase() !== 'false';
+  const app = createApiApp(appRoot, { allowBrowserDevBootstrap });
+  const PORT = resolvePort();
+  const requestedHost = process.env.HOST?.trim() || '';
+  const backendOnly = process.env.ONECORE_BACKEND_ONLY === 'true';
+  const strictLoopback =
+    allowBrowserDevBootstrap || process.env.ONECORE_STRICT_LOOPBACK === 'true';
 
   const httpServer = http.createServer(app);
   let closeViteServer: (() => Promise<void>) | undefined;
@@ -118,8 +121,9 @@ export const removeStyle = (id) => {
     !LOOPBACK_HOSTS.has(normalizedRequestedHost)
       ? requestedHost
       : undefined;
-  const targetHost =
-    backendOnly || strictLoopback
+  const targetHost = allowBrowserDevBootstrap
+    ? '127.0.0.1'
+    : backendOnly || strictLoopback
       ? requestedHost || '127.0.0.1'
       : explicitPublicHost;
 

@@ -1,5 +1,7 @@
 # Current Work
 
+**Status snapshot:** 2026-12-03T11:04:30+03:00 · **Roadmap:** 66% (92/140 tracked checklist items). See [English progress dashboard](./ROADMAP_PROGRESS.md) or [русскую версию](./ROADMAP_PROGRESS.ru.md). The active phase is Phase 2.
+
 ## 1. Current version and project state
 - Product: OneCoreAI (ONE CORE AI).
 - Developer: Александр Пикман (`alexpikman`).
@@ -11,6 +13,8 @@
 - Product is in active development; it is not production-ready.
 
 ## 2. Last confirmed milestone
+- Operation records now persist individually; on restart, unfinished operations and journal events become `interrupted` and are not replayed.
+- The Windows installer workflow now builds `.exe` and `.msi` files as an Actions artifact by default; the verified manual run uploaded both without publishing a release.
 - The Projects workspace now uses the shared page layout, a full-width project list, a project context panel, and a per-project plan modal.
 - Global Tasks and Processes pages now support cross-project lists and project filters; task records remain stored under their owning project ID.
 - Project-scoped subagents can list and read approved knowledge documents through the existing agent executor.
@@ -20,13 +24,14 @@
 ## 3. Implemented capabilities
 - Local API Host/Origin/Fetch Metadata validation, short-lived bearer sessions for protected routes, and canonical project path checks.
 - Public bearer-auth exceptions are method-scoped to the health probe, gated session bootstrap, and trusted Tauri pairing-code exchange; alternate methods remain protected and have regression coverage.
-- Browser development launch smoke test: app route returned HTTP 200 and `/api/auth/session` returned HTTP 403 as intended. Native Tauri compile/runtime remains unverified because MSVC `link.exe` is not installed on the current host.
+- Browser development launch smoke test: the web route returned HTTP 200, same-origin `/api/auth/session` returned HTTP 200, and an untrusted Origin returned HTTP 403. Integration tests also verify the explicit opt-out and production denial. Native Tauri compile/runtime remains unverified because MSVC `link.exe` is not installed on the current host.
 - Windows-specific project-path rejection for reserved names, alternate data streams, trailing dots/spaces, and invalid path characters.
 - Central project tool permissions and explicit approvals for file writes, terminal commands, mutating Git operations, and undo.
 - OS credential storage integrations for Windows Credential Manager, macOS Keychain, and Linux Secret Service.
 - Linux/Windows CI for encoding, TypeScript checks, integration tests, and production builds.
 - Project Agent task context and task operations, ranked project-file context, provider token/capability reporting.
 - Standard chat streaming, request cancellation, parent/child operation registry, operation list/detail/cancel API, and journal terminal-state correlation.
+- Durable operation recovery marks unfinished work as interrupted. Idempotency, duplicate detection, and universal side-effect reconciliation remain open.
 - Verification Gate for persisted file writes, file undo, and command exit/timeout/cancellation outcomes.
 - Static/dynamic navigation, independent left/right menu visibility controls, and versioned agent knowledge.
 - Project workspace UI: one optional plan per project, edited in a modal; project context cards link to global Tasks and Processes views.
@@ -38,13 +43,13 @@
 - Multi-agent roles and procedures are available as knowledge; full Manager/Dispatcher orchestration is not implemented.
 
 ## 4. Unfinished work
-- Tauri desktop/debug uses a Rust-generated CSPRNG bearer token delivered through native IPC. Browser-development session bootstrap is disabled by default because Origin cannot authenticate a same-user process; browser dev has no API access until a trusted launcher/native handshake is added.
+- Tauri desktop/debug uses a Rust-generated CSPRNG bearer token delivered through native IPC. Non-production browser development now obtains an in-memory session on a forced `127.0.0.1` bind with same-origin/Fetch Metadata checks; `ONECORE_ALLOW_BROWSER_DEV_BOOTSTRAP=false` opts out. This is not same-user process authentication.
 - Primary/global/role-scoped subagent provider keys, GitHub PAT, Telegram gateway tokens, and cloud-fallback key use server-side Vault references and Security controls. Provider base URLs are resolved from the settings manifest, not request payloads. SSH private keys remain path references managed by the OS agent; passphrase lifecycle remains to be audited.
 - Complete the route-by-route permission audit and close any remaining side-effect gaps. Guarded operations now use one-time tickets bound to the authenticated session, scope, resource, and canonical method/path/query/body hash.
 - ACT-generated task changes now appear as a proposal card and are saved only after user confirmation through an action-bound ticket; batch validation checks each task's expected state before persisting.
 - GodPro activation now requires a ticket after the three-stage warning checks; legacy approval booleans and `X-OneCore-Approval` no longer authorize guarded actions.
 - Project file API, agent/model-memory writes, confirmed deletes, undo, and action-log mutations now share a project-scoped `proper-lockfile` lock across OneCore processes; expected SHA-256 checks and same-directory replacement remain. Lock contention returns HTTP 409. Non-cooperating external apps can still race; this is not a mandatory OS-level lock.
-- Repo-sync and selected local model/runtime approval dialogs now show the action and relevant target/model parameters without exposing credentials or download URLs. Extend action previews to remaining guarded routes, finish the route policy matrix, decide whether to add a trusted browser-dev launcher, implement parent-waits-for-children semantics, and add restart recovery.
+- Repo-sync and selected local model/runtime approval dialogs now show the action and relevant target/model parameters without exposing credentials or download URLs. Extend previews to remaining guarded routes, finish the route policy matrix, and implement parent-waits-for-children semantics.
 - Extend Verification Gate to task acceptance criteria, Git post-state, and pipeline artifacts; make server operation events authoritative across all execution paths.
 - Implement or explicitly disable unsupported SSH/Docker execution paths and remaining agent tools.
 - Complete Project Agent/Subagent streaming and end-to-end delegation.
@@ -52,17 +57,19 @@
 - Audit SSRF, file browser, model downloads, provider proxies, request validation, and rate limits.
 
 ## 5. Known problems and limitations
-- Tauri desktop/debug uses a native-issued bearer token. Browser-development session bootstrap is disabled by default; same-user process authentication requires a trusted launcher/native channel before browser dev can regain API access.
+- Tauri desktop/debug uses a native-issued bearer token. Browser-development bootstrap remains strictly development-only and can be disabled with `ONECORE_ALLOW_BROWSER_DEV_BOOTSTRAP=false`; production and configured native-token startup reject HTTP bootstrap. It does not authenticate same-user processes.
 - Primary provider secrets are no longer returned by `/api/settings`; provider proxy routes resolve them by configured provider ID. Subagent provider resolution is now included; GitHub PAT, Telegram gateway tokens, cloud-fallback key, and provider/subagent keys have server-side Vault APIs; SSH agent/passphrase lifecycle and broader request-path/SSRF audit remain unfinished.
 - Parent-directory swap races are not fully eliminated by current Node path revalidation.
 - Fallback vault migration uses per-vault salt and scrypt N=32768; the machine-bound seed remains weaker than OS keychain storage and cannot be recovered on another machine without re-entering secrets.
-- Cancellation now propagates through registered API parent/child operations and selected provider/agent/project-command paths; pipeline/subagent coverage and Windows process-tree termination remain incomplete.
+- Cancellation now propagates through registered API parent/child operations and selected provider/agent/project-command paths; coverage is not yet universal across pipelines and subagents.
 - Verification checks currently cover file persistence/undo and command exit/timeout/cancellation, not semantic task acceptance or Git/pipeline outcomes.
 - Knowledge documents define target team workflows, but runtime handoff validation and Manager/Dispatcher control flow remain incomplete.
 - Some navigation destinations still share routes or placeholder content; see the navigation architecture document.
 - Processes currently use the existing agent journal event model and manual refresh; there is not yet a separate persisted Process domain entity or dedicated live stream for the Processes page.
 
 ## 6. Latest verification
+- 2026-12-03: `npm test` passed 122/122, `npm run lint`, and `npm run build` passed after restoring loopback-only browser development bootstrap. Live dev-server smoke test returned HTTP 200 for `/`, HTTP 200 for same-origin session bootstrap, and HTTP 403 for an untrusted Origin.
+- 2026-12-03: Windows installer workflow succeeded on `main`; NSIS `.exe` and WiX `.msi` were uploaded as Actions artifacts, with no GitHub Release published. [Workflow run](https://github.com/alexpikman/OneCoreAI/actions/runs/47061317392).
 - CI run `43728396368` for commit `6a1eaeb` passed on Ubuntu and Windows: encoding, TypeScript check, integration tests, and production build.
 - CI run `43728876162` for commit `dac0a2d` passed on Ubuntu and Windows: encoding, TypeScript check, integration tests, and production build.
 - CI run `43730271200` for commit `4e07cf7` passed on Ubuntu and Windows after bearer-session and Windows path validation changes.
@@ -73,10 +80,9 @@
 - CI run `43982373963` for commit `2ec0901` passed on Ubuntu and Windows: encoding, TypeScript check, integration tests, and production build.
 - CI run `43982545913` for commit `371dc9c` passed on Ubuntu and Windows: encoding, TypeScript check, integration tests, and production build.
 
-- No local npm checks or runtime/browser checks were run for this documentation reorganization.
 
 ## 7. Next recommended task
-- Verify the revised four-tab ProjectModal in browser/runtime: fixed geometry across tab changes, project metadata/counts, local/SSH/GitHub folder configuration, task CRUD, plan save, and permissions in light/dark themes.
+- Continue Phase 2 only: finish the authenticated session/token model, audit remaining secret-bearing browser state and SSH lifecycle, verify browser-to-local API paths in Tauri and browser-development modes, and ensure secrets are absent from logs and plain manifests.
 
 
 ## 8. Unified non-chat Layout migration
