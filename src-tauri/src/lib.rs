@@ -20,6 +20,24 @@ fn directory_has_entries(path: &Path) -> bool {
         .unwrap_or(false)
 }
 
+fn node_compatible_path(path: &Path) -> PathBuf {
+    #[cfg(windows)]
+    {
+        let value = path.as_os_str().to_string_lossy();
+        if let Some(unc_path) = value.strip_prefix(r"\\?\UNC\") {
+            return PathBuf::from(format!(r"\\{unc_path}"));
+        }
+        if let Some(path) = value.strip_prefix(r"\\?\") {
+            let path = Path::new(path);
+            if path.is_absolute() {
+                return path.to_path_buf();
+            }
+        }
+    }
+
+    path.to_path_buf()
+}
+
 fn resolve_app_data_dir(app: &tauri::AppHandle) -> Result<PathBuf, String> {
     let app_data = app
         .path()
@@ -150,11 +168,13 @@ fn find_packaged_resources(app: &tauri::AppHandle) -> Result<PathBuf, String> {
 
 fn start_packaged_backend(app: &tauri::AppHandle) -> Result<BackendRuntime, String> {
     let resource_dir = find_packaged_resources(app)?;
-    let node = resource_dir.join("node.exe");
-    let backend = resource_dir.join("backend.cjs");
+    let node = node_compatible_path(&resource_dir.join("node.exe"));
+    let node_resource_dir = node_compatible_path(&resource_dir);
+    let backend = node_compatible_path(&resource_dir.join("backend.cjs"));
 
     let session_token = create_backend_session_token()?;
     let app_data = resolve_app_data_dir(app)?;
+    let node_app_data = node_compatible_path(&app_data);
     fs::create_dir_all(&app_data)
         .map_err(|error| format!("Could not create application data directory: {error}"))?;
     let log_path = app_data.join("backend.log");
@@ -194,12 +214,12 @@ fn start_packaged_backend(app: &tauri::AppHandle) -> Result<BackendRuntime, Stri
         command
             .arg("-e")
             .arg("require(process.env.ONECORE_BACKEND_SCRIPT)")
-            .current_dir(&app_data)
+            .current_dir(&node_app_data)
             .env("NODE_ENV", "production")
             .env("ONECORE_BACKEND_ONLY", "true")
-            .env("ONECORE_APP_ROOT", &resource_dir)
+            .env("ONECORE_APP_ROOT", &node_resource_dir)
             .env("ONECORE_BACKEND_SCRIPT", &backend)
-            .env("ONECORE_HOME", &app_data)
+            .env("ONECORE_HOME", &node_app_data)
             .env("ONECORE_API_TOKEN", &session_token)
             .env("HOST", "127.0.0.1")
             .env("PORT", port.to_string())
@@ -220,6 +240,7 @@ fn start_packaged_backend(app: &tauri::AppHandle) -> Result<BackendRuntime, Stri
                     child: Mutex::new(Some(child)),
                 });
             }
+
             Err(error) => {
                 last_error = error;
                 let _ = child.kill();
@@ -351,4 +372,26 @@ pub fn run() {
                 }
             }
         });
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::node_compatible_path;
+    use std::path::{Path, PathBuf};
+
+    #[test]
+    fn node_compatible_path_removes_windows_extended_prefixes() {
+        assert_eq!(
+            node_compatible_path(Path::new(r"\\?\C:\Program Files\ONE CORE AI\backend.cjs")),
+            PathBuf::from(r"C:\Program Files\ONE CORE AI\backend.cjs")
+        );
+        assert_eq!(
+            node_compatible_path(Path::new(r"\\?\UNC\server\share\backend.cjs")),
+            PathBuf::from(r"\\server\share\backend.cjs")
+        );
+        assert_eq!(
+            node_compatible_path(Path::new(r"C:\Program Files\ONE CORE AI\backend.cjs")),
+            PathBuf::from(r"C:\Program Files\ONE CORE AI\backend.cjs")
+        );
+    }
 }

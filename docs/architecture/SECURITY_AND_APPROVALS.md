@@ -24,8 +24,8 @@ Confirmed in `server/app.ts`:
 - Bearer authentication protects `/api` routes except the method-scoped `GET /api/health` probe, `GET /api/auth/session` bootstrap, and `POST /api/designer/session` pairing-code exchange. Other methods at those paths remain authenticated and are covered by the integration test.
 - `GET /api/auth/session` issues a session only when the non-production browser bootstrap fixture is explicitly enabled and the request has a trusted client origin. The Designer exchange requires a valid, short-lived pairing code and a trusted Tauri origin.
 - Packaged Tauri generates a 256-bit token in Rust, passes it to the backend process, and exposes it to the frontend only through a native Tauri command.
-- Normal browser-development startup no longer issues API sessions from an Origin alone; browser dev therefore cannot use the authenticated API by default. Tauri desktop/debug obtains its bearer token through native IPC.
-- The integration-test harness can explicitly enable browser session bootstrap for its local fixture; this option is disabled by default and cannot override production mode.
+- Standalone browser development can obtain an in-memory bearer session only through the non-production dev server. That server binds to `127.0.0.1`; bootstrap still requires a trusted local same-origin request and browser Fetch Metadata checks. Set `ONECORE_ALLOW_BROWSER_DEV_BOOTSTRAP=false` to disable it.
+- Production mode and a configured native `ONECORE_API_TOKEN` keep HTTP session bootstrap closed. The integration-test harness can explicitly enable its fixture only outside production and when the opt-out is unset.
 
 These controls reduce exposure to remote websites and non-loopback network access. They do not authenticate a local process and are not a substitute for a server-issued session credential.
 
@@ -161,7 +161,7 @@ Read-only Git operations and file reads are not Class C solely because they use 
 
 ## 4. Local Session Token status and remaining design
 
-Tauri desktop/debug has a native-issued bearer-token boundary. Browser-development session bootstrap is disabled by default because a browser cannot distinguish OneCoreAI from another process running as the same OS user. A future browser-dev API must use a trusted launcher or native handshake; restoring Origin-only bootstrap would reintroduce the weakness.
+Tauri desktop/debug has a native-issued bearer-token boundary. Standalone browser development uses a narrower dev-only boundary: the non-production server binds to `127.0.0.1`, issues a process-memory session only for trusted local same-origin requests, and checks Fetch Metadata. `ONECORE_ALLOW_BROWSER_DEV_BOOTSTRAP=false` disables this path; production mode and a configured native `ONECORE_API_TOKEN` cannot enable it. This is not process-level authentication: another process running as the same OS user is not distinguished, so this must not be exposed beyond loopback or treated as a production login.
 
 Required properties for the remaining bootstrap work:
 
@@ -171,12 +171,12 @@ Required properties for the remaining bootstrap work:
 - Compare token material safely and reject missing, malformed, or incorrect values without throwing.
 - Do not log token values.
 - Scope the token to the lifetime of the backend process; restart invalidates old tokens.
-- Keep the bootstrap/handshake path narrowly scoped to the actual desktop and development launch modes.
+- Keep browser bootstrap limited to the non-production loopback-bound dev server; honor the explicit opt-out and keep production/native-token startup closed.
 - Do not treat a loopback source address alone as proof that a browser request is trusted.
 - Require exact Origin policy and Fetch Metadata checks in addition to authentication for browser-facing requests.
 - Preserve a documented path for non-browser local clients and automated integration tests.
 
-A token handshake is security-sensitive. It must not become an unauthenticated endpoint that returns the token to any webpage able to reach localhost. The current supported authenticated development path is Tauri debug; standalone browser development intentionally has no authenticated API access until a trusted launcher/native handshake is designed.
+A token bootstrap is security-sensitive. It must not become an unauthenticated endpoint that returns the token to any webpage able to reach localhost. The supported browser-development path is restricted to the loopback-bound dev server and same-origin local browser context; it does not authenticate same-user processes. Tauri desktop/debug continues to use native IPC, and production bootstrap remains disabled.
 
 ## 5. Recommended Approval Ticket protocol
 

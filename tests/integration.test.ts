@@ -1368,7 +1368,7 @@ test('local API requires a bearer session for protected endpoints', async () => 
   assert.equal(authenticated.status, 200);
 });
 
-test('browser development session bootstrap is disabled unless explicitly enabled by a test host', async () => {
+test('browser development session bootstrap is disabled by default', async () => {
   const server = createApiApp(process.cwd()).listen(0, '127.0.0.1');
   await new Promise<void>((resolve) => server.once('listening', resolve));
   const address = server.address();
@@ -1382,6 +1382,46 @@ test('browser development session bootstrap is disabled unless explicitly enable
     assert.equal(response.status, 403);
     const result = await response.json() as { error?: string };
     assert.match(result.error ?? '', /dev-bootstrap отключён/i);
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+test('browser development session bootstrap can be explicitly disabled', async () => {
+  const previousSetting = process.env.ONECORE_ALLOW_BROWSER_DEV_BOOTSTRAP;
+  process.env.ONECORE_ALLOW_BROWSER_DEV_BOOTSTRAP = 'false';
+  const app = createApiApp(process.cwd(), { allowBrowserDevBootstrap: true });
+  if (previousSetting === undefined) delete process.env.ONECORE_ALLOW_BROWSER_DEV_BOOTSTRAP;
+  else process.env.ONECORE_ALLOW_BROWSER_DEV_BOOTSTRAP = previousSetting;
+
+  const server = app.listen(0, '127.0.0.1');
+  await new Promise<void>((resolve) => server.once('listening', resolve));
+  const address = server.address();
+  assert.ok(address && typeof address === 'object');
+
+  try {
+    const response = await fetch(`http://127.0.0.1:${address.port}/api/auth/session`);
+    assert.equal(response.status, 403);
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+test('browser development session bootstrap cannot be enabled in production', async () => {
+  const previousNodeEnv = process.env.NODE_ENV;
+  process.env.NODE_ENV = 'production';
+  const app = createApiApp(process.cwd(), { allowBrowserDevBootstrap: true });
+  if (previousNodeEnv === undefined) delete process.env.NODE_ENV;
+  else process.env.NODE_ENV = previousNodeEnv;
+
+  const server = app.listen(0, '127.0.0.1');
+  await new Promise<void>((resolve) => server.once('listening', resolve));
+  const address = server.address();
+  assert.ok(address && typeof address === 'object');
+
+  try {
+    const response = await fetch(`http://127.0.0.1:${address.port}/api/auth/session`);
+    assert.equal(response.status, 403);
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }

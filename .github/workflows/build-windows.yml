@@ -89,6 +89,47 @@ jobs:
           releaseDraft: false
           prerelease: false
 
+      - name: Smoke test installed Windows app startup
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $msi = Get-ChildItem "src-tauri\target\release\bundle\msi" -Filter "*.msi" | Select-Object -First 1
+          if (-not $msi) { throw "Windows MSI was not produced" }
+
+          $target = Join-Path $env:RUNNER_TEMP "onecore-ai-smoke"
+          $extractLog = Join-Path $env:RUNNER_TEMP "onecore-ai-msi-extract.log"
+          $extract = Start-Process -FilePath "msiexec.exe" -ArgumentList @(
+            "/a", $msi.FullName, "/qn", "TARGETDIR=$target", "/l*v", $extractLog
+          ) -Wait -PassThru
+          if ($extract.ExitCode -notin @(0, 3010)) {
+            if (Test-Path $extractLog) { Get-Content $extractLog -Tail 80 }
+            throw "Could not extract the Windows MSI (exit $($extract.ExitCode))"
+          }
+
+          $app = Get-ChildItem $target -Filter "onecore-ai.exe" -Recurse | Select-Object -First 1
+          if (-not $app) { throw "Installed application executable was not found" }
+
+          $process = Start-Process -FilePath $app.FullName -WorkingDirectory $app.DirectoryName -PassThru
+          Start-Sleep -Seconds 10
+          $process.Refresh()
+          if ($process.HasExited) {
+            $logs = @(
+              (Join-Path $env:APPDATA "com.onecoreai.app\backend.log"),
+              (Join-Path $env:APPDATA "com.kovastudio.app\backend.log")
+            )
+            foreach ($log in $logs) {
+              if (Test-Path $log) {
+                Get-Content $log -Tail 80
+              }
+            }
+            throw "Installed application exited during startup (exit $($process.ExitCode))"
+          }
+
+          [void]$process.CloseMainWindow()
+          if (-not $process.WaitForExit(10000)) {
+            Stop-Process -Id $process.Id -Force
+          }
+
       - name: Upload Windows installers as GitHub Actions Artifact
         uses: actions/upload-artifact@v4
         with:
