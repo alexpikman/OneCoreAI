@@ -6481,6 +6481,8 @@ test('navigation restructuring migration upgrades saved 10-group layouts safely 
   assert.equal(migrated.groups.find((group) => group.id === 'logs')?.items.some((item) => item.id === 'agent-history'), false);
 
   const migratedIntegrations = migrated.groups.find((g) => g.id === 'integrations');
+  assert.equal(migratedIntegrations?.label, 'Интеграции');
+  assert.equal(migratedIntegrations?.icon, 'puzzle');
   assert.equal(migratedIntegrations?.items.find((item) => item.id === 'terminal')?.label, 'Мой терминал');
   assert.equal(migratedIntegrations?.items.find((item) => item.id === 'browser')?.visible, false);
 
@@ -6490,6 +6492,19 @@ test('navigation restructuring migration upgrades saved 10-group layouts safely 
 
   const migratedContext = migrated.groups.find((g) => g.id === 'context');
   assert.ok(migratedContext?.items.some((item) => item.id === 'memory'));
+
+  const customizedLegacyLayout = structuredClone(legacyLayout);
+  customizedLegacyLayout.groups.reverse();
+  const customizedTools = customizedLegacyLayout.groups.find((group) => group.id === 'tools');
+  assert.ok(customizedTools);
+  customizedTools.label = 'Мои инструменты';
+  customizedTools.icon = 'plug';
+  const customizedMigration = migrateNavigationLayout(customizedLegacyLayout) as NavigationLayoutConfig;
+  const customizedIntegrations = customizedMigration.groups.find((group) => group.id === 'integrations');
+  assert.equal(customizedMigration.groups[0].id, 'logs');
+  assert.equal(customizedIntegrations?.label, 'Мои инструменты');
+  assert.equal(customizedIntegrations?.icon, 'plug');
+  assert.equal(customizedIntegrations?.items.find((item) => item.id === 'browser')?.visible, false);
 
   // Invalid layout without object/groups stays rejected by validateNavigationLayout
   assert.equal(validateNavigationLayout(migrateNavigationLayout({ schemaVersion: 1, groups: [] })).valid, false);
