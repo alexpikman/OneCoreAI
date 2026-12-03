@@ -336,7 +336,6 @@ export const NAV_GROUPS: NavigationGroup[] = [
     items: [
       { id: 'operations-log', label: 'Журнал операций', icon: 'journal', tab: 'operations-log' },
       { id: 'tasks-history', label: 'История задач', icon: 'clipboard', tab: 'tasks-history' },
-      
     ],
   },
 ];
