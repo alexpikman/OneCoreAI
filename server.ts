@@ -4,7 +4,7 @@ import http from 'http';
 import path from 'path';
 import { createApiApp } from './server/app';
 import { flushAgentJournal } from './server/agentJournal';
-import { stopLlamaCppServer } from './server/llamaCppRuntime';
+import { autoStartLlamaCppServer, stopLlamaCppServer } from './server/llamaCppRuntime';
 import { stopVoiceServer } from './server/voiceServerRuntime';
 
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
@@ -139,6 +139,9 @@ export const removeStyle = (id) => {
     const address = httpServer.address();
     const actualPort = address && typeof address === 'object' ? address.port : PORT;
     console.log(`ONE CORE AI server listening on http://localhost:${actualPort}`);
+    void autoStartLlamaCppServer().catch((error) => {
+      console.warn('Automatic llama.cpp startup was skipped:', error instanceof Error ? error.message : error);
+    });
   };
 
   if (targetHost) {
