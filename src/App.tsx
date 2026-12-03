@@ -17,6 +17,7 @@ import { InstructionsCatalogPage } from './pages/ai-resources/InstructionsCatalo
 import { IntelligenceLibraryPage } from './pages/ai-resources/IntelligenceLibraryPage';
 import { LlamaServerModelsPage } from './pages/ai-resources/LlamaServerModelsPage';
 import { LlamaServerSettingsPage } from './pages/ai-resources/LlamaServerSettingsPage';
+import { OneCoreConstructPage } from './pages/ai-resources/OneCoreConstructPage';
 import { ProvidersPage } from './pages/ai-resources/ProvidersPage';
 import { SkillsDirectoryPage } from './pages/ai-resources/SkillsDirectoryPage';
 import { SubAgentsPage } from './pages/ai-resources/SubAgentsPage';
@@ -256,6 +257,8 @@ export default function App() {
         );
       case 'models':
         return renderModelsTab();
+      case 'one-core-construct':
+        return <OneCoreConstructPage />;
       case 'directories':
         return <DirectoriesPage />;
       case 'skills':

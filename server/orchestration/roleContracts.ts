@@ -1,3 +1,5 @@
+import { readOccConfig } from '../occ/occManager';
+
 export type ModelTier = 'lightweight' | 'standard' | 'strong';
 
 export interface RoleCapabilityContract {
@@ -103,10 +105,32 @@ export const ROLE_CONTRACTS: Record<string, RoleCapabilityContract> = {
   },
 };
 
+function mergeRoleOverride(base: RoleCapabilityContract): RoleCapabilityContract {
+  const override = readOccConfig().roleOverrides?.[base.roleKey];
+  if (!override) return base;
+  return {
+    ...base,
+    ...(override.title ? { title: override.title } : {}),
+    ...(typeof override.readOnly === 'boolean' ? { readOnly: override.readOnly } : {}),
+    ...(override.modelTier ? { modelTier: override.modelTier } : {}),
+    ...(Array.isArray(override.allowedCapabilities)
+      ? { allowedCapabilities: [...override.allowedCapabilities] }
+      : {}),
+  };
+}
+
+export function getEffectiveRoleContracts(): Record<string, RoleCapabilityContract> {
+  const result: Record<string, RoleCapabilityContract> = {};
+  for (const [key, contract] of Object.entries(ROLE_CONTRACTS)) {
+    result[key] = mergeRoleOverride(contract);
+  }
+  return result;
+}
+
 export function resolveRoleContract(roleInput: string): RoleCapabilityContract {
   const normalized = roleInput.trim().toLowerCase().replace(/^role[.-]/, '');
-  if (normalized === 'reviewer') return ROLE_CONTRACTS.analyst;
-  return ROLE_CONTRACTS[normalized] ?? ROLE_CONTRACTS.analyst;
+  if (normalized === 'reviewer') return mergeRoleOverride(ROLE_CONTRACTS.analyst);
+  return mergeRoleOverride(ROLE_CONTRACTS[normalized] ?? ROLE_CONTRACTS.analyst);
 }
 
 export function intersectCapabilities(projectAllowedTools: string[], contract: RoleCapabilityContract): string[] {

@@ -21,8 +21,29 @@ import {
 } from '../projectAgent';
 import { getProjectById } from '../projectsManager';
 import { assertProjectToolAllowed } from '../permissionManager';
+import { readOccConfig } from '../occ/occManager';
 
 const pendingConfirmations = new Map<string, CriticalActionConfirmationRequest & { createdAtMs: number }>();
+
+export function pruneExpiredPendingConfirmations(ttlMsOverride?: number, nowMs = Date.now()): number {
+  const configuredTtl =
+    typeof ttlMsOverride === 'number' && Number.isFinite(ttlMsOverride) && ttlMsOverride > 0
+      ? ttlMsOverride
+      : readOccConfig().orchestrationLimits.godModeConfirmTtlMs;
+  let pruned = 0;
+  for (const [id, entry] of pendingConfirmations.entries()) {
+    if (nowMs - entry.createdAtMs >= configuredTtl) {
+      pendingConfirmations.delete(id);
+      pruned += 1;
+    }
+  }
+  return pruned;
+}
+
+export function getPendingCriticalConfirmationsCount(ttlMsOverride?: number): number {
+  pruneExpiredPendingConfirmations(ttlMsOverride);
+  return pendingConfirmations.size;
+}
 
 const DESTRUCTIVE_SHELL_RE =
   /(?:\brm\s+-[a-z]*r|\bformat(?:\.com|\s+[a-z]:|\s|$)|\bdiskpart\b|\bmkfs\b|\bdd\s+if=|\bshutdown\b|\breboot\b|\bpoweroff\b|\bhalt\b|\bdel\s+\/[sfq]|\brmdir\s+\/s|\bremove-item\b[^\n]*-recurse|\breg\s+(?:delete|add)\b|\bsudo\b|\bsu\s+-|\bkillall\b|\bpkill\b|\btaskkill\b|\bchown\b|\bchmod\s+777|\btruncate\s+-s\s+0|:\(\)\s*\{\s*:\|\:&\s*\}\s*;)/i;
@@ -184,7 +205,9 @@ export function createPendingCriticalConfirmation(input: {
   rule: CriticalGodModeRule;
   targetSummary: string;
   operationId?: string;
+  createdAtMs?: number;
 }): CriticalActionConfirmationRequest {
+  pruneExpiredPendingConfirmations();
   const id = `god-confirm-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
   const entry: CriticalActionConfirmationRequest = {
     id,
@@ -203,7 +226,7 @@ export function createPendingCriticalConfirmation(input: {
     status: 'pending',
   };
 
-  pendingConfirmations.set(id, { ...entry, createdAtMs: Date.now() });
+  pendingConfirmations.set(id, { ...entry, createdAtMs: input.createdAtMs ?? Date.now() });
   while (pendingConfirmations.size > 256) {
     const oldest = pendingConfirmations.keys().next().value;
     if (!oldest) break;
@@ -230,6 +253,7 @@ export function createPendingCriticalConfirmation(input: {
 }
 
 export function rejectPendingCriticalConfirmation(confirmationId: string): CriticalActionConfirmationRequest | null {
+  pruneExpiredPendingConfirmations();
   const existing = pendingConfirmations.get(confirmationId);
   if (!existing) return null;
   pendingConfirmations.delete(confirmationId);
@@ -248,6 +272,7 @@ export async function executeConfirmedCriticalAction(input: {
   filePath?: string;
   commandResult?: Awaited<ReturnType<typeof execProjectCommand>>;
 }> {
+  pruneExpiredPendingConfirmations();
   const stored = pendingConfirmations.get(input.confirmationId);
   if (!stored || stored.status !== 'pending') {
     throw new Error('Запрос на подтверждение не найден или уже устарел.');

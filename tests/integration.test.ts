@@ -42,6 +42,13 @@ import {
   MAX_WORKER_TOTAL_CHARS,
 } from '../server/orchestration/contextBuilder';
 import { getLatestTaskAttempts, prioritizePendingContextRetries, registerNeedsMoreContextRetry } from '../server/orchestration/teamOrchestrator';
+import {
+  createPendingCriticalConfirmation,
+  evaluateCriticalActionRisk,
+  getPendingCriticalConfirmationsCount,
+  pruneExpiredPendingConfirmations,
+} from '../server/orchestration/godModeGuard';
+import { resolveRoleContract } from '../server/orchestration/roleContracts';
 import { getBuiltinLinearAuditPlaybook, type PlaybookDefinition, validatePlaybook } from '../server/orchestration/playbookValidator';
 import { cancelPlaybookRun, evaluatePlaybookExpression, getPlaybookRun, runPlaybook } from '../server/orchestration/playbookEngine';
 import {
@@ -368,7 +375,7 @@ test('page-level navigation shares the primary catalog and resolves active desti
       'Журналы',
     ],
   );
-  assert.deepEqual(NAV_GROUPS.map((group) => group.items.length), [1, 6, 3, 3, 2, 5, 8, 4, 2]);
+  assert.deepEqual(NAV_GROUPS.map((group) => group.items.length), [1, 6, 3, 3, 3, 5, 8, 4, 2]);
   for (const group of NAV_GROUPS) {
     assert.ok(group.items.length <= 8, `Group ${group.id} exceeds 8 items`);
   }
@@ -406,11 +413,11 @@ test('page-level navigation shares the primary catalog and resolves active desti
   const aiAgentsGroup = NAV_GROUPS.find((group) => group.id === 'ai-agents');
   assert.deepEqual(
     aiAgentsGroup?.items.map((item) => item.id),
-    ['agent-roles', 'subagents-delegation'],
+    ['agent-roles', 'subagents-delegation', 'one-core-construct'],
   );
   assert.deepEqual(
     aiAgentsGroup?.items.map((item) => item.label),
-    ['General Agent', 'SUB Agents'],
+    ['General Agent', 'SUB Agents', 'One Core Construct'],
   );
 
   const modelsGroup = NAV_GROUPS.find((group) => group.id === 'models-group');
@@ -436,6 +443,7 @@ test('page-level navigation shares the primary catalog and resolves active desti
   assert.match(appSourceForRoutes, /case 'voice-models':[\s\S]*<VoiceSettingsPage view="models" \/>/);
   assert.match(appSourceForRoutes, /case 'voice':[\s\S]*<VoiceSettingsPage view="settings" \/>/);
   assert.match(appSourceForRoutes, /case 'subagents-delegation':[\s\S]*<SubAgentsPage \/>/);
+  assert.match(appSourceForRoutes, /case 'one-core-construct':[\s\S]*<OneCoreConstructPage \/>/);
   assert.match(appSourceForRoutes, /case 'execution-env':[\s\S]*<ExecutionEnvPage \/>/);
   assert.match(appSourceForRoutes, /case 'directories':[\s\S]*<DirectoriesPage \/>/);
 
@@ -806,6 +814,7 @@ test('shared navigation ribbon uses a single-row neutral track and pages share u
     'src/pages/ai-resources/LlamaServerSettingsPage.tsx',
     'src/pages/ai-resources/AgentTeamPage.tsx',
     'src/pages/ai-resources/SubAgentsPage.tsx',
+    'src/pages/ai-resources/OneCoreConstructPage.tsx',
     'src/pages/ai-resources/SkillsDirectoryPage.tsx',
     'src/pages/ai-resources/InstructionsCatalogPage.tsx',
     'src/pages/ai-resources/IntelligenceLibraryPage.tsx',
@@ -8416,6 +8425,225 @@ test('P0: execSystemCommandDirect strips secret env vars and terminates full pro
     fs.rmSync(workdir, { recursive: true, force: true });
   }
 });
+
+test('One Core Construct (OCC): navigation migration, registry refs, path sandbox, Class C config/file/rollback, and GOD TTL', async () => {
+  // 1. Navigation & component registry checks + legacy 9-group migration adds one-core-construct
+  assert.equal(getActiveNavigationGroup('one-core-construct', 'ui-chat'), 'Агенты');
+  assert.ok(BUILTIN_COMPONENT_REGISTRY.some((entry) => entry.id === 'page.one-core-construct'));
+  const occNavItem = NAV_GROUPS.find((g) => g.id === 'ai-agents')?.items.find((i) => i.id === 'one-core-construct');
+  assert.ok(occNavItem);
+  assert.equal(occNavItem.subItems?.length, 5);
+
+  const layoutWithoutOcc = createDefaultNavigationLayout();
+  const aiGroupWithoutOcc = layoutWithoutOcc.groups.find((g) => g.id === 'ai-agents');
+  assert.ok(aiGroupWithoutOcc);
+  aiGroupWithoutOcc.items = aiGroupWithoutOcc.items.filter((i) => i.id !== 'one-core-construct');
+  const migratedOccLayout = migrateNavigationLayout(layoutWithoutOcc) as NavigationLayoutConfig;
+  const migratedAiGroup = migratedOccLayout.groups.find((g) => g.id === 'ai-agents');
+  assert.ok(migratedAiGroup?.items.some((i) => i.id === 'one-core-construct'));
+
+  // 2. Verify every referenced file in OCC_SCENARIOS and OCC_CORE_MODULE_GROUPS exists in repo
+  const occRegSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/features/occ/occRegistry.ts'), 'utf-8');
+  const referencedPaths = new Set<string>();
+  for (const match of occRegSrc.matchAll(/(?:files:\s*\[([^\]]+)\]|extensionFile:\s*'([^']+)'|path:\s*'([^']+)')/g)) {
+    if (match[1]) {
+      for (const itemMatch of match[1].matchAll(/'([^']+)'/g)) {
+        referencedPaths.add(itemMatch[1]);
+      }
+    }
+    if (match[2]) referencedPaths.add(match[2]);
+    if (match[3]) referencedPaths.add(match[3]);
+  }
+  assert.ok(referencedPaths.size >= 15);
+  for (const relPath of referencedPaths) {
+    assert.equal(
+      fs.existsSync(path.resolve(process.cwd(), relPath)),
+      true,
+      `OCC registry references missing file: ${relPath}`,
+    );
+  }
+
+  // 3. Auth enforced on /api/occ/state
+  const unauthRes = await fetch(`${apiBaseUrl}/api/occ/state`, {
+    headers: { Origin: new URL(apiBaseUrl).origin },
+  });
+  assert.equal(unauthRes.status, 401);
+
+  // 4. Authenticated /api/occ/state returns real scanned workspace + effectiveRoles + recommendations
+  const stateRes = await jsonReq<{
+    ok: boolean;
+    state: {
+      files: Array<{ path: string; category: string }>;
+      effectiveRoles: Array<{ roleKey: string; readOnly: boolean; allowedCapabilities: string[] }>;
+      recommendations: Array<{ id: string; canAutoFix: boolean }>;
+      config: {
+        orchestrationLimits: { godModeConfirmTtlMs: number; teamMaxCycles: number };
+        presentation: { actionStatusTexts: { idle_ready: string } };
+      };
+      stats: { totalFiles: number; docsCount: number; schemasCount: number };
+    };
+  }>('/api/occ/state');
+  assert.equal(stateRes.status, 200);
+  assert.equal(stateRes.data.ok, true);
+  assert.ok(stateRes.data.state.stats.totalFiles > 20);
+  assert.ok(stateRes.data.state.stats.docsCount >= 5);
+  assert.ok(stateRes.data.state.stats.schemasCount >= 1);
+  assert.ok(stateRes.data.state.effectiveRoles.some((r) => r.roleKey === 'developer'));
+
+  // 5. Path traversal, sensitive file, and symlink rejection
+  for (const blockedPath of ['.env', '../package.json', 'vault.enc.json', 'package-lock.json']) {
+    const blockedRead = await jsonReq<{ ok: boolean; error?: string }>(
+      `/api/occ/file?path=${encodeURIComponent(blockedPath)}`,
+    );
+    assert.equal(blockedRead.status, 400, `Blocked path ${blockedPath} must return 400`);
+    assert.equal(blockedRead.data.ok, false);
+  }
+
+  const symlinkPath = path.resolve(process.cwd(), 'docs/.occ-symlink-test.md');
+  try {
+    fs.symlinkSync(path.resolve(process.cwd(), 'package.json'), symlinkPath);
+    const symlinkRes = await jsonReq<{ ok: boolean }>('/api/occ/file?path=docs/.occ-symlink-test.md');
+    assert.equal(symlinkRes.status, 400);
+    assert.equal(symlinkRes.data.ok, false);
+  } finally {
+    if (fs.existsSync(symlinkPath)) {
+      fs.unlinkSync(symlinkPath);
+    }
+  }
+
+  // 6. Write temp file under docs/ with Class C approval + rollback cleans it completely
+  const tempDocRelPath = 'docs/.occ-temp-integration-doc.md';
+  const tempDocAbsPath = path.resolve(process.cwd(), tempDocRelPath);
+  if (fs.existsSync(tempDocAbsPath)) fs.unlinkSync(tempDocAbsPath);
+  try {
+    const writeRes = await jsonReqApproved<{
+      ok: boolean;
+      historyEntry: { id: string; target: string };
+    }>('/api/occ/file', 'occ.file.write', tempDocRelPath, {
+      method: 'PUT',
+      body: JSON.stringify({
+        path: tempDocRelPath,
+        content: '# Temp OCC Test Doc\n\nSafe rollback verification.\n',
+        summary: 'Temp file test via OCC',
+      }),
+    });
+    assert.equal(writeRes.status, 200);
+    assert.equal(writeRes.data.ok, true);
+    assert.equal(fs.existsSync(tempDocAbsPath), true);
+
+    const rollbackFileRes = await jsonReqApproved<{
+      ok: boolean;
+      rollback: { restoredTarget: string };
+    }>(
+      `/api/occ/history/${encodeURIComponent(writeRes.data.historyEntry.id)}/rollback`,
+      'occ.history.rollback',
+      `occ-rollback:${writeRes.data.historyEntry.id}`,
+      { method: 'POST', body: JSON.stringify({}) },
+    );
+    assert.equal(rollbackFileRes.status, 200);
+    assert.equal(rollbackFileRes.data.ok, true);
+    assert.equal(fs.existsSync(tempDocAbsPath), false, 'Rollback of newly created file must remove it');
+  } finally {
+    if (fs.existsSync(tempDocAbsPath)) fs.unlinkSync(tempDocAbsPath);
+  }
+
+  // 7. Apply recommendation + rollback
+  const recApplyRes = await jsonReqApproved<{
+    ok: boolean;
+    applied: { historyEntry: { id: string } };
+  }>(
+    '/api/occ/recommendations/occ-init-runtime-config/apply',
+    'occ.config.write',
+    'occ-rec:occ-init-runtime-config',
+    { method: 'POST', body: JSON.stringify({}) },
+  );
+  assert.equal(recApplyRes.status, 200);
+  assert.equal(recApplyRes.data.ok, true);
+
+  // 8. Save OCC config overriding role contract & godModeConfirmTtlMs, verify runtime effect, and roll back
+  const nextConfig = structuredClone(stateRes.data.state.config) as Record<string, unknown>;
+  (nextConfig as { roleOverrides: Record<string, unknown> }).roleOverrides = {
+    tester: {
+      roleKey: 'tester',
+      title: 'Тестировщик (OCC Custom)',
+      readOnly: false,
+      modelTier: 'strong',
+      allowedCapabilities: ['read_file', 'write_file_proposal'],
+    },
+  };
+  ((nextConfig as { orchestrationLimits: Record<string, number> }).orchestrationLimits).godModeConfirmTtlMs = 5000;
+  ((nextConfig as { presentation: { actionStatusTexts: { idle_ready: string } } }).presentation.actionStatusTexts).idle_ready =
+    'Готов в режиме OCC';
+
+  const cfgRes = await jsonReqApproved<{
+    ok: boolean;
+    historyEntry: { id: string };
+    state: {
+      config: { orchestrationLimits: { godModeConfirmTtlMs: number } };
+      effectiveRoles: Array<{ roleKey: string; title: string; readOnly: boolean; allowedCapabilities: string[] }>;
+    };
+  }>('/api/occ/config', 'occ.config.write', 'occ-config', {
+    method: 'PUT',
+    body: JSON.stringify({ config: nextConfig, summary: 'Integration override check' }),
+  });
+  assert.equal(cfgRes.status, 200);
+  assert.equal(cfgRes.data.ok, true);
+  assert.equal(cfgRes.data.state.config.orchestrationLimits.godModeConfirmTtlMs, 5000);
+
+  const resolvedTester = resolveRoleContract('tester');
+  assert.equal(resolvedTester.title, 'Тестировщик (OCC Custom)');
+  assert.equal(resolvedTester.readOnly, false);
+  assert.equal(resolvedTester.allowedCapabilities.includes('write_file_proposal'), true);
+
+  const registryRes = await jsonReq<{ ok: boolean; roles: Array<{ roleKey: string; title: string }> }>(
+    '/api/agents/registry',
+  );
+  assert.equal(registryRes.status, 200);
+  assert.equal(
+    registryRes.data.roles.find((r) => r.roleKey === 'tester')?.title,
+    'Тестировщик (OCC Custom)',
+  );
+
+  // Verify GOD guard prunes confirmations older than configured godModeConfirmTtlMs (5000 ms)
+  const baseNow = Date.now();
+  const evalRisk = evaluateCriticalActionRisk({
+    toolName: 'run_project_command',
+    args: { command: 'echo stale' },
+    authorityMode: 'god',
+  });
+  assert.ok(evalRisk.rule);
+  const stalePending = createPendingCriticalConfirmation({
+    projectId: 'occ-test-project',
+    toolName: 'run_project_command',
+    toolArgs: { command: 'echo stale' },
+    rule: evalRisk.rule,
+    targetSummary: 'echo stale',
+    createdAtMs: baseNow - 10_000,
+  });
+  const prunedCount = pruneExpiredPendingConfirmations(undefined, baseNow);
+  assert.ok(prunedCount >= 1);
+  assert.equal(getPendingCriticalConfirmationsCount(5000), 0);
+  assert.ok(stalePending.id);
+
+  // Roll back config override and init snapshot cleanly
+  const rollbackCfgRes = await jsonReqApproved<{ ok: boolean }>(
+    `/api/occ/history/${encodeURIComponent(cfgRes.data.historyEntry.id)}/rollback`,
+    'occ.history.rollback',
+    `occ-rollback:${cfgRes.data.historyEntry.id}`,
+    { method: 'POST', body: JSON.stringify({}) },
+  );
+  assert.equal(rollbackCfgRes.status, 200);
+  assert.equal(resolveRoleContract('tester').readOnly, true);
+
+  const rollbackRecRes = await jsonReqApproved<{ ok: boolean }>(
+    `/api/occ/history/${encodeURIComponent(recApplyRes.data.applied.historyEntry.id)}/rollback`,
+    'occ.history.rollback',
+    `occ-rollback:${recApplyRes.data.applied.historyEntry.id}`,
+    { method: 'POST', body: JSON.stringify({}) },
+  );
+  assert.equal(rollbackRecRes.status, 200);
+});
+
 
 
 

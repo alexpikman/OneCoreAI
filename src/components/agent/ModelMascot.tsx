@@ -1,6 +1,7 @@
 import React from 'react';
 import { motion } from 'motion/react';
-import type { AgentActivity, RolePersonaKind, ServerStatus } from '../../types/onecore';
+import { useOneCoreStore } from '../../store/useOneCoreStore';
+import type { AgentActivity, OccPresentationConfig, RolePersonaKind, ServerStatus } from '../../types/onecore';
 import { cn } from '../../utils/cn';
 
 interface ModelMascotProps {
@@ -12,24 +13,9 @@ interface ModelMascotProps {
   tokensPerSec?: number;
   compact?: boolean;
   avatarOnly?: boolean;
+  presentationOverride?: OccPresentationConfig;
   onClick?: () => void;
 }
-
-const PERSONA_COLORS: Record<RolePersonaKind, string> = {
-  developer: '#3B82F6',
-  architect: '#8B5CF6',
-  reviewer: '#F59E0B',
-  qa: '#10B981',
-  custom: '#06B6D4',
-};
-
-const STATUS_TEXT: Record<ServerStatus, string> = {
-  ready: 'Наблюдает за контекстом',
-  generating: 'Пишет ответ и код',
-  loading: 'Загружает веса в VRAM',
-  stopped: 'Спящий режим',
-  error: 'Обнаружена ошибка',
-};
 
 export const ModelMascot: React.FC<ModelMascotProps> = ({
   status,
@@ -40,15 +26,33 @@ export const ModelMascot: React.FC<ModelMascotProps> = ({
   tokensPerSec = 0,
   compact = false,
   avatarOnly = false,
+  presentationOverride,
   onClick,
 }) => {
+  const storePresentation = useOneCoreStore((s) => s.occPresentation);
+  const presentation = presentationOverride ?? storePresentation;
+  const personaColors: Record<RolePersonaKind, string> = {
+    developer: presentation.avatarColors.developer,
+    architect: presentation.avatarColors.architect,
+    reviewer: presentation.avatarColors.reviewer,
+    qa: presentation.avatarColors.qa,
+    custom: presentation.avatarColors.custom,
+  };
+  const statusText: Record<ServerStatus, string> = {
+    ready: presentation.actionStatusTexts.idle_ready,
+    generating: presentation.actionStatusTexts.idle_generating,
+    loading: presentation.actionStatusTexts.idle_loading,
+    stopped: presentation.actionStatusTexts.idle_stopped,
+    error: presentation.actionStatusTexts.idle_error,
+  };
+
   const isSleeping = status === 'stopped' && activity === 'idle';
   const accent =
     status === 'error' && activity === 'idle'
-      ? '#EF4444'
+      ? presentation.avatarColors.error
       : isSleeping
-        ? '#71717A'
-        : PERSONA_COLORS[persona];
+        ? presentation.avatarColors.sleeping
+        : personaColors[persona];
   const isGenerating =
     activity === 'writing' || (activity === 'idle' && status === 'generating');
   const isLoading = status === 'loading';
@@ -62,12 +66,12 @@ export const ModelMascot: React.FC<ModelMascotProps> = ({
           ? [0, 0.8, 0]
           : 0;
   const activityText: Record<AgentActivity, string> = {
-    idle: STATUS_TEXT[status],
-    thinking: 'Обдумывает задачу',
-    reading: 'Читает файлы и источники',
-    editing: 'Редактирует проект',
-    writing: 'Пишет ответ',
-    terminal: 'Работает в терминале',
+    idle: statusText[status],
+    thinking: presentation.actionStatusTexts.thinking,
+    reading: presentation.actionStatusTexts.reading,
+    editing: presentation.actionStatusTexts.editing,
+    writing: presentation.actionStatusTexts.writing,
+    terminal: presentation.actionStatusTexts.terminal,
   };
 
   return (

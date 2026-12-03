@@ -82,6 +82,9 @@ export const AppNavigation: React.FC = () => {
     setToolsHooksSection,
     systemSection,
     setSystemSection,
+    occSubPage,
+    setOccSubPage,
+    occPresentation,
   } = useOneCoreStore();
 
   const [mobileExpanded, setMobileExpanded] = useState(false);
@@ -106,17 +109,17 @@ export const AppNavigation: React.FC = () => {
 
   const activityLabel = {
     idle: {
-      ready: 'Наблюдает за контекстом',
-      generating: 'Пишет ответ и код',
-      loading: 'Загружает веса в VRAM',
-      stopped: 'Спящий режим',
-      error: 'Обнаружена ошибка',
+      ready: occPresentation.actionStatusTexts.idle_ready,
+      generating: occPresentation.actionStatusTexts.idle_generating,
+      loading: occPresentation.actionStatusTexts.idle_loading,
+      stopped: occPresentation.actionStatusTexts.idle_stopped,
+      error: occPresentation.actionStatusTexts.idle_error,
     }[serverStatus],
-    thinking: 'Обдумывает задачу',
-    reading: 'Читает файлы и источники',
-    editing: 'Редактирует проект',
-    writing: 'Пишет ответ',
-    terminal: 'Работает в терминале',
+    thinking: occPresentation.actionStatusTexts.thinking,
+    reading: occPresentation.actionStatusTexts.reading,
+    editing: occPresentation.actionStatusTexts.editing,
+    writing: occPresentation.actionStatusTexts.writing,
+    terminal: occPresentation.actionStatusTexts.terminal,
   }[agentActivity];
 
   const statusIndicator = {
@@ -166,6 +169,9 @@ export const AppNavigation: React.FC = () => {
       setAgentTeamSection('delegation');
       setAgentTeamFocus('pipeline');
     }
+    if (item.id === 'one-core-construct') {
+      setOccSubPage('player');
+    }
     if (item.id === 'llama-gguf') {
       setGgufHubTab('search');
     }
@@ -202,6 +208,7 @@ export const AppNavigation: React.FC = () => {
     if (sub.gatewayPlatform) setGatewayPlatform(sub.gatewayPlatform);
     if (sub.toolsHooksSection) setToolsHooksSection(sub.toolsHooksSection);
     if (sub.systemSection) setSystemSection(sub.systemSection);
+    if (sub.occSubPage) setOccSubPage(sub.occSubPage);
     setActiveNavSubItemId(sub.id);
     setActiveTab(sub.tab);
     if (typeof window !== 'undefined' && window.innerWidth < 1024) setMobileExpanded(false);
@@ -565,6 +572,7 @@ export const AppNavigation: React.FC = () => {
         directoriesSection={directoriesSection}
         gatewayPlatform={gatewayPlatform}
         systemSection={systemSection}
+        occSubPage={occSubPage}
       />
 
       <WorkspaceControlsModal

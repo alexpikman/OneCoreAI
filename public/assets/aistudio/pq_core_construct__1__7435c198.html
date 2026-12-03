@@ -1,0 +1,1942 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>PQ CORE CONSTRUCT — Интерактивный конструктор ядра и живой карты агентов</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
+  <script>
+    tailwind.config = {
+      theme: {
+        extend: {
+          fontFamily: {
+            sans: ['Inter', 'system-ui', '-apple-system', 'sans-serif'],
+            mono: ['JetBrains Mono', 'monospace'],
+          },
+          colors: {
+            studioBg: '#F7FAFF',
+            studioCard: '#FFFFFF',
+            studioInk: '#0F172A',
+            studioMuted: '#475569',
+            studioLine: '#E2E8F0',
+          },
+          boxShadow: {
+            studio: '0 1px 2px rgba(15, 23, 42, 0.04), 0 10px 28px -14px rgba(15, 23, 42, 0.08)',
+            ringFocus: '0 0 0 2px rgba(37, 99, 235, 0.25)',
+          }
+        }
+      }
+    };
+  </script>
+  <style>
+    html, body {
+      background-color: #F7FAFF;
+      color: #0F172A;
+      font-family: 'Inter', system-ui, -apple-system, sans-serif;
+      overflow-x: hidden;
+    }
+    code, pre {
+      font-family: 'JetBrains Mono', monospace;
+    }
+    .code-scroll {
+      max-height: 360px;
+      overflow: auto;
+    }
+  </style>
+</head>
+<body class="min-h-screen flex flex-col bg-[#F7FAFF] text-[#0F172A]">
+
+  <!-- TOP STUDIO BAR -->
+  <header class="sticky top-0 z-30 bg-white/95 backdrop-blur border-b border-slate-200">
+    <div class="max-w-[1440px] mx-auto px-4 sm:px-6 py-3 flex flex-wrap items-center justify-between gap-3">
+      <div class="flex items-center gap-3 min-w-0">
+        <div class="w-10 h-10 rounded-xl bg-blue-600 text-white flex items-center justify-center shrink-0 shadow-xs">
+          <svg class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="3" y="3" width="7" height="7" rx="1.5" />
+            <rect x="14" y="3" width="7" height="7" rx="1.5" />
+            <rect x="3" y="14" width="7" height="7" rx="1.5" />
+            <rect x="14" y="14" width="7" height="7" rx="1.5" />
+            <path d="M10 6.5h4M6.5 10v4M17.5 10v4M10 17.5h4" />
+          </svg>
+        </div>
+        <div class="min-w-0">
+          <div class="flex items-center gap-2 flex-wrap">
+            <span class="text-base sm:text-lg font-bold tracking-tight text-slate-900">PQ CORE CONSTRUCT</span>
+            <span class="text-xs font-medium text-slate-500">· ONE CORE AI (pqnet.ru / OneCoreAI)</span>
+          </div>
+          <p class="text-xs text-slate-500 truncate">
+            Интерактивный конструктор ядра, пошаговый плеер потоков и живой редактор контрактов · Автор: Александр Пикман 2026
+          </p>
+        </div>
+      </div>
+
+      <!-- LIVE CONNECTION STATUS & QUICK ACTIONS -->
+      <div class="flex items-center gap-2 flex-wrap">
+        <div id="liveConnectionPill" class="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-slate-100 border border-slate-200 text-xs font-medium text-slate-700">
+          <span id="liveDot" class="w-2 h-2 rounded-full bg-slate-400"></span>
+          <span id="liveConnectionLabel">Бэкенд: не подключён</span>
+        </div>
+
+        <button type="button" onclick="openHelpModal()" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white hover:bg-slate-50 border border-slate-200 text-xs font-semibold text-slate-700 transition cursor-pointer">
+          <svg class="w-4 h-4 text-blue-600" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <circle cx="12" cy="12" r="10" />
+            <path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3" />
+            <line x1="12" y1="17" x2="12.01" y2="17" />
+          </svg>
+          <span>Как пользоваться</span>
+        </button>
+
+        <button type="button" onclick="exportBundleJson()" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold transition cursor-pointer shadow-xs">
+          <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+            <polyline points="7 10 12 15 17 10" />
+            <line x1="12" y1="15" x2="12" y2="3" />
+          </svg>
+          <span>Экспорт конфига JSON</span>
+        </button>
+      </div>
+    </div>
+
+    <!-- PRIMARY WORKSPACE NAVIGATION TABS (CLEAN SINGLE BAR, NO NESTED SCROLL TRAPS) -->
+    <nav class="max-w-[1440px] mx-auto px-4 sm:px-6 pb-2.5 flex items-center gap-1.5 flex-wrap" aria-label="Разделы конструктора">
+      <button type="button" data-tab="player" onclick="setActiveTab('player')" class="main-tab-btn px-3.5 py-2 rounded-xl text-xs font-semibold transition cursor-pointer flex items-center gap-2">
+        <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <polygon points="5 3 19 12 5 21 5 3" />
+        </svg>
+        <span>1. Плеер «СОЗДАЙ ФАЙЛ» и Потоки</span>
+      </button>
+
+      <button type="button" data-tab="constructor" onclick="setActiveTab('constructor')" class="main-tab-btn px-3.5 py-2 rounded-xl text-xs font-semibold transition cursor-pointer flex items-center gap-2">
+        <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <path d="M12 20h9" />
+          <path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z" />
+        </svg>
+        <span>2. Конструктор прав, текстов и аватара</span>
+      </button>
+
+      <button type="button" data-tab="ingest" onclick="setActiveTab('ingest')" class="main-tab-btn px-3.5 py-2 rounded-xl text-xs font-semibold transition cursor-pointer flex items-center gap-2">
+        <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z" />
+        </svg>
+        <span>3. Живой API и Редактор файлов/доков</span>
+        <span id="loadedFilesCounter" class="px-1.5 py-0.5 rounded-full text-[10px] font-mono bg-slate-200 text-slate-800">0</span>
+      </button>
+
+      <button type="button" data-tab="recommendations" onclick="setActiveTab('recommendations')" class="main-tab-btn px-3.5 py-2 rounded-xl text-xs font-semibold transition cursor-pointer flex items-center gap-2">
+        <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <path d="M9 18h6" />
+          <path d="M10 22h4" />
+          <path d="M15.09 14c.18-.98.65-1.74 1.41-2.5A4.65 4.65 0 0 0 18 8 6 6 0 0 0 6 8c0 1 .23 2.23 1.5 3.5A4.61 4.61 0 0 1 8.91 14" />
+        </svg>
+        <span>4. Подсказки и История правок</span>
+        <span id="historyCounterBadge" class="px-1.5 py-0.5 rounded-full text-[10px] font-mono bg-blue-100 text-blue-800">0</span>
+      </button>
+
+      <button type="button" data-tab="prompt" onclick="setActiveTab('prompt')" class="main-tab-btn px-3.5 py-2 rounded-xl text-xs font-semibold transition cursor-pointer flex items-center gap-2">
+        <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <polyline points="16 18 22 12 16 6" />
+          <polyline points="8 6 2 12 8 18" />
+        </svg>
+        <span>5. Промпт внедрения в проект</span>
+      </button>
+    </nav>
+  </header>
+
+  <!-- MAIN CONTENT AREA (NATURAL PAGE FLOW, ZERO NESTED SCROLL TRAPS) -->
+  <main class="flex-1 max-w-[1440px] w-full mx-auto px-4 sm:px-6 py-6 space-y-6">
+
+    <!-- COMPACT TELEMETRY & CONTEXT BAR -->
+    <section class="bg-white rounded-2xl border border-slate-200 shadow-studio p-4">
+      <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
+        <div class="p-3 rounded-xl bg-slate-50 border border-slate-200/80">
+          <div class="text-[11px] font-medium text-slate-500">Загружено файлов</div>
+          <div id="kpiFilesCount" class="text-lg font-bold font-mono text-slate-900 mt-0.5">0</div>
+          <div class="text-[11px] text-slate-400">из локального диска / API</div>
+        </div>
+        <div class="p-3 rounded-xl bg-slate-50 border border-slate-200/80">
+          <div class="text-[11px] font-medium text-slate-500">Активных операций</div>
+          <div id="kpiActiveOps" class="text-lg font-bold font-mono text-blue-700 mt-0.5">0</div>
+          <div id="kpiTotalOps" class="text-[11px] text-slate-400 font-mono">в памяти: 0</div>
+        </div>
+        <div class="p-3 rounded-xl bg-slate-50 border border-slate-200/80">
+          <div class="text-[11px] font-medium text-slate-500">Событий в журнале</div>
+          <div id="kpiJournalCount" class="text-lg font-bold font-mono text-slate-900 mt-0.5">0</div>
+          <div class="text-[11px] text-slate-400">agentJournal / SSE</div>
+        </div>
+        <div class="p-3 rounded-xl bg-slate-50 border border-slate-200/80">
+          <div class="text-[11px] font-medium text-slate-500">Правки в истории</div>
+          <div id="kpiEditsCount" class="text-lg font-bold font-mono text-emerald-700 mt-0.5">0</div>
+          <div class="text-[11px] text-slate-400">с возможностью отката</div>
+        </div>
+        <div class="p-3 rounded-xl bg-slate-50 border border-slate-200/80">
+          <div class="text-[11px] font-medium text-slate-500">Режим GodMode</div>
+          <div id="kpiGodMode" class="text-sm font-bold font-mono text-slate-900 mt-1">god</div>
+          <div class="text-[11px] text-slate-400">godModeGuard.ts</div>
+        </div>
+        <div class="p-3 rounded-xl bg-slate-50 border border-slate-200/80">
+          <div class="text-[11px] font-medium text-slate-500">Цвет аватара (ACT)</div>
+          <div class="flex items-center gap-2 mt-1">
+            <span id="kpiAvatarSwatch" class="w-4 h-4 rounded-full border border-slate-300 shrink-0" style="background:#2563EB"></span>
+            <span id="kpiAvatarHex" class="text-sm font-bold font-mono text-slate-900">#2563EB</span>
+          </div>
+          <div class="text-[11px] text-slate-400">живое превью в чате</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================================================================== -->
+    <!-- TAB 1: STEP-BY-STEP PLAYER ("СОЗДАЙ ФАЙЛ" & ACTION->JOURNAL->UI)      -->
+    <!-- ===================================================================== -->
+    <section id="tab-player" class="tab-panel space-y-6">
+      <div class="bg-white rounded-2xl border border-slate-200 shadow-studio p-5">
+        <div class="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-slate-100">
+          <div>
+            <span class="inline-block px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-blue-50 text-blue-700 border border-blue-200 mb-1.5">
+              Пошаговый разбор цепочки: Действие &rarr; Журнал &rarr; Форматирование &rarr; Отображение
+            </span>
+            <h1 class="text-xl font-bold text-slate-900">Как выполняется промпт «СОЗДАЙ ФАЙЛ» шаг за шагом</h1>
+            <p class="text-xs sm:text-sm text-slate-600 mt-1">
+              Каждый шаг показывает простыми словами, что происходит, какой модуль/файл и правило за это отвечает, какие данные идут дальше и где это можно сразу изменить.
+            </p>
+          </div>
+
+          <div class="flex items-center gap-2 flex-wrap">
+            <select id="flowSelector" onchange="selectFlow(this.value)" class="px-3 py-2 rounded-xl border border-slate-200 bg-slate-50 text-xs font-semibold text-slate-800 focus:outline-none focus:border-blue-500">
+              <option value="create_file">Сценарий А: Промпт «СОЗДАЙ ФАЙЛ» (8 шагов)</option>
+              <option value="journal_pipeline">Сценарий Б: Конвейер Действие &rarr; Журнал &rarr; UI (4 шага)</option>
+              <option value="team_swarm_file">Сценарий В: Командный рой и проверка доказательств (6 шагов)</option>
+            </select>
+          </div>
+        </div>
+
+        <!-- STEP CONTROLS -->
+        <div class="mt-4 flex flex-wrap items-center justify-between gap-3">
+          <div id="flowStepButtons" class="flex items-center gap-1.5 flex-wrap"></div>
+          <div class="flex items-center gap-2">
+            <button type="button" id="btnPrevFlowStep" onclick="stepFlow(-1)" class="px-3.5 py-2 rounded-xl border border-slate-200 hover:bg-slate-50 disabled:opacity-40 text-xs font-semibold text-slate-700 cursor-pointer">
+              &larr; Назад
+            </button>
+            <button type="button" id="btnNextFlowStep" onclick="stepFlow(1)" class="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-40 text-white text-xs font-semibold cursor-pointer">
+              Далее &rarr;
+            </button>
+            <button type="button" onclick="resetFlow()" class="px-3 py-2 rounded-xl border border-slate-200 hover:bg-slate-50 text-xs font-medium text-slate-600 cursor-pointer">
+              Сброс
+            </button>
+          </div>
+        </div>
+
+        <!-- ACTIVE STEP DETAIL CARD -->
+        <div id="activeFlowStepCard" class="mt-5 rounded-2xl bg-[#F7FAFF] border border-blue-200/90 p-5 space-y-4"></div>
+      </div>
+
+      <!-- LIVE UI PREVIEW OF CHAT AVATAR, STATUS MESSAGES & TERMINAL LOG -->
+      <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
+        <!-- Live Chat & Avatar Preview -->
+        <div class="bg-white rounded-2xl border border-slate-200 shadow-studio p-5 space-y-4">
+          <div class="flex items-center justify-between gap-2">
+            <div>
+              <h2 class="text-sm font-bold text-slate-900">Живой макет чата, аватара и инфо-сообщений</h2>
+              <p class="text-xs text-slate-500">Отражает ваши текущие настройки текста действия, цвета аватара и информационных сообщений из раздела «Конструктор».</p>
+            </div>
+            <button type="button" onclick="setActiveTab('constructor')" class="px-3 py-1.5 rounded-xl bg-blue-50 hover:bg-blue-100 text-blue-700 text-xs font-semibold cursor-pointer">
+              Изменить в конструкторе &rarr;
+            </button>
+          </div>
+
+          <div class="rounded-xl border border-slate-200 bg-slate-50/70 p-4 space-y-3">
+            <!-- User Message -->
+            <div class="flex justify-end">
+              <div class="max-w-[85%] rounded-2xl rounded-tr-sm bg-slate-900 text-white px-3.5 py-2 text-xs">
+                <div class="text-[10px] font-mono text-slate-400 mb-0.5">Пользователь · mode: ACT</div>
+                СОЗДАЙ ФАЙЛ <code class="text-blue-300">notes/hello-onecore.md</code> с приветствием и списком модулей.
+              </div>
+            </div>
+
+            <!-- Agent Active Avatar + Human-Readable Status -->
+            <div class="flex items-start gap-3">
+              <div id="previewAvatarCircle" class="w-9 h-9 rounded-full text-white font-bold text-xs flex items-center justify-center shrink-0 shadow-xs transition-colors" style="background:#2563EB">
+                OC
+              </div>
+              <div class="flex-1 space-y-1.5 min-w-0">
+                <div class="flex items-center gap-2 flex-wrap">
+                  <span class="text-xs font-bold text-slate-900">Основной агент (General / Project Agent)</span>
+                  <span id="previewActiveBadge" class="px-2 py-0.5 rounded-full text-[10px] font-mono font-semibold bg-blue-100 text-blue-800">
+                    АКТИВНО
+                  </span>
+                </div>
+                <div id="previewHumanStatus" class="rounded-xl bg-white border border-slate-200 px-3.5 py-2.5 text-xs text-slate-800 leading-relaxed">
+                  Запрос отправлен провайдеру. Подготавливаю создание файла...
+                </div>
+                <div id="previewChatInfoMsg" class="rounded-xl bg-blue-50/90 border border-blue-200/80 px-3 py-2 text-xs text-blue-900">
+                  Инфо-сообщение: Файл проверяется через safeResolveInside, approval и VerificationGate по байтам на диске.
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Live Terminal / Journal Log Preview (TerminalBlock / AgentHistoryPage / OperationsLogPage) -->
+        <div class="bg-white rounded-2xl border border-slate-200 shadow-studio p-5 space-y-4">
+          <div class="flex items-center justify-between gap-2">
+            <div>
+              <h2 class="text-sm font-bold text-slate-900">Поток статусов: agentJournal.ts &rarr; TerminalBlock.tsx</h2>
+              <p class="text-xs text-slate-500">Сырые технические логи (шаг 2–3) и связь с AgentHistoryPage.tsx и OperationsLogPage.tsx.</p>
+            </div>
+            <span class="px-2.5 py-1 rounded-lg bg-slate-100 font-mono text-[11px] text-slate-700">
+              projectAgent.ts + agentJournal.ts
+            </span>
+          </div>
+
+          <div id="previewTerminalLog" class="rounded-xl bg-slate-950 text-slate-100 p-4 font-mono text-[11px] space-y-1.5 overflow-x-auto leading-relaxed">
+            <!-- Populated dynamically from current editable texts & loaded files/journal -->
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================================================================== -->
+    <!-- TAB 2: FULL MODULAR CONSTRUCTOR (PERMISSIONS, TEXTS, AVATAR, CHAT)    -->
+    <!-- ===================================================================== -->
+    <section id="tab-constructor" class="tab-panel hidden space-y-6">
+
+      <!-- 2A. PERMISSIONS MATRIX FOR GENERAL AGENT, SUBAGENTS & ROLES -->
+      <div class="bg-white rounded-2xl border border-slate-200 shadow-studio p-5 space-y-4">
+        <div class="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-100">
+          <div>
+            <h2 class="text-base font-bold text-slate-900">Разрешения Общего агента, Субагентов и Ролей</h2>
+            <p class="text-xs text-slate-600 mt-0.5">
+              Меняйте инструменты и системные способности (<code class="font-mono">read_file</code>, <code class="font-mono">write_file</code>, <code class="font-mono">run_command</code>, <code class="font-mono">git</code>, <code class="font-mono">search_code</code>, <code class="font-mono">approve_graph</code>, <code class="font-mono">decompose_tasks</code>). Система сразу предупредит о рисках и запишет правку в историю.
+            </p>
+          </div>
+          <div class="flex items-center gap-2">
+            <label class="text-xs font-semibold text-slate-600">Режим GodMode:</label>
+            <select id="godModeSelect" onchange="updateGodMode(this.value)" class="px-3 py-1.5 rounded-xl border border-slate-200 bg-slate-50 text-xs font-mono font-semibold text-slate-900">
+              <option value="standard">standard</option>
+              <option value="god">god (подтверждения в паузе)</option>
+              <option value="god-pro">god-pro (3-этапная активация)</option>
+            </select>
+          </div>
+        </div>
+
+        <div id="permissionWarningBanner" class="hidden rounded-xl bg-amber-50 border border-amber-300 px-4 py-3 text-xs text-amber-950 flex items-start gap-2.5">
+          <svg class="w-4 h-4 text-amber-600 shrink-0 mt-0.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z" />
+            <line x1="12" y1="9" x2="12" y2="13" />
+            <line x1="12" y1="17" x2="12.01" y2="17" />
+          </svg>
+          <div id="permissionWarningText"></div>
+        </div>
+
+        <div id="rolesPermissionGrid" class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4"></div>
+      </div>
+
+      <!-- 2B. ACTION TEXTS, RAW LOGS, AVATAR COLOR & CHAT INFO MESSAGES -->
+      <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
+        <!-- Texts & Messages Editor -->
+        <div class="bg-white rounded-2xl border border-slate-200 shadow-studio p-5 space-y-4">
+          <div>
+            <h2 class="text-base font-bold text-slate-900">Тексты действий агента, логи и сообщения в чате</h2>
+            <p class="text-xs text-slate-500 mt-0.5">
+              Соответствует связке <code class="font-mono">server/agentJournal.ts</code>, <code class="font-mono">server/projectAgent.ts</code>, <code class="font-mono">TerminalBlock.tsx</code> и компонентам чата/логов.
+            </p>
+          </div>
+
+          <div class="space-y-3 text-xs">
+            <div>
+              <label class="block font-semibold text-slate-700 mb-1">1. Понятный статус при отправке запроса провайдеру</label>
+              <input type="text" id="editStatusSending" oninput="updateTextSetting('statusSendingToProvider', this.value)" class="w-full px-3 py-2 rounded-xl border border-slate-200 bg-slate-50 focus:bg-white focus:outline-none focus:border-blue-500" />
+            </div>
+
+            <div>
+              <label class="block font-semibold text-slate-700 mb-1">2. Понятный статус ожидания ответа модели</label>
+              <input type="text" id="editStatusWaiting" oninput="updateTextSetting('statusWaitingModel', this.value)" class="w-full px-3 py-2 rounded-xl border border-slate-200 bg-slate-50 focus:bg-white focus:outline-none focus:border-blue-500" />
+            </div>
+
+            <div>
+              <label class="block font-semibold text-slate-700 mb-1">3. Понятный статус при создании / изменении файла</label>
+              <input type="text" id="editStatusFileCreated" oninput="updateTextSetting('statusFileCreated', this.value)" class="w-full px-3 py-2 rounded-xl border border-slate-200 bg-slate-50 focus:bg-white focus:outline-none focus:border-blue-500" />
+            </div>
+
+            <div>
+              <label class="block font-semibold text-slate-700 mb-1">4. Сырой технический лог для TerminalBlock / журнала</label>
+              <input type="text" id="editRawLogLine" oninput="updateTextSetting('rawTerminalTemplate', this.value)" class="w-full px-3 py-2 rounded-xl border border-slate-200 bg-slate-50 focus:bg-white focus:outline-none focus:border-blue-500 font-mono text-[11px]" />
+            </div>
+
+            <div>
+              <label class="block font-semibold text-slate-700 mb-1">5. Информационное сообщение в чате во время работы агента</label>
+              <textarea rows="2" id="editChatInfo" oninput="updateTextSetting('chatInfoMessage', this.value)" class="w-full px-3 py-2 rounded-xl border border-slate-200 bg-slate-50 focus:bg-white focus:outline-none focus:border-blue-500"></textarea>
+            </div>
+          </div>
+        </div>
+
+        <!-- Avatar Color & Visual State Constructor -->
+        <div class="bg-white rounded-2xl border border-slate-200 shadow-studio p-5 space-y-4">
+          <div>
+            <h2 class="text-base font-bold text-slate-900">Цвет аватара во время действия и визуальные состояния</h2>
+            <p class="text-xs text-slate-500 mt-0.5">
+              Настройте цвет аватара агента при активном действии (думает / пишет файл / ждёт подтверждения) и проверьте контраст.
+            </p>
+          </div>
+
+          <div class="flex items-center gap-3 flex-wrap">
+            <label class="text-xs font-semibold text-slate-700">Выбрать цвет (HEX):</label>
+            <input type="color" id="avatarColorPicker" oninput="updateAvatarColor(this.value)" class="w-11 h-10 rounded-lg border border-slate-200 cursor-pointer bg-white p-0.5" />
+            <input type="text" id="avatarColorHexInput" oninput="updateAvatarColor(this.value)" class="w-28 px-3 py-2 rounded-xl border border-slate-200 font-mono text-xs font-semibold uppercase" />
+          </div>
+
+          <div>
+            <div class="text-xs font-semibold text-slate-600 mb-2">Быстрые пресеты цвета аватара:</div>
+            <div class="flex items-center gap-2 flex-wrap">
+              <button type="button" onclick="updateAvatarColor('#2563EB')" class="px-3 py-1.5 rounded-xl border border-slate-200 text-xs font-mono flex items-center gap-1.5 hover:bg-slate-50 cursor-pointer">
+                <span class="w-3 h-3 rounded-full bg-blue-600"></span>#2563EB (Синий)
+              </button>
+              <button type="button" onclick="updateAvatarColor('#059669')" class="px-3 py-1.5 rounded-xl border border-slate-200 text-xs font-mono flex items-center gap-1.5 hover:bg-slate-50 cursor-pointer">
+                <span class="w-3 h-3 rounded-full bg-emerald-600"></span>#059669 (Изумруд)
+              </button>
+              <button type="button" onclick="updateAvatarColor('#D97706')" class="px-3 py-1.5 rounded-xl border border-slate-200 text-xs font-mono flex items-center gap-1.5 hover:bg-slate-50 cursor-pointer">
+                <span class="w-3 h-3 rounded-full bg-amber-600"></span>#D97706 (Янтарь)
+              </button>
+              <button type="button" onclick="updateAvatarColor('#7C3AED')" class="px-3 py-1.5 rounded-xl border border-slate-200 text-xs font-mono flex items-center gap-1.5 hover:bg-slate-50 cursor-pointer">
+                <span class="w-3 h-3 rounded-full bg-violet-600"></span>#7C3AED (Фиолет)
+              </button>
+              <button type="button" onclick="updateAvatarColor('#DC2626')" class="px-3 py-1.5 rounded-xl border border-slate-200 text-xs font-mono flex items-center gap-1.5 hover:bg-slate-50 cursor-pointer">
+                <span class="w-3 h-3 rounded-full bg-red-600"></span>#DC2626 (Тревога)
+              </button>
+            </div>
+          </div>
+
+          <!-- Live Avatar Card -->
+          <div class="p-4 rounded-xl bg-slate-50 border border-slate-200 flex items-center gap-4">
+            <div id="constructorAvatarPreview" class="w-14 h-14 rounded-2xl text-white font-bold text-base flex items-center justify-center shadow-sm shrink-0" style="background:#2563EB">
+              ACT
+            </div>
+            <div class="space-y-1 min-w-0">
+              <div class="text-xs font-bold text-slate-900">Предпросмотр активного состояния агента</div>
+              <div id="constructorStatusPreview" class="text-xs text-slate-700">Запрос отправлен провайдеру. Подготавливаю создание файла...</div>
+              <div class="text-[11px] font-mono text-slate-500">Обновляется в реальном времени в Плеере и в Промпте внедрения</div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================================================================== -->
+    <!-- TAB 3: LIVE API CONNECTION, FILE/FOLDER LOADER & IN-PLACE EDITOR     -->
+    <!-- ===================================================================== -->
+    <section id="tab-ingest" class="tab-panel hidden space-y-6">
+
+      <!-- 3A. LIVE BACKEND API CONNECTOR -->
+      <div class="bg-white rounded-2xl border border-slate-200 shadow-studio p-5 space-y-4">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 class="text-base font-bold text-slate-900">Живое подключение к локальному серверу ONE CORE</h2>
+            <p class="text-xs text-slate-500">Опрашивает реальные эндпоинты (<code class="font-mono">/api/system-graph</code>, <code class="font-mono">/api/agent-journal</code>, <code class="font-mono">/api/operations</code>, <code class="font-mono">/api/knowledge/documents</code>). Без выдуманных данных при недоступности сервера.</p>
+          </div>
+        </div>
+
+        <div class="grid grid-cols-1 md:grid-cols-12 gap-3 items-end">
+          <div class="md:col-span-5">
+            <label class="block text-xs font-semibold text-slate-700 mb-1">URL локального сервера ONE CORE</label>
+            <input type="text" id="backendUrlInput" value="http://127.0.0.1:3001" class="w-full px-3 py-2 rounded-xl border border-slate-200 bg-slate-50 font-mono text-xs" />
+          </div>
+          <div class="md:col-span-4">
+            <label class="block text-xs font-semibold text-slate-700 mb-1">Bearer Token (опционально)</label>
+            <input type="password" id="backendTokenInput" placeholder="Токен сессии / ONECORE_API_TOKEN" class="w-full px-3 py-2 rounded-xl border border-slate-200 bg-slate-50 font-mono text-xs" />
+          </div>
+          <div class="md:col-span-3 flex items-center gap-2">
+            <button type="button" onclick="connectLiveBackend()" class="flex-1 px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold cursor-pointer">
+              Подключить и опросить
+            </button>
+            <button type="button" id="toggleAutoPollBtn" onclick="toggleAutoPoll()" class="px-3 py-2 rounded-xl border border-slate-200 hover:bg-slate-50 text-xs font-semibold text-slate-700 cursor-pointer">
+              Авто: ВЫКЛ
+            </button>
+          </div>
+        </div>
+
+        <div id="liveApiOutputBox" class="rounded-xl bg-slate-50 border border-slate-200 p-3.5 text-xs text-slate-600">
+          Сервер не подключён. Вы можете также загрузить реальные файлы/папку с диска ниже.
+        </div>
+      </div>
+
+      <!-- 3B. LOCAL DIRECTORY / FILE INGESTION + IN-PLACE EDITOR WITH WARNING -->
+      <div class="bg-white rounded-2xl border border-slate-200 shadow-studio p-5 space-y-4">
+        <div class="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-100">
+          <div>
+            <h2 class="text-base font-bold text-slate-900">Чтение, анализ и редактирование документации и кода</h2>
+            <p class="text-xs text-slate-500 mt-0.5">
+              Загрузите папку <code class="font-mono">docs/</code>, <code class="font-mono">server/</code>, <code class="font-mono">src/</code> или отдельные файлы. Перед сохранением/скачиванием изменённого файла система покажет предупреждение о важности шага.
+            </p>
+          </div>
+
+          <div class="flex items-center gap-2 flex-wrap">
+            <label class="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold cursor-pointer">
+              <span>Выбрать папку проекта</span>
+              <input type="file" webkitdirectory directory multiple class="hidden" onchange="ingestLocalFiles(event)" />
+            </label>
+            <label class="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-200 hover:bg-slate-50 text-slate-700 text-xs font-semibold cursor-pointer">
+              <span>Выбрать файлы (.md / .ts / .tsx / .json)</span>
+              <input type="file" multiple accept=".md,.ts,.tsx,.json,.rs" class="hidden" onchange="ingestLocalFiles(event)" />
+            </label>
+          </div>
+        </div>
+
+        <!-- Warning Banner Before Modifying Documents/Code -->
+        <div class="rounded-xl bg-amber-50 border border-amber-300 px-4 py-3 text-xs text-amber-950 flex items-start gap-2.5">
+          <svg class="w-4 h-4 text-amber-600 shrink-0 mt-0.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z" />
+            <line x1="12" y1="9" x2="12" y2="13" />
+            <line x1="12" y1="17" x2="12.01" y2="17" />
+          </svg>
+          <div>
+            <strong>Важное предупреждение при изменении документации и исходников:</strong> документы со статусом <code class="font-mono">approved</code> в <code class="font-mono">docs/knowledge</code> и контракты в <code class="font-mono">server/orchestration/*</code> напрямую влияют на поведение агентов. Любая правка фиксируется в истории изменений — обязательно проверяйте дифф/содержимое перед экспортом в репозиторий.
+          </div>
+        </div>
+
+        <div class="grid grid-cols-1 lg:grid-cols-12 gap-5">
+          <!-- Loaded File List -->
+          <div class="lg:col-span-4 space-y-2">
+            <div class="text-xs font-bold uppercase tracking-wider text-slate-500">Загруженные файлы (<span id="fileTreeCount">0</span>)</div>
+            <input type="text" id="loadedFileFilter" oninput="renderLoadedFileList()" placeholder="Фильтр по пути или статусу..." class="w-full px-3 py-1.5 rounded-xl border border-slate-200 bg-slate-50 text-xs" />
+            <div id="loadedFileList" class="space-y-1.5 max-h-[440px] overflow-y-auto pr-1">
+              <div class="p-4 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-500">
+                Пока не загружено ни одного локального файла. Нажмите «Выбрать папку проекта» или «Выбрать файлы».
+              </div>
+            </div>
+          </div>
+
+          <!-- File Inspector & In-Place Editor -->
+          <div class="lg:col-span-8 space-y-3" id="fileEditorPanel">
+            <div class="p-6 rounded-2xl bg-slate-50 border border-slate-200 text-xs text-slate-500">
+              Выберите загруженный файл слева, чтобы просмотреть метаданные YAML frontmatter, связанные пути, проанализировать его или отредактировать.
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================================================================== -->
+    <!-- TAB 4: SEMI-AUTOMATIC RECOMMENDATIONS & CHANGE HISTORY LOG            -->
+    <!-- ===================================================================== -->
+    <section id="tab-recommendations" class="tab-panel hidden space-y-6">
+      <!-- Semi-Automatic Recommendations -->
+      <div class="bg-white rounded-2xl border border-slate-200 shadow-studio p-5 space-y-4">
+        <div>
+          <h2 class="text-base font-bold text-slate-900">Справочник рекомендаций (полуавтоматический режим)</h2>
+          <p class="text-xs text-slate-500 mt-0.5">
+            Нажмите «Применить подсказку», чтобы применить рекомендуемую настройку/правило в конструктор с автоматической записью в историю изменений и обновлением промпта внедрения.
+          </p>
+        </div>
+
+        <div id="recommendationsList" class="grid grid-cols-1 md:grid-cols-2 gap-4"></div>
+      </div>
+
+      <!-- Full Change History with Undo -->
+      <div class="bg-white rounded-2xl border border-slate-200 shadow-studio p-5 space-y-4">
+        <div class="flex items-center justify-between gap-2">
+          <div>
+            <h2 class="text-base font-bold text-slate-900">История изменений и журнал правок</h2>
+            <p class="text-xs text-slate-500">Каждое изменение прав, текстов, цвета аватара или загруженных файлов сохраняется здесь с возможностью отката.</p>
+          </div>
+          <button type="button" onclick="clearChangeHistory()" class="px-3 py-1.5 rounded-xl border border-slate-200 hover:bg-slate-50 text-xs font-medium text-slate-600 cursor-pointer">
+            Очистить журнал
+          </button>
+        </div>
+
+        <div id="changeHistoryList" class="space-y-2">
+          <div class="p-4 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-500">
+            Правок пока нет. Измените любое разрешение, текст, цвет аватара или примените подсказку.
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================================================================== -->
+    <!-- TAB 5: READY ENGINEERING PROMPT FOR IMPLEMENTING INTO PROJECT       -->
+    <!-- ===================================================================== -->
+    <section id="tab-prompt" class="tab-panel hidden space-y-4">
+      <div class="bg-white rounded-2xl border border-slate-200 shadow-studio p-5 space-y-4">
+        <div class="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 class="text-base font-bold text-slate-900">Промпт для внедрения модульного конструктора в ONE CORE AI</h2>
+            <p class="text-xs text-slate-500 mt-0.5">
+              Автоматически включает ваши текущие правки (разрешения ролей, тексты действий, цвет аватара, GodMode и изменённые файлы). Автор: Александр Пикман 2026.
+            </p>
+          </div>
+          <button type="button" onclick="copyGeneratedPrompt()" class="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold cursor-pointer shadow-xs">
+            <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <rect x="9" y="9" width="13" height="13" rx="2" ry="2" />
+              <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+            </svg>
+            <span>Скопировать промпт</span>
+          </button>
+        </div>
+
+        <pre id="generatedImplementationPrompt" class="rounded-2xl bg-slate-950 text-slate-100 p-4 text-xs font-mono whitespace-pre-wrap leading-relaxed overflow-x-auto"></pre>
+      </div>
+    </section>
+
+  </main>
+
+  <!-- FOOTER -->
+  <footer class="border-t border-slate-200 bg-white py-4 px-4 sm:px-6 text-xs text-slate-500">
+    <div class="max-w-[1440px] mx-auto flex flex-wrap items-center justify-between gap-2">
+      <div>Автор: <strong class="text-slate-800">Александр Пикман 2026</strong> · PQ CORE CONSTRUCT для ONE CORE AI (pqnet.ru / OneCoreAI)</div>
+      <div class="font-mono text-[11px] text-slate-400">
+        server/agentJournal.ts · server/projectAgent.ts · src/pages/logs/* · src/components/agent/TerminalBlock.tsx
+      </div>
+    </div>
+  </footer>
+
+  <!-- WARNING MODAL BEFORE SAVING/EXPORTING EDITED FILE OR APPLYING CRITICAL CHANGE -->
+  <div id="warningModal" class="hidden fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4">
+    <div class="bg-white rounded-2xl border border-slate-200 shadow-xl max-w-lg w-full p-5 space-y-4">
+      <div class="flex items-start gap-3">
+        <div class="w-9 h-9 rounded-xl bg-amber-100 text-amber-700 flex items-center justify-center shrink-0">
+          <svg class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z" />
+            <line x1="12" y1="9" x2="12" y2="13" />
+            <line x1="12" y1="17" x2="12.01" y2="17" />
+          </svg>
+        </div>
+        <div>
+          <h3 id="warningModalTitle" class="text-base font-bold text-slate-900">Предупреждение о важности шага</h3>
+          <p id="warningModalDesc" class="text-xs text-slate-600 mt-1 leading-relaxed"></p>
+        </div>
+      </div>
+
+      <div id="warningModalDetails" class="rounded-xl bg-slate-50 border border-slate-200 p-3 font-mono text-[11px] text-slate-800 max-h-44 overflow-y-auto whitespace-pre-wrap"></div>
+
+      <div class="flex items-center justify-end gap-2">
+        <button type="button" onclick="closeWarningModal()" class="px-4 py-2 rounded-xl border border-slate-200 hover:bg-slate-50 text-xs font-semibold text-slate-700 cursor-pointer">
+          Отмена
+        </button>
+        <button type="button" id="confirmWarningModalBtn" class="px-4 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold cursor-pointer">
+          Подтвердить и применить
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- HELP MODAL -->
+  <div id="helpModal" class="hidden fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4">
+    <div class="bg-white rounded-2xl border border-slate-200 shadow-xl max-w-xl w-full p-5 space-y-4">
+      <div class="flex items-center justify-between">
+        <h3 class="text-base font-bold text-slate-900">Как работать с PQ CORE CONSTRUCT</h3>
+        <button type="button" onclick="closeHelpModal()" class="p-1.5 rounded-lg hover:bg-slate-100 text-slate-500 cursor-pointer">
+          <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <line x1="18" y1="6" x2="6" y2="18" />
+            <line x1="6" y1="6" x2="18" y2="18" />
+          </svg>
+        </button>
+      </div>
+      <ol class="list-decimal pl-4 space-y-2 text-xs text-slate-700 leading-relaxed">
+        <li><strong>Плеер «СОЗДАЙ ФАЙЛ»</strong>: жмите «Далее» / «Назад», чтобы по шагам проследить путь от промпта пользователя до записи файла, проверки байтов и отображения в чате / терминале / журналах.</li>
+        <li><strong>Конструктор</strong>: включайте и выключайте права для Общего агента, Dispatcher, Manager, Developer, Coder, QA и других ролей, меняйте тексты статусов, сырые логи, инфо-сообщения и цвет аватара.</li>
+        <li><strong>Живой API и Редактор файлов/доков</strong>: подключите локальный сервер ONE CORE или выберите папку/файлы с диска, анализируйте frontmatter и вносите правки с предупреждением о важности шага.</li>
+        <li><strong>Подсказки и История правок</strong>: применяйте полуавтоматические рекомендации или откатывайте любое изменение.</li>
+        <li><strong>Промпт внедрения</strong>: скопируйте готовый промпт для агента, чтобы перенести все выбранные настройки и архитектуру в ваш проект.</li>
+      </ol>
+      <div class="flex justify-end">
+        <button type="button" onclick="closeHelpModal()" class="px-4 py-2 rounded-xl bg-blue-600 text-white text-xs font-semibold cursor-pointer">
+          Понятно
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- TOAST NOTIFICATION -->
+  <div id="toastBanner" class="hidden fixed bottom-5 right-5 z-50 bg-slate-900 text-white text-xs font-medium px-4 py-2.5 rounded-xl shadow-lg flex items-center gap-2">
+    <svg class="w-4 h-4 text-emerald-400 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+      <polyline points="20 6 9 17 4 12" />
+    </svg>
+    <span id="toastMessage">Готово</span>
+  </div>
+
+  <script>
+    // =========================================================================
+    // 1. REAL FLOWS ("СОЗДАЙ ФАЙЛ", ACTION -> JOURNAL -> UI, SWARM)
+    // =========================================================================
+
+    const FLOWS = {
+      create_file: {
+        title: 'Промпт «СОЗДАЙ ФАЙЛ» — полный цикл от запроса до отображения',
+        steps: [
+          {
+            num: 1,
+            title: 'Пользователь отправляет промпт «СОЗДАЙ ФАЙЛ» -> режим ACT и старт задачи',
+            plainText: 'Пользователь пишет в чат команду создать файл (например, «СОЗДАЙ ФАЙЛ notes/plan.md...»). Роутер определяет режим ACT (действие), связывает sessionId и messageId и вызывает обработчик проектной задачи.',
+            files: ['src/components/workstation/CenterAgentPane.tsx', 'src/utils/agentRouter.ts', 'server/app.ts', 'server/projectAgent.ts'],
+            rules: 'inferAgentMode() распознаёт глагол создания/изменения; startOperation() регистрирует operationId и AbortSignal в OperationRegistry.',
+            inputData: '{ prompt: "СОЗДАЙ ФАЙЛ ...", mode: "ACT", projectId, sessionId, messageId }',
+            outputData: '{ operationId, abortSignal, status: "running" }',
+            jumpTab: 'constructor'
+          },
+          {
+            num: 2,
+            title: 'Основной агент формирует запрос и отправляет провайдеру',
+            plainText: 'Основной агент собирает контекст проекта, добавляет системные инструкции и доступные инструменты создания/записи файла и отправляет запрос выбранному провайдеру (Ollama, llama-server, OpenAI-совместимый API и т.д.).',
+            files: ['server/agentOrchestrator.ts', 'server/projectAgent.ts', 'server/app.ts', 'server/llamaCppRuntime.ts'],
+            rules: 'Сервер подставляет baseUrl и секрет из Vault v2 (scrypt), проверяет таймауты стрима/запроса и привязывает вызов к текущему operationId.',
+            inputData: 'messages[] + tools[write_file / write_file_proposal] + providerId',
+            outputData: 'HTTP / SSE stream -> провайдер',
+            jumpTab: 'constructor'
+          },
+          {
+            num: 3,
+            title: 'Модель возвращает ответ и tool_call на создание/запись файла',
+            plainText: 'Провайдер возвращает ответ модели, содержащий вызов инструмента записи/создания файла (write_file или write_file_proposal) с целевым путём и содержимым.',
+            files: ['server/projectAgent.ts', 'server/orchestration/toolsRegistry.ts', 'server/orchestration/roleContracts.ts'],
+            rules: 'Проверяется, входит ли способность записи в контракт роли/агента и разрешён ли write_file в настройках проекта (assertProjectToolAllowed).',
+            inputData: 'Model response / tool_call',
+            outputData: '{ tool: "write_file", path, content }',
+            jumpTab: 'constructor'
+          },
+          {
+            num: 4,
+            title: 'Проверка пути (safeResolveInside), прав и подтверждений (Class C / GodMode)',
+            plainText: 'Перед касанием диска путь проверяется на выход за пределы проекта (../), симлинки и зарезервированные имена Windows. Операция записи требует явного одобрения (Class C) и сверяется с режимом GodMode.',
+            files: ['server/projectAgent.ts', 'server/permissionManager.ts', 'server/orchestration/godModeGuard.ts'],
+            rules: 'safeResolveInside() + lstatSync по сегментам пути + evaluateSideEffectApproval("project.file.write") + godModeGuard.',
+            inputData: '{ projectId, targetPath, approved, godMode }',
+            outputData: 'Разрешено к записи | Пауза на подтверждение | 401/403 отказ',
+            jumpTab: 'constructor'
+          },
+          {
+            num: 5,
+            title: 'Запись статуса и события в журнал (server/agentJournal.ts)',
+            plainText: 'На ключевых этапах вызывается recordAgentEvent(), который сохраняет и обновляет (upsert по event.id) события и статусы в журнале агента, чтобы история не пропала даже при обрыве.',
+            files: ['server/agentJournal.ts', 'server/projectAgent.ts'],
+            rules: 'recordAgentEvent() пишет snapshot и рассылает обновления в поток /api/agent-journal/stream с маскированием секретов.',
+            inputData: '{ category, title, status, trace: { operationId, stageId, actorId } }',
+            outputData: 'Запись в Agent Journal + SSE событие',
+            jumpTab: 'ingest'
+          },
+          {
+            num: 6,
+            title: 'Создание/запись файла на диск, бэкап для /undo и VerificationGate',
+            plainText: 'writeProjectFile сохраняет снапшот для /undo, записывает файл на диск, а VerificationGate перечитывает реальные байты с диска и сверяет их с ожидаемым содержимым. Контекст действия фиксируется в projectAgent.',
+            files: ['server/projectAgent.ts', 'server/verificationGate.ts', 'server/projectsManager.ts'],
+            rules: 'verifyFileContent() проверяет фактические байты на диске, а не верит слову модели; readProjectActionLog фиксирует историю действий проекта.',
+            inputData: 'writeProjectFile() -> verifyFileContent()',
+            outputData: '{ written: true, verifiedBytes: true, undoAvailable: true }',
+            jumpTab: 'recommendations'
+          },
+          {
+            num: 7,
+            title: 'Обработка и форматирование: сырые логи vs понятные сообщения',
+            plainText: 'Технические статусы и коды ответа преобразуются в понятные сообщения для пользователя и чата, при этом сырые консольные строки сохраняются для технического просмотра.',
+            files: ['server/projectAgent.ts', 'server/agentJournal.ts', 'server/modelsManager.ts'],
+            rules: 'Принцип: Действие -> Журналирование -> Обработка/Форматирование -> Отображение.',
+            inputData: 'Raw event / technical trace',
+            outputData: 'Понятный статус в чате + сырая строка лога',
+            jumpTab: 'constructor'
+          },
+          {
+            num: 8,
+            title: 'Отображение в UI: цвет аватара, чат, AgentHistoryPage, OperationsLogPage, TerminalBlock',
+            plainText: 'Фронтенд обновляет цвет аватара агента во время действия, выводит информационные сообщения в чате и отображает записи в AgentHistoryPage.tsx, OperationsLogPage.tsx и TerminalBlock.tsx.',
+            files: ['src/pages/logs/AgentHistoryPage.tsx', 'src/pages/logs/OperationsLogPage.tsx', 'src/components/agent/TerminalBlock.tsx'],
+            rules: 'Подписка на поток событий/журнал и рендер карточек истории, списка операций и консольного вывода.',
+            inputData: 'Journal events + active operation state + UI theme/avatar config',
+            outputData: 'Видимый статус, цвет аватара, сообщение в чате и лог в терминале',
+            jumpTab: 'constructor'
+          }
+        ]
+      },
+      journal_pipeline: {
+        title: 'Конвейер «Действие -> Журналирование -> Обработка -> Отображение»',
+        steps: [
+          {
+            num: 1,
+            title: 'Шаг 1: Инициирование действия (The Trigger)',
+            plainText: 'Пользователь или агент вызывает функцию в server/app.ts или server/projectAgent.ts (например, executeProjectTask или запись/команду).',
+            files: ['server/app.ts', 'server/projectAgent.ts'],
+            rules: 'Старт операции в контексте AsyncLocalStorage с operationId.',
+            inputData: 'Запрос пользователя или шаг агента',
+            outputData: 'Запуск выполнения',
+            jumpTab: 'ingest'
+          },
+          {
+            num: 2,
+            title: 'Шаг 2: Выполнение и Журналирование (server/agentJournal.ts)',
+            plainText: 'До, во время и после шага вызывается запись в agentJournal.ts — статус сохраняется даже при сбое или остановке.',
+            files: ['server/agentJournal.ts', 'server/projectAgent.ts'],
+            rules: 'Upsert события по id, сохранение временных меток и трассировки.',
+            inputData: 'Событие шага (старт / прогресс / успех / ошибка)',
+            outputData: 'Сохранение в журнале',
+            jumpTab: 'constructor'
+          },
+          {
+            num: 3,
+            title: 'Шаг 3: Обработка и Форматирование',
+            plainText: 'Сырые технические данные (например, коды ответа или этапы выполнения) форматируются в читаемые статусы и сообщения для чата.',
+            files: ['server/projectAgent.ts', 'server/modelsManager.ts', 'server/agentJournal.ts'],
+            rules: 'Разделение сырого технического лога и пользовательского сообщения.',
+            inputData: 'Сырой лог / статус',
+            outputData: 'Форматированный текст статуса + лог',
+            jumpTab: 'constructor'
+          },
+          {
+            num: 4,
+            title: 'Шаг 4: Отображение в UI (AgentHistoryPage, OperationsLogPage, TerminalBlock)',
+            plainText: 'Страницы логов и терминальный блок отображают события и статусы пользователю, а аватар и чат показывают текущее состояние.',
+            files: ['src/pages/logs/AgentHistoryPage.tsx', 'src/pages/logs/OperationsLogPage.tsx', 'src/components/agent/TerminalBlock.tsx'],
+            rules: 'Синхронизация с потоком событий и состоянием операций.',
+            inputData: 'События из журнала и операций',
+            outputData: 'Отрисовка на экране пользователя',
+            jumpTab: 'player'
+          }
+        ]
+      },
+      team_swarm_file: {
+        title: 'Командный рой: Manager -> Dispatcher -> Context Builder -> Валидация',
+        steps: [
+          {
+            num: 1,
+            title: 'Запуск командного цикла (runTeamExecution)',
+            plainText: 'Загружаются только approved документы базы знаний, индексируются файлы проекта (до 200) без траты токенов LLM.',
+            files: ['server/orchestration/teamOrchestrator.ts', 'server/knowledgeManager.ts'],
+            rules: 'MAX_CYCLES = 4 (по умолчанию 1), MAX_TASKS_PER_CYCLE = 8.',
+            inputData: '{ projectId, objective, maxCycles }',
+            outputData: 'Инвентарь файлов + approved инструкции',
+            jumpTab: 'constructor'
+          },
+          {
+            num: 2,
+            title: 'Dispatcher строит граф задач (decompose_tasks SYS)',
+            plainText: 'Роль role.dispatcher декомпозирует цель на подзадачи с критериями приёмки.',
+            files: ['server/orchestration/teamOrchestrator.ts', 'server/orchestration/roleContracts.ts'],
+            rules: 'Способность decompose_tasks (SYS) закреплена за role.dispatcher.',
+            inputData: 'Objective + file inventory',
+            outputData: 'PlannedSubtask[]',
+            jumpTab: 'constructor'
+          },
+          {
+            num: 3,
+            title: 'Manager утверждает граф (approve_graph SYS)',
+            plainText: 'Роль role.manager проверяет граф, зависимости и допускает задачи к выполнению.',
+            files: ['server/orchestration/teamOrchestrator.ts', 'server/orchestration/roleContracts.ts'],
+            rules: 'Способность approve_graph (SYS) закреплена за role.manager.',
+            inputData: 'PlannedSubtask[]',
+            outputData: 'Утверждённый граф задач',
+            jumpTab: 'constructor'
+          },
+          {
+            num: 4,
+            title: 'Context Builder формирует изолированный пакет контекста',
+            plainText: 'Ограничения: до 8 файлов, до 16 000 стартовых символов, до 40 000 символов всего + кэш SHA-256 (TTL 5 мин). Выдержки не считаются самостоятельным чтением воркера.',
+            files: ['server/orchestration/contextBuilder.ts'],
+            rules: 'MAX_HANDOFF_EXCERPT_CHARS = 16000, MAX_WORKER_TOTAL_CHARS = 40000.',
+            inputData: 'Subtask + project files',
+            outputData: 'TaskContextPackage + childOpId',
+            jumpTab: 'recommendations'
+          },
+          {
+            num: 5,
+            title: 'Воркер работает по контракту роли и сдаёт worker-result.v1',
+            plainText: 'Специалист выполняет задачу с пересечением прав роли и настроек проекта.',
+            files: ['server/orchestration/roleContracts.ts', 'server/orchestration/teamOrchestrator.ts'],
+            rules: 'intersectCapabilities(role, projectTools); readOnly роли не могут писать/запускать команды.',
+            inputData: 'Handoff v1 + childOpId',
+            outputData: 'worker-result.v1',
+            jumpTab: 'constructor'
+          },
+          {
+            num: 6,
+            title: 'Contract Validator проверяет evidence и ретраи needs_more_context (<= 2)',
+            plainText: 'Валидатор сверяет filesInspected и checks с реальными действиями именно этого childOpId. При needs_more_context возможен приоритетный ретрай (не более 2 раз).',
+            files: ['server/orchestration/contractValidator.ts', 'server/orchestration/teamOrchestrator.ts'],
+            rules: 'Изоляция evidence между воркерами; exitCode === 0 для passed-проверок.',
+            inputData: 'worker-result.v1 + evidenceRegistry',
+            outputData: 'Принято | needs_more_context (<=2) | Отклонено',
+            jumpTab: 'recommendations'
+          }
+        ]
+      }
+    };
+
+    // =========================================================================
+    // 2. INITIAL EDITABLE STATE (PERMISSIONS, TEXTS, AVATAR, GODMODE)
+    // =========================================================================
+
+    const ALL_CAPABILITIES = [
+      'read_file',
+      'search_code',
+      'write_file',
+      'run_command',
+      'git',
+      'decompose_tasks',
+      'approve_graph'
+    ];
+
+    const DEFAULT_ROLE_PERMISSIONS = {
+      general_agent: {
+        label: 'Основной агент (General / Project Agent)',
+        scope: 'Основной контур',
+        readOnly: false,
+        caps: ['read_file', 'search_code', 'write_file', 'run_command', 'git']
+      },
+      'role.manager': {
+        label: 'Manager (Приёмка и Approve Graph)',
+        scope: 'Субагент · Координация',
+        readOnly: true,
+        caps: ['read_file', 'search_code', 'approve_graph']
+      },
+      'role.dispatcher': {
+        label: 'Dispatcher (Декомпозиция графа)',
+        scope: 'Субагент · Планирование',
+        readOnly: true,
+        caps: ['read_file', 'search_code', 'decompose_tasks']
+      },
+      'role.developer': {
+        label: 'Developer (Разработка и правка файлов)',
+        scope: 'Субагент · Исполнение',
+        readOnly: false,
+        caps: ['read_file', 'search_code', 'write_file', 'run_command']
+      },
+      'role.coder': {
+        label: 'Coder (Написание кода и файлов)',
+        scope: 'Субагент · Исполнение',
+        readOnly: false,
+        caps: ['read_file', 'search_code', 'write_file']
+      },
+      'role.qa': {
+        label: 'QA / Tester (Проверка и тесты)',
+        scope: 'Субагент · Верификация',
+        readOnly: false,
+        caps: ['read_file', 'search_code', 'run_command']
+      },
+      'role.researcher': {
+        label: 'Researcher / Analyst / Architect (Read-Only)',
+        scope: 'Субагент · Анализ',
+        readOnly: true,
+        caps: ['read_file', 'search_code']
+      }
+    };
+
+    const RECOMMENDATIONS = [
+      {
+        id: 'rec-playbook-budgets',
+        title: 'Жёсткий стоп по max_tool_calls и max_tokens в playbookEngine.ts',
+        targetFile: 'server/orchestration/playbookEngine.ts',
+        summary: 'Прерывать выполнение сценария при достижении лимитов toolCalls или tokensUsed, переводя запуск в контролируемый статус blocked с эскалацией Manager.',
+        applyLabel: 'Применить подсказку в конструктор и промпт',
+        action: () => {
+          applyRecommendationNote(
+            'playbookEngine.ts: жёсткий стоп по max_tool_calls и max_tokens',
+            'Включена обязательная остановка цикла фаз при исчерпании бюджетов toolCalls / tokensUsed с эскалацией на role.manager.'
+          );
+        }
+      },
+      {
+        id: 'rec-godmode-ttl',
+        title: 'TTL и очистка просроченных подтверждений в godModeGuard.ts',
+        targetFile: 'server/orchestration/godModeGuard.ts',
+        summary: 'Добавить expiresAt на каждую запись в pendingConfirmations и очищать устаревшие запросы до исполнения подтверждённого действия.',
+        applyLabel: 'Применить подсказку в конструктор и промпт',
+        action: () => {
+          applyRecommendationNote(
+            'godModeGuard.ts: TTL (5 мин) и автоочистка pendingConfirmations',
+            'Добавлено требование TTL и pruning просроченных карточек подтверждения в godModeGuard.ts.'
+          );
+        }
+      },
+      {
+        id: 'rec-write-approval-verify',
+        title: 'Усилить контур «СОЗДАЙ ФАЙЛ»: approval + VerificationGate + понятные статусы',
+        targetFile: 'server/projectAgent.ts & server/agentJournal.ts',
+        summary: 'Установить наглядные тексты статусов отправки/ожидания/создания файла и выделить цвет аватара (#059669) для активной записи файла.',
+        applyLabel: 'Применить настройку статуса и аватара',
+        action: () => {
+          const prevStatus = appState.texts.statusFileCreated;
+          const prevColor = appState.avatarColor;
+          appState.texts.statusFileCreated = 'Файл записан на диск и проверен по байтам (VerificationGate)';
+          appState.avatarColor = '#059669';
+          recordHistory('Текст статуса файла', prevStatus, appState.texts.statusFileCreated, 'Рекомендация «СОЗДАЙ ФАЙЛ»');
+          recordHistory('Цвет аватара (ACT)', prevColor, appState.avatarColor, 'Рекомендация «СОЗДАЙ ФАЙЛ»');
+          applyRecommendationNote(
+            'Контур «СОЗДАЙ ФАЙЛ» усилен',
+            'Обновлён текст статуса записи файла и цвет аватара на #059669.'
+          );
+        }
+      },
+      {
+        id: 'rec-readonly-lockdown',
+        title: 'Запретить write_file и run_command для аналитических ролей',
+        targetFile: 'server/orchestration/roleContracts.ts',
+        summary: 'Гарантировать, что у role.researcher / Analyst / Architect остаются только read_file и search_code без прав записи или запуска команд.',
+        applyLabel: 'Применить безопасные права ролям',
+        action: () => {
+          const roleKey = 'role.researcher';
+          const prevCaps = [...appState.permissions[roleKey].caps];
+          appState.permissions[roleKey].caps = ['read_file', 'search_code'];
+          recordHistory(
+            `Права ${roleKey}`,
+            prevCaps.join(', '),
+            appState.permissions[roleKey].caps.join(', '),
+            'Рекомендация безопасности Read-Only'
+          );
+          applyRecommendationNote(
+            'Read-only изоляция ролей',
+            'Для role.researcher закреплены только read_file и search_code.'
+          );
+        }
+      }
+    ];
+
+    const appState = {
+      activeTab: 'player',
+      activeFlowId: 'create_file',
+      activeFlowStepIdx: 0,
+      godMode: 'god',
+      avatarColor: '#2563EB',
+      texts: {
+        statusSendingToProvider: 'Запрос отправлен провайдеру. Подготавливаю создание файла...',
+        statusWaitingModel: 'Ожидание ответа модели и вызова инструмента записи файла...',
+        statusFileCreated: 'Файл создан и проверен по байтам через VerificationGate',
+        rawTerminalTemplate: '[agentJournal][operationId] stage=write_file actor=projectAgent status=running -> provider/fs',
+        chatInfoMessage: 'Инфо-сообщение: Файл проходит проверку пути (safeResolveInside), прав и VerificationGate перед завершением.'
+      },
+      permissions: JSON.parse(JSON.stringify(DEFAULT_ROLE_PERMISSIONS)),
+      loadedFiles: [], // { path, name, content, originalContent, size, lines, frontmatter, refs, edited }
+      selectedFilePath: null,
+      liveBackend: {
+        connected: false,
+        url: 'http://127.0.0.1:3001',
+        autoPoll: false,
+        pollTimer: null,
+        activeOps: 0,
+        totalOps: 0,
+        journalCount: 0,
+        lastError: null,
+        summary: null
+      },
+      appliedNotes: [],
+      history: [], // { id, time, target, oldValue, newValue, source, canUndo, undoFn }
+      pendingWarningAction: null
+    };
+
+    // =========================================================================
+    // 3. HISTORY RECORDING & UNDO
+    // =========================================================================
+
+    function recordHistory(target, oldValue, newValue, source, undoFn = null) {
+      if (oldValue === newValue) return;
+      appState.history.unshift({
+        id: `chg-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        time: new Date().toLocaleTimeString('ru-RU'),
+        target,
+        oldValue: String(oldValue),
+        newValue: String(newValue),
+        source,
+        undoFn
+      });
+      if (appState.history.length > 100) appState.history.pop();
+      updateKpisAndBadges();
+      renderChangeHistory();
+      renderGeneratedPrompt();
+    }
+
+    function undoHistoryItem(id) {
+      const idx = appState.history.findIndex(h => h.id === id);
+      if (idx === -1) return;
+      const item = appState.history[idx];
+      if (typeof item.undoFn === 'function') {
+        item.undoFn();
+        showToast(`Откат выполнен: ${item.target}`);
+      } else {
+        showToast('Для этой записи откат не привязан');
+      }
+    }
+
+    function clearChangeHistory() {
+      appState.history = [];
+      updateKpisAndBadges();
+      renderChangeHistory();
+      showToast('История правок очищена');
+    }
+
+    function applyRecommendationNote(title, detail) {
+      if (!appState.appliedNotes.some(n => n.title === title)) {
+        appState.appliedNotes.push({ title, detail });
+      }
+      renderAll();
+      showToast(`Применено: ${title}`);
+    }
+
+    // =========================================================================
+    // 4. NAVIGATION TABS & FLOW PLAYER LOGIC
+    // =========================================================================
+
+    function setActiveTab(tabId) {
+      appState.activeTab = tabId;
+      document.querySelectorAll('.tab-panel').forEach(panel => {
+        panel.classList.toggle('hidden', panel.id !== `tab-${tabId}`);
+      });
+      document.querySelectorAll('.main-tab-btn').forEach(btn => {
+        const isCurrent = btn.getAttribute('data-tab') === tabId;
+        btn.className = isCurrent
+          ? 'main-tab-btn px-3.5 py-2 rounded-xl text-xs font-semibold bg-blue-600 text-white shadow-xs transition cursor-pointer flex items-center gap-2'
+          : 'main-tab-btn px-3.5 py-2 rounded-xl text-xs font-semibold bg-slate-100 hover:bg-slate-200 text-slate-700 transition cursor-pointer flex items-center gap-2';
+      });
+      renderGeneratedPrompt();
+    }
+
+    function selectFlow(flowId) {
+      if (!FLOWS[flowId]) return;
+      appState.activeFlowId = flowId;
+      appState.activeFlowStepIdx = 0;
+      renderFlowPlayer();
+    }
+
+    function stepFlow(delta) {
+      const flow = FLOWS[appState.activeFlowId];
+      const next = appState.activeFlowStepIdx + delta;
+      if (next >= 0 && next < flow.steps.length) {
+        appState.activeFlowStepIdx = next;
+        renderFlowPlayer();
+      }
+    }
+
+    function resetFlow() {
+      appState.activeFlowStepIdx = 0;
+      renderFlowPlayer();
+    }
+
+    function renderFlowPlayer() {
+      const flow = FLOWS[appState.activeFlowId];
+      const step = flow.steps[appState.activeFlowStepIdx] || flow.steps[0];
+
+      document.getElementById('btnPrevFlowStep').disabled = appState.activeFlowStepIdx === 0;
+      document.getElementById('btnNextFlowStep').disabled = appState.activeFlowStepIdx === flow.steps.length - 1;
+
+      const stepBtns = document.getElementById('flowStepButtons');
+      stepBtns.innerHTML = flow.steps.map((st, idx) => {
+        const active = idx === appState.activeFlowStepIdx;
+        return `
+          <button type="button" onclick="appState.activeFlowStepIdx = ${idx}; renderFlowPlayer();" class="px-3 py-1.5 rounded-xl text-xs font-mono font-semibold transition cursor-pointer ${
+            active ? 'bg-blue-600 text-white shadow-xs' : 'bg-slate-100 hover:bg-slate-200 text-slate-700'
+          }">
+            Шаг ${st.num}
+          </button>
+        `;
+      }).join('');
+
+      // Check if any of the step's files are loaded locally
+      const matchedLoadedFiles = step.files.map(f => appState.loadedFiles.find(lf => lf.path.endsWith(f) || lf.path === f)).filter(Boolean);
+
+      const card = document.getElementById('activeFlowStepCard');
+      card.innerHTML = `
+        <div class="flex flex-wrap items-start justify-between gap-2">
+          <div>
+            <div class="text-xs font-mono font-bold text-blue-700">ШАГ ${step.num} ИЗ ${flow.steps.length}</div>
+            <h3 class="text-base sm:text-lg font-bold text-slate-900 mt-0.5">${step.title}</h3>
+          </div>
+          <button type="button" onclick="setActiveTab('${step.jumpTab}')" class="px-3 py-1.5 rounded-xl bg-white hover:bg-blue-50 border border-blue-200 text-xs font-semibold text-blue-700 cursor-pointer">
+            Перейти к настройке этого шага &rarr;
+          </button>
+        </div>
+
+        <p class="text-xs sm:text-sm text-slate-700 leading-relaxed bg-white rounded-xl border border-slate-200/80 p-3.5">
+          <strong>Простыми словами:</strong> ${step.plainText}
+        </p>
+
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
+          <div class="bg-white rounded-xl border border-slate-200/80 p-3.5 space-y-1.5">
+            <div class="font-bold text-slate-800">Файлы проекта на этом шаге</div>
+            ${step.files.map(f => {
+              const isLoaded = matchedLoadedFiles.some(lf => lf.path === f || lf.path.endsWith(f));
+              return `
+                <div class="flex items-center justify-between gap-2 font-mono text-[11px] py-1 px-2 rounded-lg bg-slate-50">
+                  <span class="truncate text-slate-800">${f}</span>
+                  ${isLoaded
+                    ? `<button type="button" onclick="openLoadedFileInEditor('${f}')" class="text-emerald-700 font-semibold shrink-0 cursor-pointer">Открыть файл</button>`
+                    : `<span class="text-slate-400 shrink-0">не загружен</span>`}
+                </div>
+              `;
+            }).join('')}
+          </div>
+
+          <div class="bg-white rounded-xl border border-slate-200/80 p-3.5 space-y-2">
+            <div>
+              <div class="font-bold text-slate-800 mb-0.5">Контракты и правила</div>
+              <div class="text-slate-600 leading-relaxed">${step.rules}</div>
+            </div>
+            <div class="pt-1 border-t border-slate-100 font-mono text-[11px] space-y-1">
+              <div><span class="text-slate-400">Вход:</span> <span class="text-slate-800">${step.inputData}</span></div>
+              <div><span class="text-slate-400">Выход:</span> <span class="text-blue-800">${step.outputData}</span></div>
+            </div>
+          </div>
+        </div>
+      `;
+
+      renderLivePreviews();
+    }
+
+    function renderLivePreviews() {
+      const color = appState.avatarColor;
+      const avatarCircle = document.getElementById('previewAvatarCircle');
+      const ctorAvatar = document.getElementById('constructorAvatarPreview');
+      if (avatarCircle) avatarCircle.style.background = color;
+      if (ctorAvatar) ctorAvatar.style.background = color;
+
+      const humanStatus = document.getElementById('previewHumanStatus');
+      const ctorStatus = document.getElementById('constructorStatusPreview');
+      const chatInfo = document.getElementById('previewChatInfoMsg');
+      const termLog = document.getElementById('previewTerminalLog');
+
+      const activeMsg =
+        appState.activeFlowStepIdx === 0 ? appState.texts.statusSendingToProvider :
+        appState.activeFlowStepIdx === 1 ? appState.texts.statusSendingToProvider :
+        appState.activeFlowStepIdx === 2 ? appState.texts.statusWaitingModel :
+        appState.texts.statusFileCreated;
+
+      if (humanStatus) humanStatus.textContent = activeMsg;
+      if (ctorStatus) ctorStatus.textContent = activeMsg;
+      if (chatInfo) chatInfo.textContent = appState.texts.chatInfoMessage;
+
+      if (termLog) {
+        const rawLine = appState.texts.rawTerminalTemplate;
+        termLog.innerHTML = `
+          <div class="text-slate-400"># Поток: Action -> agentJournal.ts -> projectAgent.ts -> TerminalBlock.tsx</div>
+          <div><span class="text-blue-400">[1. TRIGGER]</span> mode=ACT prompt="СОЗДАЙ ФАЙЛ" -> startOperation()</div>
+          <div><span class="text-amber-300">[2. JOURNAL]</span> ${escapeHtml(rawLine)}</div>
+          <div><span class="text-emerald-400">[3. FORMAT ]</span> UI status: "${escapeHtml(activeMsg)}"</div>
+          <div><span class="text-purple-300">[4. RENDER ]</span> avatarColor=${color} | godMode=${appState.godMode} | AgentHistoryPage + OperationsLogPage</div>
+        `;
+      }
+    }
+
+    // =========================================================================
+    // 5. CONSTRUCTOR RENDERING (PERMISSIONS, TEXTS, AVATAR)
+    // =========================================================================
+
+    function renderConstructorControls() {
+      document.getElementById('godModeSelect').value = appState.godMode;
+      document.getElementById('editStatusSending').value = appState.texts.statusSendingToProvider;
+      document.getElementById('editStatusWaiting').value = appState.texts.statusWaitingModel;
+      document.getElementById('editStatusFileCreated').value = appState.texts.statusFileCreated;
+      document.getElementById('editRawLogLine').value = appState.texts.rawTerminalTemplate;
+      document.getElementById('editChatInfo').value = appState.texts.chatInfoMessage;
+      document.getElementById('avatarColorPicker').value = /^#[0-9A-Fa-f]{6}$/.test(appState.avatarColor) ? appState.avatarColor : '#2563EB';
+      document.getElementById('avatarColorHexInput').value = appState.avatarColor;
+
+      const grid = document.getElementById('rolesPermissionGrid');
+      const roleEntries = Object.entries(appState.permissions);
+
+      grid.innerHTML = roleEntries.map(([roleKey, cfg]) => {
+        return `
+          <div class="rounded-2xl border border-slate-200 bg-slate-50/50 p-4 space-y-3">
+            <div class="flex items-start justify-between gap-2">
+              <div>
+                <div class="text-xs font-bold text-slate-900">${cfg.label}</div>
+                <div class="text-[11px] font-mono text-slate-500">${roleKey} · ${cfg.scope}</div>
+              </div>
+            </div>
+
+            <div class="space-y-1.5">
+              ${ALL_CAPABILITIES.map(cap => {
+                const checked = cfg.caps.includes(cap);
+                const isSysCap = cap === 'approve_graph' || cap === 'decompose_tasks';
+                return `
+                  <label class="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl bg-white border border-slate-200/80 text-xs cursor-pointer hover:border-blue-300">
+                    <span class="font-mono text-[11px] text-slate-800">
+                      ${cap} ${isSysCap ? '<span class="text-amber-700 font-bold">(SYS)</span>' : ''}
+                    </span>
+                    <input
+                      type="checkbox"
+                      ${checked ? 'checked' : ''}
+                      onchange="toggleRoleCapability('${roleKey}', '${cap}', this.checked)"
+                      class="w-4 h-4 rounded text-blue-600 cursor-pointer"
+                    />
+                  </label>
+                `;
+              }).join('')}
+            </div>
+          </div>
+        `;
+      }).join('');
+
+      renderLivePreviews();
+    }
+
+    function toggleRoleCapability(roleKey, cap, enabled) {
+      const role = appState.permissions[roleKey];
+      if (!role) return;
+      const prevCaps = [...role.caps];
+
+      // Warn if giving write_file or run_command to a normally read-only role or SYS caps outside manager/dispatcher
+      const warnings = [];
+      if (enabled && (cap === 'write_file' || cap === 'run_command') && role.readOnly) {
+        warnings.push(`Вы выдаёте мутирующее право "${cap}" роли "${role.label}", которая по контракту предназначена для чтения/анализа.`);
+      }
+      if (enabled && cap === 'approve_graph' && roleKey !== 'role.manager') {
+        warnings.push(`Право approve_graph (SYS) по контракту закреплено за role.manager.`);
+      }
+      if (enabled && cap === 'decompose_tasks' && roleKey !== 'role.dispatcher') {
+        warnings.push(`Право decompose_tasks (SYS) по контракту закреплено за role.dispatcher.`);
+      }
+
+      const banner = document.getElementById('permissionWarningBanner');
+      const bannerText = document.getElementById('permissionWarningText');
+      if (warnings.length > 0) {
+        banner.classList.remove('hidden');
+        bannerText.innerHTML = `<strong>Предупреждение о контракте:</strong> ${warnings.join(' ')}`;
+      } else {
+        banner.classList.add('hidden');
+      }
+
+      if (enabled) {
+        if (!role.caps.includes(cap)) role.caps.push(cap);
+      } else {
+        role.caps = role.caps.filter(c => c !== cap);
+      }
+
+      const nextCaps = [...role.caps];
+      recordHistory(
+        `Права ${roleKey}`,
+        prevCaps.join(', ') || '(нет)',
+        nextCaps.join(', ') || '(нет)',
+        'Конструктор прав',
+        () => {
+          appState.permissions[roleKey].caps = prevCaps;
+          renderConstructorControls();
+          renderGeneratedPrompt();
+        }
+      );
+      renderGeneratedPrompt();
+    }
+
+    function updateGodMode(newMode) {
+      const prev = appState.godMode;
+      appState.godMode = newMode;
+      recordHistory('Режим GodMode', prev, newMode, 'Конструктор прав', () => {
+        appState.godMode = prev;
+        renderConstructorControls();
+        updateKpisAndBadges();
+      });
+      updateKpisAndBadges();
+      renderLivePreviews();
+      renderGeneratedPrompt();
+    }
+
+    function updateTextSetting(key, value) {
+      const prev = appState.texts[key];
+      appState.texts[key] = value;
+      recordHistory(`Текст: ${key}`, prev, value, 'Редактор текстов', () => {
+        appState.texts[key] = prev;
+        renderConstructorControls();
+        renderLivePreviews();
+      });
+      renderLivePreviews();
+      renderGeneratedPrompt();
+    }
+
+    function updateAvatarColor(value) {
+      const prev = appState.avatarColor;
+      appState.avatarColor = value;
+      document.getElementById('avatarColorHexInput').value = value;
+      if (/^#[0-9A-Fa-f]{6}$/.test(value)) {
+        document.getElementById('avatarColorPicker').value = value;
+      }
+      recordHistory('Цвет аватара (ACT)', prev, value, 'Конструктор аватара', () => {
+        appState.avatarColor = prev;
+        renderConstructorControls();
+        updateKpisAndBadges();
+      });
+      updateKpisAndBadges();
+      renderLivePreviews();
+      renderGeneratedPrompt();
+    }
+
+    // =========================================================================
+    // 6. LIVE BACKEND API & LOCAL FILE INGESTION + IN-PLACE EDITOR
+    // =========================================================================
+
+    function buildAuthHeaders() {
+      const headers = { 'Accept': 'application/json' };
+      const token = (document.getElementById('backendTokenInput')?.value || '').trim();
+      if (token) headers['Authorization'] = `Bearer ${token}`;
+      return headers;
+    }
+
+    async function connectLiveBackend() {
+      const baseUrl = (document.getElementById('backendUrlInput')?.value || 'http://127.0.0.1:3001').replace(/\/+$/, '');
+      appState.liveBackend.url = baseUrl;
+      const box = document.getElementById('liveApiOutputBox');
+      box.innerHTML = `Подключение к <code class="font-mono">${escapeHtml(baseUrl)}</code>...`;
+
+      try {
+        const headers = buildAuthHeaders();
+        const [opsRes, journalRes, graphRes] = await Promise.allSettled([
+          fetch(`${baseUrl}/api/operations`, { headers }),
+          fetch(`${baseUrl}/api/agent-journal`, { headers }),
+          fetch(`${baseUrl}/api/system-graph`, { headers })
+        ]);
+
+        let opsData = null;
+        let journalData = null;
+        let graphData = null;
+
+        if (opsRes.status === 'fulfilled' && opsRes.value.ok) {
+          opsData = await opsRes.value.json();
+        }
+        if (journalRes.status === 'fulfilled' && journalRes.value.ok) {
+          journalData = await journalRes.value.json();
+        }
+        if (graphRes.status === 'fulfilled' && graphRes.value.ok) {
+          graphData = await graphRes.value.json();
+        }
+
+        if (!opsData && !journalData && !graphData) {
+          throw new Error('Ни один из эндпоинтов (/api/operations, /api/agent-journal, /api/system-graph) не вернул успешный ответ.');
+        }
+
+        const opsList = Array.isArray(opsData?.operations) ? opsData.operations : Array.isArray(opsData) ? opsData : [];
+        const eventsList = Array.isArray(journalData?.events) ? journalData.events : Array.isArray(journalData) ? journalData : [];
+
+        appState.liveBackend.connected = true;
+        appState.liveBackend.lastError = null;
+        appState.liveBackend.totalOps = graphData?.scanSummary?.inMemoryOperations ?? opsList.length;
+        appState.liveBackend.activeOps = graphData?.scanSummary?.activeOperationsCount ?? opsList.filter(o => o.status === 'running').length;
+        appState.liveBackend.journalCount = graphData?.scanSummary?.observedJournalEvents ?? eventsList.length;
+        appState.liveBackend.summary = graphData?.scanSummary || null;
+
+        updateKpisAndBadges();
+        box.innerHTML = `
+          <div class="flex items-center justify-between gap-2 mb-2">
+            <span class="font-bold text-emerald-800">Подключено к ${escapeHtml(baseUrl)}</span>
+            <span class="font-mono text-[11px] text-slate-500">${new Date().toLocaleTimeString('ru-RU')}</span>
+          </div>
+          <div class="grid grid-cols-1 sm:grid-cols-3 gap-2 font-mono text-[11px]">
+            <div class="bg-white p-2.5 rounded-xl border border-slate-200">Операций: <b>${appState.liveBackend.totalOps}</b> (активных: <b>${appState.liveBackend.activeOps}</b>)</div>
+            <div class="bg-white p-2.5 rounded-xl border border-slate-200">Событий журнала: <b>${appState.liveBackend.journalCount}</b></div>
+            <div class="bg-white p-2.5 rounded-xl border border-slate-200">Документов в сканере: <b>${graphData?.scanSummary?.totalDocs ?? 'н/д'}</b></div>
+          </div>
+          ${eventsList.length > 0 ? `
+            <div class="mt-3">
+              <div class="font-semibold text-slate-700 mb-1">Последние события из /api/agent-journal:</div>
+              <div class="space-y-1 max-h-40 overflow-y-auto font-mono text-[11px]">
+                ${eventsList.slice(0, 8).map(ev => `
+                  <div class="bg-white px-2.5 py-1.5 rounded-lg border border-slate-200 flex items-center justify-between gap-2">
+                    <span class="truncate">[${ev.category || 'event'}] ${escapeHtml(ev.title || ev.id || '')}</span>
+                    <span class="text-slate-400 shrink-0">${ev.timestamp || ''}</span>
+                  </div>
+                `).join('')}
+              </div>
+            </div>
+          ` : ''}
+        `;
+        showToast('Живые данные сервера получены');
+      } catch (err) {
+        appState.liveBackend.connected = false;
+        appState.liveBackend.lastError = err.message || String(err);
+        updateKpisAndBadges();
+        box.innerHTML = `
+          <div class="text-rose-800 font-semibold mb-1">Не удалось подключиться к ${escapeHtml(baseUrl)}</div>
+          <div class="text-rose-700 text-[11px] font-mono">${escapeHtml(appState.liveBackend.lastError)}</div>
+          <div class="text-slate-500 text-[11px] mt-1.5">Проверьте, запущен ли локальный сервер ONE CORE, разрешён ли Origin и указан ли Bearer-токен (если требуется). Фейковые данные не подставляются.</div>
+        `;
+      }
+    }
+
+    function toggleAutoPoll() {
+      const btn = document.getElementById('toggleAutoPollBtn');
+      if (appState.liveBackend.autoPoll) {
+        clearInterval(appState.liveBackend.pollTimer);
+        appState.liveBackend.pollTimer = null;
+        appState.liveBackend.autoPoll = false;
+        btn.textContent = 'Авто: ВЫКЛ';
+        showToast('Автоопрос сервера остановлен');
+      } else {
+        appState.liveBackend.autoPoll = true;
+        btn.textContent = 'Авто: ВКЛ (4с)';
+        connectLiveBackend();
+        appState.liveBackend.pollTimer = setInterval(connectLiveBackend, 4000);
+        showToast('Включён автоопрос каждые 4 секунды');
+      }
+    }
+
+    function parseFrontmatterMeta(content) {
+      const normalized = content.replace(/^\uFEFF/, '');
+      const match = normalized.match(/^---\r?\n([\s\S]*?)\r?\n---/);
+      if (!match) return {};
+      const meta = {};
+      for (const line of match[1].split(/\r?\n/)) {
+        const kv = line.trim().match(/^([a-zA-Z0-9_]+):\s*(.+)$/);
+        if (kv) meta[kv[1]] = kv[2].trim().replace(/^['"]|['"]$/g, '');
+      }
+      return meta;
+    }
+
+    async function ingestLocalFiles(event) {
+      const files = Array.from(event.target.files || []);
+      if (files.length === 0) return;
+
+      for (const file of files) {
+        const rawRel = (file.webkitRelativePath || file.name).replace(/\\/g, '/');
+        const cleanPath = rawRel.replace(/^[^/]+\/(docs|server|src|src-tauri|designer)\//, '$1/');
+        const text = await file.text();
+        const meta = cleanPath.endsWith('.md') ? parseFrontmatterMeta(text) : {};
+        const refs = [...new Set([...text.matchAll(/(?:docs|server|src)\/[a-zA-Z0-9_./-]+\.(?:md|ts|tsx|json)/g)].map(m => m[0]))];
+
+        const existingIdx = appState.loadedFiles.findIndex(f => f.path === cleanPath);
+        const entry = {
+          path: cleanPath,
+          name: file.name,
+          content: text,
+          originalContent: text,
+          size: file.size,
+          lines: text.split(/\r?\n/).length,
+          meta,
+          refs,
+          edited: false
+        };
+
+        if (existingIdx >= 0) {
+          appState.loadedFiles[existingIdx] = entry;
+        } else {
+          appState.loadedFiles.push(entry);
+        }
+      }
+
+      appState.loadedFiles.sort((a, b) => a.path.localeCompare(b.path));
+      if (!appState.selectedFilePath && appState.loadedFiles.length > 0) {
+        appState.selectedFilePath = appState.loadedFiles[0].path;
+      }
+
+      updateKpisAndBadges();
+      renderLoadedFileList();
+      renderSelectedFileEditor();
+      showToast(`Загружено файлов: ${files.length} (всего в студии: ${appState.loadedFiles.length})`);
+    }
+
+    function openLoadedFileInEditor(targetPath) {
+      const found = appState.loadedFiles.find(f => f.path === targetPath || f.path.endsWith(targetPath));
+      if (!found) return;
+      appState.selectedFilePath = found.path;
+      setActiveTab('ingest');
+      renderLoadedFileList();
+      renderSelectedFileEditor();
+    }
+
+    function renderLoadedFileList() {
+      const filterText = (document.getElementById('loadedFileFilter')?.value || '').trim().toLowerCase();
+      const listEl = document.getElementById('loadedFileList');
+      const countEl = document.getElementById('fileTreeCount');
+
+      const filtered = appState.loadedFiles.filter(f => {
+        if (!filterText) return true;
+        return `${f.path} ${f.meta.status || ''} ${f.meta.owner_role || ''}`.toLowerCase().includes(filterText);
+      });
+
+      if (countEl) countEl.textContent = String(filtered.length);
+
+      if (filtered.length === 0) {
+        listEl.innerHTML = `
+          <div class="p-4 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-500">
+            ${appState.loadedFiles.length === 0
+              ? 'Файлы ещё не загружены. Выберите папку проекта или отдельные файлы выше.'
+              : 'По фильтру ничего не найдено.'}
+          </div>
+        `;
+        return;
+      }
+
+      listEl.innerHTML = filtered.map(f => {
+        const active = f.path === appState.selectedFilePath;
+        return `
+          <button type="button" onclick="appState.selectedFilePath = '${escapeAttr(f.path)}'; renderLoadedFileList(); renderSelectedFileEditor();" class="w-full text-left p-2.5 rounded-xl border transition cursor-pointer ${
+            active ? 'bg-blue-50 border-blue-400' : 'bg-white border-slate-200/80 hover:bg-slate-50'
+          }">
+            <div class="flex items-center justify-between gap-1.5">
+              <span class="font-mono text-[11px] font-semibold text-slate-900 truncate">${escapeHtml(f.path)}</span>
+              ${f.edited ? '<span class="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 text-[10px] font-mono font-bold shrink-0">ИЗМЕНЁН</span>' : ''}
+            </div>
+            <div class="flex items-center gap-2 mt-1 text-[10px] font-mono text-slate-500">
+              <span>${f.lines} строк</span>
+              ${f.meta.status ? `<span class="text-blue-700 font-semibold">status: ${escapeHtml(f.meta.status)}</span>` : ''}
+            </div>
+          </button>
+        `;
+      }).join('');
+    }
+
+    function renderSelectedFileEditor() {
+      const panel = document.getElementById('fileEditorPanel');
+      const file = appState.loadedFiles.find(f => f.path === appState.selectedFilePath);
+      if (!file) {
+        panel.innerHTML = `
+          <div class="p-6 rounded-2xl bg-slate-50 border border-slate-200 text-xs text-slate-500">
+            Выберите файл слева для просмотра и редактирования.
+          </div>
+        `;
+        return;
+      }
+
+      panel.innerHTML = `
+        <div class="rounded-2xl border border-slate-200 bg-white p-4 space-y-3">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <div class="font-mono text-xs font-bold text-slate-900">${escapeHtml(file.path)}</div>
+              <div class="text-[11px] text-slate-500 font-mono">
+                ${file.lines} строк · ${file.size} байт
+                ${file.meta.id ? ` · id: ${escapeHtml(file.meta.id)}` : ''}
+                ${file.meta.version ? ` · v${escapeHtml(file.meta.version)}` : ''}
+                ${file.meta.owner_role ? ` · owner: ${escapeHtml(file.meta.owner_role)}` : ''}
+              </div>
+            </div>
+            <div class="flex items-center gap-2">
+              <button type="button" onclick="requestSaveEditedFile('${escapeAttr(file.path)}')" class="px-3 py-1.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold cursor-pointer">
+                Применить правку (с предупреждением)
+              </button>
+              <button type="button" onclick="downloadSingleFile('${escapeAttr(file.path)}')" class="px-3 py-1.5 rounded-xl border border-slate-200 hover:bg-slate-50 text-xs font-semibold text-slate-700 cursor-pointer">
+                Скачать файл
+              </button>
+            </div>
+          </div>
+
+          ${file.refs.length > 0 ? `
+            <div class="text-[11px] text-slate-600 bg-slate-50 rounded-xl p-2.5 border border-slate-200/70">
+              <span class="font-semibold">Упомянутые пути в файле (${file.refs.length}):</span>
+              <span class="font-mono text-[10px] text-slate-700">${file.refs.slice(0, 8).map(escapeHtml).join(', ')}</span>
+            </div>
+          ` : ''}
+
+          <div>
+            <label class="block text-xs font-semibold text-slate-700 mb-1">Содержимое файла (редактируемое)</label>
+            <textarea id="activeFileTextarea" rows="16" class="w-full p-3 rounded-xl border border-slate-200 bg-slate-950 text-slate-100 font-mono text-xs leading-relaxed focus:outline-none focus:border-blue-500">${escapeHtml(file.content)}</textarea>
+          </div>
+        </div>
+      `;
+    }
+
+    function requestSaveEditedFile(filePath) {
+      const file = appState.loadedFiles.find(f => f.path === filePath);
+      const textarea = document.getElementById('activeFileTextarea');
+      if (!file || !textarea) return;
+      const newContent = textarea.value;
+      if (newContent === file.content) {
+        showToast('Содержимое файла не изменилось');
+        return;
+      }
+
+      openWarningModal(
+        `Изменение файла: ${file.path}`,
+        `Вы собираетесь изменить содержимое файла «${file.path}» в рабочей сессии конструктора. Если это контракт, инструкция или правило базы знаний, правка напрямую повлияет на поведение агентов после переноса в проект.`,
+        `Файл: ${file.path}\nБыло строк: ${file.content.split(/\r?\n/).length}\nСтанет строк: ${newContent.split(/\r?\n/).length}`,
+        () => {
+          const prevContent = file.content;
+          file.content = newContent;
+          file.lines = newContent.split(/\r?\n/).length;
+          file.edited = newContent !== file.originalContent;
+          recordHistory(
+            `Файл ${file.path}`,
+            `${prevContent.split(/\r?\n/).length} строк`,
+            `${file.lines} строк (edited)`,
+            'Редактор файлов/доков',
+            () => {
+              file.content = prevContent;
+              file.lines = prevContent.split(/\r?\n/).length;
+              file.edited = prevContent !== file.originalContent;
+              renderLoadedFileList();
+              renderSelectedFileEditor();
+              renderGeneratedPrompt();
+            }
+          );
+          renderLoadedFileList();
+          renderSelectedFileEditor();
+          renderGeneratedPrompt();
+          showToast(`Правка применена к ${file.path}`);
+        }
+      );
+    }
+
+    function downloadSingleFile(filePath) {
+      const file = appState.loadedFiles.find(f => f.path === filePath);
+      if (!file) return;
+
+      openWarningModal(
+        `Экспорт изменённого файла: ${file.name}`,
+        `Файл «${file.name}» будет скачан на ваш компьютер. Перед заменой оригинала в репозитории убедитесь, что правка проверена и не нарушает контракты.`,
+        `Путь: ${file.path}\nСтатус изменений: ${file.edited ? 'ИЗМЕНЁН' : 'без правок'}`,
+        () => {
+          const blob = new Blob([file.content], { type: 'text/plain;charset=utf-8' });
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement('a');
+          a.href = url;
+          a.download = file.name;
+          document.body.appendChild(a);
+          a.click();
+          document.body.removeChild(a);
+          URL.revokeObjectURL(url);
+          showToast(`Скачан файл ${file.name}`);
+        }
+      );
+    }
+
+    // =========================================================================
+    // 7. RECOMMENDATIONS, CHANGE HISTORY & GENERATED IMPLEMENTATION PROMPT
+    // =========================================================================
+
+    function renderRecommendations() {
+      const container = document.getElementById('recommendationsList');
+      container.innerHTML = RECOMMENDATIONS.map(rec => `
+        <div class="rounded-2xl border border-slate-200 bg-slate-50/60 p-4 flex flex-col justify-between gap-3">
+          <div class="space-y-1.5">
+            <div class="font-mono text-[11px] font-semibold text-blue-700">${escapeHtml(rec.targetFile)}</div>
+            <h3 class="text-sm font-bold text-slate-900">${escapeHtml(rec.title)}</h3>
+            <p class="text-xs text-slate-600 leading-relaxed">${escapeHtml(rec.summary)}</p>
+          </div>
+          <div>
+            <button type="button" onclick="runRecommendationAction('${rec.id}')" class="px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold cursor-pointer">
+              ${escapeHtml(rec.applyLabel)}
+            </button>
+          </div>
+        </div>
+      `).join('');
+    }
+
+    function runRecommendationAction(recId) {
+      const rec = RECOMMENDATIONS.find(r => r.id === recId);
+      if (rec && typeof rec.action === 'function') {
+        rec.action();
+      }
+    }
+
+    function renderChangeHistory() {
+      const listEl = document.getElementById('changeHistoryList');
+      if (appState.history.length === 0) {
+        listEl.innerHTML = `
+          <div class="p-4 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-500">
+            История изменений пока пуста.
+          </div>
+        `;
+        return;
+      }
+
+      listEl.innerHTML = appState.history.map(item => `
+        <div class="p-3 rounded-xl border border-slate-200 bg-slate-50/60 flex flex-wrap items-center justify-between gap-2 text-xs">
+          <div class="space-y-0.5 min-w-0">
+            <div class="flex items-center gap-2 flex-wrap">
+              <span class="font-mono text-[11px] text-slate-400">${item.time}</span>
+              <span class="font-bold text-slate-900">${escapeHtml(item.target)}</span>
+              <span class="px-2 py-0.5 rounded bg-blue-50 text-blue-700 font-mono text-[10px]">${escapeHtml(item.source)}</span>
+            </div>
+            <div class="font-mono text-[11px] text-slate-600 break-all">
+              <span class="text-rose-700">было:</span> ${escapeHtml(item.oldValue)} &rarr; <span class="text-emerald-700">стало:</span> ${escapeHtml(item.newValue)}
+            </div>
+          </div>
+          ${typeof item.undoFn === 'function' ? `
+            <button type="button" onclick="undoHistoryItem('${item.id}')" class="px-2.5 py-1 rounded-lg bg-white hover:bg-slate-100 border border-slate-200 text-[11px] font-semibold text-slate-700 cursor-pointer shrink-0">
+              Откатить
+            </button>
+          ` : ''}
+        </div>
+      `).join('');
+    }
+
+    function renderGeneratedPrompt() {
+      const editedFiles = appState.loadedFiles.filter(f => f.edited);
+      const permsSummary = Object.entries(appState.permissions)
+        .map(([k, v]) => `- ${k} (${v.label}): [${v.caps.join(', ') || 'none'}]`)
+        .join('\n');
+
+      const notesSummary = appState.appliedNotes.length > 0
+        ? appState.appliedNotes.map(n => `- ${n.title}: ${n.detail}`).join('\n')
+        : '- Применить стандартный набор улучшений из справочника рекомендаций.';
+
+      const editedFilesSummary = editedFiles.length > 0
+        ? editedFiles.map(f => `- ${f.path} (изменён в конструкторе, ${f.lines} строк)`).join('\n')
+        : '- Локальные правки файлов в сессии ещё не применялись.';
+
+      const prompt = `Внедри в проект ONE CORE AI (pqnet.ru / OneCoreAI) интерактивный модульный конструктор ядра и живой карты агентов «PQ CORE CONSTRUCT» (автор: Александр Пикман 2026) как отдельную страницу со связями в реальном времени.
+
+1. Архитектура и ключевые файлы интеграции:
+- Бэкенд журналирования и проектных действий: server/agentJournal.ts, server/projectAgent.ts, server/operationRegistry.ts, server/verificationGate.ts, server/orchestration/roleContracts.ts, server/orchestration/godModeGuard.ts, server/orchestration/playbookEngine.ts.
+- Фронтенд логов, терминала и чата: src/pages/logs/AgentHistoryPage.tsx, src/pages/logs/OperationsLogPage.tsx, src/components/agent/TerminalBlock.tsx и компоненты чата/аватара.
+- Реализовать отдельный полноэкранный режим/страницу конструктора (без втискивания в тесные трёхколоночные скролл-боксы), связанный в реальном времени с /api/system-graph, /api/agent-journal, /api/operations и локальными файлами/документацией.
+
+2. Целевые настройки прав и контрактов (из конструктора):
+- Режим GodMode: ${appState.godMode}
+${permsSummary}
+
+3. Конвейер «Действие -> Журналирование -> Обработка -> Отображение» и UI-параметры:
+- Пошаговый плеер сценария «СОЗДАЙ ФАЙЛ» (1. Пользователь -> ACT -> задача -> 2. Запрос провайдеру -> 3. Ответ/tool_call -> 4. Проверка пути/прав/одобрений -> 5. Запись в agentJournal.ts -> 6. Запись файла + VerificationGate -> 7. Форматирование сырых логов и понятных сообщений -> 8. Отображение в чате, аватаре, AgentHistoryPage, OperationsLogPage, TerminalBlock).
+- Текст отправки провайдеру: "${appState.texts.statusSendingToProvider}"
+- Текст ожидания ответа модели: "${appState.texts.statusWaitingModel}"
+- Текст создания/проверки файла: "${appState.texts.statusFileCreated}"
+- Шаблон сырого лога: "${appState.texts.rawTerminalTemplate}"
+- Информационное сообщение в чате: "${appState.texts.chatInfoMessage}"
+- Цвет аватара агента во время активного действия: ${appState.avatarColor}
+
+4. Применённые рекомендации и изменённые файлы:
+${notesSummary}
+${editedFilesSummary}
+
+5. Обязательные требования безопасности и качества:
+- Все изменения сохранять в историю правок с возможностью отката.
+- При редактировании документации и файлов показывать предупреждение о важности шага и проверять контракты (status: approved в docs/knowledge, safeResolveInside, verificationGate).
+- Не выдумывать фейковые данные; при отсутствии подключения или файла отображать честное состояние.`;
+
+      const pre = document.getElementById('generatedImplementationPrompt');
+      if (pre) pre.textContent = prompt;
+    }
+
+    function copyGeneratedPrompt() {
+      const pre = document.getElementById('generatedImplementationPrompt');
+      if (!pre) return;
+      const ta = document.createElement('textarea');
+      ta.value = pre.textContent || '';
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      try {
+        document.execCommand('copy');
+        showToast('Промпт внедрения скопирован в буфер обмена');
+      } catch (e) {
+        showToast('Не удалось скопировать');
+      }
+      document.body.removeChild(ta);
+    }
+
+    function exportBundleJson() {
+      const payload = {
+        author: 'Александр Пикман 2026',
+        project: 'ONE CORE AI — PQ CORE CONSTRUCT',
+        exportedAt: new Date().toISOString(),
+        godMode: appState.godMode,
+        avatarColor: appState.avatarColor,
+        texts: appState.texts,
+        permissions: appState.permissions,
+        appliedNotes: appState.appliedNotes,
+        editedFiles: appState.loadedFiles.filter(f => f.edited).map(f => ({
+          path: f.path,
+          content: f.content
+        })),
+        changeHistory: appState.history.map(({ id, time, target, oldValue, newValue, source }) => ({
+          id, time, target, oldValue, newValue, source
+        }))
+      };
+
+      openWarningModal(
+        'Экспорт конфигурации PQ CORE CONSTRUCT (JSON)',
+        'Будет сформирован JSON-файл с текущими правами ролей, текстами статусов, цветом аватара, изменёнными файлами и историей правок.',
+        `Изменённых файлов: ${payload.editedFiles.length}\nЗаписей в истории: ${payload.changeHistory.length}`,
+        () => {
+          const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json;charset=utf-8' });
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement('a');
+          a.href = url;
+          a.download = 'pq-core-construct-config.json';
+          document.body.appendChild(a);
+          a.click();
+          document.body.removeChild(a);
+          URL.revokeObjectURL(url);
+          showToast('Экспортирован pq-core-construct-config.json');
+        }
+      );
+    }
+
+    // =========================================================================
+    // 8. KPI BADGES, MODALS, TOAST & ESCAPE HELPERS
+    // =========================================================================
+
+    function updateKpisAndBadges() {
+      const filesCount = appState.loadedFiles.length;
+      document.getElementById('kpiFilesCount').textContent = String(filesCount);
+      document.getElementById('loadedFilesCounter').textContent = String(filesCount);
+      document.getElementById('historyCounterBadge').textContent = String(appState.history.length);
+      document.getElementById('kpiEditsCount').textContent = String(appState.history.length);
+      document.getElementById('kpiGodMode').textContent = appState.godMode;
+      document.getElementById('kpiAvatarSwatch').style.background = appState.avatarColor;
+      document.getElementById('kpiAvatarHex').textContent = appState.avatarColor;
+
+      document.getElementById('kpiActiveOps').textContent = String(appState.liveBackend.activeOps);
+      document.getElementById('kpiTotalOps').textContent = `в памяти: ${appState.liveBackend.totalOps}`;
+      document.getElementById('kpiJournalCount').textContent = String(appState.liveBackend.journalCount);
+
+      const dot = document.getElementById('liveDot');
+      const label = document.getElementById('liveConnectionLabel');
+      if (appState.liveBackend.connected) {
+        dot.className = 'w-2 h-2 rounded-full bg-emerald-500';
+        label.textContent = `Бэкенд онлайн (${appState.liveBackend.url})`;
+      } else if (appState.liveBackend.lastError) {
+        dot.className = 'w-2 h-2 rounded-full bg-amber-500';
+        label.textContent = 'Бэкенд: ошибка подключения';
+      } else {
+        dot.className = 'w-2 h-2 rounded-full bg-slate-400';
+        label.textContent = 'Бэкенд: не подключён';
+      }
+    }
+
+    function openWarningModal(title, desc, details, onConfirm) {
+      document.getElementById('warningModalTitle').textContent = title;
+      document.getElementById('warningModalDesc').textContent = desc;
+      document.getElementById('warningModalDetails').textContent = details;
+      appState.pendingWarningAction = onConfirm;
+      const btn = document.getElementById('confirmWarningModalBtn');
+      btn.onclick = () => {
+        const fn = appState.pendingWarningAction;
+        closeWarningModal();
+        if (typeof fn === 'function') fn();
+      };
+      document.getElementById('warningModal').classList.remove('hidden');
+    }
+
+    function closeWarningModal() {
+      appState.pendingWarningAction = null;
+      document.getElementById('warningModal').classList.add('hidden');
+    }
+
+    function openHelpModal() {
+      document.getElementById('helpModal').classList.remove('hidden');
+    }
+
+    function closeHelpModal() {
+      document.getElementById('helpModal').classList.add('hidden');
+    }
+
+    let toastTimer = null;
+    function showToast(msg) {
+      const el = document.getElementById('toastBanner');
+      document.getElementById('toastMessage').textContent = msg;
+      el.classList.remove('hidden');
+      if (toastTimer) clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => el.classList.add('hidden'), 2800);
+    }
+
+    function escapeHtml(str) {
+      return String(str ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+    }
+
+    function escapeAttr(str) {
+      return String(str ?? '').replace(/'/g, "\\'");
+    }
+
+    function renderAll() {
+      setActiveTab(appState.activeTab);
+      renderFlowPlayer();
+      renderConstructorControls();
+      renderLoadedFileList();
+      renderSelectedFileEditor();
+      renderRecommendations();
+      renderChangeHistory();
+      renderGeneratedPrompt();
+      updateKpisAndBadges();
+    }
+
+    window.addEventListener('DOMContentLoaded', () => {
+      renderAll();
+    });
+  </script>
+</body>
+</html>

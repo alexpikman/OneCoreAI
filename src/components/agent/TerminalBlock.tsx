@@ -1,6 +1,7 @@
 import React from 'react';
 import { AlertTriangle, CheckCircle2, Play, SkipForward, Terminal, Wrench } from 'lucide-react';
-import type { CommandProposal } from '../../types/onecore';
+import { useOneCoreStore } from '../../store/useOneCoreStore';
+import type { CommandProposal, OccPresentationConfig } from '../../types/onecore';
 import { cn } from '../../utils/cn';
 
 interface TerminalBlockProps {
@@ -8,6 +9,7 @@ interface TerminalBlockProps {
   onRun: () => void;
   onSkip: () => void;
   onDiagnose: () => void;
+  presentationOverride?: OccPresentationConfig;
 }
 
 export const TerminalBlock: React.FC<TerminalBlockProps> = ({
@@ -15,7 +17,10 @@ export const TerminalBlock: React.FC<TerminalBlockProps> = ({
   onRun,
   onSkip,
   onDiagnose,
+  presentationOverride,
 }) => {
+  const storePresentation = useOneCoreStore((s) => s.occPresentation);
+  const tpl = (presentationOverride ?? storePresentation).terminalTemplate;
   const shellLabel =
     command.shell === 'powershell' ? 'PowerShell' : command.shell === 'cmd' ? 'cmd.exe' : 'sh';
 
@@ -24,7 +29,15 @@ export const TerminalBlock: React.FC<TerminalBlockProps> = ({
       <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 bg-zinc-900 border-b border-zinc-800">
         <div className="flex items-center gap-2 min-w-0">
           <Terminal className="w-4 h-4 text-zinc-400 shrink-0" />
+          {tpl.prefix && (
+            <span className="text-[11px] font-mono font-semibold text-blue-400 shrink-0">{tpl.prefix}</span>
+          )}
           <span className="text-xs font-medium text-zinc-300 shrink-0">{shellLabel}</span>
+          {tpl.showTimestamp && (
+            <span className="text-[11px] font-mono text-zinc-500 shrink-0">
+              {new Date().toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
+            </span>
+          )}
           <span className="text-zinc-600">·</span>
           <span className="text-xs text-zinc-400 truncate">{command.description}</span>
         </div>
@@ -32,6 +45,7 @@ export const TerminalBlock: React.FC<TerminalBlockProps> = ({
         <div className="flex items-center gap-2 shrink-0">
           {command.status === 'pending' && (
             <>
+              <span className="text-[11px] text-zinc-400 hidden sm:inline">{tpl.statusPendingLabel}</span>
               <button
                 type="button"
                 onClick={onSkip}
@@ -51,18 +65,18 @@ export const TerminalBlock: React.FC<TerminalBlockProps> = ({
             </>
           )}
           {command.status === 'running' && (
-            <span className="text-xs font-mono text-amber-400">Выполняется...</span>
+            <span className="text-xs font-mono text-amber-400">{tpl.statusRunningLabel}</span>
           )}
           {command.status === 'success' && (
             <span className="text-xs font-medium text-emerald-400 inline-flex items-center gap-1">
               <CheckCircle2 className="w-3.5 h-3.5" />
-              Успешно (код 0)
+              {tpl.statusSuccessLabel} (код 0)
             </span>
           )}
           {command.status === 'failed' && (
             <span className="text-xs font-medium text-rose-400 inline-flex items-center gap-1">
               <AlertTriangle className="w-3.5 h-3.5" />
-              Ошибка (код {command.exitCode ?? 1})
+              {tpl.statusFailedLabel} (код {command.exitCode ?? 1})
             </span>
           )}
           {command.status === 'skipped' && (
@@ -94,7 +108,7 @@ export const TerminalBlock: React.FC<TerminalBlockProps> = ({
                     : 'text-zinc-300',
               )}
             >
-              {line}
+              {tpl.logLinePrefix ? `${tpl.logLinePrefix} ${line}` : line}
             </div>
           ))}
         </div>

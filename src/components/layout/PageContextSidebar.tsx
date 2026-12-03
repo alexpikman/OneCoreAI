@@ -71,7 +71,7 @@ export const PageContextSidebar: React.FC<PageContextSidebarProps> = ({
 
   const [isQuantGuideOpen, setIsQuantGuideOpen] = useState(false);
 
-  if (activeTab === 'workstation') return null;
+  if (activeTab === 'workstation' || activeTab === 'one-core-construct') return null;
 
   const tokens = getUiTokens(uiStyle);
   const activeProject = projects.find((project) => project.id === activeProjectId) ?? null;

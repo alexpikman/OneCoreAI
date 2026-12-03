@@ -129,6 +129,7 @@ export const CenterAgentPane: React.FC<CenterAgentPaneProps> = ({ onToggleInspec
     speakText,
     stopSpeaking,
     clearVoiceError,
+    occPresentation,
   } = useOneCoreStore();
 
   const authorityMode = generalAgentConfig.authorityMode ?? 'god';
@@ -826,16 +827,16 @@ export const CenterAgentPane: React.FC<CenterAgentPaneProps> = ({ onToggleInspec
             const activityLabel = activeOperationEvent
               ? activeOperationEvent.summary || activeOperationEvent.title
               : msg.content.trim()
-                ? 'Формирует ответ'
+                ? occPresentation.chatInfoMessages.generating
                 : agentActivity === 'reading'
-                  ? 'Изучает проект и читает файлы'
+                  ? occPresentation.chatInfoMessages.reading
                   : agentActivity === 'editing'
-                    ? 'Подготавливает изменения'
+                    ? occPresentation.chatInfoMessages.editing
                     : agentActivity === 'writing'
-                      ? 'Записывает изменения'
+                      ? occPresentation.chatInfoMessages.writing
                       : agentActivity === 'terminal'
-                        ? 'Выполняет команду в терминале'
-                        : 'Обдумывает задачу';
+                        ? occPresentation.chatInfoMessages.terminal
+                        : occPresentation.chatInfoMessages.thinking;
             const isMessageActive = Boolean(
               msg.isStreaming ||
                 (agentActivity !== 'idle' &&

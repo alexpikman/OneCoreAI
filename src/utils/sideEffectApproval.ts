@@ -39,6 +39,9 @@ const SCOPE_LABELS_RU: Record<string, string> = {
   'voice.model-manage': 'Управление локальной голосовой моделью или ключом',
   'voice.server-manage': 'Установка, запуск или остановка локального голосового сервера',
   'voice.audio': 'Распознавание речи (STT) или синтез речи (TTS)',
+  'occ.config.write': 'Изменение конфигурации ядра, лимитов, ролей или оформления в One Core Construct',
+  'occ.file.write': 'Редактирование документа или исходного файла репозитория через One Core Construct',
+  'occ.history.rollback': 'Откат конфигурации или файла к предыдущей точке истории One Core Construct',
 };
 
 export function describeSideEffectScope(scope: string): string {

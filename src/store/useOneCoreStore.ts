@@ -72,6 +72,9 @@ import type {
   ModelDirective,
   ModelRole,
   GeneralAgentConfig,
+  OccPresentationConfig,
+  OccSubPageId,
+  OccWorkspaceState,
   PermissionPolicy,
   PermissionRule,
   PipelineStage,
@@ -118,6 +121,7 @@ import { fetchLatestRelease } from '../utils/appUpdates';
 import { DEFAULT_NAVIGATION_VISIBILITY } from '../data/navigationVisibility';
 import { DEFAULT_SYSTEM_CONFIG, type SystemConfig } from '../data/systemConfig';
 import { DEFAULT_VOICE_CONFIG, normalizeVoiceConfig } from '../data/voiceModelsCatalog';
+import { DEFAULT_OCC_PRESENTATION } from '../data/occDefaults';
 import {
   DEFAULT_TOKEN_BUDGET,
   estimateChatMessagesTokens,
@@ -202,6 +206,9 @@ interface OneCoreStore {
   gatewayPlatform: GatewayPlatform;
   toolsHooksSection: ToolsHooksSectionId;
   systemSection: SystemSectionId;
+  occSubPage: OccSubPageId;
+  occState: OccWorkspaceState | null;
+  occPresentation: OccPresentationConfig;
   appNavigationWidth: number;
   chatVisibility: ChatVisibilitySettings;
   navigationVisibility: NavigationVisibilitySettings;
@@ -390,6 +397,9 @@ interface OneCoreStore {
   setGatewayPlatform: (platform: GatewayPlatform) => void;
   setToolsHooksSection: (section: ToolsHooksSectionId) => void;
   setSystemSection: (section: SystemSectionId) => void;
+  setOccSubPage: (subPage: OccSubPageId) => void;
+  setOccState: (occState: OccWorkspaceState | null) => void;
+  refreshOccState: () => Promise<void>;
   setAppNavigationWidth: (width: number) => void;
   saveSettings: () => Promise<{ ok: boolean; error?: string }>;
   refreshSettings: () => Promise<void>;
@@ -757,6 +767,9 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
   gatewayPlatform: 'telegram',
   toolsHooksSection: 'all',
   systemSection: 'installation',
+  occSubPage: 'player',
+  occState: null,
+  occPresentation: DEFAULT_OCC_PRESENTATION,
   appNavigationWidth: 260,
   chatVisibility: FULL_CHAT_VISIBILITY,
   navigationVisibility: DEFAULT_NAVIGATION_VISIBILITY,
@@ -915,6 +928,7 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
       void Promise.all([
         get().refreshVoiceRuntimeProbe(),
         get().refreshVoiceServerStatus(),
+        get().refreshOccState(),
       ]);
       set({ hydrated: true });
     })();
@@ -1521,6 +1535,26 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
   setGatewayPlatform: (platform) => set({ gatewayPlatform: platform }),
   setToolsHooksSection: (section) => set({ toolsHooksSection: section }),
   setSystemSection: (section) => set({ systemSection: section }),
+  setOccSubPage: (subPage) => set({ occSubPage: subPage }),
+  setOccState: (occState) =>
+    set((s) => ({
+      occState,
+      occPresentation: occState?.config?.presentation ?? s.occPresentation,
+    })),
+  refreshOccState: async () => {
+    try {
+      const res = await fetch('/api/occ/state');
+      if (!res.ok) return;
+      const data = (await res.json()) as { ok?: boolean; state?: OccWorkspaceState };
+      if (!data?.ok || !data.state) return;
+      set({
+        occState: data.state,
+        occPresentation: data.state.config.presentation,
+      });
+    } catch {
+      // Keep current OCC presentation defaults when offline or unauthenticated
+    }
+  },
   setAppNavigationWidth: (width) =>
     set({ appNavigationWidth: Math.max(220, Math.min(380, Math.round(width))) }),
   refreshChatHistory: async () => {

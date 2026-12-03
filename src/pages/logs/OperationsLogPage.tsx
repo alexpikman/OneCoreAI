@@ -168,6 +168,7 @@ export const OperationsLogPage: FC<{ initialView?: OperationsLogViewId }> = ({ i
     setAgentTeamFocus,
     setProjectsSection,
     setActiveNavSubItemId,
+    occPresentation,
   } = useOneCoreStore();
   const tokens = getPageUiTokens(uiStyle);
 
@@ -1018,9 +1019,13 @@ export const OperationsLogPage: FC<{ initialView?: OperationsLogViewId }> = ({ i
                               <span className="min-w-0 flex-1">
                                 <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
                                   <span className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">
-                                    {event.title}
+                                    {occPresentation.journalTemplate.defaultPrefix
+                                      ? `${occPresentation.journalTemplate.defaultPrefix} ${event.title}`
+                                      : event.title}
                                   </span>
-                                  <span className="text-[10px] text-zinc-400">{CATEGORY_LABELS[event.category]}</span>
+                                  {occPresentation.journalTemplate.showRoleBadge && (
+                                    <span className="text-[10px] text-zinc-400">{CATEGORY_LABELS[event.category]}</span>
+                                  )}
                                   <span
                                     className={cn(
                                       'text-[10px] font-medium',

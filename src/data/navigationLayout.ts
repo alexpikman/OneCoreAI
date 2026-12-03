@@ -261,7 +261,8 @@ export function migrateNavigationLayout(value: unknown): unknown {
     [...groupIds].some((id) => LEGACY_GROUP_IDS.has(id)) ||
     [...itemIds].some((id) => LEGACY_REMOVED_ITEMS.has(id)) ||
     !itemIds.has('voice-providers') ||
-    !itemIds.has('voice-models');
+    !itemIds.has('voice-models') ||
+    !itemIds.has('one-core-construct');
 
   if (!hasLegacySignature) return value;
 

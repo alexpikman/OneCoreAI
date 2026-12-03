@@ -43,6 +43,7 @@ export const LEFT_MENU_VISIBILITY: VisibilityGroup[] = [
     { id: 'group.ai-agents', label: 'Агенты', children: [
       { id: 'item.agent-roles', label: 'General Agent' },
       { id: 'item.subagents-delegation', label: 'SUB Agents' },
+      { id: 'item.one-core-construct', label: 'One Core Construct' },
     ]},
     { id: 'group.settings', label: 'Настройки', children: [
       { id: 'item.interface', label: 'Интерфейс' },

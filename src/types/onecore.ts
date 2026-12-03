@@ -24,7 +24,8 @@ export type AppTab =
   | 'tools-hooks'
   | 'permissions'
   | 'security'
-  | 'debug-flow';
+  | 'debug-flow'
+  | 'one-core-construct';
 
 export interface DebugStepRecord {
   id: string;
@@ -156,6 +157,7 @@ export type IntelligenceSectionId =
 export type DirectoriesSectionId = 'data' | 'terms' | 'constants' | 'search';
 export type ProjectsSectionId = 'list' | 'allowed-tools';
 export type ToolsHooksSectionId = 'all' | 'tools' | 'hooks';
+export type OccSubPageId = 'player' | 'constructor' | 'explorer' | 'diagnostics' | 'modules';
 
 export type AgentMode = 'plan' | 'act';
 export type GpuBackend = 'auto' | 'cuda' | 'vulkan' | 'cpu';
@@ -1197,4 +1199,181 @@ export interface TeamExecutionResult {
   startedAt: string;
   finishedAt: string;
 }
+
+export type OccModelTier = 'lightweight' | 'standard' | 'strong';
+
+export interface OccRoleOverride {
+  roleKey: string;
+  title?: string;
+  readOnly?: boolean;
+  modelTier?: OccModelTier;
+  allowedCapabilities?: string[];
+}
+
+export interface OccOrchestrationLimits {
+  teamMaxCycles: number;
+  teamMaxTasksPerCycle: number;
+  teamMaxContextRetries: number;
+  playbookDefaultMaxPhases: number;
+  playbookDefaultMaxToolCalls: number;
+  playbookDefaultMaxDurationMs: number;
+  godModeConfirmTtlMs: number;
+}
+
+export interface OccPresentationConfig {
+  actionStatusTexts: {
+    idle_ready: string;
+    idle_generating: string;
+    idle_loading: string;
+    idle_stopped: string;
+    idle_error: string;
+    thinking: string;
+    reading: string;
+    editing: string;
+    writing: string;
+    terminal: string;
+  };
+  chatInfoMessages: {
+    generating: string;
+    reading: string;
+    editing: string;
+    writing: string;
+    terminal: string;
+    thinking: string;
+  };
+  avatarColors: {
+    developer: string;
+    architect: string;
+    reviewer: string;
+    qa: string;
+    custom: string;
+    active: string;
+    thinking: string;
+    waiting: string;
+    error: string;
+    sleeping: string;
+  };
+  terminalTemplate: {
+    showTimestamp: boolean;
+    prefix: string;
+    statusPendingLabel: string;
+    statusRunningLabel: string;
+    statusSuccessLabel: string;
+    statusFailedLabel: string;
+    logLinePrefix: string;
+  };
+  journalTemplate: {
+    showRoleBadge: boolean;
+    defaultPrefix: string;
+  };
+}
+
+export interface OccRuntimeConfig {
+  version: 1;
+  updatedAt: string;
+  roleOverrides: Record<string, OccRoleOverride>;
+  orchestrationLimits: OccOrchestrationLimits;
+  presentation: OccPresentationConfig;
+}
+
+export interface OccChangeHistoryEntry {
+  id: string;
+  timestamp: string;
+  kind: 'config' | 'file' | 'recommendation';
+  title: string;
+  target: string;
+  summary: string;
+  beforeSnapshot?: OccRuntimeConfig;
+  afterSnapshot?: OccRuntimeConfig;
+  fileBackup?: {
+    path: string;
+    existedBefore: boolean;
+    previousContent: string | null;
+    afterContent: string;
+  };
+  rolledBack?: boolean;
+  rolledBackAt?: string;
+}
+
+export interface OccWorkspaceFileEntry {
+  path: string;
+  name: string;
+  folder: string;
+  category: 'doc' | 'schema' | 'backend' | 'frontend' | 'tauri' | 'designer' | 'config';
+  sizeBytes: number;
+  lineCount: number;
+  editable: boolean;
+  importanceLevel: 'critical' | 'high' | 'medium';
+  frontmatter?: {
+    id?: string;
+    version?: string;
+    status?: string;
+    ownerRole?: string;
+    triggers?: string[];
+  };
+  outgoingRefs: string[];
+  incomingRefs: string[];
+  brokenRefs: string[];
+  isOrphan: boolean;
+}
+
+export interface OccFileImpactAnalysis {
+  path: string;
+  riskLevel: 'critical' | 'high' | 'medium';
+  isCriticalCoreFile: boolean;
+  affectedModules: string[];
+  affectedRoles: string[];
+  contractsAtRisk: string[];
+  incomingRefCount: number;
+  warningSummary: string;
+}
+
+export interface OccRecommendation {
+  id: string;
+  severity: 'critical' | 'high' | 'medium' | 'info';
+  category: 'security' | 'contracts' | 'documentation' | 'orchestration' | 'ui-runtime';
+  title: string;
+  whatsWrong: string;
+  whyItMatters: string;
+  howToFix: string;
+  affectedFiles: string[];
+  canAutoFix: boolean;
+  autoFixKind?: 'config' | 'file';
+  autoFixLabel?: string;
+  autoFixPreview?: string;
+}
+
+export interface OccWorkspaceState {
+  generatedAt: string;
+  rootDir: string;
+  config: OccRuntimeConfig;
+  effectiveRoles: Array<{
+    roleKey: string;
+    knowledgeDocId: string;
+    uiRoleId: string;
+    title: string;
+    readOnly: boolean;
+    modelTier: OccModelTier;
+    allowedCapabilities: string[];
+    overridden: boolean;
+  }>;
+  authorityMode: GeneralAgentAuthorityMode;
+  godProVerified: boolean;
+  pendingConfirmationsCount: number;
+  files: OccWorkspaceFileEntry[];
+  stats: {
+    totalFiles: number;
+    docsCount: number;
+    draftDocsCount: number;
+    approvedDocsCount: number;
+    orphanDocsCount: number;
+    brokenLinksCount: number;
+    schemasCount: number;
+    backendFilesCount: number;
+    frontendFilesCount: number;
+  };
+  recommendations: OccRecommendation[];
+  history: OccChangeHistoryEntry[];
+}
+
 
