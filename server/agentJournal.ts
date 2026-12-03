@@ -15,7 +15,7 @@ export type AgentJournalCategory =
   | 'api'
   | 'system';
 
-export type AgentJournalStatus = 'running' | 'completed' | 'failed' | 'cancelled' | 'info';
+export type AgentJournalStatus = 'running' | 'completed' | 'failed' | 'cancelled' | 'interrupted' | 'info';
 
 export interface AgentOperationContext {
   operationId: string;
@@ -92,6 +92,28 @@ function readStoredEvents(): AgentJournalEvent[] {
 function getEventsCache(): AgentJournalEvent[] {
   if (!eventsCache) eventsCache = readStoredEvents();
   return eventsCache;
+}
+
+export function recoverAgentJournal(): void {
+  const events = getEventsCache();
+  const recoveredAt = Date.now();
+  let changed = false;
+
+  for (let index = 0; index < events.length; index += 1) {
+    const event = events[index];
+    if (event.status !== 'running') continue;
+    const startedAt = Date.parse(event.timestamp);
+    events[index] = {
+      ...event,
+      level: 'warning',
+      status: 'interrupted',
+      summary: 'Сервер перезапустился до завершения операции; повторное выполнение не запускалось.',
+      ...(Number.isFinite(startedAt) ? { durationMs: Math.max(0, recoveredAt - startedAt) } : {}),
+    };
+    changed = true;
+  }
+
+  if (changed) persistEventsAsync();
 }
 
 function persistEventsAsync(): void {

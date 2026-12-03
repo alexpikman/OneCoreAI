@@ -22,8 +22,8 @@ import { warmOllamaModel } from '../server/ollamaRuntime';
 import { buildLlamaCppArgs } from '../server/llamaCppRuntime';
 import { listLlamaRequestHistory, recordLlamaRequest } from '../server/llamaRequestHistory';
 import { recommendModelForHardware, type HardwareProfile } from '../server/hardware';
-import { flushAgentJournal, readAgentJournal, recordAgentEvent, runWithAgentOperationContext } from '../server/agentJournal';
-import { cancelOperation, finishOperation, getOperation, getOperationSignal, listOperations, startOperation } from '../server/operationRegistry';
+import { flushAgentJournal, readAgentJournal, recordAgentEvent, recoverAgentJournal, runWithAgentOperationContext } from '../server/agentJournal';
+import { cancelOperation, finishOperation, getOperation, getOperationSignal, initializeOperationRegistry, listOperations, startOperation } from '../server/operationRegistry';
 import { expandUserPath, getDefaultModelsDir, getOneCoreHome, getVaultPath } from '../server/paths';
 import { getSecret, setEncryptedVaultSecret } from '../server/vault';
 import { listKnowledgeDocuments, readApprovedKnowledgeDocument } from '../server/knowledgeManager';
@@ -88,6 +88,27 @@ import {
 
 const execFileAsync = promisify(execFile);
 
+test('agent journal marks stale running events interrupted during recovery', async () => {
+  recordAgentEvent({
+    id: 'recovery-journal-event',
+    operationId: 'recovery-journal-operation',
+    timestamp: new Date(Date.now() - 1500).toISOString(),
+    category: 'api',
+    level: 'info',
+    status: 'running',
+    title: 'Recovery test',
+    summary: 'In progress',
+    source: 'integration-test',
+  });
+
+  recoverAgentJournal();
+  await flushAgentJournal();
+  const recoveredEvent = readAgentJournal(5000).find((event) => event.id === 'recovery-journal-event');
+  assert.ok(recoveredEvent);
+  assert.equal(recoveredEvent.status, 'interrupted');
+  assert.equal(recoveredEvent.level, 'warning');
+  assert.ok((recoveredEvent.durationMs ?? 0) >= 1000);
+});
 
 test('external research library validates URLs and remains isolated from approved runtime knowledge', () => {
   const reference = saveExternalReference({
@@ -940,6 +961,32 @@ test('operation cancellation propagates to children without cancelling siblings'
   finishOperation(parentId, 'cancelled');
   assert.equal(getOperation(parentId)?.status, 'cancelled');
   assert.equal(getOperation(siblingId)?.status, 'cancelled');
+});
+
+test('operation registry recovers interrupted operations without replaying them', () => {
+  const registryRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'operation-registry-recovery-'));
+  const registryPath = path.join(registryRoot, 'operations');
+  const completedId = `recovery-completed-${crypto.randomUUID()}`;
+  const interruptedId = `recovery-running-${crypto.randomUUID()}`;
+
+  try {
+    initializeOperationRegistry(registryPath);
+    startOperation({ id: completedId, method: 'POST', path: '/api/test-completed' });
+    finishOperation(completedId, 'completed');
+    startOperation({ id: interruptedId, method: 'POST', path: '/api/test-interrupted' });
+
+    initializeOperationRegistry(registryPath);
+
+    assert.equal(getOperation(completedId)?.status, 'completed');
+    assert.equal(getOperation(interruptedId)?.status, 'interrupted');
+    assert.match(getOperation(interruptedId)?.interruptionReason ?? '', /повторное выполнение не запускалось/i);
+    assert.equal(getOperationSignal(interruptedId), undefined);
+    assert.equal(cancelOperation(interruptedId), false);
+    assert.equal(fs.readdirSync(registryPath).length, 2);
+  } finally {
+    initializeOperationRegistry();
+    fs.rmSync(registryRoot, { recursive: true, force: true });
+  }
 });
 
 test('agent journal flush persists the latest version of an updated event', async () => {

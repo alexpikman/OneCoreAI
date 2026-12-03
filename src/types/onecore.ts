@@ -50,7 +50,7 @@ export type AgentJournalCategory =
   | 'api'
   | 'system';
 
-export type AgentJournalStatus = 'running' | 'completed' | 'failed' | 'cancelled' | 'info';
+export type AgentJournalStatus = 'running' | 'completed' | 'failed' | 'cancelled' | 'interrupted' | 'info';
 
 export interface AgentTraceMetadata {
   stageId: string;

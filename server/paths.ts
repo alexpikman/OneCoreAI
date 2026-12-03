@@ -73,6 +73,10 @@ export function getProjectsManifestPath(): string {
   return path.join(ensureOneCoreDirs().home, 'projects.json');
 }
 
+export function getOperationRegistryPath(): string {
+  return path.join(ensureOneCoreDirs().home, 'operations.json');
+}
+
 export function getSettingsManifestPath(): string {
   return path.join(ensureOneCoreDirs().home, 'settings.json');
 }
