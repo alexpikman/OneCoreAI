@@ -180,7 +180,7 @@ export const RightInspectorPane: React.FC<RightInspectorPaneProps> = ({ mobileOp
       className={cn(
         'shrink-0 min-h-0 border flex flex-col overflow-y-auto rounded-2xl shadow-[0_4px_20px_-2px_rgba(30,41,59,0.06)]',
         mobileOpen
-          ? 'fixed inset-x-3 top-3 bottom-3 z-50 max-h-none w-auto lg:static lg:inset-auto lg:z-auto lg:max-h-none lg:w-[288px] xl:w-[312px]'
+          ? 'fixed right-3 top-3 bottom-3 z-50 max-h-none w-[min(20rem,calc(100vw-24px))] lg:static lg:inset-auto lg:z-auto lg:max-h-none lg:w-[288px] xl:w-[312px]'
           : 'hidden lg:flex lg:max-h-none lg:w-[288px] xl:w-[312px]',
         uiStyle === 'mica-windows' && 'mica-panel',
         tokens.sidebarBg,
