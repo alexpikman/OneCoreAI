@@ -56,6 +56,7 @@ export const SIDE_EFFECT_PERMISSION_SCOPES = [
   'voice.model-manage',
   'voice.server-manage',
   'voice.audio',
+  'voice.runtime-probe',
 ] as const;
 
 export type SideEffectPermissionScope = (typeof SIDE_EFFECT_PERMISSION_SCOPES)[number];
