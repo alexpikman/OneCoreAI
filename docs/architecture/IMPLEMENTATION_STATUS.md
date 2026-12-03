@@ -1,5 +1,7 @@
 # Architecture Implementation Status
 
+For the detailed source-to-stage register and current gaps, see [Source Audit by Implementation Stage](./IMPLEMENTATION_AUDIT_BY_STAGE.md) (2026-12-03). That audit reflects the current worktree and supersedes older status notes where explicitly stated.
+
 Source-verified snapshot on `main` (updated 2026-12-02). This document is not a promise of completeness and separates **Implemented**, **Partial / In Progress**, and **Planned / Target Architecture** based strictly on current repository code, schemas, and tests.
 
 ## Implemented (Реализовано)
@@ -24,16 +26,16 @@ Source-verified snapshot on `main` (updated 2026-12-02). This document is not a 
 ## Partial / In Progress (В развитии / Частично реализовано)
 
 - **Multi-Agent Team Orchestrator (`server/orchestration/teamOrchestrator.ts`):** Implements bounded Manager/Dispatcher/Worker JSON handoff and `contractValidator` checks over read-only/inspected project files with operation parent/child IDs and up to 2 `needs_more_context` retries. Full `intelligence-architecture` enforcement (compensation contracts, skill ingestion quarantine, universal developer write/patch loops) is not complete.
-- **Permissions & Approval Protocol:** Explicit approval checks protect critical routes and `god-confirm` uses server-stored `pendingConfirmations`, while general side-effect routes (`PUT /api/projects/:id/file`, `exec`, `git`, `undo`, model routes) still rely on client-sent `approved: true` / `X-OneCore-Approval` rather than single-use cryptographically bound Approval Tickets.
+- **Permissions & Approval Protocol:** Server-issued one-time Approval Tickets now protect many side-effect routes and reject legacy `approved: true` / `X-OneCore-Approval` bypasses. Tickets bind session principal, permission scope, and resource, but not yet HTTP method, route, or canonical request payload; route coverage is not universal. `god-confirm` continues to execute from server-stored `pendingConfirmations`.
 - **Local Session Bootstrap:** Packaged Tauri uses a native Rust-issued bearer token; browser dev and Tauri debug mode still rely on Origin-trusted `/api/auth/session` bootstrap.
 - **Verification Gate (`server/verificationGate.ts`):** Verifies written/deleted file outcomes and command exit/timeout/cancellation states; does not yet universally verify Git post-state, runtime/model state transitions, pipeline output artifacts, or project-task acceptance criteria.
 - **Process & Operation Registry (`server/operationRegistry.ts`, `server/agentJournal.ts`):** Supports per-request abort controllers, parent/child operation IDs, and standard chat/agent cancellation. Journal persistence remains best-effort async (max 5,000 events) without crash-restart reconciliation.
-- **Unrestricted `GodPro` System Shell (`server/agentOrchestrator.ts`):** `execSystemCommandDirect` intentionally passes host `env: process.env` (unlike `execProjectCommand` which strips `ONECORE_API_TOKEN`); isolated project command rules do not apply in `GodPro`.
+- **System Shell Process Boundary (`server/agentOrchestrator.ts`):** `execSystemCommandDirect` and `execProjectCommand` both use `buildSanitizedChildEnv` and tree-aware cancellation. This is process-level environment/termination isolation, not an OS sandbox; GodPro retains broad host filesystem and command authority.
 - **Execution Environments & Remotes:** SSH host connection/path checks exist (`verifySshConnectionAndPath`); `/env ssh` and `/env docker` do not yet dispatch commands to real remote SSH/Docker command executors.
 
 ## Planned / Target Architecture (Запланировано)
 
-- **One-Time Approval Tickets:** Full 3-phase `APPROVAL_REQUIRED` protocol with session-, route-, and canonical-payload-bound single-use cryptographic tickets (`docs/architecture/SECURITY_AND_APPROVALS.md` §5).
+- **Approval Ticket Completion:** Bind the existing session/scope/resource-bound tickets to the exact method, route, target, and canonical payload; complete a route-by-route permission audit (`docs/architecture/SECURITY_AND_APPROVALS.md` §5; see [stage audit](./IMPLEMENTATION_AUDIT_BY_STAGE.md)).
 - **Optimistic File Locking:** SHA-256 expected-content fingerprints and explicit absent-file markers returning HTTP 409 on stale writes.
 - **Hybrid Execution Sandbox & OS Containerization:** Isolated container/sandbox execution beyond current path containment and `GOD` stop-rules.
 - **External ONE CORE OpenAI-Compatible API Gateway:** Dedicated server-side `/v1/models` and `/v1/chat/completions` gateway for third-party local/LAN clients (`docs/architecture/AI_PROVIDER_AND_SERVER_ARCHITECTURE.md` §5; currently only a UI planning section `llama-openai-api` exists).
