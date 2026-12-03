@@ -136,7 +136,7 @@ export const BUILTIN_COMPONENT_REGISTRY: readonly BuiltinPageComponent[] = [
   { id: 'page.updates', kind: 'page', label: 'Обновления', renderer: 'UpdatesSettingsPage', category: 'settings', protected: false, constraints: ['settings-section:updates'], supportsNavigationPlacement: true, supportsPageBlockReorder: false },
   { id: 'page.operations-log', kind: 'page', label: 'Журнал операций', renderer: 'OperationsLogPage', category: 'logs', protected: false, constraints: [], supportsNavigationPlacement: true, supportsPageBlockReorder: false },
   { id: 'page.tasks-history', kind: 'page', label: 'История задач', renderer: 'TasksHistoryPage', category: 'logs', protected: false, constraints: [], supportsNavigationPlacement: true, supportsPageBlockReorder: false },
-  { id: 'page.agent-history', kind: 'page', label: 'История агентов', renderer: 'AgentHistoryPage', category: 'logs', protected: false, constraints: [], supportsNavigationPlacement: true, supportsPageBlockReorder: false },
+  { id: 'page.agent-history', kind: 'page', label: 'История диалогов', renderer: 'AgentHistoryPage', category: 'chat', protected: false, constraints: [], supportsNavigationPlacement: true, supportsPageBlockReorder: false },
 ];
 
 export const BUILTIN_NAVIGATION_REGISTRY: readonly BuiltinNavigationBinding[] = NAV_GROUPS.flatMap((group) =>
