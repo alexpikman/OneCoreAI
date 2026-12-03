@@ -86,7 +86,6 @@ const NAVIGATION_COMPONENT_IDS: Record<string, string> = {
   'operations-log': 'page.operations-log',
   memory: 'page.memory',
   'tasks-history': 'page.tasks-history',
-  'agent-history': 'page.agent-history',
   'debug-flow': 'page.debug-flow',
 };
 
