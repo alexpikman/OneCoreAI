@@ -61,6 +61,7 @@ Confirmed approval checks in `server/app.ts`:
 - `PUT /api/projects/:id/file`, `POST /api/projects/:id/exec`, `POST /api/projects/:id/undo`, `POST /api/projects/:id/tasks/apply-agent-proposal`, and `POST /api/projects/:id/task` for `/undo`.
 - `POST /api/projects/:id/git` for `commit`, `fetch`, `push`, and `init`.
 - GodPro activation, after server-side validation of the three-stage confirmation fields.
+- Explicit voice endpoint probes that may send stored Vault credentials. Background status checks and configuration previews do not include those credentials.
 - Agent-generated task creates/status changes are returned as proposals. They are applied only after the user reviews the task card and confirms through `project.task.mutate`; stale update proposals are rejected without changing project tasks.
 
 Git `status`, `diff`, and `log` do not require approval. The project allowlist and approval checks are separate checks and both must remain enforced.
@@ -97,6 +98,7 @@ The journal is useful operational telemetry, but the current implementation is n
 Confirmed in `src/store/useOneCoreStore.ts` and `src/utils/apiFetch.ts`:
 
 - Guarded API calls use the `apiFetch` challenge, confirmation, and single-use ticket flow.
+- Voice status and configuration-preview probes omit Vault credentials. The explicit `POST /api/voice/status/probe` action uses the same approval flow before the server may send stored voice credentials to configured endpoints.
 - File writes include the expected SHA-256 (or `null` when creating a file) so the server can reject stale edits.
 - Internal agent/model-memory writes and undo carry expected SHA-256 versions. Extend route-specific previews to remaining guarded actions; internal/non-API writes and the complete route permission matrix still require follow-up.
 

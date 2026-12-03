@@ -6128,11 +6128,15 @@ test('Voice API enforces auth, approval, SSRF guard, honest runtime probe, local
     ['/api/voice/models/import', { kind: 'tts', engine: 'piper', filePath: '/tmp/nonexistent.onnx' }],
     ['/api/voice/stt', { audioBase64: '', mimeType: 'audio/wav' }],
     ['/api/voice/tts', { text: 'Тест' }],
+    ['/api/voice/status/probe', { voiceConfig: { sttApiKey: 'voice-probe-secret' } }],
   ] as const) {
     const unapproved = await jsonReq<{
       ok: boolean;
       error: string;
-      challenge?: { preview?: { title: string; details: string[] } };
+      challenge?: {
+        scope?: string;
+        preview?: { title: string; details: string[] };
+      };
     }>(routePath, {
       method: 'POST',
       body: JSON.stringify(payload),
@@ -6144,6 +6148,10 @@ test('Voice API enforces auth, approval, SSRF guard, honest runtime probe, local
       assert.equal(previewText.includes('voice-password'), false);
       assert.equal(previewText.includes('voice-token'), false);
       assert.match(previewText, /x\.onnx/);
+    }
+    if (routePath === '/api/voice/status/probe') {
+      assert.equal(unapproved.data.challenge?.scope, 'voice.runtime-probe');
+      assert.doesNotMatch(JSON.stringify(unapproved.data.challenge?.preview), /voice-probe-secret/);
     }
   }
 
@@ -6196,6 +6204,8 @@ test('Voice API enforces auth, approval, SSRF guard, honest runtime probe, local
   const expectedSha = crypto.createHash('sha256').update(modelPayload).digest('hex');
   fs.writeFileSync(externalModelPath, modelPayload);
 
+  let voiceProbeServer: http.Server | null = null;
+  const voiceProbeAuthorizationHeaders: Array<string | undefined> = [];
   try {
     const importRes = await jsonReqApproved<{
       ok: boolean;
@@ -6274,6 +6284,19 @@ test('Voice API enforces auth, approval, SSRF guard, honest runtime probe, local
     assert.equal(delModelRes.status, 200);
     assert.equal(delModelRes.data.deleted, true);
 
+    // Voice status checks must never send Vault credentials before explicit approval.
+    voiceProbeServer = http.createServer((req, res) => {
+      voiceProbeAuthorizationHeaders.push(req.headers.authorization);
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ service: 'mock-voice', sttReady: true, ttsReady: true, voices: [] }));
+    });
+    await new Promise<void>((resolve) => voiceProbeServer!.listen(0, '127.0.0.1', resolve));
+    const voiceProbeAddress = voiceProbeServer.address();
+    if (!voiceProbeAddress || typeof voiceProbeAddress === 'string') {
+      throw new Error('Mock voice probe server failed to bind');
+    }
+    const voiceEndpointUrl = `http://127.0.0.1:${voiceProbeAddress.port}/v1`;
+
     // Vault isolation for voiceConfig STT/TTS API keys
     const saveKeysRes = await jsonReq<{ ok: boolean }>('/api/settings', {
       method: 'PUT',
@@ -6283,8 +6306,10 @@ test('Voice API enforces auth, approval, SSRF guard, honest runtime probe, local
           voiceConfig: {
             voiceModeEnabled: true,
             sttProvider: 'openai-compatible',
+            sttEndpointUrl: voiceEndpointUrl,
             sttApiKey: 'secret-stt-key-123',
             ttsProvider: 'kokoro-http',
+            ttsEndpointUrl: voiceEndpointUrl,
             ttsApiKey: 'secret-tts-key-456',
           },
         },
@@ -6310,6 +6335,44 @@ test('Voice API enforces auth, approval, SSRF guard, honest runtime probe, local
     assert.equal(settingsAfterKeys.data.settings.voiceConfig?.ttsApiKey, '');
     assert.equal(settingsAfterKeys.data.settings.voiceConfig?.sttSecretConfigured, true);
     assert.equal(settingsAfterKeys.data.settings.voiceConfig?.ttsSecretConfigured, true);
+
+    const beforeBackgroundProbe = voiceProbeAuthorizationHeaders.length;
+    const backgroundProbe = await jsonReq<{ ok: boolean }>('/api/voice/status');
+    assert.equal(backgroundProbe.status, 200);
+    assert.equal(
+      voiceProbeAuthorizationHeaders.slice(beforeBackgroundProbe).some((header) => header !== undefined),
+      false,
+      'Background status probes must not send Vault credentials',
+    );
+
+    const beforeUnapprovedProbe = voiceProbeAuthorizationHeaders.length;
+    const unapprovedCredentialProbe = await jsonReq<{
+      ok: boolean;
+      challenge?: { scope?: string; preview?: { title?: string; details?: string[] } };
+    }>('/api/voice/status/probe', {
+      method: 'POST',
+      body: JSON.stringify({
+        voiceConfig: { sttProvider: 'openai-compatible', ttsProvider: 'kokoro-http' },
+      }),
+    });
+    assert.equal(unapprovedCredentialProbe.status, 403);
+    assert.equal(unapprovedCredentialProbe.data.challenge?.scope, 'voice.runtime-probe');
+    assert.equal(voiceProbeAuthorizationHeaders.length, beforeUnapprovedProbe);
+
+    const approvedCredentialProbe = await jsonReqApproved<{ ok: boolean }>(
+      '/api/voice/status/probe',
+      'voice.runtime-probe',
+      'configured-endpoints',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          voiceConfig: { sttProvider: 'openai-compatible', ttsProvider: 'kokoro-http' },
+        }),
+      },
+    );
+    assert.equal(approvedCredentialProbe.status, 200);
+    assert.ok(voiceProbeAuthorizationHeaders.includes('Bearer secret-stt-key-123'));
+    assert.ok(voiceProbeAuthorizationHeaders.includes('Bearer secret-tts-key-456'));
 
     const clearSttKeyRes = await jsonReqApproved<{ ok: boolean }>(
       '/api/voice/secrets/stt',
@@ -6349,6 +6412,11 @@ test('Voice API enforces auth, approval, SSRF guard, honest runtime probe, local
       method: 'PUT',
       body: JSON.stringify({ settings: originalSettings }),
     });
+    if (voiceProbeServer) {
+      await new Promise<void>((resolve, reject) =>
+        voiceProbeServer!.close((error) => (error ? reject(error) : resolve())),
+      );
+    }
     fs.rmSync(externalVoiceDir, { recursive: true, force: true });
   }
 });
@@ -6557,7 +6625,7 @@ test('Voice audit: deduplication by physical file, Piper/Kokoro engine isolation
     const probePiperWithOnlyKokoro = await jsonReq<{
       ok: boolean;
       probe: { tts: { modelReady: boolean; modelPath: string | null } };
-    }>('/api/voice/status/probe', {
+    }>('/api/voice/status/preview', {
       method: 'POST',
       body: JSON.stringify({
         voiceConfig: { ttsProvider: 'local-piper', ttsModelId: '' },
@@ -6566,6 +6634,23 @@ test('Voice audit: deduplication by physical file, Piper/Kokoro engine isolation
     assert.equal(probePiperWithOnlyKokoro.status, 200);
     assert.equal(probePiperWithOnlyKokoro.data.probe.tts.modelReady, false);
     assert.equal(probePiperWithOnlyKokoro.data.probe.tts.modelPath, null);
+
+    const approvedCredentialProbe = await jsonReqApproved<{
+      ok: boolean;
+      probe: { tts: { modelReady: boolean; modelPath: string | null } };
+    }>(
+      '/api/voice/status/probe',
+      'voice.runtime-probe',
+      'configured-endpoints',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          voiceConfig: { ttsProvider: 'local-piper', ttsModelId: '' },
+        }),
+      },
+    );
+    assert.equal(approvedCredentialProbe.status, 200);
+    assert.equal(approvedCredentialProbe.data.probe.tts.modelReady, false);
 
     // 3. Import Piper model twice (direct path + symlink if created) -> MUST NOT duplicate in /api/voice/models
     const piperImport1 = await jsonReqApproved<{ ok: boolean; model: { id: string } }>(

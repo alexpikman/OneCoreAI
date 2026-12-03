@@ -845,7 +845,10 @@ export const VoiceSettingsPage: React.FC<{ view?: VoiceSettingsViewMode }> = ({ 
             loading: voiceProbeLoading,
             icon: <RefreshCw className={cn('h-3.5 w-3.5', voiceProbeLoading && 'animate-spin')} />,
             onClick: () => {
-              void Promise.all([refreshVoiceRuntimeProbe(), refreshVoiceServerStatus()]);
+              void Promise.all([
+                refreshVoiceRuntimeProbe(undefined, { includeVaultCredentials: true }),
+                refreshVoiceServerStatus(),
+              ]);
             },
           },
         ]}
@@ -2516,7 +2519,7 @@ export const VoiceSettingsPage: React.FC<{ view?: VoiceSettingsViewMode }> = ({ 
                     ) : (
                       <button
                         type="button"
-                        onClick={() => void refreshVoiceRuntimeProbe()}
+                        onClick={() => void refreshVoiceRuntimeProbe(undefined, { includeVaultCredentials: true })}
                         className="font-medium underline"
                       >
                         Проверить endpoint

@@ -614,6 +614,15 @@ export function createApiApp(
         details: ['Сервер использует сохранённый токен; токен не показывается в подтверждении'],
       };
     }
+    if (req.path === '/api/voice/status/probe') {
+      return {
+        title: 'Проверить голосовые endpoint’ы с Vault credentials',
+        details: [
+          'Сервер проверит настроенные STT/TTS endpoint’ы и может передать им сохранённые в Vault ключи',
+          'Аудио и текст запроса не отправляются; адреса endpoint’ов и ключи не копируются в подтверждение',
+        ],
+      };
+    }
     if (req.path === '/api/voice/models/download') {
       return {
         title: 'Скачать голосовую модель',
@@ -4589,9 +4598,22 @@ export function createApiApp(
     }
   });
 
-  app.post('/api/voice/status/probe', async (req, res) => {
+  app.post('/api/voice/status/preview', async (req, res) => {
     try {
       const probe = await probeVoiceRuntime(req.body?.voiceConfig);
+      res.json({ ok: true, probe });
+    } catch (err) {
+      res.status(400).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Ошибка проверки голосового контура',
+      });
+    }
+  });
+
+  app.post('/api/voice/status/probe', async (req, res) => {
+    if (!requireSideEffectApproval(req, res, 'voice.runtime-probe', 'configured-endpoints')) return;
+    try {
+      const probe = await probeVoiceRuntime(req.body?.voiceConfig, { includeVaultCredentials: true });
       res.json({ ok: true, probe });
     } catch (err) {
       res.status(400).json({

@@ -345,11 +345,16 @@ function buildVoiceBinaryEnv(binaryPath: string): NodeJS.ProcessEnv {
   return process.env;
 }
 
-export async function probeVoiceRuntime(overrideConfig?: Partial<VoiceSettingsConfig>): Promise<VoiceRuntimeProbe> {
+export async function probeVoiceRuntime(
+  overrideConfig?: Partial<VoiceSettingsConfig>,
+  options: { includeVaultCredentials?: boolean } = {},
+): Promise<VoiceRuntimeProbe> {
   const { voiceModelsDir } = ensureOneCoreDirs();
   const { config: persistedConfig, sttApiKey, ttsApiKey } = await loadEffectiveVoiceConfig();
   const config = overrideConfig ? normalizeVoiceConfig({ ...persistedConfig, ...overrideConfig }) : persistedConfig;
   const { models } = listVoiceModels();
+  const sttProbeKey = options.includeVaultCredentials ? sttApiKey : null;
+  const ttsProbeKey = options.includeVaultCredentials ? ttsApiKey : null;
 
   // Probe STT
   const sttModel = selectActiveVoiceModel(
@@ -362,7 +367,7 @@ export async function probeVoiceRuntime(overrideConfig?: Partial<VoiceSettingsCo
   const sttBinary = await resolveVoiceBinary(config.sttBinaryPath, 'stt');
   const sttEndpointReachable =
     config.sttProvider === 'openai-compatible'
-      ? await probeHttpEndpoint(config.sttEndpointUrl, sttApiKey, 'stt')
+      ? await probeHttpEndpoint(config.sttEndpointUrl, sttProbeKey, 'stt')
       : false;
 
   let sttReady = false;
@@ -402,10 +407,10 @@ export async function probeVoiceRuntime(overrideConfig?: Partial<VoiceSettingsCo
   const ttsBinary = await resolveVoiceBinary(config.ttsBinaryPath, 'tts');
   const ttsEndpointReachable =
     config.ttsProvider === 'kokoro-http' || config.ttsProvider === 'openai-compatible'
-      ? await probeHttpEndpoint(config.ttsEndpointUrl, ttsApiKey, 'tts')
+      ? await probeHttpEndpoint(config.ttsEndpointUrl, ttsProbeKey, 'tts')
       : false;
   const remoteVoices = ttsEndpointReachable
-    ? await fetchRemoteTtsVoices(config.ttsEndpointUrl, ttsApiKey)
+    ? await fetchRemoteTtsVoices(config.ttsEndpointUrl, ttsProbeKey)
     : [];
 
   let ttsReady = false;

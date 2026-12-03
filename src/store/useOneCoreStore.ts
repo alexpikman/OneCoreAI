@@ -589,7 +589,10 @@ interface OneCoreStore {
   voiceLastTranscript: string;
   updateVoiceConfig: (patch: Partial<VoiceSettingsConfig>) => void;
   refreshVoiceModels: () => Promise<void>;
-  refreshVoiceRuntimeProbe: (overrideConfig?: VoiceSettingsConfig) => Promise<void>;
+  refreshVoiceRuntimeProbe: (
+    overrideConfig?: VoiceSettingsConfig,
+    options?: { includeVaultCredentials?: boolean },
+  ) => Promise<void>;
   refreshVoiceServerStatus: () => Promise<void>;
   startVoiceServer: (options?: { port?: number }) => Promise<{ ok: boolean; error?: string; server?: VoiceServerStatusSnapshot }>;
   stopVoiceServer: () => Promise<{ ok: boolean; error?: string }>;
@@ -5498,14 +5501,25 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
     }
   },
 
-  refreshVoiceRuntimeProbe: async (overrideConfig) => {
+  refreshVoiceRuntimeProbe: async (overrideConfig, options) => {
     set({ voiceProbeLoading: true });
     try {
-      const res = await fetch('/api/voice/status/probe', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ voiceConfig: overrideConfig ?? get().voiceConfig }),
-      });
+      const includeVaultCredentials = options?.includeVaultCredentials === true;
+      const endpoint = includeVaultCredentials
+        ? '/api/voice/status/probe'
+        : overrideConfig
+          ? '/api/voice/status/preview'
+          : '/api/voice/status';
+      const res = await fetch(
+        endpoint,
+        includeVaultCredentials || overrideConfig
+          ? {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ voiceConfig: overrideConfig ?? get().voiceConfig }),
+            }
+          : undefined,
+      );
       const data = (await res.json()) as {
         ok?: boolean;
         probe?: VoiceRuntimeProbe;
