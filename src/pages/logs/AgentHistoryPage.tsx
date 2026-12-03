@@ -81,6 +81,7 @@ function MessageDetails({ message }: { message: AgentMessage }) {
 export const AgentHistoryPage: React.FC = () => {
   const sessions = useOneCoreStore((state) => state.sessions);
   const activeSessionId = useOneCoreStore((state) => state.activeSessionId);
+  const setActiveTab = useOneCoreStore((state) => state.setActiveTab);
   const [query, setQuery] = useState('');
   const [selectedSessionId, setSelectedSessionId] = useState<string | null>(null);
 
@@ -113,14 +114,23 @@ export const AgentHistoryPage: React.FC = () => {
 
   return (
     <PageLayout>
-      <PageHeader showSave={false}>
+      <PageHeader
+        showSave={false}
+        actions={[{
+          id: 'back-to-chat',
+          label: 'Вернуться в чат',
+          onClick: () => setActiveTab('workstation'),
+          icon: <MessageSquare className="h-3.5 w-3.5" />,
+          variant: 'secondary',
+        }]}
+      >
         <div className="flex items-center gap-2">
           <Bot className="h-5 w-5 text-blue-500" />
-          <h1 className="text-xl font-semibold text-zinc-900 dark:text-zinc-100">История агентов</h1>
+          <h1 className="text-xl font-semibold text-zinc-900 dark:text-zinc-100">История диалогов</h1>
         </div>
       </PageHeader>
-      <PageContent scrollable={false} contentClassName="flex min-h-0 flex-1 gap-4 py-5">
-        <section className="flex w-72 min-w-0 shrink-0 flex-col overflow-hidden rounded-xl border border-zinc-200 bg-white dark:border-zinc-800 dark:bg-zinc-950">
+      <PageContent scrollable={false} contentClassName="flex min-h-0 flex-1 flex-col gap-3 py-3 sm:flex-row sm:gap-4 sm:py-5">
+        <section className="flex w-full min-h-0 max-h-56 shrink-0 flex-col overflow-hidden rounded-xl border sm:w-72 sm:max-h-none" border-zinc-200 bg-white dark:border-zinc-800 dark:bg-zinc-950">
           <div className="shrink-0 border-b border-zinc-200 p-3 dark:border-zinc-800">
             <div className="mb-2 flex items-center justify-between gap-2">
               <span className="text-xs font-semibold text-zinc-800 dark:text-zinc-200">Сессии</span>
@@ -132,7 +142,7 @@ export const AgentHistoryPage: React.FC = () => {
                 value={query}
                 onChange={(event) => setQuery(event.target.value)}
                 placeholder="Поиск по истории..."
-                aria-label="Поиск по истории агентов"
+                aria-label="Поиск по истории диалогов"
                 className="h-8 w-full rounded-lg border border-zinc-200 bg-white pl-8 pr-2 text-xs text-zinc-800 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-200"
               />
             </div>
