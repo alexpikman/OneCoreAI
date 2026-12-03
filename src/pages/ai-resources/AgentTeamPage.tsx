@@ -121,7 +121,7 @@ export const AgentTeamPage: React.FC<{ initialTab?: GeneralAgentTabId }> = ({ in
                             : 'font-medium text-zinc-700 dark:text-zinc-200'
                       }
                     >
-                      {authorityMode === 'god-pro' ? 'GodPro' : authorityMode === 'god' ? 'GOD' : 'Standard'}
+                      {authorityMode === 'god-pro' ? 'PROFI' : authorityMode === 'god' ? 'EXPERT' : 'LITE'}
                     </strong>
                     {authorityMode === 'god-pro' ? (
                       <button
@@ -129,7 +129,7 @@ export const AgentTeamPage: React.FC<{ initialTab?: GeneralAgentTabId }> = ({ in
                         onClick={() => void deactivateGodProMode('god')}
                         className="ml-1.5 text-[10px] font-medium text-rose-600 hover:underline dark:text-rose-400"
                       >
-                        Отключить GodPro
+                        Отключить PROFI
                       </button>
                     ) : (
                       <button
@@ -137,7 +137,7 @@ export const AgentTeamPage: React.FC<{ initialTab?: GeneralAgentTabId }> = ({ in
                         onClick={openGodProModal}
                         className="ml-1.5 text-[10px] font-medium text-amber-600 hover:underline dark:text-amber-400"
                       >
-                        GodPro
+                        PROFI
                       </button>
                     )}
                   </span>

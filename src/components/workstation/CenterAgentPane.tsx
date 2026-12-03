@@ -504,7 +504,7 @@ export const CenterAgentPane: React.FC<CenterAgentPaneProps> = ({ onToggleInspec
                   openGodProModal();
                 }
               }}
-              title={authorityMode === 'god-pro' ? 'Нажмите, чтобы вернуть режим GOD' : 'Нажмите, чтобы открыть 3-этапную активацию GodPro'}
+              title={authorityMode === 'god-pro' ? 'Нажмите, чтобы вернуть режим EXPERT' : 'Нажмите, чтобы открыть 3-этапную активацию PROFI'}
               className={cn(
                 'inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] font-semibold transition-colors',
                 authorityMode === 'god-pro'
@@ -519,7 +519,7 @@ export const CenterAgentPane: React.FC<CenterAgentPaneProps> = ({ onToggleInspec
               ) : (
                 <ShieldAlert className="h-3 w-3" />
               )}
-              <span>{authorityMode === 'god-pro' ? 'GodPro' : authorityMode === 'god' ? 'GOD' : 'Standard'}</span>
+              <span>{authorityMode === 'god-pro' ? 'PROFI' : authorityMode === 'god' ? 'EXPERT' : 'LITE'}</span>
             </button>
             <span>·</span>
             <button
@@ -807,7 +807,7 @@ export const CenterAgentPane: React.FC<CenterAgentPaneProps> = ({ onToggleInspec
 
           {activeSession?.messages.map((msg, index) => {
             const messageRole = roles.find((role) => role.id === msg.roleId) ?? activeRole;
-            const messageRoleName = msg.roleName ?? messageRole?.name ?? 'Общий агент';
+            const messageRoleName = msg.roleName ?? messageRole?.name ?? 'Основной агент';
             const legacyModelName = msg.providerLabel?.includes(' · ')
               ? msg.providerLabel.slice(msg.providerLabel.indexOf(' · ') + 3)
               : undefined;

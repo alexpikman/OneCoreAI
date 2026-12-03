@@ -608,7 +608,7 @@ export function createApiApp(
     }
     if (req.path === '/api/agents/god-pro/activate') {
       return {
-        title: 'Активировать режим GodPro',
+        title: 'Активировать режим PROFI',
         details: ['Будет запрошено повышение полномочий после серверной проверки трёх этапов подтверждения'],
       };
     }
@@ -3823,7 +3823,7 @@ export function createApiApp(
     const application = {
       readFiles: { available: canUse('read_file'), reason: project ? (canUse('read_file') ? 'Разрешено политикой проекта и открытием через General Agent' : 'Отключено в разрешениях проекта') : 'Нет активного проекта' },
       writeFiles: { available: canUse('write_file'), reason: project ? (canUse('write_file') ? 'Доступно через diff и подтверждение пользователя' : 'Отключено в разрешениях проекта') : 'Нет активного проекта' },
-      deleteFiles: { available: Boolean(projectWorkspaceReady && project), reason: project ? 'Доступно в режиме GOD (с подтверждением) или GodPro' : 'Нет активного проекта' },
+      deleteFiles: { available: Boolean(projectWorkspaceReady && project), reason: project ? 'Доступно в режиме EXPERT (с подтверждением) или PROFI' : 'Нет активного проекта' },
       runCommands: { available: canUse('run_command'), reason: project ? (canUse('run_command') ? 'Команды требуют явного подтверждения' : 'Отключено в разрешениях проекта') : 'Нет активного проекта' },
       git: { available: canUse('git'), reason: project ? (canUse('git') ? 'Git доступен; изменяющие операции требуют подтверждения' : 'Git отключён в разрешениях проекта') : 'Нет активного проекта' },
       ssh: { available: false, reason: 'SSH ещё не подключён к инструментам проектного агента' },
@@ -3914,14 +3914,14 @@ export function createApiApp(
         category: 'agent',
         level: 'warning',
         status: 'completed',
-        title: 'Активирован режим GodPro (полные системные права)',
+        title: 'Активирован режим PROFI (полные системные права)',
         summary: 'Пользователь прошёл 3-этапное предупреждение, ввёл контрольную фразу вручную и принял отказ от ответственности разработчика.',
         source: 'god-mode-guard',
         details: { authorityMode: 'god-pro', activatedAt: godProActivation.activatedAt },
       });
       res.json({ ok: true, authorityMode: 'god-pro', godProActivation });
     } catch (err) {
-      res.status(500).json({ ok: false, error: err instanceof Error ? err.message : 'Не удалось активировать GodPro' });
+      res.status(500).json({ ok: false, error: err instanceof Error ? err.message : 'Не удалось активировать PROFI' });
     }
   });
 
@@ -3936,13 +3936,13 @@ export function createApiApp(
         category: 'agent',
         level: 'info',
         status: 'completed',
-        title: `Режим GodPro отключён (активен ${nextMode.toUpperCase()})`,
+        title: `Режим PROFI отключён (активен ${nextMode === 'standard' ? 'LITE' : 'EXPERT'})`,
         summary: 'Ограничения безопасности восстановлены.',
         source: 'god-mode-guard',
       });
       res.json({ ok: true, authorityMode: nextMode });
     } catch (err) {
-      res.status(500).json({ ok: false, error: err instanceof Error ? err.message : 'Не удалось отключить GodPro' });
+      res.status(500).json({ ok: false, error: err instanceof Error ? err.message : 'Не удалось отключить PROFI' });
     }
   });
 
@@ -3955,7 +3955,7 @@ export function createApiApp(
     }
     if (decision === 'reject') {
       rejectPendingCriticalConfirmation(confirmationId);
-      res.json({ ok: true, status: 'rejected', output: 'Критическое действие отклонено пользователем в режиме GOD.' });
+      res.json({ ok: true, status: 'rejected', output: 'Критическое действие отклонено пользователем в режиме EXPERT.' });
       return;
     }
     if (!requireSideEffectApproval(req, res, 'agent.god-confirm', confirmationId)) return;
@@ -4161,11 +4161,21 @@ export function createApiApp(
     const providerConnection = await getProviderConnection(providerId, credentialScope, roleId);
     const settingsManifest = await readAppSettings();
     const systemConfig = normalizeSystemConfig(settingsManifest?.settings.systemConfig);
-    const isLlamaCppRequest = credentialScope === 'primary' &&
-      settingsManifest?.settings.freeProviders.some((provider) => provider.id === providerId && provider.kind === 'llama-cpp') === true;
-    const ollamaProvider = credentialScope === 'primary'
-      ? settingsManifest?.settings.freeProviders.find((provider) => provider.id === providerId && provider.kind === 'ollama')
-      : undefined;
+    const subagentProviders = settingsManifest?.settings.subagentConfig?.providers ?? [];
+    const roleProfileProviders = roleId
+      ? (settingsManifest?.settings.subagentConfig?.providerProfilesByRole?.[roleId]?.providers ?? [])
+      : [];
+    const allKnownProviders = [
+      ...(settingsManifest?.settings.freeProviders ?? []),
+      ...subagentProviders,
+      ...roleProfileProviders,
+    ];
+    const matchedProvider = allKnownProviders.find((provider) => provider.id === providerId);
+    const isLlamaCppRequest =
+      matchedProvider?.kind === 'llama-cpp' ||
+      providerId === 'prov-llama-cpp' ||
+      providerId === 'sub-prov-llama-cpp';
+    const ollamaProvider = matchedProvider?.kind === 'ollama' ? matchedProvider : undefined;
     const refreshOllamaKeepAlive = () => {
       if (!ollamaProvider) return;
       void warmOllamaModel(ollamaProvider).catch((error) => {

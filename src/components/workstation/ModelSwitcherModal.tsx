@@ -526,7 +526,7 @@ export const ModelSwitcherModal: React.FC = () => {
             <div className="min-w-0 flex-1">
               <h2 id="model-switcher-title" className="mb-2 text-sm font-semibold text-zinc-900 dark:text-zinc-100">Параметры основного Агента «OneCoreAI»</h2>
               <select aria-label="Роль агента" value={enabledRoleIds.length === 0 ? "general-agent" : activeRoleId} onChange={(event) => setActiveRole(event.target.value)} className="w-full max-w-xs rounded-lg border border-zinc-200 bg-white px-3 py-1.5 text-xs text-zinc-900 outline-none focus:border-blue-500 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100">
-                <option value="general-agent">Общий агент</option>
+                <option value="general-agent">Основной агент</option>
                 {roles.map((role) => <option key={role.id} value={role.id}>{role.name}</option>)}
               </select>
             </div>

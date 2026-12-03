@@ -5,7 +5,7 @@ import { cn } from '../../utils/cn';
 import { CONTEXT_WINDOW_PRESETS, DEFAULT_TOKEN_BUDGET } from '../../utils/tokenEstimator';
 
 const SOURCE_LABELS: Record<string, string> = {
-  'general-agent': 'Общий агент',
+  'general-agent': 'Основной агент',
   'provider-chat': 'Провайдер',
   'project-agent': 'Агент проекта',
   subagent: 'Субагент',

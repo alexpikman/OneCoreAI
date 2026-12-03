@@ -139,6 +139,8 @@ import {
 
 let activeChatAbortController: AbortController | null = null;
 let activeChatCancellationReason: string | null = null;
+let activePipelineAbortController: AbortController | null = null;
+let pipelineCancelRequested = false;
 let voiceDownloadPollTimer: ReturnType<typeof setInterval> | null = null;
 let activeMicSession: MicCaptureSession | null = null;
 
@@ -283,6 +285,7 @@ interface OneCoreStore {
   pipelineProjectName: string;
   pipelineStack: string;
   pipelineRunning: boolean;
+  pipelineError: string | null;
 
   files: ProjectFile[];
   selectedFilePath: string;
@@ -427,8 +430,9 @@ interface OneCoreStore {
   addCustomDirective: (directive: Omit<ModelDirective, 'id' | 'isCustom'>) => void;
   setPipelineConfig: (name: string, stack: string) => void;
   updateStageRole: (stageId: string, roleId: string) => void;
-  runSinglePipelineStage: (stageId: string) => Promise<void>;
+  runSinglePipelineStage: (stageId: string) => Promise<boolean>;
   runFullPipeline: () => Promise<void>;
+  stopPipeline: () => void;
   resetPipeline: () => void;
 
   selectFile: (
@@ -682,6 +686,135 @@ function normalizeProviderCategory(
   return selectedProvider ? getProviderCategory(selectedProvider.kind) : 'llama-server';
 }
 
+export interface PipelineProviderResolution {
+  provider: FreeProviderProfile;
+  model: string;
+  credentialScope: 'primary' | 'subagent';
+  roleId?: string;
+  source: 'role-profile' | 'subagent-default' | 'primary';
+  ready: boolean;
+  reason?: string;
+}
+
+export function resolvePipelineStageProvider(
+  state: Pick<
+    OneCoreStore,
+    'freeProviders' | 'activeProviderId' | 'modelSource' | 'localModels' | 'activeModelId' | 'serverStatus' | 'subagentConfig'
+  >,
+  roleId: string,
+  preferredProviderId?: string,
+): PipelineProviderResolution {
+  const localModel = state.localModels.find((m) => m.id === state.activeModelId);
+  const llamaRunning = state.serverStatus === 'ready' || state.serverStatus === 'generating';
+
+  const checkCandidate = (
+    provider: FreeProviderProfile | undefined,
+    credentialScope: 'primary' | 'subagent',
+    boundRoleId: string | undefined,
+    source: 'role-profile' | 'subagent-default' | 'primary',
+    requireVerified = false,
+  ): PipelineProviderResolution | null => {
+    if (!provider || provider.enabled === false) return null;
+    const baseUrl = provider.baseUrl.trim();
+    const resolvedModel =
+      provider.kind === 'llama-cpp' && localModel
+        ? localModel.filename
+        : provider.selectedModel.trim();
+    const hasKey = !provider.requiresKey || Boolean(provider.secretConfigured || provider.apiKey.trim());
+    if (provider.kind === 'llama-cpp') {
+      const ready = Boolean(baseUrl && resolvedModel && localModel && llamaRunning);
+      return {
+        provider,
+        model: resolvedModel,
+        credentialScope,
+        roleId: boundRoleId,
+        source,
+        ready,
+        reason: ready
+          ? undefined
+          : !localModel
+            ? 'Не выбрана локальная GGUF-модель для LlamaServer.'
+            : 'LlamaServer не запущен. Запустите сервер или выберите облачного провайдера.',
+      };
+    }
+    if (requireVerified && !provider.requiresKey && provider.status !== 'connected') {
+      return null;
+    }
+    const ready = Boolean(baseUrl && resolvedModel && hasKey);
+    return {
+      provider,
+      model: resolvedModel,
+      credentialScope,
+      roleId: boundRoleId,
+      source,
+      ready,
+      reason: ready
+        ? undefined
+        : !hasKey
+          ? `Не указан API-ключ для провайдера ${provider.name}.`
+          : `Для провайдера ${provider.name} не задан Base URL или модель.`,
+    };
+  };
+
+  const roleProfile = state.subagentConfig.providerProfilesByRole?.[roleId];
+
+  // 0. Explicit providerId passed by caller (role profile -> subagent default -> primary)
+  if (preferredProviderId) {
+    const roleMatch = roleProfile?.providers?.find((p) => p.id === preferredProviderId);
+    const rolePreferred = checkCandidate(roleMatch, 'subagent', roleId, 'role-profile');
+    if (rolePreferred?.ready) return rolePreferred;
+
+    const subMatch = state.subagentConfig.providers?.find((p) => p.id === preferredProviderId);
+    const subPreferred = checkCandidate(subMatch, 'subagent', undefined, 'subagent-default');
+    if (subPreferred?.ready) return subPreferred;
+
+    const primaryMatch = state.freeProviders.find((p) => p.id === preferredProviderId);
+    const primaryPreferred = checkCandidate(primaryMatch, 'primary', undefined, 'primary');
+    if (primaryPreferred) return primaryPreferred;
+  }
+
+  // 1. Per-role subagent profile (only if genuinely configured & ready)
+  if (roleProfile) {
+    const selectedId = roleProfile.providerSelectionByCategory?.[roleProfile.providerCategory];
+    const roleProvider = roleProfile.providers?.find((p) => p.id === selectedId);
+    const candidate = checkCandidate(roleProvider, 'subagent', roleId, 'role-profile');
+    if (candidate?.ready) return candidate;
+  }
+
+  // 2. Global subagent default profile (only if genuinely configured & ready)
+  const subSelectedId =
+    state.subagentConfig.providerSelectionByCategory?.[state.subagentConfig.providerCategory] ??
+    state.subagentConfig.defaultProviderId;
+  const subProvider = state.subagentConfig.providers?.find((p) => p.id === subSelectedId);
+  const subCandidate = checkCandidate(subProvider, 'subagent', undefined, 'subagent-default');
+  if (subCandidate?.ready) return subCandidate;
+
+  // 3. Active primary provider
+  const activePrimary =
+    state.freeProviders.find((p) => p.id === state.activeProviderId) ??
+    state.freeProviders.find((p) => getProviderCategory(p.kind) === state.modelSource) ??
+    state.freeProviders[0];
+  const primaryCandidate = checkCandidate(activePrimary, 'primary', undefined, 'primary');
+  if (primaryCandidate?.ready) return primaryCandidate;
+
+  // 4. Any other genuinely ready primary provider (running LlamaServer, connected Ollama/LMStudio, or keyed cloud)
+  for (const fallbackProvider of state.freeProviders) {
+    const candidate = checkCandidate(fallbackProvider, 'primary', undefined, 'primary', true);
+    if (candidate?.ready) return candidate;
+  }
+
+  return (
+    primaryCandidate ?? {
+      provider: activePrimary,
+      model: activePrimary.selectedModel,
+      credentialScope: 'primary',
+      source: 'primary',
+      ready: false,
+      reason: 'Не настроена модель или API-ключ для запуска пайплайна. Настройте провайдера в разделе «Провайдеры / Модели».',
+    }
+  );
+}
+
 const FULL_CHAT_VISIBILITY: ChatVisibilitySettings = {
   showLeftSidebar: true,
   showProjectTree: true,
@@ -819,6 +952,7 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
   pipelineProjectName: 'OneCore Project',
   pipelineStack: 'TypeScript · Node · React',
   pipelineRunning: false,
+  pipelineError: null,
 
   files: [],
   selectedFilePath: '',
@@ -1540,6 +1674,9 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
     set((s) => ({
       occState,
       occPresentation: occState?.config?.presentation ?? s.occPresentation,
+      generalAgentConfig: occState?.authorityMode
+        ? { ...s.generalAgentConfig, authorityMode: occState.authorityMode }
+        : s.generalAgentConfig,
     })),
   refreshOccState: async () => {
     try {
@@ -1547,10 +1684,13 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
       if (!res.ok) return;
       const data = (await res.json()) as { ok?: boolean; state?: OccWorkspaceState };
       if (!data?.ok || !data.state) return;
-      set({
-        occState: data.state,
-        occPresentation: data.state.config.presentation,
-      });
+      set((s) => ({
+        occState: data.state!,
+        occPresentation: data.state!.config.presentation,
+        generalAgentConfig: data.state!.authorityMode
+          ? { ...s.generalAgentConfig, authorityMode: data.state!.authorityMode }
+          : s.generalAgentConfig,
+      }));
     } catch {
       // Keep current OCC presentation defaults when offline or unauthenticated
     }
@@ -1661,7 +1801,12 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
         permissions: (() => {
           const savedRules = Array.isArray(saved.permissions) ? saved.permissions : [];
           const savedById = new Map(savedRules.map((rule) => [rule.id, rule]));
-          const mergedDefaults = INITIAL_PERMISSIONS.map((defRule) => savedById.get(defRule.id) ?? defRule);
+          const mergedDefaults = INITIAL_PERMISSIONS.map((defRule) => {
+            const savedRule = savedById.get(defRule.id);
+            return savedRule
+              ? { ...defRule, policy: savedRule.policy }
+              : defRule;
+          });
           const customSaved = savedRules.filter(
             (rule) => !INITIAL_PERMISSIONS.some((defRule) => defRule.id === rule.id),
           );
@@ -2084,10 +2229,12 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
       };
     }),
 
-  setPermissionPolicy: (ruleId, policy) =>
+  setPermissionPolicy: (ruleId, policy) => {
     set((state) => ({
       permissions: state.permissions.map((p) => (p.id === ruleId ? { ...p, policy } : p)),
-    })),
+    }));
+    void get().saveSettings();
+  },
 
   toggleDirective: (directiveId) =>
     set((state) => ({
@@ -2112,84 +2259,214 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
       ),
     })),
 
-  resetPipeline: () =>
+  stopPipeline: () => {
+    pipelineCancelRequested = true;
+    activePipelineAbortController?.abort(new Error('Пайплайн остановлен пользователем'));
+    activePipelineAbortController = null;
     set((state) => ({
       pipelineRunning: false,
+      serverStatus: state.activeModelId ? 'ready' : 'stopped',
+      pipelineStages: state.pipelineStages.map((st) =>
+        st.status === 'running'
+          ? { ...st, status: 'idle', resultNote: 'Остановлено пользователем.' }
+          : st,
+      ),
+    }));
+  },
+
+  resetPipeline: () => {
+    pipelineCancelRequested = true;
+    activePipelineAbortController?.abort(new Error('Пайплайн сброшен'));
+    activePipelineAbortController = null;
+    set((state) => ({
+      pipelineRunning: false,
+      pipelineError: null,
+      serverStatus: state.activeModelId ? 'ready' : 'stopped',
       pipelineStages: state.pipelineStages.map((st) => ({
         ...st,
         status: 'idle',
         resultNote: undefined,
       })),
-    })),
+    }));
+  },
 
   runSinglePipelineStage: async (stageId) => {
     const state = get();
     const stage = state.pipelineStages.find((s) => s.id === stageId);
-    if (!stage) return;
+    if (!stage) return false;
     const role = state.roles.find((r) => r.id === stage.assignedRoleId) ?? state.roles[0];
-    const provider =
-      state.freeProviders.find((p) => p.id === state.activeProviderId) ?? state.freeProviders[0];
+    const resolution = resolvePipelineStageProvider(state, role.id);
+
+    const prevServerStatus = state.serverStatus;
+    const restoreServerStatus = () => {
+      const current = get();
+      if (current.serverStatus !== 'generating') return current.serverStatus;
+      if (prevServerStatus !== 'generating') return prevServerStatus;
+      return current.activeModelId ? 'ready' : 'stopped';
+    };
+
+    if (!resolution.ready) {
+      const reason = resolution.reason || 'Провайдер и модель для запуска пайплайна не настроены.';
+      set((s) => ({
+        pipelineError: reason,
+        pipelineStages: s.pipelineStages.map((st) =>
+          st.id === stageId ? { ...st, status: 'error', resultNote: reason } : st,
+        ),
+      }));
+      return false;
+    }
+
+    if (resolution.provider.apiKey.trim() && !resolution.provider.secretConfigured) {
+      await get().saveSettings();
+    }
+
+    const abortController = new AbortController();
+    activePipelineAbortController = abortController;
+    const opId = `pipeline-${stage.id}-${Date.now().toString(36)}`;
+    const startedAt = Date.now();
+    const publishPipelineEvent = (
+      status: 'running' | 'completed' | 'failed' | 'cancelled',
+      summary: string,
+    ) => {
+      void fetch('/api/agent-journal/events', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          operationId: opId,
+          category: 'subagent',
+          status,
+          level: status === 'failed' ? 'error' : status === 'cancelled' ? 'warning' : 'info',
+          title: `Пайплайн · ${stage.title} (${role.name})`,
+          summary: summary.slice(0, 260),
+          projectId: state.activeProjectId || undefined,
+          durationMs: status === 'running' ? undefined : Date.now() - startedAt,
+          details: {
+            stageId: stage.id,
+            roleId: role.id,
+            providerId: resolution.provider.id,
+            model: resolution.model,
+            credentialScope: resolution.credentialScope,
+          },
+        }),
+      }).catch(() => undefined);
+    };
 
     set((s) => ({
       serverStatus: 'generating',
+      pipelineError: null,
       pipelineStages: s.pipelineStages.map((st) =>
         st.id === stageId ? { ...st, status: 'running', resultNote: undefined } : st,
       ),
     }));
+    publishPipelineEvent('running', `Запуск этапа «${stage.title}» через ${resolution.provider.name} (${resolution.model})`);
 
     try {
+      const previousStagesContext = state.pipelineStages
+        .filter((st) => st.stepNumber < stage.stepNumber && st.status === 'done' && st.resultNote)
+        .map((st) => `### Этап ${st.stepNumber}: ${st.title} (${st.outputArtifact})\n${st.resultNote}`)
+        .join('\n\n');
+
       const resp = await fetch('/api/providers/chat', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        signal: abortController.signal,
+        headers: {
+          'Content-Type': 'application/json',
+          'X-OneCore-Operation-Id': opId,
+        },
         body: JSON.stringify({
-          baseUrl: provider.baseUrl,
-          providerId: provider.id,
-          credentialScope: 'subagent',
-          roleId: role.id,
-          model: provider.selectedModel,
+          baseUrl: resolution.provider.baseUrl,
+          providerId: resolution.provider.id,
+          credentialScope: resolution.credentialScope,
+          roleId: resolution.roleId,
+          model: resolution.model,
           temperature: role.recommendedTemp,
+          stream: false,
           messages: [
             { role: 'system', content: role.systemPrompt },
             {
               role: 'user',
-              content: `Проект: ${state.pipelineProjectName} (${state.pipelineStack}). Этап: ${stage.title}. Цель: ${stage.shortGoal}. Артефакт: ${stage.outputArtifact}.`,
+              content: [
+                `Проект: ${state.pipelineProjectName} (${state.pipelineStack}).`,
+                `Этап ${stage.stepNumber}: ${stage.title}.`,
+                `Цель этапа: ${stage.shortGoal}.`,
+                `Ожидаемый артефакт: ${stage.outputArtifact}.`,
+                previousStagesContext ? `Результаты предыдущих этапов:\n${previousStagesContext}` : '',
+                'Подготовь конкретный структурированный результат этапа для передачи дальше по пайплайну.',
+              ]
+                .filter(Boolean)
+                .join('\n\n'),
             },
           ],
         }),
       });
-      const json = (await resp.json()) as { ok?: boolean; content?: string; error?: string };
-      if (!resp.ok || !json.ok || !json.content) {
-        throw new Error(json.error || `Провайдер ${provider.name} недоступен (HTTP ${resp.status})`);
+      const json = (await resp.json().catch(() => ({}))) as {
+        ok?: boolean;
+        content?: string;
+        error?: string;
+        usage?: { completion_tokens?: number };
+      };
+      if (!resp.ok || !json.ok || !json.content?.trim()) {
+        throw new Error(
+          json.error || `Провайдер ${resolution.provider.name} недоступен (HTTP ${resp.status})`,
+        );
       }
 
+      const contentText = json.content.trim();
+      publishPipelineEvent('completed', contentText.slice(0, 200));
       set((s) => ({
-        serverStatus: s.activeModelId ? 'ready' : 'stopped',
+        serverStatus: restoreServerStatus(),
+        pipelineError: null,
         pipelineStages: s.pipelineStages.map((st) =>
           st.id === stageId
-            ? { ...st, status: 'done', resultNote: json.content!.slice(0, 260) }
+            ? { ...st, status: 'done', resultNote: contentText }
             : st,
         ),
       }));
+      return true;
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Ошибка запуска этапа';
+      const aborted = abortController.signal.aborted;
+      const msg = aborted
+        ? 'Остановлено пользователем.'
+        : err instanceof Error
+          ? err.message
+          : 'Ошибка запуска этапа';
+      publishPipelineEvent(aborted ? 'cancelled' : 'failed', msg);
       set((s) => ({
-        serverStatus: s.activeModelId ? 'ready' : 'stopped',
+        serverStatus: restoreServerStatus(),
+        pipelineError: aborted ? null : `${stage.title}: ${msg}`,
         pipelineStages: s.pipelineStages.map((st) =>
-          st.id === stageId ? { ...st, status: 'error', resultNote: `Ошибка: ${msg}` } : st,
+          st.id === stageId
+            ? {
+                ...st,
+                status: aborted ? 'idle' : 'error',
+                resultNote: aborted ? 'Остановлено пользователем.' : `Ошибка: ${msg}`,
+              }
+            : st,
         ),
       }));
+      return false;
+    } finally {
+      if (activePipelineAbortController === abortController) {
+        activePipelineAbortController = null;
+      }
     }
   },
 
   runFullPipeline: async () => {
     if (get().pipelineRunning) return;
     get().resetPipeline();
-    set({ pipelineRunning: true });
-    const stageIds = get().pipelineStages.map((s) => s.id);
-    for (const id of stageIds) {
-      await get().runSinglePipelineStage(id);
+    pipelineCancelRequested = false;
+    set({ pipelineRunning: true, pipelineError: null });
+    try {
+      const stageIds = get().pipelineStages.map((s) => s.id);
+      for (const id of stageIds) {
+        if (pipelineCancelRequested) break;
+        const ok = await get().runSinglePipelineStage(id);
+        if (!ok || pipelineCancelRequested) break;
+      }
+    } finally {
+      set({ pipelineRunning: false });
     }
-    set({ pipelineRunning: false });
   },
 
   selectFile: async (filePath, switchToPreview = false, operationContext) => {
@@ -2653,7 +2930,7 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
       Math.round(options?.contextSizeOverride ?? state.inferenceSettings.contextSize),
     );
     const activeRole = state.enabledRoleIds.length === 0
-      ? { ...(state.roles.find((r) => r.id === state.activeRoleId) ?? state.roles[0]), id: 'general-agent', name: 'Общий агент' }
+      ? { ...(state.roles.find((r) => r.id === state.activeRoleId) ?? state.roles[0]), id: 'general-agent', name: 'Основной агент' }
       : state.roles.find((r) => r.id === state.activeRoleId) ?? state.roles[0];
     const enabledRoles = state.roles.filter((role) => state.enabledRoleIds.includes(role.id));
     const localModel = state.localModels.find((m) => m.id === state.activeModelId);
@@ -2678,11 +2955,11 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
       enabledRoles.length > 0
         ? [GENERAL_AGENT_SYSTEM_PROMPT, `## Активные инженерные роли\n${enabledRoles.map((role) => `### ${role.name}\n${role.systemPrompt}`).join('\n\n')}`].join('\n\n')
         : [
-            '## Режим общего агента',
+            '## Режим основного агента',
             state.generalAgentConfig.systemPrompt,
-            '## Инструкции общего агента',
+            '## Инструкции основного агента',
             state.generalAgentConfig.instructions,
-            '## Схема поведения общего агента',
+            '## Схема поведения основного агента',
             state.generalAgentConfig.behaviorSchema,
           ].join('\n\n'),
       state.directives.filter((directive) => directive.enabled).map((directive) => `## Правило: ${directive.title}\n${directive.instruction}`).join('\n\n'),
@@ -2717,12 +2994,12 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
       .map((message) => ({ role: message.role, content: message.content }));
 
     const toolRuntimeInstruction = authorityMode === 'god-pro'
-      ? `Ты — Общий агент ONE CORE AI в максимальном неограниченном режиме GodPro (без навязанной роли). ${activeProj ? `Активный проект: «${activeProj.name}» (${activeProj.folderPath}).` : 'Можно работать даже без выбранного проекта.'} Используй реальные function tools (open_project_file, read_project_file, list_project_files, search_project_code, write_project_file, delete_project_file, run_project_command, run_project_git, create_custom_subagent, delegate_subagent_task, list_directory, read_any_file, write_any_file, delete_any_file, exec_system_command).`
+      ? `Ты — Основной агент ONE CORE AI в максимальном неограниченном режиме PROFI (без навязанной роли). ${activeProj ? `Активный проект: «${activeProj.name}» (${activeProj.folderPath}).` : 'Можно работать даже без выбранного проекта.'} Используй реальные function tools (open_project_file, read_project_file, list_project_files, search_project_code, write_project_file, delete_project_file, run_project_command, run_project_git, create_custom_subagent, delegate_subagent_task, list_directory, read_any_file, write_any_file, delete_any_file, exec_system_command).`
       : authorityMode === 'god'
-        ? `Ты — Общий агент ONE CORE AI в режиме GOD («Бог проекта», без навязанной роли). Подключён проект «${activeProj?.name}». У тебя есть полный доступ к открытию и чтению файлов (open_project_file, read_project_file, list_project_files, search_project_code), созданию кастомных субагентов с правами и задачами (create_custom_subagent, delegate_subagent_task), а также в режиме ACT к write_project_file, delete_project_file, run_project_command и run_project_git. Если нужно создать и сохранить файл с кодом, выполни это автоматически через write_project_file или через созданного субагента (capabilities: ["list_files", "read_file", "write_file"], readOnly: false), не предлагая пользователю создавать файл вручную. Опасные действия, угрожающие крахом (удаление, терминал, секреты/ключевые конфиги, мутирующий git, пути вне проекта), система автоматически ставит на паузу и ждёт подтверждения пользователя. Не имитируй вызовы инструментов текстом.`
+        ? `Ты — Основной агент ONE CORE AI в режиме EXPERT (опасный с подтверждением, без навязанной роли). Подключён проект «${activeProj?.name}». У тебя есть полный доступ к открытию и чтению файлов (open_project_file, read_project_file, list_project_files, search_project_code), созданию кастомных субагентов с правами и задачами (create_custom_subagent, delegate_subagent_task), а также в режиме ACT к write_project_file, delete_project_file, run_project_command и run_project_git. Если нужно создать и сохранить файл с кодом, выполни это автоматически через write_project_file или через созданного субагента (capabilities: ["list_files", "read_file", "write_file"], readOnly: false), не предлагая пользователю создавать файл вручную. Опасные действия, угрожающие крахом (удаление, терминал, секреты/ключевые конфиги, мутирующий git, пути вне проекта), система автоматически ставит на паузу и ждёт подтверждения пользователя. Не имитируй вызовы инструментов текстом.`
         : useGeneralToolRuntime
-          ? `Ты — общий агент ONE CORE AI в режиме Standard (${mode.toUpperCase()}). Подключён проект «${activeProj?.name}». Используй реальные function tools (${mode === 'act' ? 'open_project_file, read_project_file, list_project_files, search_project_code, write_project_file, create_custom_subagent, delegate_subagent_task, run_project_command, run_project_git в рамках Библиотеки разрешений' : 'list_project_files, read_project_file, search_project_code'}). В ACT создавай и сохраняй файлы автоматически через write_project_file или через профильного субагента с write_file (readOnly: false). Дождись реальных результатов инструментов перед выводами.`
-          : 'Ты — общий агент ONE CORE AI. В этой ветке нет подключённого проекта: не утверждай, что читал или изменял файлы и запускал команды. Если задача требует рабочего каталога, попроси выбрать проект.';
+          ? `Ты — Основной агент ONE CORE AI в режиме LITE (${mode.toUpperCase()}). Подключён проект «${activeProj?.name}». Используй реальные function tools (${mode === 'act' ? 'open_project_file, read_project_file, list_project_files, search_project_code, write_project_file, create_custom_subagent, delegate_subagent_task, run_project_command, run_project_git в рамках Библиотеки разрешений' : 'list_project_files, read_project_file, search_project_code'}). В ACT создавай и сохраняй файлы автоматически через write_project_file или через профильного субагента с write_file (readOnly: false). Дождись реальных результатов инструментов перед выводами.`
+          : 'Ты — Основной агент ONE CORE AI. В этой ветке нет подключённого проекта: не утверждай, что читал или изменял файлы и запускал команды. Если задача требует рабочего каталога, попроси выбрать проект.';
 
     const inContextFilesTokens = state.files
       .filter((file) => file.inContext)
@@ -2814,7 +3091,7 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
           category: 'agent',
           status,
           level: status === 'failed' ? 'error' : status === 'cancelled' ? 'warning' : 'info',
-          title: route.kind === 'chat' ? 'Общий агент' : activeRole.name,
+          title: route.kind === 'chat' ? 'Основной агент' : activeRole.name,
           summary: status === 'running'
             ? 'Агент начал обработку задачи'
             : status === 'failed'
@@ -2836,7 +3113,7 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
     beginAssistantResponse({
       operationId: agentOperationId,
       roleId: activeRole.id,
-      roleName: route.kind === 'chat' ? 'Общий агент' : activeRole.name,
+      roleName: route.kind === 'chat' ? 'Основной агент' : activeRole.name,
       modelName: providerModel,
     });
     const agentMessageId = assistantStreamMessageId;
@@ -3109,7 +3386,7 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
           set({ tokensPerSec: measuredSpeed });
 
           pushReply(result.content, {
-            roleName: authorityMode === 'god-pro' ? 'Общий агент (GodPro)' : authorityMode === 'god' ? 'Общий агент (GOD)' : 'Общий агент',
+            roleName: authorityMode === 'god-pro' ? 'Основной агент (PROFI)' : authorityMode === 'god' ? 'Основной агент (EXPERT)' : 'Основной агент',
             roleId: activeRole.id,
             modelName: providerModel,
             providerLabel: `${activeProvider.name} · ${providerModel}`,
@@ -3256,7 +3533,7 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
           set({ tokensPerSec: finalSpeed });
 
           pushReply(assistantText, {
-            roleName: 'Общий агент',
+            roleName: 'Основной агент',
             roleId: activeRole.id,
             modelName: responseModel,
             providerLabel: `${activeProvider.name} · ${responseModel}`,
@@ -3280,7 +3557,7 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
       agentCancelled = Boolean(chatAbortController?.signal.aborted);
       if (agentCancelled) {
         pushReply(activeChatCancellationReason ?? 'Запрос отменён или соединение закрыто.', {
-          roleName: route.kind === 'chat' ? 'Общий агент' : activeRole.name,
+          roleName: route.kind === 'chat' ? 'Основной агент' : activeRole.name,
           roleId: activeRole.id,
           modelName: providerModel,
         });
@@ -3289,7 +3566,7 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
         pushReply(
           `Ошибка запроса: ${err instanceof Error ? err.message : 'Сетевая ошибка'}`,
           {
-            roleName: route.kind === 'chat' ? 'Общий агент' : activeRole.name,
+            roleName: route.kind === 'chat' ? 'Основной агент' : activeRole.name,
             roleId: activeRole.id,
             modelName: providerModel,
           },
@@ -4711,21 +4988,13 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
     if (state.subagentRuns.some((run) =>
       run.status === 'running' && run.roleId === role.id && run.prompt === normalizedPrompt
     )) return;
-    const subagentProviderSettings =
-      state.subagentConfig.providerProfilesByRole[role.id] ?? state.subagentConfig;
-    const subagentProviderId =
-      providerId ??
-      subagentProviderSettings.providerSelectionByCategory[subagentProviderSettings.providerCategory] ??
-      state.subagentConfig.defaultProviderId;
-    const provider =
-      subagentProviderSettings.providers.find((item) => item.id === subagentProviderId) ??
-      subagentProviderSettings.providers.find(
-        (item) => getProviderCategory(item.kind) === subagentProviderSettings.providerCategory,
-      ) ??
-      subagentProviderSettings.providers[0];
+    const resolution = resolvePipelineStageProvider(state, role.id, providerId);
+    const provider = resolution.provider;
+    const resolvedModel = resolution.model || provider.selectedModel;
     const runId = `sub-${Date.now().toString(36)}`;
     const taskTitle = title?.trim() || prompt.trim().slice(0, 44) || 'Субагент';
     const startedAt = Date.now();
+    const msgId = `msg-sub-${Date.now()}`;
     const publishJournalEvent = (
       status: 'running' | 'completed' | 'failed',
       summary: string,
@@ -4746,13 +5015,63 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
           projectId: state.activeProjectId || undefined,
           durationMs: status === 'running' ? undefined : Date.now() - startedAt,
           details: {
-            model: provider.selectedModel,
+            model: resolvedModel,
             provider: provider.name,
             role: role.name,
+            credentialScope: resolution.credentialScope,
           },
         }),
       }).catch(() => undefined);
     };
+
+    if (!resolution.ready) {
+      const reason = resolution.reason || 'Провайдер и модель для запуска субагента не настроены.';
+      const failedRun: SubagentRun = {
+        id: runId,
+        title: taskTitle,
+        prompt: normalizedPrompt,
+        roleId: role.id,
+        roleName: role.name,
+        providerId: provider.id,
+        providerName: provider.name,
+        modelName: resolvedModel,
+        status: 'failed',
+        progressPct: 100,
+        resultSummary: `Ошибка: ${reason}`,
+        startedAt: nowTime(),
+      };
+      publishJournalEvent('failed', reason, 'error');
+      set((s) => ({
+        subagentRuns: [failedRun, ...s.subagentRuns].slice(0, 16),
+        sessions: s.sessions.map((sess) =>
+          sess.id === s.activeSessionId
+            ? {
+                ...sess,
+                messages: [
+                  ...sess.messages,
+                  {
+                    id: msgId,
+                    operationId: runId,
+                    role: 'assistant',
+                    mode: s.agentMode,
+                    roleName: `Субагент · ${role.name}`,
+                    providerLabel: `${provider.name} · ${resolvedModel || 'не задана'}`,
+                    timestamp: nowTime(),
+                    content: `Не удалось запустить субагента **${taskTitle}**: ${reason}`,
+                    subagentRun: failedRun,
+                  },
+                ],
+              }
+            : sess,
+        ),
+      }));
+      return;
+    }
+
+    if (provider.apiKey.trim() && !provider.secretConfigured) {
+      await get().saveSettings();
+    }
+
     const activeProject = state.projects.find((project) => project.id === state.activeProjectId);
     const enabledRules = (state.subagentConfig.rules ?? []).filter((rule) => rule.enabled);
     const planBoundRules = enabledRules.some((rule) => rule.bindToPlan);
@@ -4763,23 +5082,21 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
       planBoundRules && state.projectWorkspace.plan ? `## План проекта (источник контекста)\n${state.projectWorkspace.plan.content}` : '',
     ].filter(Boolean).join('\n\n');
 
-
     const initialRun: SubagentRun = {
       id: runId,
       title: taskTitle,
-      prompt: prompt.trim(),
+      prompt: normalizedPrompt,
       roleId: role.id,
       roleName: role.name,
       providerId: provider.id,
       providerName: provider.name,
-      modelName: provider.selectedModel,
+      modelName: resolvedModel,
       status: 'running',
       progressPct: 15,
       resultSummary: `Отправка реального запроса провайдеру ${provider.name}...`,
       startedAt: nowTime(),
     };
 
-    const msgId = `msg-sub-${Date.now()}`;
     set((s) => ({
       subagentRuns: [initialRun, ...s.subagentRuns].slice(0, 16),
       sessions: s.sessions.map((sess) =>
@@ -4794,9 +5111,9 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
                   role: 'assistant',
                   mode: s.agentMode,
                   roleName: `Субагент · ${role.name}`,
-                  providerLabel: `${provider.name} · ${provider.selectedModel}`,
+                  providerLabel: `${provider.name} · ${resolvedModel}`,
                   timestamp: nowTime(),
-                  content: `Субагент **${taskTitle}** отправлен на \`${provider.selectedModel}\`.`,
+                  content: `Субагент **${taskTitle}** отправлен на \`${resolvedModel}\`.`,
                   subagentRun: initialRun,
                 },
               ],
@@ -4817,32 +5134,36 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
         },
         body: JSON.stringify(activeProject ? {
           projectId: activeProject.id,
+          authorityMode: state.generalAgentConfig.authorityMode,
+          mode: state.agentMode,
+          customSubagents: state.generalAgentConfig.customSubagents ?? [],
           provider: {
             baseUrl: provider.baseUrl,
             providerId: provider.id,
-            credentialScope: 'subagent',
-            roleId: role.id,
-            model: provider.selectedModel,
+            credentialScope: resolution.credentialScope,
+            roleId: resolution.roleId,
+            model: resolvedModel,
             temperature: role.recommendedTemp,
           },
           messages: [
             { role: 'system', content: subagentSystemPrompt },
-            { role: 'user', content: prompt.trim() },
+            { role: 'user', content: normalizedPrompt },
           ],
         } : {
           baseUrl: provider.baseUrl,
           providerId: provider.id,
-          credentialScope: 'subagent',
-          roleId: role.id,
-          model: provider.selectedModel,
+          credentialScope: resolution.credentialScope,
+          roleId: resolution.roleId,
+          model: resolvedModel,
           temperature: role.recommendedTemp,
+          stream: false,
           messages: [
             { role: 'system', content: subagentSystemPrompt },
-            { role: 'user', content: prompt.trim() },
+            { role: 'user', content: normalizedPrompt },
           ],
         }),
       });
-      const json = (await resp.json()) as { ok?: boolean; content?: string; error?: string };
+      const json = (await resp.json().catch(() => ({}))) as { ok?: boolean; content?: string; error?: string };
       if (!resp.ok || !json.ok || !json.content) {
         throw new Error(json.error || `HTTP ${resp.status}`);
       }
@@ -5213,7 +5534,7 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
       );
       if (!verified) {
         set({ godProModalOpen: true });
-        return { ok: false, error: 'Требуется пройти 3-этапное подтверждение GodPro.' };
+        return { ok: false, error: 'Требуется пройти 3-этапное подтверждение PROFI.' };
       }
       return { ok: true };
     }
@@ -5258,7 +5579,7 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
         notifications: [
           {
             id: `godpro-${Date.now()}`,
-            title: 'Активирован режим GodPro',
+            title: 'Активирован режим PROFI',
             detail: 'Все ограничения сняты под полную ответственность пользователя.',
             timestamp: nowTime(),
             read: false,
@@ -5268,7 +5589,7 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
       }));
       return { ok: true };
     } catch (err) {
-      return { ok: false, error: err instanceof Error ? err.message : 'Сетевая ошибка активации GodPro' };
+      return { ok: false, error: err instanceof Error ? err.message : 'Сетевая ошибка активации PROFI' };
     }
   },
 
@@ -5293,7 +5614,7 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
       }));
       return { ok: true };
     } catch (err) {
-      return { ok: false, error: err instanceof Error ? err.message : 'Ошибка отключения GodPro' };
+      return { ok: false, error: err instanceof Error ? err.message : 'Ошибка отключения PROFI' };
     }
   },
 
@@ -5393,7 +5714,7 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
       }
       return { ok: true };
     } catch (err) {
-      return { ok: false, error: err instanceof Error ? err.message : 'Сбой подтверждения действия GOD' };
+      return { ok: false, error: err instanceof Error ? err.message : 'Сбой подтверждения действия EXPERT' };
     }
   },
 
@@ -5420,7 +5741,7 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
                           ? {
                               ...c,
                               status: 'rejected',
-                              resultOutput: 'Отклонено пользователем в режиме GOD.',
+                              resultOutput: 'Отклонено пользователем в режиме EXPERT.',
                             }
                           : c,
                       ),

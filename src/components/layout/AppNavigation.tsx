@@ -102,9 +102,9 @@ export const AppNavigation: React.FC = () => {
 
   const activeRoleLabel =
     enabledRoleIds.length === 0
-      ? 'Общий агент'
+      ? 'Основной агент'
       : enabledRoleIds.length === 1
-        ? roles.find((role) => role.id === enabledRoleIds[0])?.name ?? 'Общий агент'
+        ? roles.find((role) => role.id === enabledRoleIds[0])?.name ?? 'Основной агент'
         : `Ролей: ${enabledRoleIds.length}`;
 
   const activityLabel = {

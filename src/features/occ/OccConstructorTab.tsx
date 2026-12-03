@@ -59,10 +59,16 @@ const AUTHORITY_MODES: Array<{
   label: string;
   desc: string;
 }> = [
-  { id: 'standard', label: 'Standard', desc: 'Базовые ограничения и подтверждения' },
-  { id: 'god', label: 'GOD', desc: 'Расширенные права внутри проектов и команд' },
-  { id: 'god-pro', label: 'GodPro', desc: 'Максимум без проекта (требует 3-этапную верификацию)' },
+  { id: 'standard', label: 'LITE (Безопасный)', desc: 'Базовые ограничения и подтверждения' },
+  { id: 'god', label: 'EXPERT (Опасный с подтверждением)', desc: 'Расширенные права внутри проектов и команд со стоп-контролем' },
+  { id: 'god-pro', label: 'PROFI (Максимум без ограничений)', desc: 'Максимум без ограничений и без проекта (требует 3-этапную верификацию)' },
 ];
+
+const AUTHORITIES_SHORT: Record<GeneralAgentAuthorityMode, string> = {
+  standard: 'LITE',
+  god: 'EXPERT',
+  'god-pro': 'PROFI',
+};
 
 export const OccConstructorTab: React.FC<OccConstructorTabProps> = ({
   occState,
@@ -185,7 +191,8 @@ export const OccConstructorTab: React.FC<OccConstructorTabProps> = ({
       if (!res.ok) {
         setStatusMessage({ kind: 'err', text: res.error || 'Не удалось сменить режим полномочий' });
       } else {
-        setStatusMessage({ kind: 'ok', text: `Режим полномочий переключён на ${nextMode.toUpperCase()}` });
+        const modeLabel = AUTHORITIES_SHORT[nextMode];
+        setStatusMessage({ kind: 'ok', text: `Режим полномочий переключён на ${modeLabel}` });
       }
     } finally {
       setAuthorityBusy(false);
@@ -289,12 +296,12 @@ export const OccConstructorTab: React.FC<OccConstructorTabProps> = ({
           <div className="flex items-center gap-2">
             <Shield className="h-4 w-4 text-blue-500" />
             <h2 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
-              Режим полномочий общего агента (Authority Mode)
+              Режим полномочий основного агента
             </h2>
           </div>
           <span className="font-mono text-xs text-zinc-500">
-            Серверный статус: <strong className="text-zinc-800 dark:text-zinc-200">{occState.authorityMode}</strong>
-            {occState.godProVerified ? ' · GodPro подтверждён' : ''}
+            Серверный статус: <strong className="text-zinc-800 dark:text-zinc-200">{AUTHORITIES_SHORT[occState.authorityMode] ?? occState.authorityMode}</strong>
+            {occState.godProVerified ? ' · PROFI подтверждён' : ''}
           </span>
         </div>
 
@@ -460,11 +467,11 @@ export const OccConstructorTab: React.FC<OccConstructorTabProps> = ({
           <div className="flex items-center gap-2">
             <Sliders className="h-4 w-4 text-violet-500" />
             <h2 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
-              Лимиты оркестрации (Team / Playbook / GOD Confirmation TTL)
+              Лимиты оркестрации (Team / Playbook / EXPERT TTL)
             </h2>
           </div>
           <span className="font-mono text-xs text-zinc-500">
-            Активных GOD-подтверждений в очереди: {occState.pendingConfirmationsCount}
+            Активных подтверждений в очереди: {occState.pendingConfirmationsCount}
           </span>
         </div>
 
@@ -476,7 +483,7 @@ export const OccConstructorTab: React.FC<OccConstructorTabProps> = ({
             { key: 'playbookDefaultMaxPhases' as const, label: 'Playbook: макс. фаз', min: 1, max: 100 },
             { key: 'playbookDefaultMaxToolCalls' as const, label: 'Playbook: макс. tool calls', min: 1, max: 200 },
             { key: 'playbookDefaultMaxDurationMs' as const, label: 'Playbook: тайм-аут (мс)', min: 5000, max: 600000 },
-            { key: 'godModeConfirmTtlMs' as const, label: 'GOD подтверждение TTL (мс)', min: 5000, max: 3600000 },
+            { key: 'godModeConfirmTtlMs' as const, label: 'Тайм-аут подтверждения EXPERT (мс)', min: 5000, max: 3600000 },
           ].map((field) => (
             <label
               key={field.key}
@@ -943,7 +950,7 @@ export const OccConstructorTab: React.FC<OccConstructorTabProps> = ({
         title="Сохранить конфигурацию One Core Construct"
         description={
           touchesCriticalPolicy
-            ? 'Изменяются контракты ролей и/или лимиты оркестрации (включая GOD TTL). Новые правила вступят в силу немедленно.'
+            ? 'Изменяются контракты ролей и/или лимиты оркестрации (включая TTL режима EXPERT). Новые правила вступят в силу немедленно.'
             : 'Будут обновлены настройки отображения текстов, цветов аватара и шаблонов терминала/журнала.'
         }
         riskLevel={touchesCriticalPolicy ? 'critical' : 'medium'}

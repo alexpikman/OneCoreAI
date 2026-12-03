@@ -4,7 +4,7 @@ import type { PermissionPolicy } from '../../types/onecore';
 import { cn } from '../../utils/cn';
 
 export const PermissionsLibrarySection: React.FC = () => {
-  const { permissions, setPermissionPolicy } = useOneCoreStore();
+  const { permissions, setPermissionPolicy, settingsSaveStatus } = useOneCoreStore();
 
   return (
     <section
@@ -17,12 +17,28 @@ export const PermissionsLibrarySection: React.FC = () => {
             Библиотека разрешений
           </h2>
           <p className="mt-0.5 text-xs text-zinc-500 dark:text-zinc-400">
-            Политики Auto, Request и Deny применяются движком Agent Core перед выполнением каждого действия или команды.
+            Политики Авто, Запрос и Запрет сохраняются на сервер автоматически и применяются ядром перед выполнением каждого действия.
           </p>
         </div>
-        <span className="font-mono text-xs text-zinc-500 tabular-nums">
-          {permissions.length} правил
-        </span>
+        <div className="flex items-center gap-2 font-mono text-xs text-zinc-500 tabular-nums">
+          <span
+            className={cn(
+              'rounded px-1.5 py-0.5 text-[10px]',
+              settingsSaveStatus === 'saving'
+                ? 'bg-blue-500/10 text-blue-600 dark:text-blue-400'
+                : settingsSaveStatus === 'error'
+                  ? 'bg-rose-500/10 text-rose-600 dark:text-rose-400'
+                  : 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400',
+            )}
+          >
+            {settingsSaveStatus === 'saving'
+              ? 'Сохранение…'
+              : settingsSaveStatus === 'error'
+                ? 'Ошибка синхронизации'
+                : 'Синхронизировано'}
+          </span>
+          <span>{permissions.length} правил</span>
+        </div>
       </div>
 
       <div className="space-y-2.5">

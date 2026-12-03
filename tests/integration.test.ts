@@ -92,6 +92,11 @@ import {
   saveRepoSyncConfig,
   validateGitBranch,
 } from '../server/githubRepoSync';
+import { GENERAL_AGENT_AUTHORITY_META, GOD_PRO_CONTROL_PHRASE } from '../src/data/generalAgentModes';
+import { INITIAL_PERMISSIONS } from '../src/data/rolesAndRules';
+import { OCC_SCENARIOS } from '../src/features/occ/occRegistry';
+import { INITIAL_FREE_PROVIDERS, INITIAL_SUBAGENT_CONFIG } from '../src/data/oneCoreSeed';
+import { resolvePipelineStageProvider } from '../src/store/useOneCoreStore';
 
 const execFileAsync = promisify(execFile);
 
@@ -8654,6 +8659,114 @@ test('One Core Construct (OCC): navigation migration, registry refs, path sandbo
   );
   assert.equal(rollbackRecRes.status, 200);
 });
+
+test('Authority labels, OCC sidebar, pipeline/subagent provider resolution, OCC player scenarios, and live permission sync', () => {
+  // 1. Display labels updated while internal IDs & control phrase preserved
+  assert.equal(GOD_PRO_CONTROL_PHRASE, 'I understand that I could lose everything');
+  assert.equal(GENERAL_AGENT_AUTHORITY_META.standard.label, 'LITE (Безопасный)');
+  assert.equal(GENERAL_AGENT_AUTHORITY_META.god.label, 'EXPERT (Опасный с подтверждением)');
+  assert.equal(GENERAL_AGENT_AUTHORITY_META['god-pro'].label, 'PROFI (Максимум без ограничений)');
+
+  // 2. Right sidebar is visible in One Core Construct
+  const sidebarSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/layout/PageContextSidebar.tsx'), 'utf-8');
+  assert.equal(sidebarSrc.includes("activeTab === 'one-core-construct') return null"), false);
+  assert.equal(sidebarSrc.includes("'one-core-construct': 'One Core Construct'"), true);
+
+  // 3. OCC scenario player covers all 7 Permissions Library rules + Git/Web/MCP & never truncates step titles
+  const coveredPermissionIds = new Set(OCC_SCENARIOS.map((s) => s.permissionRuleId).filter(Boolean));
+  assert.equal(INITIAL_PERMISSIONS.length, 7);
+  for (const perm of INITIAL_PERMISSIONS) {
+    assert.equal(
+      coveredPermissionIds.has(perm.id),
+      true,
+      `OCC_SCENARIOS must cover permission rule ${perm.id}`,
+    );
+  }
+  const allScenarioTools = new Set(OCC_SCENARIOS.flatMap((s) => s.toolIds ?? []));
+  for (const toolId of ['run_project_git', 'web_search', 'mcp_inspect']) {
+    assert.equal(allScenarioTools.has(toolId), true, `OCC_SCENARIOS must reference tool ${toolId}`);
+  }
+  const playerSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/features/occ/OccScenarioPlayerTab.tsx'), 'utf-8');
+  assert.equal(playerSrc.includes('step.title}</p>') || playerSrc.includes('{step.title}'), true);
+  assert.equal(/className="[^"]*truncate[^"]*">\{step\.title\}/.test(playerSrc), false);
+
+  // 4. resolvePipelineStageProvider handles unconfigured error, configured cloud primary, and running LlamaServer filename
+  const unconfiguredProviders = structuredClone(INITIAL_FREE_PROVIDERS);
+  const unconfiguredSub = structuredClone(INITIAL_SUBAGENT_CONFIG);
+  const unconfigured = resolvePipelineStageProvider(
+    {
+      freeProviders: unconfiguredProviders,
+      activeProviderId: 'prov-llama-cpp',
+      modelSource: 'llama-server',
+      localModels: [],
+      activeModelId: '',
+      serverStatus: 'stopped',
+      subagentConfig: unconfiguredSub,
+    },
+    'role-dev',
+  );
+  assert.equal(unconfigured.ready, false);
+  assert.ok(unconfigured.reason && unconfigured.reason.length > 10);
+
+  const cloudProviders = structuredClone(INITIAL_FREE_PROVIDERS).map((p) =>
+    p.id === 'prov-deepseek-api' ? { ...p, apiKey: 'sk-test-123', selectedModel: 'deepseek-chat' } : p,
+  );
+  const resolvedCloud = resolvePipelineStageProvider(
+    {
+      freeProviders: cloudProviders,
+      activeProviderId: 'prov-deepseek-api',
+      modelSource: 'cloud',
+      localModels: [],
+      activeModelId: '',
+      serverStatus: 'stopped',
+      subagentConfig: unconfiguredSub,
+    },
+    'role-dev',
+  );
+  assert.equal(resolvedCloud.ready, true);
+  assert.equal(resolvedCloud.credentialScope, 'primary');
+  assert.equal(resolvedCloud.provider.id, 'prov-deepseek-api');
+  assert.equal(resolvedCloud.model, 'deepseek-chat');
+
+  const resolvedLlama = resolvePipelineStageProvider(
+    {
+      freeProviders: structuredClone(INITIAL_FREE_PROVIDERS),
+      activeProviderId: 'prov-llama-cpp',
+      modelSource: 'llama-server',
+      localModels: [
+        {
+          id: 'loc-qwen',
+          repoId: 'Qwen/Qwen2.5-7B-Instruct-GGUF',
+          name: 'Qwen 2.5',
+          quant: 'Q4_K_M',
+          filename: 'qwen2.5-7b-instruct.gguf',
+          sizeGb: 4.5,
+          minVramGb: 6,
+          minRamGb: 8,
+          license: 'Apache-2.0',
+          sha256: 'abc123',
+          localPath: '/tmp/qwen2.5-7b-instruct.gguf',
+          status: 'ready',
+          progressPct: 100,
+          speedMbps: 0,
+          downloadedBytes: 4500000000,
+          totalBytes: 4500000000,
+        },
+      ],
+      activeModelId: 'loc-qwen',
+      serverStatus: 'ready',
+      subagentConfig: unconfiguredSub,
+    },
+    'role-dev',
+  );
+  assert.equal(resolvedLlama.ready, true);
+  assert.equal(resolvedLlama.model, 'qwen2.5-7b-instruct.gguf');
+
+  // 5. Real-time permissions auto-sync wired in store
+  const storeSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/store/useOneCoreStore.ts'), 'utf-8');
+  assert.match(storeSrc, /setPermissionPolicy:\s*\([^)]*\)\s*=>\s*\{[\s\S]*?void get\(\)\.saveSettings\(\)/);
+});
+
 
 
 

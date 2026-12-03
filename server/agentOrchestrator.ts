@@ -831,7 +831,7 @@ async function runScopedSubagentTurn(input: {
         role: 'system',
         content:
           `Кастомный субагент: ${blueprint.name}\n` +
-          `Ты — специализированный субагент «${blueprint.name}», созданный Общим агентом.\n` +
+          `Ты — специализированный субагент «${blueprint.name}», созданный Основным агентом.\n` +
           `Назначение: ${blueprint.purpose}\n` +
           `Твои права (capabilities): ${blueprint.allowedCapabilities.join(', ') || 'read-only анализ'}\n` +
           `Режим: ${canSubagentWrite ? 'исполнительный с записью файлов (используй write_project_file для сохранения готовых файлов на диск)' : blueprint.readOnly ? 'строго read-only' : 'анализ без прав записи'}\n` +
@@ -2023,12 +2023,12 @@ export async function executeGeneralAgentTask(input: {
 
   const authorityInstructions =
     authorityMode === 'god-pro'
-      ? `\n\n## Режим полномочий: GodPro (Максимум без ограничений)\nТебе открыт полный системный доступ (${projectId ? 'включая текущий проект и ' : ''}любые пути на диске и команды ОС). Все операции выполняются напрямую без остановок на подтверждение.${subagentExecutionGuidance}`
+      ? `\n\n## Режим полномочий: PROFI (Максимум без ограничений)\nТебе открыт полный системный доступ (${projectId ? 'включая текущий проект и ' : ''}любые пути на диске и команды ОС). Все операции выполняются напрямую без остановок на подтверждение.${subagentExecutionGuidance}`
       : authorityMode === 'god'
-        ? `\n\n## Режим полномочий: GOD (Бог проекта со стоп-контролем краха)\nУ тебя нет жёсткой узкой роли — ты главный оркестратор. Ты можешь свободно открывать и читать файлы (open_project_file, read_project_file, list_project_files, search_project_code), создавать кастомных субагентов с точными правами и инструкциями (create_custom_subagent) и делегировать им задачи (delegate_subagent_task), а в ACT — сохранять файлы через write_project_file или через субагента с правом write_file.\nКРИТИЧЕСКОЕ ПРАВИЛО БЕЗОПАСНОСТИ GOD: при попытке любого действия с риском краха или необратимых изменений (удаление файлов, команды терминала, изменение .env/секретов/package.json/settings.json/server.ts, git commit/push/fetch/reset, выход за пределы папки проекта) инструмент поставит действие на паузу (requiresConfirmation: true) и будет ждать явного подтверждения пользователя. В этом случае НЕ пытайся обойти запрет — чётко сообщи пользователю, какое действие ждёт его подтверждения.${subagentExecutionGuidance}`
+        ? `\n\n## Режим полномочий: EXPERT (Опасный с подтверждением)\nУ тебя нет жёсткой узкой роли — ты главный оркестратор. Ты можешь свободно открывать и читать файлы (open_project_file, read_project_file, list_project_files, search_project_code), создавать кастомных субагентов с точными правами и инструкциями (create_custom_subagent) и делегировать им задачи (delegate_subagent_task), а в ACT — сохранять файлы через write_project_file или через субагента с правом write_file.\nКРИТИЧЕСКОЕ ПРАВИЛО БЕЗОПАСНОСТИ EXPERT: при попытке любого действия с риском краха или необратимых изменений (удаление файлов, команды терминала, изменение .env/секретов/package.json/settings.json/server.ts, git commit/push/fetch/reset, выход за пределы папки проекта) инструмент поставит действие на паузу (requiresConfirmation: true) и будет ждать явного подтверждения пользователя. В этом случае НЕ пытайся обойти запрет — чётко сообщи пользователю, какое действие ждёт его подтверждения.${subagentExecutionGuidance}`
         : mode === 'act'
-          ? `\n\n## Режим: Standard ACT\nУчитывается Библиотека разрешений (чтение: ${permissions.fsRead}, запись: ${permissions.fsWrite}, субагенты: ${permissions.subagentExec}, терминал: ${permissions.shellExec}, секреты: ${permissions.secEnv}).${subagentExecutionGuidance}`
-          : '\n\n## Режим: Standard PLAN\nДоступны только инструменты чтения и исследования (read-only). Не утверждай о внесении изменений.';
+          ? `\n\n## Режим: LITE ACT (Безопасный)\nУчитывается Библиотека разрешений (чтение: ${permissions.fsRead}, запись: ${permissions.fsWrite}, субагенты: ${permissions.subagentExec}, терминал: ${permissions.shellExec}, секреты: ${permissions.secEnv}).${subagentExecutionGuidance}`
+          : '\n\n## Режим: LITE PLAN (Безопасный)\nДоступны только инструменты чтения и исследования (read-only). Не утверждай о внесении изменений.';
 
   const customSubagentsNotice =
     subagentsPool.length > 0
@@ -2292,7 +2292,7 @@ export async function executeGeneralAgentTask(input: {
       if (!content) {
         if (pendingConfirmations.length > 0) {
           return {
-            content: 'Действие требует вашего явного подтверждения в режиме GOD. Подтвердите или отклоните операцию в карточке ниже.',
+            content: 'Действие требует вашего явного подтверждения в режиме EXPERT. Подтвердите или отклоните операцию в карточке ниже.',
             readFiles: [...readFiles],
             openedFiles: [...openedFiles],
             writtenFiles: [...writtenFiles],

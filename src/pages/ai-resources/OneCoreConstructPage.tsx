@@ -165,12 +165,17 @@ export const OneCoreConstructPage: React.FC = () => {
               </div>
 
               <div className="rounded-xl border border-zinc-200 bg-white p-3.5 dark:border-zinc-800 dark:bg-zinc-950">
-                <div className="text-[10.5px] font-medium text-zinc-500">Роли и GOD TTL</div>
+                <div className="text-[10.5px] font-medium text-zinc-500">Роли и TTL подтверждения</div>
                 <div className="mt-1 font-mono text-lg font-semibold text-zinc-900 dark:text-zinc-100 tabular-nums">
                   {occState.effectiveRoles.length} · {Math.round(occState.config.orchestrationLimits.godModeConfirmTtlMs / 1000)}с
                 </div>
                 <div className="mt-0.5 text-[11px] text-zinc-400">
-                  Режим: {occState.authorityMode.toUpperCase()}
+                  Режим:{' '}
+                  {occState.authorityMode === 'god-pro'
+                    ? 'PROFI'
+                    : occState.authorityMode === 'god'
+                      ? 'EXPERT'
+                      : 'LITE'}
                 </div>
               </div>
 

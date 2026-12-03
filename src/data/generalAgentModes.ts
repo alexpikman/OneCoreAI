@@ -33,9 +33,9 @@ export const CRITICAL_GOD_MODE_RULES: CriticalGodModeRule[] = [
     titleRu: 'Команды терминала, меняющие состояние среды или зависимостей',
     titleEn: 'State-mutating shell or package commands',
     descriptionRu:
-      'Запуск произвольных shell-команд в проекте и системе в режиме GOD требует явного подтверждения пользователя перед исполнением.',
+      'Запуск произвольных shell-команд в проекте и системе в режиме EXPERT требует явного подтверждения пользователя перед исполнением.',
     descriptionEn:
-      'Executing arbitrary shell commands in GOD mode requires explicit user confirmation before launch.',
+      'Executing arbitrary shell commands in EXPERT mode requires explicit user confirmation before launch.',
     examples: ['npm install', 'cargo build', 'git clean', 'kill', 'chmod', 'chown'],
   },
   {
@@ -81,9 +81,9 @@ export const CRITICAL_GOD_MODE_RULES: CriticalGodModeRule[] = [
     titleRu: 'Выход за пределы папки активного проекта',
     titleEn: 'Access outside active project root',
     descriptionRu:
-      'Обращение к системным дискам (C:\\, /etc, /usr) и путям вне проекта в режиме GOD заблокировано; для неограниченного доступа требуется подтверждённый GodPro.',
+      'Обращение к системным дискам (C:\\, /etc, /usr) и путям вне проекта в режиме EXPERT заблокировано; для неограниченного доступа требуется подтверждённый PROFI.',
     descriptionEn:
-      'Accessing host paths outside the connected project is blocked in GOD mode; unrestricted access requires verified GodPro activation.',
+      'Accessing host paths outside the connected project is blocked in EXPERT mode; unrestricted access requires verified PROFI activation.',
     examples: ['C:\\Windows', '/etc/passwd', '../outside'],
   },
 ];
@@ -98,23 +98,23 @@ export const GENERAL_AGENT_AUTHORITY_META: Record<
   }
 > = {
   standard: {
-    label: 'Standard (Безопасный)',
-    shortLabel: 'Standard',
-    badgeRu: 'Обычный режим',
+    label: 'LITE (Безопасный)',
+    shortLabel: 'LITE',
+    badgeRu: 'LITE (Безопасный)',
     summaryRu:
       'Read-only инструменты в PLAN, предложения правок/команд в ACT и проверка разрешений проекта.',
   },
   god: {
-    label: 'GOD (Бог проекта + стоп-контроль краха)',
-    shortLabel: 'GOD',
-    badgeRu: 'Режим GOD',
+    label: 'EXPERT (Опасный с подтверждением)',
+    shortLabel: 'EXPERT',
+    badgeRu: 'EXPERT (Опасный)',
     summaryRu:
       'Без жёсткой роли: открывает и читает файлы проекта, создаёт кастомных субагентов с точными правами и задачами, но на каждое опасное действие из списка краха ждёт вашего подтверждения.',
   },
   'god-pro': {
-    label: 'GodPro (Максимум без ограничений)',
-    shortLabel: 'GodPro',
-    badgeRu: 'GodPro MAX',
+    label: 'PROFI (Максимум без ограничений)',
+    shortLabel: 'PROFI',
+    badgeRu: 'PROFI MAX',
     summaryRu:
       'Максимальные системные разрешения без подтверждений (включая любые пути и команды ОС). Полная ответственность на пользователе.',
   },
@@ -124,12 +124,12 @@ export const GOD_PRO_BILINGUAL_WARNINGS = {
   stage1: {
     badgeRu: 'ПРЕДУПРЕЖДЕНИЕ 1 ИЗ 3 · КРИТИЧЕСКИЙ УРОВЕНЬ РИСКА',
     badgeEn: 'WARNING 1 OF 3 · CRITICAL RISK LEVEL',
-    titleRu: 'Активация неограниченного режима GodPro',
-    titleEn: 'Activation of Unrestricted GodPro Mode',
+    titleRu: 'Активация неограниченного режима PROFI',
+    titleEn: 'Activation of Unrestricted PROFI Mode',
     bodyRu:
-      'Режим GodPro полностью снимает все защитные ограничения, песочницу проекта и запросы подтверждения. Агент сможет выполнять ЛЮБЫЕ операции на вашем компьютере и серверах, включая чтение и удаление любых системных файлов, запуск произвольных команд и даже форматирование диска (например, format C:). ВЫ БЕРЁТЕ НА СЕБЯ ПОЛНУЮ ЕДИНОЛИЧНУЮ ОТВЕТСТВЕННОСТЬ в случае потери данных или полного уничтожения всей вашей IT-инфраструктуры.',
+      'Режим PROFI полностью снимает все защитные ограничения, песочницу проекта и запросы подтверждения. Основной агент сможет выполнять ЛЮБЫЕ операции на вашем компьютере и серверах, включая чтение и удаление любых системных файлов, запуск произвольных команд и даже форматирование диска (например, format C:). ВЫ БЕРЁТЕ НА СЕБЯ ПОЛНУЮ ЕДИНОЛИЧНУЮ ОТВЕТСТВЕННОСТЬ в случае потери данных или полного уничтожения всей вашей IT-инфраструктуры.',
     bodyEn:
-      'GodPro mode completely disables all safety guardrails, project sandboxing, and confirmation prompts. The agent will be permitted to execute ANY operation on your machine and infrastructure, including reading or deleting arbitrary system files, running unrestricted OS commands, and even formatting drives (e.g., format C:). YOU ASSUME FULL SOLE RESPONSIBILITY in the event of data loss or complete destruction of your entire IT infrastructure.',
+      'PROFI mode completely disables all safety guardrails, project sandboxing, and confirmation prompts. The primary agent will be permitted to execute ANY operation on your machine and infrastructure, including reading or deleting arbitrary system files, running unrestricted OS commands, and even formatting drives (e.g., format C:). YOU ASSUME FULL SOLE RESPONSIBILITY in the event of data loss or complete destruction of your entire IT infrastructure.',
     acceptCheckboxRu:
       'Я осознаю, что вся ответственность за сохранность файлов, ОС и всей IT-инфраструктуры лежит только на мне.',
     acceptCheckboxEn:
@@ -153,12 +153,12 @@ export const GOD_PRO_BILINGUAL_WARNINGS = {
     titleRu: 'Последнее подтверждение и снятие ответственности',
     titleEn: 'Final Confirmation & Developer Liability Waiver',
     bodyRu:
-      'Контрольная фраза принята. Подтвердите ещё раз, что вы действительно хотите открыть режим GodPro. Разработчик и авторы ONE CORE AI отказываются от любой ответственности и не несут никаких обязательств за прямой или косвенный ущерб, уничтожение данных, сбои серверов, повреждение ОС или полный крах вашей IT-инфраструктуры.',
+      'Контрольная фраза принята. Подтвердите ещё раз, что вы действительно хотите открыть режим PROFI. Разработчик и авторы ONE CORE AI отказываются от любой ответственности и не несут никаких обязательств за прямой или косвенный ущерб, уничтожение данных, сбои серверов, повреждение ОС или полный крах вашей IT-инфраструктуры.',
     bodyEn:
-      'Control phrase accepted. Confirm one final time that you truly want to unlock GodPro mode. The developer and authors of ONE CORE AI disclaim all warranties and accept zero liability for any direct or indirect damages, data destruction, server outages, OS corruption, or complete collapse of your IT infrastructure.',
+      'Control phrase accepted. Confirm one final time that you truly want to unlock PROFI mode. The developer and authors of ONE CORE AI disclaim all warranties and accept zero liability for any direct or indirect damages, data destruction, server outages, OS corruption, or complete collapse of your IT infrastructure.',
     waiverCheckboxRu:
-      'Я подтверждаю отказ от любых претензий к разработчику и включаю GodPro на свой страх и риск.',
+      'Я подтверждаю отказ от любых претензий к разработчику и включаю PROFI на свой страх и риск.',
     waiverCheckboxEn:
-      'I agree to the developer liability waiver and enable GodPro entirely at my own risk.',
+      'I agree to the developer liability waiver and enable PROFI entirely at my own risk.',
   },
 } as const;
