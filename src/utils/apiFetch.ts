@@ -1,4 +1,8 @@
 import { invoke } from '@tauri-apps/api/core';
+import {
+  consumeScopedSideEffectClickApproval,
+  requestSideEffectApproval,
+} from './sideEffectApproval';
 
 let backendUrl: Promise<string> | undefined;
 let sessionToken: Promise<string> | undefined;
@@ -57,6 +61,35 @@ async function getSessionToken(apiBaseUrl?: string): Promise<string> {
   return sessionToken;
 }
 
+async function requestOneTimeApprovalTicket(
+  apiBaseUrl: string | undefined,
+  scope: string,
+  resource: string,
+): Promise<string | null> {
+  const ticketEndpoint = apiBaseUrl ? new URL('/api/approvals/tickets', apiBaseUrl) : '/api/approvals/tickets';
+  const postTicket = async (): Promise<Response> => {
+    const token = await getSessionToken(apiBaseUrl);
+    return fetch(ticketEndpoint, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+      },
+      body: JSON.stringify({ scope, resource, confirmed: true }),
+    });
+  };
+
+  let ticketResponse = await postTicket();
+  if (ticketResponse.status === 401) {
+    sessionToken = undefined;
+    ticketResponse = await postTicket();
+  }
+  if (!ticketResponse.ok) return null;
+  const payload = (await ticketResponse.json().catch(() => null)) as { ok?: boolean; ticket?: string } | null;
+  return payload?.ok && typeof payload.ticket === 'string' && payload.ticket ? payload.ticket : null;
+}
+
 export async function apiFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
   const isApiPath = typeof input === 'string' && input.startsWith('/api/');
   if (!isApiPath) return fetch(input, init);
@@ -65,10 +98,14 @@ export async function apiFetch(input: RequestInfo | URL, init?: RequestInit): Pr
   const apiBaseUrl = tauri ? await getBackendUrl() : undefined;
   const requestInput = tauri ? new URL(input as string, apiBaseUrl) : input;
 
-  const send = async (): Promise<Response> => {
+  const send = async (approvalTicket?: string): Promise<Response> => {
     const token = await getSessionToken(apiBaseUrl);
     const headers = new Headers(init?.headers);
     headers.set('Authorization', `Bearer ${token}`);
+    headers.delete('X-OneCore-Approval');
+    if (approvalTicket) {
+      headers.set('X-OneCore-Approval-Ticket', approvalTicket);
+    }
     return fetch(requestInput, { ...init, headers });
   };
 
@@ -77,5 +114,32 @@ export async function apiFetch(input: RequestInfo | URL, init?: RequestInit): Pr
     sessionToken = undefined;
     response = await send();
   }
+
+  if (response.status === 403 && !init?.signal?.aborted) {
+    const payload = (await response.clone().json().catch(() => null)) as {
+      code?: string;
+      challenge?: { scope?: string; resource?: string };
+    } | null;
+    const scope = typeof payload?.challenge?.scope === 'string' ? payload.challenge.scope : '';
+    const resource = typeof payload?.challenge?.resource === 'string' ? payload.challenge.resource : '';
+    if (payload?.code === 'approval_required' && scope && resource) {
+      const confirmed =
+        consumeScopedSideEffectClickApproval(scope, resource) ||
+        (await requestSideEffectApproval({
+          scope,
+          resource,
+          method: init?.method || 'GET',
+          path: typeof input === 'string' ? input : undefined,
+        }));
+      if (confirmed) {
+        const ticket = await requestOneTimeApprovalTicket(apiBaseUrl, scope, resource);
+        if (ticket) {
+          response = await send(ticket);
+        }
+      }
+    }
+  }
+
   return response;
 }
+

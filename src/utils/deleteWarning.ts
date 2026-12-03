@@ -6,6 +6,10 @@ export interface DeleteWarningOptions {
   description: string;
   itemName?: string;
   confirmLabel?: string;
+  approvalGrant?: {
+    scope: string;
+    resource: string;
+  };
 }
 
 interface DeleteWarningRequest extends DeleteWarningOptions {

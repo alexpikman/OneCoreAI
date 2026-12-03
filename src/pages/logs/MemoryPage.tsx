@@ -73,12 +73,10 @@ export const MemoryPage: React.FC = () => {
         method: 'PUT',
         headers: {
           'Content-Type': 'application/json',
-          'X-OneCore-Approval': 'user-confirmed',
         },
         body: JSON.stringify({
           path: 'MEMORY.md',
           content: projectMemoryContent,
-          approved: true,
         }),
       });
       const data = (await response.json()) as { ok?: boolean; error?: string };

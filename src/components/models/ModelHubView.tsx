@@ -1338,6 +1338,7 @@ export const ModelHubView: React.FC<{ title?: string }> = ({ title = 'Поиск
                                       description: 'Файл модели будет удалён с диска и запись о ней будет удалена из каталога.',
                                       itemName: m.name,
                                       confirmLabel: 'Удалить модель',
+                                      approvalGrant: { scope: 'model.manage', resource: m.id },
                                     });
                                     if (confirmed) void deleteLocalModel(m.id);
                                   }}

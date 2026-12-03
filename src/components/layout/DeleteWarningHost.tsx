@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { AlertTriangle, Trash2, X } from 'lucide-react';
 import { DELETE_WARNING_EVENT, type DeleteWarningOptions } from '../../utils/deleteWarning';
+import { grantScopedSideEffectClickApproval } from '../../utils/sideEffectApproval';
 
 interface PendingWarning extends DeleteWarningOptions {
   resolve: (confirmed: boolean) => void;
@@ -24,6 +25,9 @@ export const DeleteWarningHost: React.FC = () => {
 
   const close = (confirmed: boolean) => {
     if (!pending) return;
+    if (confirmed && pending.approvalGrant) {
+      grantScopedSideEffectClickApproval(pending.approvalGrant.scope, pending.approvalGrant.resource);
+    }
     pending.resolve(confirmed);
     setPending(null);
   };

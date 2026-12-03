@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {
+  buildSanitizedChildEnv,
   listProjectFiles,
   readProjectFile,
   runProjectGit,
@@ -623,7 +624,7 @@ function parseArguments(raw: string): Record<string, unknown> {
   return parsed as Record<string, unknown>;
 }
 
-async function execSystemCommandDirect(
+export async function execSystemCommandDirect(
   command: string,
   cwdInput?: string,
   timeoutMs = 30000,
@@ -633,6 +634,9 @@ async function execSystemCommandDirect(
   if (!raw) throw new Error('Пустая команда для выполнения.');
   const cwd = cwdInput?.trim() ? path.resolve(cwdInput.trim()) : os.homedir();
   if (!fs.existsSync(cwd)) throw new Error(`Рабочий каталог не существует: ${cwd}`);
+  if (signal?.aborted) {
+    return { command: raw, cwd, stdout: '', stderr: '', exitCode: 130 };
+  }
 
   return new Promise((resolve) => {
     const isWin = os.platform() === 'win32';
@@ -641,30 +645,99 @@ async function execSystemCommandDirect(
 
     const child = spawn(shellBin, shellArgs, {
       cwd,
-      env: process.env,
+      env: buildSanitizedChildEnv(process.env),
+      detached: !isWin,
       stdio: ['ignore', 'pipe', 'pipe'],
     });
 
     let stdout = '';
     let stderr = '';
     let finished = false;
+    let timedOut = false;
+    let cancelled = false;
+    let escalationTimer: NodeJS.Timeout | undefined;
+    let forceResolveTimer: NodeJS.Timeout | undefined;
+
+    const cleanupTimers = () => {
+      clearTimeout(timer);
+      if (escalationTimer) {
+        clearTimeout(escalationTimer);
+        escalationTimer = undefined;
+      }
+      if (forceResolveTimer) {
+        clearTimeout(forceResolveTimer);
+        forceResolveTimer = undefined;
+      }
+    };
+
     const finish = (exitCode: number) => {
       if (finished) return;
       finished = true;
-      clearTimeout(timer);
+      cleanupTimers();
       signal?.removeEventListener('abort', onAbort);
-      resolve({ command: raw, cwd, stdout: stdout.trimEnd(), stderr: stderr.trimEnd(), exitCode });
+      const effectiveExitCode = timedOut ? 124 : cancelled ? 130 : exitCode;
+      const effectiveStderr = timedOut
+        ? `${stderr}\nТаймаут выполнения (${timeoutMs} мс)`.trim()
+        : stderr.trimEnd();
+      resolve({
+        command: raw,
+        cwd,
+        stdout: stdout.trimEnd(),
+        stderr: effectiveStderr,
+        exitCode: effectiveExitCode,
+      });
     };
+
+    const terminateProcessTree = (force = false) => {
+      const pid = child.pid;
+      if (!pid) {
+        try {
+          child.kill(force ? 'SIGKILL' : 'SIGTERM');
+        } catch {
+          // ignore
+        }
+        return;
+      }
+
+      if (isWin) {
+        execFile('taskkill', ['/PID', String(pid), '/T', ...(force ? ['/F'] : [])], () => undefined);
+      } else {
+        try {
+          process.kill(-pid, force ? 'SIGKILL' : 'SIGTERM');
+        } catch {
+          try {
+            child.kill(force ? 'SIGKILL' : 'SIGTERM');
+          } catch {
+            // ignore
+          }
+        }
+      }
+
+      if (!force && !escalationTimer) {
+        escalationTimer = setTimeout(() => {
+          terminateProcessTree(true);
+          if (!forceResolveTimer) {
+            forceResolveTimer = setTimeout(() => finish(timedOut ? 124 : 130), 750);
+          }
+        }, 1500);
+      }
+    };
+
     const onAbort = () => {
-      try { child.kill(); } catch { /* ignore */ }
-      finish(130);
+      cancelled = true;
+      terminateProcessTree(false);
     };
     signal?.addEventListener('abort', onAbort, { once: true });
+
     const timer = setTimeout(() => {
-      try { child.kill('SIGTERM'); } catch { /* ignore */ }
-      stderr = `${stderr}\nТаймаут выполнения (${timeoutMs} мс)`.trim();
-      finish(124);
+      timedOut = true;
+      terminateProcessTree(false);
     }, timeoutMs);
+
+    if (signal?.aborted) onAbort();
+    child.once('spawn', () => {
+      if (cancelled || timedOut) terminateProcessTree(false);
+    });
 
     child.stdout?.on('data', (chunk: Buffer) => {
       if (stdout.length < 128 * 1024) stdout += chunk.toString('utf-8');

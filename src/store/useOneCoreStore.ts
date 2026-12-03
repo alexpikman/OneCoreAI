@@ -1365,7 +1365,7 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
       const res = await fetch(`/api/projects/${encodeURIComponent(projectId)}`, {
         method: 'DELETE',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ approved: true }),
+        body: JSON.stringify({}),
       });
       const data = (await res.json()) as { ok?: boolean };
       await get().refreshProjects();
@@ -1390,7 +1390,7 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
           ...(operationContext?.messageId ? { 'X-OneCore-Message-Id': operationContext.messageId } : {}),
           ...(operationContext?.sessionId ? { 'X-OneCore-Session-Id': operationContext.sessionId } : {}),
         },
-        body: JSON.stringify({ path: filePath, content, summary, approved: true }),
+        body: JSON.stringify({ path: filePath, content, summary }),
       });
       const data = (await res.json()) as { ok?: boolean; error?: string };
       if (!res.ok || !data.ok) {
@@ -1424,7 +1424,7 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
         ...(operationContext?.messageId ? { 'X-OneCore-Message-Id': operationContext.messageId } : {}),
         ...(operationContext?.sessionId ? { 'X-OneCore-Session-Id': operationContext.sessionId } : {}),
       },
-      body: JSON.stringify({ command, approved: true }),
+      body: JSON.stringify({ command }),
     });
     const data = (await res.json()) as {
       ok?: boolean;
@@ -1456,7 +1456,7 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
     const res = await fetch(`/api/projects/${encodeURIComponent(projectId)}/git`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ action, message, approved: true }),
+      body: JSON.stringify({ action, message }),
     });
     const data = (await res.json()) as {
       ok?: boolean;
@@ -1482,7 +1482,7 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
     const res = await fetch(`/api/projects/${encodeURIComponent(projectId)}/undo`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ approved: true }),
+      body: JSON.stringify({}),
     });
     const data = (await res.json()) as { ok?: boolean; message?: string; restoredFile?: string };
     await Promise.all([get().refreshProjectFiles(projectId), get().refreshProjectLogs(projectId)]);
@@ -2406,7 +2406,6 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
         beginAssistantResponse({ operationId: browserOperationId, roleName: 'Браузер' });
         const browserMessageId = assistantStreamMessageId;
         const browserRequestHeaders = {
-          'X-OneCore-Approval': 'user-confirmed',
           'Content-Type': 'application/json',
           'X-OneCore-Operation-Id': browserOperationId,
           'X-OneCore-Message-Id': browserMessageId ?? '',
@@ -2548,11 +2547,18 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
             ? (arg as ExecutionEnvKind)
             : null;
         if (!nextEnv) {
-          pushReply(`Текущая среда: \`${state.executionEnv.activeEnv}\`. Доступно: \`/env local\`, \`/env ssh\`, \`/env docker\`.`);
+          pushReply(`Текущая среда: \`${state.executionEnv.activeEnv}\`. Доступна только локальная среда \`/env local\` (SSH и Docker не подключены к выполнению команд).`);
           return;
         }
-        get().setActiveExecutionEnv(nextEnv);
-        pushReply(`Среда выполнения переключена на **${nextEnv.toUpperCase()}**.`);
+        if (nextEnv !== 'local') {
+          get().setActiveExecutionEnv('local');
+          pushReply(
+            `Среда **${nextEnv.toUpperCase()}** не подключена к выполнению команд. Сохранена локальная среда **LOCAL** — все команды выполняются локально.`,
+          );
+          return;
+        }
+        get().setActiveExecutionEnv('local');
+        pushReply('Среда выполнения переключена на **LOCAL**.');
         return;
       }
 
@@ -2803,7 +2809,6 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
           body: JSON.stringify({
             prompt: promptWithAttachments,
             mode,
-            approved: trimmed === '/undo',
             provider: {
               baseUrl: activeProvider.baseUrl,
               providerId: activeProvider.id,
@@ -3423,7 +3428,7 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
       const res = await fetch(`/api/models/local/${encodeURIComponent(modelId)}/activate`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ approved: true }),
+        body: JSON.stringify({}),
       });
       const data = (await res.json()) as { ok?: boolean; error?: string; activeModelId?: string };
       if (!res.ok || !data.ok) {
@@ -3468,7 +3473,7 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
 
   deleteLocalModel: async (modelId) => {
     try {
-      await fetch(`/api/models/local/${encodeURIComponent(modelId)}`, { method: 'DELETE', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ approved: true }) });
+      await fetch(`/api/models/local/${encodeURIComponent(modelId)}`, { method: 'DELETE', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({}) });
       await Promise.all([
         get().refreshLocalModels(),
         get().refreshHardwareProfile(),
@@ -3497,7 +3502,6 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
           license: payload.license,
           expectedSha256: payload.sha256 ?? null,
           targetDir: payload.targetDir || (get().appSettings.modelsDir !== '~/.onecoreai/models' ? get().appSettings.modelsDir : undefined),
-          approved: true,
         }),
       });
       const data = (await res.json()) as { ok?: boolean; model?: LocalModel; error?: string };
@@ -3608,9 +3612,8 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'X-OneCore-Approval': 'user-confirmed',
         },
-        body: JSON.stringify({ modelId, approved: true }),
+        body: JSON.stringify({ modelId }),
       });
       const data = (await res.json()) as { ok?: boolean; registeredPaths?: string[]; error?: string };
       if (!res.ok || !data.ok) {
@@ -3648,9 +3651,8 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
         method: 'DELETE',
         headers: {
           'Content-Type': 'application/json',
-          'X-OneCore-Approval': 'user-confirmed',
         },
-        body: JSON.stringify({ localPath, approved: true }),
+        body: JSON.stringify({ localPath }),
       });
       const data = (await res.json()) as { ok?: boolean; registeredPaths?: string[]; error?: string };
       if (!res.ok || !data.ok) {
@@ -3675,7 +3677,7 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
     await fetch(`/api/models/download/${encodeURIComponent(modelId)}/${action}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ approved: true }),
+      body: JSON.stringify({}),
     });
     await get().refreshLocalModels();
     if (action === 'resume') {
@@ -3688,7 +3690,7 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
       const res = await fetch('/api/models/import', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ filePath, approved: true }),
+        body: JSON.stringify({ filePath }),
       });
       const data = (await res.json()) as { ok?: boolean; error?: string };
       if (!res.ok || !data.ok) {
@@ -3706,7 +3708,7 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
       const res = await fetch('/api/models/ollama/pull', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ modelName, ollamaUrl, approved: true }),
+        body: JSON.stringify({ modelName, ollamaUrl }),
       });
       const data = (await res.json()) as { ok?: boolean; error?: string };
       if (!res.ok || !data.ok) {
@@ -3782,12 +3784,12 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
         await fetch('/api/models/llama-cpp/stop', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ approved: true }),
+          body: JSON.stringify({}),
         });
         const startRes = await fetch('/api/models/llama-cpp/start', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ approved: true }),
+          body: JSON.stringify({}),
         });
         const startData = (await startRes.json()) as { ok?: boolean; status?: ServerStatus; error?: string };
         if (!startRes.ok || !startData.ok) {
@@ -3912,7 +3914,7 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
       const res = await fetch(`/api/models/llama-cpp/${shouldStop ? 'stop' : 'start'}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ approved: true }),
+        body: JSON.stringify({}),
       });
       const data = (await res.json()) as {
         ok?: boolean;
@@ -4068,7 +4070,6 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
           user: target.user,
           identityFile: target.identityFile,
           remotePath: '/tmp',
-          approved: true,
         }),
       });
       const data = (await res.json()) as { ok?: boolean; error?: string; latencyMs?: number };
@@ -4122,7 +4123,6 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           repo: githubAccess.repoOwnerSlashName,
-          approved: true,
         }),
       });
       const data = (await resp.json()) as {
@@ -4734,7 +4734,7 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
 
   setActiveExecutionEnv: (env) =>
     set((s) => ({
-      executionEnv: { ...s.executionEnv, activeEnv: env },
+      executionEnv: { ...s.executionEnv, activeEnv: env === 'local' ? 'local' : 'local' },
     })),
 
   updateExecutionEnv: (patch) =>
@@ -4763,7 +4763,7 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
       const resp = await fetch('/api/gateway/telegram/verify', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ approved: true }),
+        body: JSON.stringify({}),
       });
       const data = (await resp.json()) as {
         ok?: boolean;
@@ -4851,10 +4851,8 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'X-OneCore-Approval': 'user-confirmed',
         },
         body: JSON.stringify({
-          approved: true,
           transport: server.transport,
           endpoint: server.endpoint,
           command: server.command,
@@ -5001,10 +4999,8 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'X-OneCore-Approval': 'user-confirmed',
         },
         body: JSON.stringify({
-          approved: true,
           projectId: targetProjectId,
           objective: objective.trim(),
           requestedRoles,
@@ -5188,12 +5184,10 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'X-OneCore-Approval': 'user-confirmed',
         },
         body: JSON.stringify({
           confirmationId,
           decision: 'confirm',
-          approved: true,
           projectId: reqItem.projectId,
           toolName: reqItem.toolName,
           toolArgs: reqItem.toolArgs,
@@ -5430,10 +5424,8 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'X-OneCore-Approval': 'user-confirmed',
         },
         body: JSON.stringify({
-          approved: true,
           port: options?.port ?? get().voiceConfig.voiceServerPort ?? 8090,
           projectId: get().activeProjectId || undefined,
         }),
@@ -5467,9 +5459,8 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'X-OneCore-Approval': 'user-confirmed',
         },
-        body: JSON.stringify({ approved: true }),
+        body: JSON.stringify({}),
       });
       const data = (await res.json()) as {
         ok?: boolean;
@@ -5499,9 +5490,8 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'X-OneCore-Approval': 'user-confirmed',
         },
-        body: JSON.stringify({ engine, approved: true }),
+        body: JSON.stringify({ engine }),
       });
       const data = (await res.json()) as {
         ok?: boolean;
@@ -5546,10 +5536,8 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'X-OneCore-Approval': 'user-confirmed',
         },
         body: JSON.stringify({
-          approved: true,
           projectId: get().activeProjectId || undefined,
           startServer: options?.startServer !== false,
           enableVoiceMode: options?.enableVoiceMode !== false,
@@ -5594,12 +5582,10 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'X-OneCore-Approval': 'user-confirmed',
         },
         body: JSON.stringify({
           ...payload,
           targetDir: payload.targetDir ?? get().voiceConfig.voiceModelsDir,
-          approved: true,
         }),
       });
       const data = (await res.json()) as { ok?: boolean; model?: LocalVoiceModel; error?: string };
@@ -5620,9 +5606,8 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'X-OneCore-Approval': 'user-confirmed',
         },
-        body: JSON.stringify({ approved: true }),
+        body: JSON.stringify({}),
       });
       const data = (await res.json()) as { ok?: boolean; error?: string };
       await get().refreshVoiceModels();
@@ -5638,9 +5623,8 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'X-OneCore-Approval': 'user-confirmed',
         },
-        body: JSON.stringify({ approved: true }),
+        body: JSON.stringify({}),
       });
       const data = (await res.json()) as { ok?: boolean; error?: string };
       await get().refreshVoiceModels();
@@ -5674,9 +5658,8 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'X-OneCore-Approval': 'user-confirmed',
         },
-        body: JSON.stringify({ ...payload, approved: true }),
+        body: JSON.stringify({ ...payload }),
       });
       const data = (await res.json()) as { ok?: boolean; model?: LocalVoiceModel; error?: string };
       if (!res.ok || !data.ok || !data.model) {
@@ -5721,9 +5704,8 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
         method: 'DELETE',
         headers: {
           'Content-Type': 'application/json',
-          'X-OneCore-Approval': 'user-confirmed',
         },
-        body: JSON.stringify({ approved: true }),
+        body: JSON.stringify({}),
       });
       const data = (await res.json()) as { ok?: boolean; error?: string };
       if (!res.ok || !data.ok) {
@@ -5794,9 +5776,8 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
         method: 'DELETE',
         headers: {
           'Content-Type': 'application/json',
-          'X-OneCore-Approval': 'user-confirmed',
         },
-        body: JSON.stringify({ approved: true }),
+        body: JSON.stringify({}),
       });
       const data = (await res.json()) as { ok?: boolean; error?: string };
       if (!res.ok || !data.ok) {
@@ -5869,7 +5850,6 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
         method: 'POST',
         headers: {
           'Content-Type': 'audio/wav',
-          'X-OneCore-Approval': 'user-confirmed',
         },
         body: wavBlob,
       });
@@ -5909,14 +5889,12 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'X-OneCore-Approval': 'user-confirmed',
         },
         body: JSON.stringify({
           text: clean,
           voiceId: overrides?.voiceId ?? cfg.ttsVoiceId,
           speed: overrides?.speed ?? cfg.ttsSpeed,
           stylePrompt: overrides?.stylePrompt ?? cfg.ttsStylePrompt,
-          approved: true,
         }),
       });
       if (!res.ok) {

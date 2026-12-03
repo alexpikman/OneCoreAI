@@ -118,9 +118,25 @@ export default function App() {
         throw new Error(diagnostics.join('; ') || draftData.error || 'Не удалось создать начальную конфигурацию Designer');
       }
 
+      if (!window.confirm('Создать начальную глобальную конфигурацию Designer?')) {
+        throw new Error('Создание начальной конфигурации Designer отменено пользователем');
+      }
+      const ticketRes = await fetch(new URL('/api/approvals/tickets', activeConnection.apiBaseUrl), {
+        method: 'POST',
+        headers: { ...headers, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ scope: 'configuration.apply', resource: 'designer-configuration', confirmed: true }),
+      });
+      const ticketData = await readApiResponse(ticketRes) as { ok?: boolean; ticket?: string; error?: string };
+      if (!ticketRes.ok || !ticketData.ok || !ticketData.ticket) {
+        throw new Error(ticketData.error || 'Не удалось получить одноразовый тикет подтверждения');
+      }
       const applyResponse = await fetch(new URL('/api/designer/configuration/apply', activeConnection.apiBaseUrl), {
         method: 'POST',
-        headers: { ...headers, 'Content-Type': 'application/json', 'X-OneCore-Approval': 'user-confirmed' },
+        headers: {
+          ...headers,
+          'Content-Type': 'application/json',
+          'X-OneCore-Approval-Ticket': ticketData.ticket,
+        },
         body: JSON.stringify({ draft: draftData.draft }),
       });
       const applyData = await readApiResponse(applyResponse);
@@ -282,9 +298,18 @@ export default function App() {
         throw new Error(diagnostics.join('; ') || draftData.error || 'Не удалось подготовить конфигурацию');
       }
 
+      const ticketRes = await fetch(new URL('/api/approvals/tickets', connection.apiBaseUrl), {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ scope: 'configuration.apply', resource: 'designer-configuration', confirmed: true }),
+      });
+      const ticketData = await readApiResponse(ticketRes) as { ok?: boolean; ticket?: string; error?: string };
+      if (!ticketRes.ok || !ticketData.ok || !ticketData.ticket) {
+        throw new Error(ticketData.error || 'Не удалось получить одноразовый тикет подтверждения');
+      }
       const applyResponse = await fetch(new URL('/api/designer/configuration/apply', connection.apiBaseUrl), {
         method: 'POST',
-        headers: { ...headers, 'X-OneCore-Approval': 'user-confirmed' },
+        headers: { ...headers, 'X-OneCore-Approval-Ticket': ticketData.ticket },
         body: JSON.stringify({ draft: draftData.draft }),
       });
       const applyData = await readApiResponse(applyResponse);
@@ -373,12 +398,24 @@ export default function App() {
     setError('');
     setNotice('');
     try {
+      const ticketRes = await fetch(new URL('/api/approvals/tickets', connection.apiBaseUrl), {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${connection.token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ scope: 'configuration.apply', resource: 'designer-configuration-restore', confirmed: true }),
+      });
+      const ticketData = await readApiResponse(ticketRes) as { ok?: boolean; ticket?: string; error?: string };
+      if (!ticketRes.ok || !ticketData.ok || !ticketData.ticket) {
+        throw new Error(ticketData.error || 'Не удалось получить одноразовый тикет подтверждения');
+      }
       const response = await fetch(new URL('/api/designer/configuration/restore', connection.apiBaseUrl), {
         method: 'POST',
         headers: {
           Authorization: `Bearer ${connection.token}`,
           'Content-Type': 'application/json',
-          'X-OneCore-Approval': 'user-confirmed',
+          'X-OneCore-Approval-Ticket': ticketData.ticket,
         },
         body: JSON.stringify({
           scope: { type: 'global' },

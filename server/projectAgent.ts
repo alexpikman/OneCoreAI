@@ -514,6 +514,38 @@ async function normalizeCommandForPlatform(rawCommand: string): Promise<string> 
   return rawCommand;
 }
 
+const EXPLICIT_SECRET_ENV_VARS = new Set([
+  'ONECORE_API_TOKEN',
+  'ONECORE_SECRET',
+  'ONECORE_MASTER_KEY',
+  'ONECORE_VAULT_KEY',
+  'GITHUB_TOKEN',
+  'GH_TOKEN',
+  'OPENROUTER_API_KEY',
+  'OPENAI_API_KEY',
+  'GEMINI_API_KEY',
+  'GOOGLE_API_KEY',
+  'ANTHROPIC_API_KEY',
+  'TELEGRAM_BOT_TOKEN',
+  'HF_TOKEN',
+  'HUGGINGFACE_HUB_TOKEN',
+]);
+
+const SECRET_ENV_KEY_PATTERN =
+  /(?:^|_)(?:API_KEY|SECRET|SECRET_KEY|ACCESS_TOKEN|BOT_TOKEN|AUTH_TOKEN|PRIVATE_KEY|PASSWORD|CREDENTIAL|TOKEN)$/i;
+
+export function buildSanitizedChildEnv(sourceEnv: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  const sanitized: NodeJS.ProcessEnv = {};
+  for (const [key, value] of Object.entries(sourceEnv)) {
+    if (value === undefined) continue;
+    if (EXPLICIT_SECRET_ENV_VARS.has(key) || SECRET_ENV_KEY_PATTERN.test(key)) {
+      continue;
+    }
+    sanitized[key] = value;
+  }
+  return sanitized;
+}
+
 export async function execProjectCommand(
   projectId: string,
   commandInput: string,
@@ -536,8 +568,7 @@ export async function execProjectCommand(
     const shellBin = isWin ? 'powershell.exe' : '/bin/sh';
     const shellArgs = isWin ? ['-NoProfile', '-Command', command] : ['-c', command];
 
-    const childEnv = { ...process.env };
-    delete childEnv.ONECORE_API_TOKEN;
+    const childEnv = buildSanitizedChildEnv(process.env);
 
     const child = spawn(shellBin, shellArgs, {
       cwd,
@@ -637,6 +668,7 @@ export async function execProjectCommand(
 
     child.on('close', (code) => {
       clearTimeout(timer);
+      if (escalationTimer) clearTimeout(escalationTimer);
       signal?.removeEventListener('abort', onAbort);
       const exitCode = timedOut ? 124 : cancelled ? 130 : code ?? 1;
       const result: ExecCommandResult = {

@@ -381,11 +381,9 @@ export const IntelligenceLibraryPage = () => {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'X-OneCore-Approval': 'user-confirmed',
         },
         body: JSON.stringify({
           useBuiltin: true,
-          approved: true,
           ...(activeProjectId ? { projectId: activeProjectId } : {}),
           inputs: {
             objective: activeProjectId

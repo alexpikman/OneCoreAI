@@ -61,10 +61,9 @@ export const TerminalPage: React.FC = () => {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'X-OneCore-Approval': 'user-confirmed',
           'X-OneCore-Operation-Id': opId,
         },
-        body: JSON.stringify({ command, approved: true }),
+        body: JSON.stringify({ command }),
       });
       const data = (await resp.json()) as {
         ok?: boolean;
@@ -131,9 +130,8 @@ export const TerminalPage: React.FC = () => {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'X-OneCore-Approval': 'user-confirmed',
         },
-        body: JSON.stringify({ approved: true }),
+        body: JSON.stringify({}),
       });
     } catch {
       // Operation completion will update status.
@@ -186,7 +184,7 @@ export const TerminalPage: React.FC = () => {
               </select>
               {activeProject && (
                 <span className="truncate font-mono text-[11px] text-zinc-500">
-                  {activeProject.folderPath} · среда: {executionEnv.activeEnv}
+                  {activeProject.folderPath} · среда: local (SSH/Docker-выполнение не подключено)
                 </span>
               )}
             </div>

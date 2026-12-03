@@ -20,10 +20,10 @@ import { getUiTokens } from '../../utils/uiStyle';
 import { ProjectFilesModal } from '../workstation/ProjectFilesModal';
 import { ProjectModal } from '../workstation/ProjectModal';
 
-const ENV_META: { id: ExecutionEnvKind; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
-  { id: 'local', label: 'Локально', icon: Laptop },
-  { id: 'ssh', label: 'SSH', icon: Server },
-  { id: 'docker', label: 'Docker', icon: Container },
+const ENV_META: { id: ExecutionEnvKind; label: string; supported: boolean; icon: React.ComponentType<{ className?: string }> }[] = [
+  { id: 'local', label: 'Локально', supported: true, icon: Laptop },
+  { id: 'ssh', label: 'SSH (не подключено)', supported: false, icon: Server },
+  { id: 'docker', label: 'Docker (не подключено)', supported: false, icon: Container },
 ];
 
 export type WorkspaceModalSection = 'project' | 'tasks' | 'logs';
@@ -297,7 +297,7 @@ export const WorkspaceControlsModal: React.FC<WorkspaceControlsModalProps> = ({
                       <div className="grid grid-cols-3 gap-2">
                         {ENV_META.map((env) => {
                           const Icon = env.icon;
-                          const active = executionEnv.activeEnv === env.id;
+                          const active = env.supported && executionEnv.activeEnv === env.id;
                           if (!showNav(`workspace.env.${env.id}`)) return null;
                           const showEnvIcon = showNav(`workspace.env.${env.id}.icon`);
                           const showEnvLabel = showNav(`workspace.env.${env.id}.label`);
@@ -306,12 +306,15 @@ export const WorkspaceControlsModal: React.FC<WorkspaceControlsModalProps> = ({
                             <button
                               key={env.id}
                               type="button"
-                              onClick={() => setActiveExecutionEnv(env.id)}
+                              disabled={!env.supported}
+                              onClick={() => {
+                                if (env.supported) setActiveExecutionEnv(env.id);
+                              }}
                               aria-pressed={active}
                               aria-label={env.label}
-                              title={env.label}
+                              title={env.supported ? env.label : `${env.label} — используется только локальное выполнение`}
                               className={cn(
-                                'min-h-9 px-3 inline-flex items-center justify-center gap-2 border text-xs font-medium transition-colors',
+                                'min-h-9 px-3 inline-flex items-center justify-center gap-2 border text-xs font-medium transition-colors disabled:opacity-45 disabled:cursor-not-allowed',
                                 tokens.inputRadius,
                                 active
                                   ? tokens.activeHighlight
@@ -319,7 +322,7 @@ export const WorkspaceControlsModal: React.FC<WorkspaceControlsModalProps> = ({
                               )}
                             >
                               {showEnvIcon && <Icon className="h-3.5 w-3.5 shrink-0" />}
-                              {showEnvLabel && <span>{env.label}</span>}
+                              {showEnvLabel && <span className="truncate">{env.label}</span>}
                             </button>
                           );
                         })}

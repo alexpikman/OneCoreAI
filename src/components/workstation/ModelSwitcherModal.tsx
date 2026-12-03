@@ -160,7 +160,7 @@ export const ModelSwitcherModal: React.FC = () => {
           const startResponse = await apiFetch('/api/models/llama-cpp/start', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ approved: true }),
+            body: JSON.stringify({}),
           });
           const startData = await startResponse.json() as { ok?: boolean; status?: string; error?: string };
           if (!startResponse.ok || !startData.ok || startData.status !== 'ready') {
@@ -224,7 +224,7 @@ export const ModelSwitcherModal: React.FC = () => {
       const response = await apiFetch(`/api/models/local-apps/${app}/download`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ approved: true }),
+        body: JSON.stringify({}),
       });
       const data = await response.json() as { ok?: boolean; installerPath?: string; error?: string };
       if (!response.ok || !data.ok) throw new Error(data.error || 'Не удалось скачать установщик.');
@@ -348,7 +348,7 @@ export const ModelSwitcherModal: React.FC = () => {
         const activateResponse = await apiFetch(`/api/models/local/${encodeURIComponent(choice.model.id)}/activate`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ approved: true }),
+          body: JSON.stringify({}),
         });
         const activateData = await activateResponse.json() as { ok?: boolean; error?: string };
         if (!activateResponse.ok || !activateData.ok) {
@@ -367,7 +367,7 @@ export const ModelSwitcherModal: React.FC = () => {
         const startResponse = await apiFetch('/api/models/llama-cpp/start', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ approved: true }),
+          body: JSON.stringify({}),
         });
         const startData = await startResponse.json() as { ok?: boolean; status?: string; error?: string };
         if (!startResponse.ok || !startData.ok || startData.status !== 'ready') {
@@ -399,7 +399,7 @@ export const ModelSwitcherModal: React.FC = () => {
           await apiFetch(`/api/models/local/${encodeURIComponent(before.activeModelId)}/activate`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ approved: true }),
+            body: JSON.stringify({}),
           });
         }
         const currentLlama = current.freeProviders.find((provider) => provider.kind === 'llama-cpp');
@@ -414,7 +414,7 @@ export const ModelSwitcherModal: React.FC = () => {
         const restoreResponse = await apiFetch('/api/models/llama-cpp/start', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ approved: true }),
+          body: JSON.stringify({}),
         });
         if (!restoreResponse.ok) notify('Не удалось восстановить предыдущую модель', 'llama-server не запустился после отката.');
       }

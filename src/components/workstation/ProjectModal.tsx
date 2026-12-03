@@ -288,7 +288,14 @@ export const ProjectModal: React.FC<ProjectModalProps> = ({ open, editingProject
 
   const handleDelete = async () => {
     if (!editingProject) return;
-    const confirmed = await requestDeleteWarning({ variant: 'confirmation', title: 'Удалить проект?', description: 'Будут удалены проект, его план, задачи, разрешения, журнал действий и связанные записи журнала AI. Файлы в папке проекта на диске останутся.', itemName: editingProject.name, confirmLabel: 'Удалить проект' });
+    const confirmed = await requestDeleteWarning({
+      variant: 'confirmation',
+      title: 'Удалить проект?',
+      description: 'Будут удалены проект, его план, задачи, разрешения, журнал действий и связанные записи журнала AI. Файлы в папке проекта на диске останутся.',
+      itemName: editingProject.name,
+      confirmLabel: 'Удалить проект',
+      approvalGrant: { scope: 'project.delete', resource: editingProject.id },
+    });
     if (!confirmed) return;
     setSaving(true);
     const result = await deleteProject(editingProject.id);
@@ -477,6 +484,9 @@ export const ProjectModal: React.FC<ProjectModalProps> = ({ open, editingProject
           {/* Source 2: SSH */}
           {folderSource === 'ssh' && (
             <div className="p-3.5 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50/70 dark:bg-zinc-900/40 space-y-3">
+              <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-800 dark:text-amber-200">
+                Удалённый SSH-источник проверяет соединение и каталог на сервере, но инструменты проектного агента (чтение/запись файлов, терминал, Git) работают только с локальной папкой проекта — выполнение инструментов агента по SSH пока не подключено.
+              </div>
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                 <input
                   type="text"

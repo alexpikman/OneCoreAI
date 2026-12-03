@@ -32,9 +32,7 @@ export const BrowserPage: React.FC = () => {
     setSearching(true);
     setSearchError(null);
     try {
-      const resp = await apiFetch(`/api/browser/search?q=${encodeURIComponent(q)}`, {
-        headers: { 'X-OneCore-Approval': 'user-confirmed' },
-      });
+      const resp = await apiFetch(`/api/browser/search?q=${encodeURIComponent(q)}`);
       const data = (await resp.json()) as {
         ok?: boolean;
         results?: SearchResultItem[];
@@ -59,9 +57,7 @@ export const BrowserPage: React.FC = () => {
     setReading(true);
     setReadError(null);
     try {
-      const resp = await apiFetch(`/api/browser/read?url=${encodeURIComponent(raw)}`, {
-        headers: { 'X-OneCore-Approval': 'user-confirmed' },
-      });
+      const resp = await apiFetch(`/api/browser/read?url=${encodeURIComponent(raw)}`);
       const data = (await resp.json()) as {
         ok?: boolean;
         title?: string;

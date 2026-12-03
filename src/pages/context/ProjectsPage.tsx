@@ -196,6 +196,11 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ planModalOpen, onClo
                     Задач в выбранном проекте: {projectWorkspace.tasks.length}
                   </p>
                 )}
+                {activeProject?.folderSource === 'ssh' && (
+                  <p className="mt-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-800 dark:text-amber-200">
+                    Для SSH-проектов сейчас поддерживается проверка подключения; чтение/изменение файлов и терминал агента выполняются только при наличии локальной папки.
+                  </p>
+                )}
               </div>
             )}
           </div>

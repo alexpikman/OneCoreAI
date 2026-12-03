@@ -33,6 +33,7 @@ import { ONECORE_SLASH_COMMANDS } from '../../data/oneCoreSeed';
 import { useOneCoreStore } from '../../store/useOneCoreStore';
 import { apiFetch } from '../../utils/apiFetch';
 import { cn } from '../../utils/cn';
+import { grantScopedSideEffectClickApproval } from '../../utils/sideEffectApproval';
 import { estimateChatMessagesTokens, estimateTextTokens, recommendContextSize } from '../../utils/tokenEstimator';
 import { getUiTokens } from '../../utils/uiStyle';
 import { GitDiffViewer } from '../agent/GitDiffViewer';
@@ -1186,7 +1187,10 @@ export const CenterAgentPane: React.FC<CenterAgentPaneProps> = ({ onToggleInspec
                             </button>
                             <button
                               type="button"
-                              onClick={() => void confirmCriticalAction(msg.id, reqItem.id)}
+                              onClick={() => {
+                                grantScopedSideEffectClickApproval('agent.god-confirm', reqItem.id);
+                                void confirmCriticalAction(msg.id, reqItem.id);
+                              }}
                               className="h-8 rounded-lg bg-rose-600 px-3 text-[11px] font-semibold text-white hover:bg-rose-500"
                             >
                               Подтвердить и выполнить

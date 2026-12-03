@@ -58,7 +58,15 @@ import {
   setProviderSecret,
   setSubagentProviderSecret,
 } from './settingsManager';
-import { assertProjectToolAllowed, evaluateSideEffectApproval, isProjectToolAllowed, type SideEffectPermissionScope } from './permissionManager';
+import {
+  assertProjectToolAllowed,
+  createApprovalTicketRegistry,
+  evaluateSideEffectApproval,
+  isProjectToolAllowed,
+  isSideEffectPermissionScope,
+  normalizeApprovalResource,
+  type SideEffectPermissionScope,
+} from './permissionManager';
 import { beginAgentEvent, deleteAgentJournalEventsForProject, finishAgentEvent, flushAgentJournal, readAgentJournal, recordAgentEvent, runWithAgentOperationContext, subscribeAgentJournal } from './agentJournal';
 import { cancelOperation, finishOperation, getOperation, getOperationSignal, listOperations, startOperation } from './operationRegistry';
 import { ContextSizeExceededError, executeGeneralAgentTask } from './agentOrchestrator';
@@ -213,34 +221,79 @@ export function createApiApp(rootDir: string = process.cwd()): express.Express {
   const DESIGNER_PAIRING_TTL_MS = 2 * 60 * 1000;
   const DESIGNER_PAIRING_MAX_ATTEMPTS = 5;
   const configuredApiToken = process.env.ONECORE_API_TOKEN?.trim() || undefined;
+  const approvalTickets = createApprovalTicketRegistry();
   const requireSideEffectApproval = (
     req: express.Request,
     res: express.Response,
     scope: SideEffectPermissionScope,
     resource: string,
   ): boolean => {
-    const decision = evaluateSideEffectApproval({
-      approved: req.body?.approved === true || req.header('X-OneCore-Approval') === 'user-confirmed',
+    const effectiveResource = normalizeApprovalResource(resource) || scope;
+    const sessionPrincipal =
+      typeof res.locals.oneCoreSessionPrincipal === 'string' && res.locals.oneCoreSessionPrincipal
+        ? res.locals.oneCoreSessionPrincipal
+        : 'anonymous';
+    const rawTicket =
+      req.header('X-OneCore-Approval-Ticket') ??
+      (typeof req.body?.approvalTicket === 'string' ? req.body.approvalTicket : undefined);
+    const ticketResult = approvalTickets.consume({
+      ticket: rawTicket,
+      sessionPrincipal,
       scope,
-      resource,
+      resource: effectiveResource,
     });
+    const decision = evaluateSideEffectApproval({
+      approved: ticketResult.ok,
+      scope,
+      resource: effectiveResource,
+    });
+    const summary = ticketResult.ok
+      ? 'Побочное действие подтверждено одноразовым серверным тикетом'
+      : ticketResult.reason === 'replayed'
+        ? 'Побочное действие отклонено: повторное использование одноразового тикета'
+        : 'Побочное действие отклонено: требуется одноразовый тикет подтверждения';
     recordAgentEvent({
       category: 'tool',
       level: decision.allowed ? 'info' : 'warning',
       status: decision.allowed ? 'completed' : 'failed',
       title: 'Permission Manager',
-      summary: decision.allowed ? 'Побочное действие подтверждено пользователем' : 'Побочное действие отклонено: нет явного подтверждения',
+      summary,
       source: 'permission-manager',
       details: {
         actor: decision.actor,
         scope: decision.scope,
         resource: decision.resource,
         decision: decision.allowed ? 'approved' : 'denied',
+        reason: ticketResult.ok ? 'ticket_consumed' : ticketResult.reason,
         decidedAt: decision.decidedAt,
       },
     });
-    if (!decision.allowed) {
-      res.status(403).json({ ok: false, error: 'Требуется явное подтверждение действия пользователем.', permission: decision });
+    if (!ticketResult.ok) {
+      if (ticketResult.reason === 'replayed') {
+        res.status(409).json({
+          ok: false,
+          code: 'approval_ticket_replayed',
+          reason: ticketResult.reason,
+          error: 'Одноразовый тикет подтверждения уже использован. Запросите новое подтверждение действия пользователем.',
+          challenge: {
+            scope,
+            resource: effectiveResource,
+          },
+          permission: decision,
+        });
+        return false;
+      }
+      res.status(403).json({
+        ok: false,
+        code: 'approval_required',
+        reason: ticketResult.reason,
+        error: 'Требуется явное подтверждение действия пользователем (одноразовый тикет).',
+        challenge: {
+          scope,
+          resource: effectiveResource,
+        },
+        permission: decision,
+      });
       return false;
     }
     return true;
@@ -333,7 +386,7 @@ export function createApiApp(rootDir: string = process.cwd()): express.Express {
       res.setHeader('Access-Control-Allow-Origin', origin);
       res.setHeader('Vary', 'Origin');
       res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,PATCH,DELETE,OPTIONS');
-      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-OneCore-Approval');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-OneCore-Approval-Ticket, X-Archive-Name');
       if (req.header('Access-Control-Request-Private-Network') === 'true') {
         res.setHeader('Access-Control-Allow-Private-Network', 'true');
       }
@@ -365,6 +418,8 @@ export function createApiApp(rootDir: string = process.cwd()): express.Express {
     const sessionIsValid = Boolean(apiSession && apiSession.expiresAt > Date.now());
 
     if (configuredApiToken && tokenMatchesConfiguredSecret) {
+      res.locals.oneCoreSessionPrincipal = `configured:${tokenHash}`;
+      res.locals.oneCoreSessionScope = 'full';
       next();
       return;
     }
@@ -375,13 +430,17 @@ export function createApiApp(rootDir: string = process.cwd()): express.Express {
       return;
     }
 
+    res.locals.oneCoreSessionPrincipal = `session:${tokenHash}`;
+    res.locals.oneCoreSessionScope = apiSession.scope;
+
     const isDesignerConfigurationRoute =
       req.path === '/designer/registry' ||
       req.path === '/designer/navigation/validate' ||
       req.path === '/designer/appearance/validate' ||
       req.path === '/designer/theme.css' ||
       req.path === '/designer/configuration' ||
-      req.path.startsWith('/designer/configuration/');
+      req.path.startsWith('/designer/configuration/') ||
+      (req.path === '/approvals/tickets' && req.method === 'POST');
     if (apiSession.scope === 'designer' && !isDesignerConfigurationRoute) {
       res.status(403).json({ ok: false, error: 'Сессия Designer не имеет доступа к этому API-разделу' });
       return;
@@ -556,6 +615,61 @@ export function createApiApp(rootDir: string = process.cwd()): express.Express {
       sessionId,
       messageId,
     }, next);
+  });
+
+  app.post('/api/approvals/tickets', (req, res) => {
+    const scope = req.body?.scope;
+    const resource = typeof req.body?.resource === 'string' ? req.body.resource : '';
+    const confirmed = req.body?.confirmed === true;
+    const sessionPrincipal =
+      typeof res.locals.oneCoreSessionPrincipal === 'string' && res.locals.oneCoreSessionPrincipal
+        ? res.locals.oneCoreSessionPrincipal
+        : '';
+    const sessionScope = res.locals.oneCoreSessionScope === 'designer' ? 'designer' : 'full';
+
+    if (!sessionPrincipal) {
+      res.status(401).json({ ok: false, error: 'Требуется действующая сессия OneCoreAI' });
+      return;
+    }
+    if (!confirmed) {
+      res.status(403).json({ ok: false, error: 'Для выпуска одноразового тикета требуется подтверждение пользователя.' });
+      return;
+    }
+    if (!isSideEffectPermissionScope(scope)) {
+      res.status(400).json({ ok: false, error: 'Недопустимая область разрешения (scope) для тикета подтверждения.' });
+      return;
+    }
+    if (sessionScope === 'designer' && scope !== 'configuration.apply') {
+      res.status(403).json({ ok: false, error: 'Сессия Designer может получать тикеты только для configuration.apply.' });
+      return;
+    }
+
+    const normalizedResource = normalizeApprovalResource(resource);
+    if (!normalizedResource) {
+      res.status(400).json({ ok: false, error: 'Укажите целевой ресурс (resource) для одноразового тикета подтверждения.' });
+      return;
+    }
+
+    const issued = approvalTickets.issue({
+      sessionPrincipal,
+      scope,
+      resource: normalizedResource,
+    });
+    recordAgentEvent({
+      category: 'tool',
+      level: 'info',
+      status: 'completed',
+      title: 'Approval Ticket Issued',
+      summary: `Выпущен одноразовый тикет подтверждения для ${issued.scope}`,
+      source: 'permission-manager',
+      details: {
+        scope: issued.scope,
+        resource: issued.resource,
+        expiresAt: issued.expiresAt,
+      },
+    });
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ ok: true, ...issued });
   });
 
   app.get('/api/system-map', (_req, res) => {

@@ -3,6 +3,7 @@ import { AppNavigation } from './components/layout/AppNavigation';
 import { DesignerNavigationProvider } from './components/layout/DesignerNavigationContext';
 import { DeleteWarningHost } from './components/layout/DeleteWarningHost';
 import { NotificationHost } from './components/layout/NotificationHost';
+import { SideEffectApprovalHost } from './components/layout/SideEffectApprovalHost';
 import { PageContextSidebar } from './components/layout/PageContextSidebar';
 import { StartupScreen } from './components/layout/StartupScreen';
 import { ModelHubView } from './components/models/ModelHubView';
@@ -313,6 +314,7 @@ export default function App() {
         <ContextBudgetModal />
         <GodProWarningModal />
         <DeleteWarningHost />
+        <SideEffectApprovalHost />
         <NotificationHost />
       </div>
     </DesignerNavigationProvider>

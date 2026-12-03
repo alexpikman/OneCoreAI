@@ -599,11 +599,11 @@ export const RightInspectorPane: React.FC<RightInspectorPaneProps> = ({ mobileOp
               {([
                 { label: 'Чтение файлов', icon: FileText, available: true, connected: activeProject.allowedTools?.includes('read_file') ?? true },
                 { label: 'Изменение файлов', icon: FilePenLine, available: true, connected: activeProject.allowedTools?.includes('write_file') ?? true },
-                { label: 'Удаление файлов', icon: Trash2, available: false, connected: false },
+                { label: 'Удаление файлов (GOD с подтверждением / GodPro)', icon: Trash2, available: true, connected: Boolean(activeProject.folderPath) },
                 { label: 'Терминал', icon: TerminalSquare, available: true, connected: activeProject.allowedTools?.includes('run_command') ?? true },
                 { label: 'Git', icon: GitBranch, available: true, connected: activeProject.allowedTools?.includes('git') ?? true },
-                { label: 'SSH', icon: Server, available: Boolean(sshSettings.windowsOpenSshPath || sshHosts.length), connected: Boolean(activeProject.sshConfig && sshHosts.some((host) => host.hostName === activeProject.sshConfig?.host && host.status === 'connected')) },
-                { label: 'GitHub', icon: Github, available: Boolean(activeProject.githubConfig), connected: false },
+                { label: 'SSH (не подключено к инструментам проектного агента)', icon: Server, available: false, connected: false },
+                { label: 'GitHub (прямые действия агента не реализованы)', icon: Github, available: false, connected: false },
               ] as Array<{ label: string; icon: React.ComponentType<{ className?: string }>; available: boolean; connected: boolean }>).map(({ label, icon: Icon, available, connected }) => (
                 <div key={label} className="flex justify-center">
                   <span title={`${label}: ${!available ? 'не поддерживается' : connected ? 'подключено и разрешено' : 'поддерживается, но не подключено'}`} aria-label={`${label}: ${!available ? 'не поддерживается' : connected ? 'подключено и разрешено' : 'поддерживается, но не подключено'}`} className={cn('inline-flex h-8 w-8 items-center justify-center rounded-lg border transition-colors', connected ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400' : available ? 'border-zinc-200 bg-zinc-100/70 text-zinc-400 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-500' : 'border-transparent text-zinc-300 opacity-40 dark:text-zinc-700')}>
@@ -613,7 +613,7 @@ export const RightInspectorPane: React.FC<RightInspectorPaneProps> = ({ mobileOp
               ))}
             </div>}
             {showRight('right.project.hint') && <p className="text-[10px] text-zinc-500 leading-relaxed">
-              Серые SVG — функция поддерживается, но не подключена. Подсвеченные — подключена и разрешена. Удаление файлов пока не реализовано.
+              Подсвеченные — подключено и разрешено (удаление файлов доступно в GOD с подтверждением и GodPro). Бледные — не подключено к инструментам проектного агента (SSH и прямые GitHub-действия).
             </p>}
           </>
         ) : (

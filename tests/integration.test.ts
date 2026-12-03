@@ -17,6 +17,7 @@ process.env.USERPROFILE = tempOneCoreHome;
 process.env.ONECORE_TEST_DISABLE_OS_KEYCHAIN = '1';
 
 import { createApiApp } from '../server/app';
+import { execSystemCommandDirect } from '../server/agentOrchestrator';
 import { warmOllamaModel } from '../server/ollamaRuntime';
 import { buildLlamaCppArgs } from '../server/llamaCppRuntime';
 import { listLlamaRequestHistory, recordLlamaRequest } from '../server/llamaRequestHistory';
@@ -241,10 +242,15 @@ test('llama.cpp API reports stopped state and rejects start without an active GG
   assert.equal(benchmarkHistory.status, 200);
   assert.ok(Array.isArray(benchmarkHistory.data.history));
 
-  const started = await jsonReq<{ ok: boolean; error: string }>('/api/models/llama-cpp/start', {
-    method: 'POST',
-    body: JSON.stringify({ approved: true }),
-  });
+  const started = await jsonReqApproved<{ ok: boolean; error: string }>(
+    '/api/models/llama-cpp/start',
+    'model.manage',
+    'llama-cpp-server',
+    {
+      method: 'POST',
+      body: JSON.stringify({}),
+    },
+  );
   assert.equal(started.status, 400);
   assert.equal(started.data.ok, false);
   assert.match(started.data.error, /не найден подходящий GGUF-файл/i);
@@ -1014,6 +1020,56 @@ async function jsonReq<T = Record<string, unknown>>(
   return { status: res.status, data };
 }
 
+async function issueApprovalTicket(
+  scope: string,
+  resource: string,
+  opts?: { token?: string; origin?: string; baseUrl?: string },
+): Promise<string> {
+  const targetBaseUrl = opts?.baseUrl ?? apiBaseUrl;
+  const origin = opts?.origin ?? new URL(targetBaseUrl).origin;
+  let activeToken = opts?.token ?? testApiToken;
+  if (!activeToken) {
+    const sessionResponse = await fetch(`${targetBaseUrl}/api/auth/session`, {
+      headers: { Origin: origin },
+    });
+    const sessionData = (await sessionResponse.json()) as { token?: string };
+    assert.equal(sessionResponse.status, 200);
+    assert.ok(sessionData.token);
+    testApiToken = sessionData.token;
+    activeToken = sessionData.token;
+  }
+
+  const res = await fetch(`${targetBaseUrl}/api/approvals/tickets`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Origin: origin,
+      Authorization: `Bearer ${activeToken}`,
+    },
+    body: JSON.stringify({ scope, resource, confirmed: true }),
+  });
+  const data = (await res.json()) as { ok?: boolean; ticket?: string; error?: string };
+  assert.equal(res.status, 200, `Failed to mint approval ticket (${scope}:${resource}): ${data.error}`);
+  assert.ok(data.ticket);
+  return data.ticket;
+}
+
+async function jsonReqApproved<T = Record<string, unknown>>(
+  urlPath: string,
+  scope: string,
+  resource: string,
+  init?: RequestInit,
+): Promise<{ status: number; data: T }> {
+  const ticket = await issueApprovalTicket(scope, resource);
+  return jsonReq<T>(urlPath, {
+    ...init,
+    headers: {
+      ...(init?.headers ?? {}),
+      'X-OneCore-Approval-Ticket': ticket,
+    },
+  });
+}
+
 async function configureTestProvider(providerId: string, baseUrl: string, apiKey = '', availableModels: string[] = []): Promise<void> {
   const result = await jsonReq<{ ok?: boolean; error?: string }>('/api/settings', {
     method: 'PUT',
@@ -1181,15 +1237,20 @@ test('local API accepts only the native configured token when one is set', async
     });
     assert.equal(validToken.status, 200);
 
+    const pairingTicket = await issueApprovalTicket('configuration.pair', 'designer-pairing', {
+      baseUrl,
+      token,
+      origin: new URL(baseUrl).origin,
+    });
     const pairingResponse = await fetch(`${baseUrl}/api/designer/pairing`, {
       method: 'POST',
       headers: {
         Origin: new URL(baseUrl).origin,
         Authorization: `Bearer ${token}`,
         'Content-Type': 'application/json',
-        'X-OneCore-Approval': 'user-confirmed',
+        'X-OneCore-Approval-Ticket': pairingTicket,
       },
-      body: JSON.stringify({ approved: true }),
+      body: JSON.stringify({}),
     });
     assert.equal(pairingResponse.status, 200);
     const pairing = await pairingResponse.json() as { code: string };
@@ -2229,14 +2290,15 @@ test('2. Local desktop origins can access the API without opening it to remote o
 });
 
 test('2a. Browser tools only accept public HTTPS pages', async () => {
-  const localAddress = await jsonReq<{ ok: boolean; error: string }>(
+  const localAddress = await jsonReqApproved<{ ok: boolean; error: string }>(
     `/api/browser/read?url=${encodeURIComponent('https://127.0.0.1/')}`,
+    'browser.network',
+    'https://127.0.0.1/',
     {
       headers: {
         'X-OneCore-Operation-Id': 'browser-operation-test',
         'X-OneCore-Message-Id': 'browser-message-test',
         'X-OneCore-Session-Id': 'browser-session-test',
-        'X-OneCore-Approval': 'user-confirmed',
       },
     },
   );
@@ -2252,14 +2314,19 @@ test('2a. Browser tools only accept public HTTPS pages', async () => {
   assert.equal(browserEvent.category, 'tool');
   assert.equal(browserEvent.status, 'failed');
 
-  const insecureAddress = await jsonReq<{ ok: boolean; error: string }>(
+  const insecureAddress = await jsonReqApproved<{ ok: boolean; error: string }>(
     `/api/browser/read?url=${encodeURIComponent('http://example.com/')}`,
-    { headers: { 'X-OneCore-Approval': 'user-confirmed' } },
+    'browser.network',
+    'http://example.com/',
   );
   assert.equal(insecureAddress.status, 400);
   assert.match(insecureAddress.data.error, /HTTPS/i);
 
-  const emptySearch = await jsonReq<{ ok: boolean; error: string }>('/api/browser/search', { headers: { 'X-OneCore-Approval': 'user-confirmed' } });
+  const emptySearch = await jsonReqApproved<{ ok: boolean; error: string }>(
+    '/api/browser/search',
+    'browser.network',
+    'web-search',
+  );
   assert.equal(emptySearch.status, 400);
   assert.match(emptySearch.data.error, /поисковый запрос/i);
 });
@@ -2268,8 +2335,10 @@ test('3. Real streaming download, pause, HTTP Range resume, SHA256 verify, corru
   throttleFirstChunk = true;
   rangeRequestSeen = false;
 
-  const startRes = await jsonReq<{ ok: boolean; model: { id: string; localPath: string } }>(
+  const startRes = await jsonReqApproved<{ ok: boolean; model: { id: string; localPath: string } }>(
     '/api/models/download',
+    'model.download',
+    'test/local-range',
     {
       method: 'POST',
       body: JSON.stringify({
@@ -2279,7 +2348,6 @@ test('3. Real streaming download, pause, HTTP Range resume, SHA256 verify, corru
         filename: 'test-model.gguf',
         downloadUrl: `${rangeBaseUrl}/test-model.gguf`,
         expectedSha256: sampleModelSha256,
-        approved: true,
       }),
     },
   );
@@ -2295,9 +2363,11 @@ test('3. Real streaming download, pause, HTTP Range resume, SHA256 verify, corru
       break;
     }
   }
-  const pauseRes = await jsonReq<{ ok: boolean; model: { status: string; downloadedBytes: number } }>(
+  const pauseRes = await jsonReqApproved<{ ok: boolean; model: { status: string; downloadedBytes: number } }>(
     `/api/models/download/${encodeURIComponent(modelId)}/pause`,
-    { method: 'POST', body: JSON.stringify({ approved: true }) }, 
+    'model.manage',
+    modelId,
+    { method: 'POST', body: JSON.stringify({}) },
   );
   assert.equal(pauseRes.status, 200);
   assert.equal(pauseRes.data.model.status, 'paused');
@@ -2306,9 +2376,11 @@ test('3. Real streaming download, pause, HTTP Range resume, SHA256 verify, corru
 
   // Resume download and wait for completion + SHA256 verification
   throttleFirstChunk = false;
-  const resumeRes = await jsonReq<{ ok: boolean }>(
+  const resumeRes = await jsonReqApproved<{ ok: boolean }>(
     `/api/models/download/${encodeURIComponent(modelId)}/resume`,
-    { method: 'POST', body: JSON.stringify({ approved: true }) }, 
+    'model.manage',
+    modelId,
+    { method: 'POST', body: JSON.stringify({}) },
   );
   assert.equal(resumeRes.status, 200);
 
@@ -2333,18 +2405,22 @@ test('3. Real streaming download, pause, HTTP Range resume, SHA256 verify, corru
   assert.ok(fs.existsSync(localPath), 'Final GGUF file must exist on disk');
 
   // Corrupt SHA256 rejection test
-  const badRes = await jsonReq<{ ok: boolean; model: { id: string } }>('/api/models/download', {
-    method: 'POST',
-    body: JSON.stringify({
-      repoId: 'test/bad-hash',
-      name: 'Corrupt Hash Model',
-      quant: 'Q4_K_M',
-      filename: 'bad-model.gguf',
-      downloadUrl: `${rangeBaseUrl}/test-model.gguf`,
-      expectedSha256: '0000000000000000000000000000000000000000000000000000000000000000',
-      approved: true,
-    }),
-  });
+  const badRes = await jsonReqApproved<{ ok: boolean; model: { id: string } }>(
+    '/api/models/download',
+    'model.download',
+    'test/bad-hash',
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        repoId: 'test/bad-hash',
+        name: 'Corrupt Hash Model',
+        quant: 'Q4_K_M',
+        filename: 'bad-model.gguf',
+        downloadUrl: `${rangeBaseUrl}/test-model.gguf`,
+        expectedSha256: '0000000000000000000000000000000000000000000000000000000000000000',
+      }),
+    },
+  );
   const badId = badRes.data.model.id;
   let badState: string | undefined;
   for (let i = 0; i < 50; i++) {
@@ -2358,21 +2434,36 @@ test('3. Real streaming download, pause, HTTP Range resume, SHA256 verify, corru
   }
   assert.equal(badState, 'corrupt', 'SHA256 mismatch must mark model corrupt');
 
-  const activateBad = await jsonReq<{ ok: boolean }>(`/api/models/local/${encodeURIComponent(badId)}/activate`, {
-    method: 'POST',
-    body: JSON.stringify({ approved: true }),
-  });
+  const activateBad = await jsonReqApproved<{ ok: boolean }>(
+    `/api/models/local/${encodeURIComponent(badId)}/activate`,
+    'model.manage',
+    badId,
+    {
+      method: 'POST',
+      body: JSON.stringify({}),
+    },
+  );
   assert.equal(activateBad.status, 400);
   assert.equal(activateBad.data.ok, false);
 
   // Physical disk deletion
-  const delGood = await jsonReq<{ ok: boolean }>(`/api/models/local/${encodeURIComponent(modelId)}`, {
-    method: 'DELETE',
-    body: JSON.stringify({ approved: true }),
-  });
+  const delGood = await jsonReqApproved<{ ok: boolean }>(
+    `/api/models/local/${encodeURIComponent(modelId)}`,
+    'model.manage',
+    modelId,
+    {
+      method: 'DELETE',
+      body: JSON.stringify({}),
+    },
+  );
   assert.equal(delGood.data.ok, true);
   assert.equal(fs.existsSync(localPath), false, 'Deleted model file must be removed from disk');
-  await jsonReq(`/api/models/local/${encodeURIComponent(badId)}`, { method: 'DELETE', body: JSON.stringify({ approved: true }) });
+  await jsonReqApproved(
+    `/api/models/local/${encodeURIComponent(badId)}`,
+    'model.manage',
+    badId,
+    { method: 'DELETE', body: JSON.stringify({}) },
+  );
 });
 
 test('4. Mandatory folder validation, real command execution, action log, /undo, and non-destructive project delete', async () => {
@@ -2449,15 +2540,22 @@ test('4. Mandatory folder validation, real command execution, action log, /undo,
       `/api/projects/${encodeURIComponent(restrictedProject.data.project.id)}/file?path=private.txt`,
     );
     assert.equal(restrictedFile.status, 403);
-    const restrictedExec = await jsonReq<{ ok: boolean }>(
+    const restrictedExec = await jsonReqApproved<{ ok: boolean }>(
       `/api/projects/${encodeURIComponent(restrictedProject.data.project.id)}/exec`,
+      'project.terminal',
+      restrictedProject.data.project.id,
       {
         method: 'POST',
-        body: JSON.stringify({ command: 'node -e "process.exit(0)"', approved: true }),
+        body: JSON.stringify({ command: 'node -e "process.exit(0)"' }),
       },
     );
     assert.equal(restrictedExec.status, 403);
-    await jsonReq(`/api/projects/${encodeURIComponent(restrictedProject.data.project.id)}`, { method: 'DELETE' });
+    await jsonReqApproved(
+      `/api/projects/${encodeURIComponent(restrictedProject.data.project.id)}`,
+      'project.delete',
+      restrictedProject.data.project.id,
+      { method: 'DELETE' },
+    );
     fs.rmSync(restrictedWorkdir, { recursive: true, force: true });
 
     const clearProject = await jsonReq<{ ok: boolean; activeProjectId: string }>(
@@ -2544,15 +2642,16 @@ test('4. Mandatory folder validation, real command execution, action log, /undo,
     assert.equal(fs.existsSync(path.join(workdir, 'denied.txt')), false);
 
     // Write hello.py via an explicitly approved API action.
-    const writeRes = await jsonReq<{ ok: boolean }>(
+    const writeRes = await jsonReqApproved<{ ok: boolean }>(
       `/api/projects/${encodeURIComponent(projectId)}/file`,
+      'project.file.write',
+      projectId,
       {
         method: 'PUT',
         body: JSON.stringify({
           path: 'hello.py',
           content: 'print("Hello from OneCore")\n',
           summary: 'Create hello.py',
-          approved: true,
         }),
         headers: {
           'X-OneCore-Operation-Id': 'agent-file-write-test',
@@ -2589,11 +2688,13 @@ test('4. Mandatory folder validation, real command execution, action log, /undo,
     );
     assert.equal(deniedExec.status, 403);
 
-    const execRes = await jsonReq<{ ok: boolean; stdout: string; exitCode: number }>(
+    const execRes = await jsonReqApproved<{ ok: boolean; stdout: string; exitCode: number }>(
       `/api/projects/${encodeURIComponent(projectId)}/exec`,
+      'project.terminal',
+      projectId,
       {
         method: 'POST',
-        body: JSON.stringify({ command: 'node -e "console.log(\'Hello from OneCore\')"' , approved: true}),
+        body: JSON.stringify({ command: 'node -e "console.log(\'Hello from OneCore\')"' }),
       },
     );
     assert.equal(execRes.status, 200);
@@ -2675,11 +2776,13 @@ test('4. Mandatory folder validation, real command execution, action log, /undo,
     assert.equal(fs.existsSync(path.join(workdir, 'agent-created.txt')), false);
     assert.equal(fs.existsSync(path.join(workdir, 'agent-command-ran.txt')), false);
 
-    const approvedCommand = await jsonReq<{ ok: boolean; exitCode: number }>(
+    const approvedCommand = await jsonReqApproved<{ ok: boolean; exitCode: number }>(
       `/api/projects/${encodeURIComponent(projectId)}/exec`,
+      'project.terminal',
+      projectId,
       {
         method: 'POST',
-        body: JSON.stringify({ command: taskRes.data.proposedCommand, approved: true }),
+        body: JSON.stringify({ command: taskRes.data.proposedCommand }),
       },
     );
     assert.equal(approvedCommand.status, 200);
@@ -2698,19 +2801,26 @@ test('4. Mandatory folder validation, real command execution, action log, /undo,
     assert.ok(logsRes.data.logs.length > 200, 'Project memory must retain the full action history');
 
     // Undo file creation via /api/projects/:id/undo -> hello.py must be removed from disk
-    const undoRes = await jsonReq<{ ok: boolean; message: string }>(
+    const undoRes = await jsonReqApproved<{ ok: boolean; message: string }>(
       `/api/projects/${encodeURIComponent(projectId)}/undo`,
-      { method: 'POST', body: JSON.stringify({ approved: true }) },
+      'project.undo',
+      projectId,
+      { method: 'POST', body: JSON.stringify({}) },
     );
     assert.equal(undoRes.status, 200);
     assert.equal(undoRes.data.ok, true);
     assert.equal(fs.existsSync(path.join(workdir, 'hello.py')), false, '/undo must remove newly created file');
 
     // Delete project record -> user folder and keep.txt must remain intact on disk
-    const delProj = await jsonReq<{ ok: boolean }>(`/api/projects/${encodeURIComponent(projectId)}`, {
-      method: 'DELETE',
-      body: JSON.stringify({ approved: true }),
-    });
+    const delProj = await jsonReqApproved<{ ok: boolean }>(
+      `/api/projects/${encodeURIComponent(projectId)}`,
+      'project.delete',
+      projectId,
+      {
+        method: 'DELETE',
+        body: JSON.stringify({}),
+      },
+    );
     assert.equal(delProj.status, 200);
     assert.equal(delProj.data.ok, true);
     assert.equal(fs.existsSync(keepFile), true, 'Deleting project must NOT delete user files on disk');
@@ -2720,28 +2830,36 @@ test('4. Mandatory folder validation, real command execution, action log, /undo,
 });
 
 test('5. Real error handling for SSH / GitHub / Ollama without simulation', async () => {
-  const sshRes = await jsonReq<{ ok: boolean; error: string }>('/api/ssh/test', {
-    method: 'POST',
-    body: JSON.stringify({
-      hostName: '192.0.2.1',
-      port: 22,
-      user: 'nobody',
-      remotePath: '/tmp',
-      authType: 'key',
-      approved: true,
-    }),
-  });
+  const sshRes = await jsonReqApproved<{ ok: boolean; error: string }>(
+    '/api/ssh/test',
+    'ssh.connect',
+    '192.0.2.1',
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        hostName: '192.0.2.1',
+        port: 22,
+        user: 'nobody',
+        remotePath: '/tmp',
+        authType: 'key',
+      }),
+    },
+  );
   assert.equal(sshRes.status, 400);
   assert.equal(sshRes.data.ok, false);
   assert.ok(sshRes.data.error.length > 0);
 
-  const ghBad = await jsonReq<{ ok: boolean; error: string }>('/api/github/verify', {
-    method: 'POST',
-    body: JSON.stringify({
-      repo: 'invalid-format-without-slash',
-      approved: true,
-    }),
-  });
+  const ghBad = await jsonReqApproved<{ ok: boolean; error: string }>(
+    '/api/github/verify',
+    'github.verify',
+    'invalid-format-without-slash',
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        repo: 'invalid-format-without-slash',
+      }),
+    },
+  );
   assert.equal(ghBad.status, 400);
   assert.equal(ghBad.data.ok, false);
 });
@@ -2851,7 +2969,7 @@ test('7. Knowledge schemas, approved-only document isolation, and multi-agent te
     assert.equal(createRes.status, 201);
     projectId = createRes.data.project.id;
 
-    const runRes = await jsonReq<{
+    const runRes = await jsonReqApproved<{
       ok: boolean;
       status: string;
       cyclesExecuted: number;
@@ -2863,11 +2981,9 @@ test('7. Knowledge schemas, approved-only document isolation, and multi-agent te
         validationOk: boolean;
       }>;
       finalReport: string;
-    }>('/api/agents/team-run', {
+    }>('/api/agents/team-run', 'agent.team-run', projectId, {
       method: 'POST',
-      headers: { 'X-OneCore-Approval': 'user-confirmed' },
       body: JSON.stringify({
-        approved: true,
         projectId,
         objective: 'Analyze README.md architecture and QA readiness',
         requestedRoles: ['researcher', 'qa'],
@@ -2886,10 +3002,12 @@ test('7. Knowledge schemas, approved-only document isolation, and multi-agent te
     assert.ok(runRes.data.finalReport.length > 0);
   } finally {
     if (projectId) {
-      await jsonReq(`/api/projects/${encodeURIComponent(projectId)}`, {
-        method: 'DELETE',
-        body: JSON.stringify({ approved: true }),
-      });
+      await jsonReqApproved(
+        `/api/projects/${encodeURIComponent(projectId)}`,
+        'project.delete',
+        projectId,
+        { method: 'DELETE', body: JSON.stringify({}) },
+      );
     }
     fs.rmSync(teamDir, { recursive: true, force: true });
   }
@@ -2936,18 +3054,17 @@ test('8. Live HTTP MCP server inspector requires approval and discovers real JSO
   assert.ok(addr && typeof addr === 'object');
 
   try {
-    const inspectRes = await jsonReq<{
+    const endpointUrl = `http://127.0.0.1:${addr.port}/mcp`;
+    const inspectRes = await jsonReqApproved<{
       ok: boolean;
       transport: string;
       tools: Array<{ name: string; description?: string }>;
       serverInfo?: { name?: string };
-    }>('/api/mcp/inspect', {
+    }>('/api/mcp/inspect', 'browser.network', endpointUrl, {
       method: 'POST',
-      headers: { 'X-OneCore-Approval': 'user-confirmed' },
       body: JSON.stringify({
-        approved: true,
         transport: 'http',
-        endpoint: `http://127.0.0.1:${addr.port}/mcp`,
+        endpoint: endpointUrl,
       }),
     });
     assert.equal(inspectRes.status, 200);
@@ -2991,20 +3108,26 @@ test('9. ModelHubView supports project memory installation and writes GGUF model
     assert.equal(createProj.status, 201);
     projectId = createProj.data.project.id;
 
-    const importRes = await jsonReq<{ ok: boolean; model: { id: string; localPath: string } }>('/api/models/import', {
-      method: 'POST',
-      body: JSON.stringify({ filePath: ggufFile, approved: true }),
-    });
+    const importRes = await jsonReqApproved<{ ok: boolean; model: { id: string; localPath: string } }>(
+      '/api/models/import',
+      'model.manage',
+      ggufFile,
+      {
+        method: 'POST',
+        body: JSON.stringify({ filePath: ggufFile }),
+      },
+    );
     assert.equal(importRes.status, 200);
     assert.equal(importRes.data.ok, true);
     modelId = importRes.data.model.id;
 
-    const installMemRes = await jsonReq<{ ok: boolean; registeredPaths: string[]; filePath?: string }>(
+    const installMemRes = await jsonReqApproved<{ ok: boolean; registeredPaths: string[]; filePath?: string }>(
       `/api/projects/${encodeURIComponent(projectId)}/models/memory`,
+      'project.file.write',
+      projectId,
       {
         method: 'POST',
-        headers: { 'X-OneCore-Approval': 'user-confirmed' },
-        body: JSON.stringify({ modelId, approved: true }),
+        body: JSON.stringify({ modelId }),
       },
     );
     assert.equal(installMemRes.status, 200);
@@ -3022,28 +3145,39 @@ test('9. ModelHubView supports project memory installation and writes GGUF model
     assert.equal(getMemRes.data.memoryExists, true);
     assert.ok(getMemRes.data.registeredPaths.includes(importRes.data.model.localPath));
 
-    const delMemRes = await jsonReq<{ ok: boolean; registeredPaths: string[] }>(
+    const delMemRes = await jsonReqApproved<{ ok: boolean; registeredPaths: string[] }>(
       `/api/projects/${encodeURIComponent(projectId)}/models/memory`,
+      'project.file.write',
+      projectId,
       {
         method: 'DELETE',
-        headers: { 'X-OneCore-Approval': 'user-confirmed' },
-        body: JSON.stringify({ localPath: importRes.data.model.localPath, approved: true }),
+        body: JSON.stringify({ localPath: importRes.data.model.localPath }),
       },
     );
     assert.equal(delMemRes.status, 200);
     assert.equal(delMemRes.data.registeredPaths.includes(importRes.data.model.localPath), false);
   } finally {
     if (modelId) {
-      await jsonReq(`/api/models/local/${encodeURIComponent(modelId)}`, {
-        method: 'DELETE',
-        body: JSON.stringify({ approved: true }),
-      });
+      await jsonReqApproved(
+        `/api/models/local/${encodeURIComponent(modelId)}`,
+        'model.manage',
+        modelId,
+        {
+          method: 'DELETE',
+          body: JSON.stringify({}),
+        },
+      );
     }
     if (projectId) {
-      await jsonReq(`/api/projects/${encodeURIComponent(projectId)}`, {
-        method: 'DELETE',
-        body: JSON.stringify({ approved: true }),
-      });
+      await jsonReqApproved(
+        `/api/projects/${encodeURIComponent(projectId)}`,
+        'project.delete',
+        projectId,
+        {
+          method: 'DELETE',
+          body: JSON.stringify({}),
+        },
+      );
     }
     fs.rmSync(workdir, { recursive: true, force: true });
   }
@@ -3109,7 +3243,6 @@ test('11. GitHub repository sync checks diffs, pulls updates, pushes changes, an
         name: 'Sync Project A',
         folderSource: 'local',
         folderPath: dirA,
-        approved: true,
       }),
     });
     assert.equal(createARes.status, 201);
@@ -3121,7 +3254,6 @@ test('11. GitHub repository sync checks diffs, pulls updates, pushes changes, an
         name: 'Sync Project B',
         folderSource: 'local',
         folderPath: dirB,
-        approved: true,
       }),
     });
     assert.equal(createBRes.status, 201);
@@ -3257,16 +3389,26 @@ test('11. GitHub repository sync checks diffs, pulls updates, pushes changes, an
     assert.equal(fs.readFileSync(path.join(dirB, 'README.md'), 'utf-8').replace(/\r\n/g, '\n'), '# Project B local edit\n');
   } finally {
     if (projAId) {
-      await jsonReq(`/api/projects/${encodeURIComponent(projAId)}`, {
-        method: 'DELETE',
-        body: JSON.stringify({ approved: true }),
-      });
+      await jsonReqApproved(
+        `/api/projects/${encodeURIComponent(projAId)}`,
+        'project.delete',
+        projAId,
+        {
+          method: 'DELETE',
+          body: JSON.stringify({}),
+        },
+      );
     }
     if (projBId) {
-      await jsonReq(`/api/projects/${encodeURIComponent(projBId)}`, {
-        method: 'DELETE',
-        body: JSON.stringify({ approved: true }),
-      });
+      await jsonReqApproved(
+        `/api/projects/${encodeURIComponent(projBId)}`,
+        'project.delete',
+        projBId,
+        {
+          method: 'DELETE',
+          body: JSON.stringify({}),
+        },
+      );
     }
     fs.rmSync(sandbox, { recursive: true, force: true });
   }
@@ -3486,12 +3628,11 @@ test('Designer configuration API requires approval and exposes revision history 
     });
     assert.equal(denied.status, 403);
 
-    const first = await jsonReq<{
+    const first = await jsonReqApproved<{
       ok: boolean;
       configuration: { revision: number; config: Record<string, unknown> };
-    }>('/api/designer/configuration/apply', {
+    }>('/api/designer/configuration/apply', 'configuration.apply', 'designer-configuration', {
       method: 'POST',
-      headers: { 'X-OneCore-Approval': 'user-confirmed' },
       body: JSON.stringify({ draft: created.data.draft }),
     });
     assert.equal(first.status, 200);
@@ -3503,19 +3644,24 @@ test('Designer configuration API requires approval and exposes revision history 
       method: 'POST',
       body: JSON.stringify({ scope, changes: { layout: { density: 'compact' } } }),
     });
-    const second = await jsonReq<{ configuration: { revision: number } }>('/api/designer/configuration/apply', {
-      method: 'POST',
-      headers: { 'X-OneCore-Approval': 'user-confirmed' },
-      body: JSON.stringify({ draft: secondDraft.data.draft }),
-    });
+    const second = await jsonReqApproved<{ configuration: { revision: number } }>(
+      '/api/designer/configuration/apply',
+      'configuration.apply',
+      'designer-configuration',
+      {
+        method: 'POST',
+        body: JSON.stringify({ draft: secondDraft.data.draft }),
+      },
+    );
     assert.equal(second.status, 200);
     assert.equal(second.data.configuration.revision, 2);
 
-    const restored = await jsonReq<{ configuration: { revision: number; config: Record<string, unknown> } }>(
+    const restored = await jsonReqApproved<{ configuration: { revision: number; config: Record<string, unknown> } }>(
       '/api/designer/configuration/restore',
+      'configuration.apply',
+      'designer-configuration-restore',
       {
         method: 'POST',
-        headers: { 'X-OneCore-Approval': 'user-confirmed' },
         body: JSON.stringify({ scope, targetRevision: 1, expectedCurrentRevision: 2 }),
       },
     );
@@ -3539,14 +3685,13 @@ test('Designer pairing issues a one-time desktop session only after explicit app
   const denied = await jsonReq<{ ok: boolean }>('/api/designer/pairing', { method: 'POST', body: JSON.stringify({}) });
   assert.equal(denied.status, 403);
 
-  const pairing = await jsonReq<{
+  const pairing = await jsonReqApproved<{
     ok: boolean;
     code: string;
     apiBaseUrl: string;
     expiresAt: string;
-  }>('/api/designer/pairing', {
+  }>('/api/designer/pairing', 'configuration.pair', 'designer-pairing', {
     method: 'POST',
-    headers: { 'X-OneCore-Approval': 'user-confirmed' },
     body: JSON.stringify({}),
   });
   assert.equal(pairing.status, 200);
@@ -3644,13 +3789,17 @@ test('Designer pairing issues a one-time desktop session only after explicit app
   const appearanceDraftData = await appearanceDraftResponse.json() as { ok: boolean; draft: unknown };
   assert.equal(appearanceDraftData.ok, true);
 
+  const applyTicket1 = await issueApprovalTicket('configuration.apply', 'designer-configuration', {
+    token: session.token,
+    origin: 'tauri://localhost',
+  });
   const appearanceApplyResponse = await fetch(`${apiBaseUrl}/api/designer/configuration/apply`, {
     method: 'POST',
     headers: {
       Origin: 'tauri://localhost',
       Authorization: `Bearer ${session.token}`,
       'Content-Type': 'application/json',
-      'X-OneCore-Approval': 'user-confirmed',
+      'X-OneCore-Approval-Ticket': applyTicket1,
     },
     body: JSON.stringify({ draft: appearanceDraftData.draft }),
   });
@@ -3681,13 +3830,17 @@ test('Designer pairing issues a one-time desktop session only after explicit app
   };
   assert.equal(invalidDashboardDraft.layoutValidation.valid, false);
 
+  const applyTicket2 = await issueApprovalTicket('configuration.apply', 'designer-configuration', {
+    token: session.token,
+    origin: 'tauri://localhost',
+  });
   const rejectedDashboardApply = await fetch(`${apiBaseUrl}/api/designer/configuration/apply`, {
     method: 'POST',
     headers: {
       Origin: 'tauri://localhost',
       Authorization: `Bearer ${session.token}`,
       'Content-Type': 'application/json',
-      'X-OneCore-Approval': 'user-confirmed',
+      'X-OneCore-Approval-Ticket': applyTicket2,
     },
     body: JSON.stringify({ draft: invalidDashboardDraft.draft }),
   });
@@ -3710,9 +3863,8 @@ test('Designer pairing issues a one-time desktop session only after explicit app
     headers: {
       Origin: 'tauri://localhost',
       Authorization: `Bearer ${session.token}`,
-      'X-OneCore-Approval': 'user-confirmed',
     },
-    body: JSON.stringify({ approved: true }),
+    body: JSON.stringify({}),
   });
   assert.equal(cannotCreatePairing.status, 403);
 
@@ -4076,18 +4228,16 @@ test('Stage 2: Dispatcher task files and excerpts reach the Worker handoff', asy
     assert.equal(createRes.status, 201, createRes.data.error);
     projectId = createRes.data.project.id;
 
-    const runRes = await jsonReq<{
+    const runRes = await jsonReqApproved<{
       ok: boolean;
       tasks: Array<{
         handoff: { files: Array<{ path: string; excerpts?: Array<{ content: string }> }> };
         result: { filesInspected: string[] };
         validationOk: boolean;
       }>;
-    }>('/api/agents/team-run', {
+    }>('/api/agents/team-run', 'agent.team-run', projectId, {
       method: 'POST',
-      headers: { 'X-OneCore-Approval': 'user-confirmed' },
       body: JSON.stringify({
-        approved: true,
         projectId,
         objective: 'Inspect src/stage2-target.ts',
         requestedRoles: ['researcher'],
@@ -4108,10 +4258,15 @@ test('Stage 2: Dispatcher task files and excerpts reach the Worker handoff', asy
     assert.equal(runRes.data.tasks[0].result.filesInspected.includes('src/e.ts'), false);
   } finally {
     if (projectId) {
-      await jsonReq(`/api/projects/${encodeURIComponent(projectId)}`, {
-        method: 'DELETE',
-        body: JSON.stringify({ approved: true }),
-      });
+      await jsonReqApproved(
+        `/api/projects/${encodeURIComponent(projectId)}`,
+        'project.delete',
+        projectId,
+        {
+          method: 'DELETE',
+          body: JSON.stringify({}),
+        },
+      );
     }
     await new Promise<void>((resolve, reject) =>
       providerServer.close((error) => (error ? reject(error) : resolve())),
@@ -4341,10 +4496,15 @@ test('Stage 5: file reads report missing paths, reject traversal and validate li
     assert.equal(abortChecks, 4);
   } finally {
     if (projectId) {
-      await jsonReq(`/api/projects/${encodeURIComponent(projectId)}`, {
-        method: 'DELETE',
-        body: JSON.stringify({ approved: true }),
-      });
+      await jsonReqApproved(
+        `/api/projects/${encodeURIComponent(projectId)}`,
+        'project.delete',
+        projectId,
+        {
+          method: 'DELETE',
+          body: JSON.stringify({}),
+        },
+      );
     }
     fs.rmSync(projectDir, { recursive: true, force: true });
   }
@@ -4775,15 +4935,18 @@ test('General Agent GOD mode opens normalized ./ files, creates & delegates to c
 
     // Confirm delete_project_file explicitly
     const deleteConfirm = result.data.pendingConfirmations.find((c) => c.toolName === 'delete_project_file')!;
-    const confirmRes = await jsonReq<{ ok: boolean; status: string }>('/api/agents/god-confirm', {
-      method: 'POST',
-      headers: { 'X-OneCore-Approval': 'user-confirmed' },
-      body: JSON.stringify({
-        confirmationId: deleteConfirm.id,
-        decision: 'confirm',
-        approved: true,
-      }),
-    });
+    const confirmRes = await jsonReqApproved<{ ok: boolean; status: string }>(
+      '/api/agents/god-confirm',
+      'agent.god-confirm',
+      deleteConfirm.id,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          confirmationId: deleteConfirm.id,
+          decision: 'confirm',
+        }),
+      },
+    );
     assert.equal(confirmRes.status, 200);
     assert.equal(confirmRes.data.ok, true);
     assert.equal(confirmRes.data.status, 'confirmed');
@@ -4792,18 +4955,21 @@ test('General Agent GOD mode opens normalized ./ files, creates & delegates to c
     // Unknown confirmation IDs must not accept client-supplied action parameters.
     const forgedPath = path.join(projectDir, 'forged.txt');
     fs.writeFileSync(forgedPath, 'must remain\n', 'utf-8');
-    const forgedConfirm = await jsonReq<{ ok: boolean; error?: string }>('/api/agents/god-confirm', {
-      method: 'POST',
-      headers: { 'X-OneCore-Approval': 'user-confirmed' },
-      body: JSON.stringify({
-        confirmationId: 'god-confirm-unknown-id',
-        decision: 'confirm',
-        approved: true,
-        projectId,
-        toolName: 'delete_project_file',
-        toolArgs: { path: 'forged.txt' },
-      }),
-    });
+    const forgedConfirm = await jsonReqApproved<{ ok: boolean; error?: string }>(
+      '/api/agents/god-confirm',
+      'agent.god-confirm',
+      'god-confirm-unknown-id',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          confirmationId: 'god-confirm-unknown-id',
+          decision: 'confirm',
+          projectId,
+          toolName: 'delete_project_file',
+          toolArgs: { path: 'forged.txt' },
+        }),
+      },
+    );
     assert.equal(forgedConfirm.status, 400);
     assert.equal(forgedConfirm.data.ok, false);
     assert.equal(fs.readFileSync(forgedPath, 'utf-8'), 'must remain\n');
@@ -5320,15 +5486,18 @@ test('Permissions Library enforces perm-subagent-exec deny and perm-fs-write ask
     assert.equal(askRes.data.pendingConfirmations[0].ruleId, 'perm-fs-write');
     assert.equal(fs.existsSync(path.join(projectDir, 'asked.txt')), false);
 
-    const confirmRes = await jsonReq<{ ok: boolean; status: string }>('/api/agents/god-confirm', {
-      method: 'POST',
-      headers: { 'X-OneCore-Approval': 'user-confirmed' },
-      body: JSON.stringify({
-        confirmationId: askRes.data.pendingConfirmations[0].id,
-        decision: 'confirm',
-        approved: true,
-      }),
-    });
+    const confirmRes = await jsonReqApproved<{ ok: boolean; status: string }>(
+      '/api/agents/god-confirm',
+      'agent.god-confirm',
+      askRes.data.pendingConfirmations[0].id,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          confirmationId: askRes.data.pendingConfirmations[0].id,
+          decision: 'confirm',
+        }),
+      },
+    );
     assert.equal(confirmRes.status, 200);
     assert.equal(confirmRes.data.status, 'confirmed');
     assert.equal(fs.readFileSync(path.join(projectDir, 'asked.txt'), 'utf-8'), 'confirmed-content\n');
@@ -5340,7 +5509,12 @@ test('Permissions Library enforces perm-subagent-exec deny and perm-fs-write ask
     await new Promise<void>((resolve, reject) =>
       providerServer.close((error) => (error ? reject(error) : resolve())),
     );
-    await jsonReq(`/api/projects/${encodeURIComponent(projectId)}`, { method: 'DELETE' });
+    await jsonReqApproved(
+      `/api/projects/${encodeURIComponent(projectId)}`,
+      'project.delete',
+      projectId,
+      { method: 'DELETE' },
+    );
     fs.rmSync(projectDir, { recursive: true, force: true });
   }
 });
@@ -5555,7 +5729,12 @@ test('Token usage history API records agent runs, supports auto-compaction on ex
     await new Promise<void>((resolve, reject) =>
       providerServer.close((error) => (error ? reject(error) : resolve())),
     );
-    await jsonReq(`/api/projects/${encodeURIComponent(projectId)}`, { method: 'DELETE' });
+    await jsonReqApproved(
+      `/api/projects/${encodeURIComponent(projectId)}`,
+      'project.delete',
+      projectId,
+      { method: 'DELETE' },
+    );
     fs.rmSync(projectDir, { recursive: true, force: true });
   }
 });
@@ -5688,33 +5867,40 @@ test('Voice API enforces auth, approval, SSRF guard, honest runtime probe, local
     'http://169.254.169.254/model.onnx',
     'http://127.0.0.1:9999/model.onnx',
   ]) {
-    const ssrfRes = await jsonReq<{ ok: boolean; error: string }>('/api/voice/models/download', {
-      method: 'POST',
-      headers: { 'X-OneCore-Approval': 'user-confirmed' },
-      body: JSON.stringify({
-        approved: true,
-        kind: 'tts',
-        engine: 'piper',
-        name: 'Unsafe Model',
-        filename: 'unsafe.onnx',
-        downloadUrl: unsafeUrl,
-      }),
-    });
+    const ssrfRes = await jsonReqApproved<{ ok: boolean; error: string }>(
+      '/api/voice/models/download',
+      'voice.model-download',
+      'unsafe.onnx',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          kind: 'tts',
+          engine: 'piper',
+          name: 'Unsafe Model',
+          filename: 'unsafe.onnx',
+          downloadUrl: unsafeUrl,
+        }),
+      },
+    );
     assert.equal(ssrfRes.status, 400);
     assert.equal(ssrfRes.data.ok, false);
   }
 
   // Nonexistent local path import returns 400
-  const missingImportRes = await jsonReq<{ ok: boolean; error: string }>('/api/voice/models/import', {
-    method: 'POST',
-    headers: { 'X-OneCore-Approval': 'user-confirmed' },
-    body: JSON.stringify({
-      approved: true,
-      kind: 'tts',
-      engine: 'piper',
-      filePath: path.join(os.tmpdir(), 'definitely-missing-voice-model.onnx'),
-    }),
-  });
+  const missingVoiceImportPath = path.join(os.tmpdir(), 'definitely-missing-voice-model.onnx');
+  const missingImportRes = await jsonReqApproved<{ ok: boolean; error: string }>(
+    '/api/voice/models/import',
+    'voice.model-manage',
+    missingVoiceImportPath,
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        kind: 'tts',
+        engine: 'piper',
+        filePath: missingVoiceImportPath,
+      }),
+    },
+  );
   assert.equal(missingImportRes.status, 400);
   assert.equal(missingImportRes.data.ok, false);
 
@@ -5726,7 +5912,7 @@ test('Voice API enforces auth, approval, SSRF guard, honest runtime probe, local
   fs.writeFileSync(externalModelPath, modelPayload);
 
   try {
-    const importRes = await jsonReq<{
+    const importRes = await jsonReqApproved<{
       ok: boolean;
       model: {
         id: string;
@@ -5736,11 +5922,9 @@ test('Voice API enforces auth, approval, SSRF guard, honest runtime probe, local
         computedSha256: string;
         errorMessage?: string;
       };
-    }>('/api/voice/models/import', {
+    }>('/api/voice/models/import', 'voice.model-manage', externalModelPath, {
       method: 'POST',
-      headers: { 'X-OneCore-Approval': 'user-confirmed' },
       body: JSON.stringify({
-        approved: true,
         kind: 'tts',
         engine: 'piper',
         filePath: externalModelPath,
@@ -5793,12 +5977,13 @@ test('Voice API enforces auth, approval, SSRF guard, honest runtime probe, local
     assert.equal(verifyMissingRes.data.model.sha256Verified, false);
 
     // Delete from manifest
-    const delModelRes = await jsonReq<{ ok: boolean; deleted: boolean }>(
+    const delModelRes = await jsonReqApproved<{ ok: boolean; deleted: boolean }>(
       `/api/voice/models/${encodeURIComponent(modelId)}`,
+      'voice.model-manage',
+      modelId,
       {
         method: 'DELETE',
-        headers: { 'X-OneCore-Approval': 'user-confirmed' },
-        body: JSON.stringify({ approved: true }),
+        body: JSON.stringify({}),
       },
     );
     assert.equal(delModelRes.status, 200);
@@ -5841,18 +6026,26 @@ test('Voice API enforces auth, approval, SSRF guard, honest runtime probe, local
     assert.equal(settingsAfterKeys.data.settings.voiceConfig?.sttSecretConfigured, true);
     assert.equal(settingsAfterKeys.data.settings.voiceConfig?.ttsSecretConfigured, true);
 
-    const clearSttKeyRes = await jsonReq<{ ok: boolean }>('/api/voice/secrets/stt', {
-      method: 'DELETE',
-      headers: { 'X-OneCore-Approval': 'user-confirmed' },
-      body: JSON.stringify({ approved: true }),
-    });
+    const clearSttKeyRes = await jsonReqApproved<{ ok: boolean }>(
+      '/api/voice/secrets/stt',
+      'voice.model-manage',
+      'voice-secret-stt',
+      {
+        method: 'DELETE',
+        body: JSON.stringify({}),
+      },
+    );
     assert.equal(clearSttKeyRes.status, 200);
 
-    const clearTtsKeyRes = await jsonReq<{ ok: boolean }>('/api/voice/secrets/tts', {
-      method: 'DELETE',
-      headers: { 'X-OneCore-Approval': 'user-confirmed' },
-      body: JSON.stringify({ approved: true }),
-    });
+    const clearTtsKeyRes = await jsonReqApproved<{ ok: boolean }>(
+      '/api/voice/secrets/tts',
+      'voice.model-manage',
+      'voice-secret-tts',
+      {
+        method: 'DELETE',
+        body: JSON.stringify({}),
+      },
+    );
     assert.equal(clearTtsKeyRes.status, 200);
 
     const settingsAfterClear = await jsonReq<{
@@ -5923,17 +6116,21 @@ test('Voice runtime checks, managed Voice Server lifecycle, and project auto-con
   assert.equal(checksRes.data.server.host, '127.0.0.1');
 
   // Invalid engine name must return 400
-  const invalidEngineRes = await jsonReq<{ ok: boolean; error: string }>('/api/voice/runtime/install', {
-    method: 'POST',
-    headers: { 'X-OneCore-Approval': 'user-confirmed' },
-    body: JSON.stringify({ approved: true, engine: 'unknown-engine' }),
-  });
+  const invalidEngineRes = await jsonReqApproved<{ ok: boolean; error: string }>(
+    '/api/voice/runtime/install',
+    'voice.server-manage',
+    'voice-install-unknown-engine',
+    {
+      method: 'POST',
+      body: JSON.stringify({ engine: 'unknown-engine' }),
+    },
+  );
   assert.equal(invalidEngineRes.status, 400);
   assert.equal(invalidEngineRes.data.ok, false);
 
   try {
     // Start managed Voice Server on ephemeral loopback port 0
-    const startRes = await jsonReq<{
+    const startRes = await jsonReqApproved<{
       ok: boolean;
       server: {
         status: string;
@@ -5944,10 +6141,9 @@ test('Voice runtime checks, managed Voice Server lifecycle, and project auto-con
         ttsReady: boolean;
       };
       probe: { stt: { ready: boolean }; tts: { ready: boolean } };
-    }>('/api/voice/server/start', {
+    }>('/api/voice/server/start', 'voice.server-manage', 'voice-server-start', {
       method: 'POST',
-      headers: { 'X-OneCore-Approval': 'user-confirmed' },
-      body: JSON.stringify({ approved: true, port: 0 }),
+      body: JSON.stringify({ port: 0 }),
     });
     assert.equal(startRes.status, 200);
     assert.equal(startRes.data.ok, true);
@@ -5979,19 +6175,18 @@ test('Voice runtime checks, managed Voice Server lifecycle, and project auto-con
     assert.ok(Array.isArray(modelsJson.data));
 
     // Stop managed Voice Server
-    const stopRes = await jsonReq<{
+    const stopRes = await jsonReqApproved<{
       ok: boolean;
       server: { status: string };
-    }>('/api/voice/server/stop', {
+    }>('/api/voice/server/stop', 'voice.server-manage', 'voice-server-stop', {
       method: 'POST',
-      headers: { 'X-OneCore-Approval': 'user-confirmed' },
-      body: JSON.stringify({ approved: true }),
+      body: JSON.stringify({}),
     });
     assert.equal(stopRes.status, 200);
     assert.equal(stopRes.data.server.status, 'stopped');
 
     // Auto-connect to project updates settings, starts server, and provides actionable nextSteps
-    const connectRes = await jsonReq<{
+    const connectRes = await jsonReqApproved<{
       ok: boolean;
       voiceConfig: {
         voiceModeEnabled: boolean;
@@ -6001,10 +6196,9 @@ test('Voice runtime checks, managed Voice Server lifecycle, and project auto-con
       server: { status: string; port: number };
       probe: { usesWindowsSystemTts: boolean; stt: { ready: boolean }; tts: { ready: boolean } };
       nextSteps: string[];
-    }>('/api/voice/project/connect', {
+    }>('/api/voice/project/connect', 'voice.server-manage', 'voice-project-connect', {
       method: 'POST',
-      headers: { 'X-OneCore-Approval': 'user-confirmed' },
-      body: JSON.stringify({ approved: true, port: 0 }),
+      body: JSON.stringify({ port: 0 }),
     });
     assert.equal(connectRes.status, 200);
     assert.equal(connectRes.data.ok, true);
@@ -6015,10 +6209,9 @@ test('Voice runtime checks, managed Voice Server lifecycle, and project auto-con
     assert.equal(connectRes.data.probe.usesWindowsSystemTts, false);
     assert.ok(connectRes.data.nextSteps.length > 0);
   } finally {
-    await jsonReq('/api/voice/server/stop', {
+    await jsonReqApproved('/api/voice/server/stop', 'voice.server-manage', 'voice-server-stop', {
       method: 'POST',
-      headers: { 'X-OneCore-Approval': 'user-confirmed' },
-      body: JSON.stringify({ approved: true }),
+      body: JSON.stringify({}),
     });
     await jsonReq('/api/settings', {
       method: 'PUT',
@@ -6064,17 +6257,20 @@ test('Voice audit: deduplication by physical file, Piper/Kokoro engine isolation
     assert.ok(checksRes.data.install.whisper.installNote.length > 5);
 
     // 2. Import Kokoro ONNX weight -> local-piper probe MUST NOT pick Kokoro model as fallback
-    const kokoroImport = await jsonReq<{ ok: boolean; model: { id: string; engine: string } }>('/api/voice/models/import', {
-      method: 'POST',
-      headers: { 'X-OneCore-Approval': 'user-confirmed' },
-      body: JSON.stringify({
-        approved: true,
-        kind: 'tts',
-        engine: 'kokoro-http',
-        filePath: kokoroFile,
-        name: 'Kokoro Test Weight',
-      }),
-    });
+    const kokoroImport = await jsonReqApproved<{ ok: boolean; model: { id: string; engine: string } }>(
+      '/api/voice/models/import',
+      'voice.model-manage',
+      kokoroFile,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          kind: 'tts',
+          engine: 'kokoro-http',
+          filePath: kokoroFile,
+          name: 'Kokoro Test Weight',
+        }),
+      },
+    );
     assert.equal(kokoroImport.status, 200);
     importedKokoroId = kokoroImport.data.model.id;
 
@@ -6092,32 +6288,38 @@ test('Voice audit: deduplication by physical file, Piper/Kokoro engine isolation
     assert.equal(probePiperWithOnlyKokoro.data.probe.tts.modelPath, null);
 
     // 3. Import Piper model twice (direct path + symlink if created) -> MUST NOT duplicate in /api/voice/models
-    const piperImport1 = await jsonReq<{ ok: boolean; model: { id: string } }>('/api/voice/models/import', {
-      method: 'POST',
-      headers: { 'X-OneCore-Approval': 'user-confirmed' },
-      body: JSON.stringify({
-        approved: true,
-        kind: 'tts',
-        engine: 'piper',
-        filePath: piperFile,
-        name: 'Irina Piper Primary',
-      }),
-    });
+    const piperImport1 = await jsonReqApproved<{ ok: boolean; model: { id: string } }>(
+      '/api/voice/models/import',
+      'voice.model-manage',
+      piperFile,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          kind: 'tts',
+          engine: 'piper',
+          filePath: piperFile,
+          name: 'Irina Piper Primary',
+        }),
+      },
+    );
     assert.equal(piperImport1.status, 200);
     importedPiperId = piperImport1.data.model.id;
 
     const secondPath = fs.existsSync(piperSymlink) ? piperSymlink : piperFile;
-    const piperImport2 = await jsonReq<{ ok: boolean; model: { id: string } }>('/api/voice/models/import', {
-      method: 'POST',
-      headers: { 'X-OneCore-Approval': 'user-confirmed' },
-      body: JSON.stringify({
-        approved: true,
-        kind: 'tts',
-        engine: 'piper',
-        filePath: secondPath,
-        name: 'Irina Piper Duplicate Attempt',
-      }),
-    });
+    const piperImport2 = await jsonReqApproved<{ ok: boolean; model: { id: string } }>(
+      '/api/voice/models/import',
+      'voice.model-manage',
+      secondPath,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          kind: 'tts',
+          engine: 'piper',
+          filePath: secondPath,
+          name: 'Irina Piper Duplicate Attempt',
+        }),
+      },
+    );
     assert.equal(piperImport2.status, 200);
     assert.equal(piperImport2.data.model.id, importedPiperId);
 
@@ -6127,13 +6329,12 @@ test('Voice audit: deduplication by physical file, Piper/Kokoro engine isolation
     assert.equal(matchingEntries.length, 1, 'Expected canonical deduplication to keep exactly 1 entry for the same physical model');
 
     // 4. Managed Voice Server exposes /v1/audio/voices with ready Piper voice & does not overwrite saved port on ephemeral 0
-    const startZeroRes = await jsonReq<{
+    const startZeroRes = await jsonReqApproved<{
       ok: boolean;
       server: { status: string; port: number };
-    }>('/api/voice/server/start', {
+    }>('/api/voice/server/start', 'voice.server-manage', 'voice-server-start', {
       method: 'POST',
-      headers: { 'X-OneCore-Approval': 'user-confirmed' },
-      body: JSON.stringify({ approved: true, port: 0 }),
+      body: JSON.stringify({ port: 0 }),
     });
     assert.equal(startZeroRes.status, 200);
     assert.equal(startZeroRes.data.server.status, 'ready');
@@ -6155,10 +6356,9 @@ test('Voice audit: deduplication by physical file, Piper/Kokoro engine isolation
     assert.notEqual(settingsAfterEphemeral.data.settings.voiceConfig?.voiceServerPort, 0);
 
     // Restarting on a specific ephemeral/non-zero port (pick free port or verify restart path via stop+start)
-    await jsonReq('/api/voice/server/stop', {
+    await jsonReqApproved('/api/voice/server/stop', 'voice.server-manage', 'voice-server-stop', {
       method: 'POST',
-      headers: { 'X-OneCore-Approval': 'user-confirmed' },
-      body: JSON.stringify({ approved: true }),
+      body: JSON.stringify({}),
     });
 
     // 5. Static security & UI audit assertions
@@ -6177,18 +6377,26 @@ test('Voice audit: deduplication by physical file, Piper/Kokoro engine isolation
     assert.doesNotMatch(voiceModelsMgrSrc, /redirect:\s*'follow'/);
   } finally {
     if (importedKokoroId) {
-      await jsonReq(`/api/voice/models/${encodeURIComponent(importedKokoroId)}`, {
-        method: 'DELETE',
-        headers: { 'X-OneCore-Approval': 'user-confirmed' },
-        body: JSON.stringify({ approved: true }),
-      }).catch(() => undefined);
+      await jsonReqApproved(
+        `/api/voice/models/${encodeURIComponent(importedKokoroId)}`,
+        'voice.model-manage',
+        importedKokoroId,
+        {
+          method: 'DELETE',
+          body: JSON.stringify({}),
+        },
+      ).catch(() => undefined);
     }
     if (importedPiperId) {
-      await jsonReq(`/api/voice/models/${encodeURIComponent(importedPiperId)}`, {
-        method: 'DELETE',
-        headers: { 'X-OneCore-Approval': 'user-confirmed' },
-        body: JSON.stringify({ approved: true }),
-      }).catch(() => undefined);
+      await jsonReqApproved(
+        `/api/voice/models/${encodeURIComponent(importedPiperId)}`,
+        'voice.model-manage',
+        importedPiperId,
+        {
+          method: 'DELETE',
+          body: JSON.stringify({}),
+        },
+      ).catch(() => undefined);
     }
     await jsonReq('/api/settings', {
       method: 'PUT',
@@ -6815,7 +7023,7 @@ test('Playbook Engine executes linear 3-phase run, handles on_failure escalation
     const unauthRun = await fetch(`${apiBaseUrl}/api/intelligence/playbook/run`, {
       method: 'POST',
       headers: { Origin: new URL(apiBaseUrl).origin, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ useBuiltin: true, approved: true }),
+      body: JSON.stringify({ useBuiltin: true }),
     });
     assert.equal(unauthRun.status, 401);
 
@@ -6836,14 +7044,14 @@ test('Playbook Engine executes linear 3-phase run, handles on_failure escalation
     assert.equal(validateApiRes.data.valid, true);
     assert.equal(validateApiRes.data.graphSummary.phaseCount, 3);
 
-    const apiRunRes = await jsonReq<{ ok: boolean; run: { runId: string; status: string; phaseHistory: unknown[] } }>(
+    const apiRunRes = await jsonReqApproved<{ ok: boolean; run: { runId: string; status: string; phaseHistory: unknown[] } }>(
       '/api/intelligence/playbook/run',
+      'agent.playbook-run',
+      `${getBuiltinLinearAuditPlaybook().id}:${projectId}`,
       {
         method: 'POST',
-        headers: { 'X-OneCore-Approval': 'user-confirmed' },
         body: JSON.stringify({
           useBuiltin: true,
-          approved: true,
           projectId,
           inputs: { objective: 'API запуск линейного Playbook' },
         }),
@@ -6858,7 +7066,12 @@ test('Playbook Engine executes linear 3-phase run, handles on_failure escalation
     assert.equal(runsListRes.status, 200);
     assert.equal(runsListRes.data.runs.some((r) => r.runId === apiRunRes.data.run.runId), true);
   } finally {
-    await jsonReq(`/api/projects/${encodeURIComponent(projectId)}`, { method: 'DELETE' });
+    await jsonReqApproved(
+      `/api/projects/${encodeURIComponent(projectId)}`,
+      'project.delete',
+      projectId,
+      { method: 'DELETE' },
+    );
     fs.rmSync(projectDir, { recursive: true, force: true });
   }
 });
@@ -7343,5 +7556,248 @@ test('Playbook Engine cascades cancellation across all active parallel fan_out b
     assert.equal(getOperation(childOpId)?.status, 'cancelled', `Expected child operation ${childOpId} to be cancelled`);
   }
 });
+
+test('P0: approval tickets reject legacy bypasses, forged/mismatched scope/resource/session, and 409 replays', async () => {
+  const workdir = fs.mkdtempSync(path.join(os.tmpdir(), 'onecore-p0-tickets-'));
+  let projectId = '';
+
+  try {
+    const createProj = await jsonReq<{ ok: boolean; project: { id: string } }>('/api/projects', {
+      method: 'POST',
+      body: JSON.stringify({
+        name: 'P0 Ticket Scope Project',
+        folderSource: 'local',
+        folderPath: workdir,
+      }),
+    });
+    assert.equal(createProj.status, 201);
+    projectId = createProj.data.project.id;
+
+    // 1. Legacy client-supplied bypass ({ approved: true } + X-OneCore-Approval) MUST be rejected with 403
+    const legacyBypass = await jsonReq<{
+      ok: boolean;
+      code?: string;
+      challenge?: { scope: string; resource: string };
+    }>(`/api/projects/${encodeURIComponent(projectId)}/file`, {
+      method: 'PUT',
+      headers: { 'X-OneCore-Approval': 'user-confirmed' },
+      body: JSON.stringify({ path: 'bypass.txt', content: 'nope', approved: true }),
+    });
+    assert.equal(legacyBypass.status, 403);
+    assert.equal(legacyBypass.data.ok, false);
+    assert.equal(legacyBypass.data.code, 'approval_required');
+    assert.deepEqual(legacyBypass.data.challenge, { scope: 'project.file.write', resource: projectId });
+    assert.equal(fs.existsSync(path.join(workdir, 'bypass.txt')), false);
+
+    // 2. Issuing a ticket requires confirmed === true
+    const unconfirmedMint = await jsonReq<{ ok: boolean }>('/api/approvals/tickets', {
+      method: 'POST',
+      body: JSON.stringify({ scope: 'project.file.write', resource: projectId, confirmed: false }),
+    });
+    assert.equal(unconfirmedMint.status, 403);
+
+    // 3. Forged/nonexistent ticket -> 403
+    const forgedTicketRes = await jsonReq<{ ok: boolean; code?: string }>(
+      `/api/projects/${encodeURIComponent(projectId)}/file`,
+      {
+        method: 'PUT',
+        headers: { 'X-OneCore-Approval-Ticket': 'forged-random-ticket-value' },
+        body: JSON.stringify({ path: 'forged.txt', content: 'nope' }),
+      },
+    );
+    assert.equal(forgedTicketRes.status, 403);
+    assert.equal(forgedTicketRes.data.code, 'approval_required');
+
+    // 4. Mint a valid single-use ticket for ('project.file.write', projectId)
+    const ticket = await issueApprovalTicket('project.file.write', projectId);
+
+    // 5a. Wrong scope (/exec requires 'project.terminal') -> 403 WITHOUT consuming ticket
+    const wrongScope = await jsonReq<{ ok: boolean; code?: string }>(
+      `/api/projects/${encodeURIComponent(projectId)}/exec`,
+      {
+        method: 'POST',
+        headers: { 'X-OneCore-Approval-Ticket': ticket },
+        body: JSON.stringify({ command: 'node -e "process.exit(0)"' }),
+      },
+    );
+    assert.equal(wrongScope.status, 403);
+    assert.equal(wrongScope.data.code, 'approval_required');
+
+    // 5b. Wrong resource (another projectId) -> 403 WITHOUT consuming ticket
+    const wrongResource = await jsonReq<{ ok: boolean; code?: string }>(
+      `/api/projects/${encodeURIComponent(`${projectId}-other`)}/file`,
+      {
+        method: 'PUT',
+        headers: { 'X-OneCore-Approval-Ticket': ticket },
+        body: JSON.stringify({ path: 'other.txt', content: 'nope' }),
+      },
+    );
+    assert.equal(wrongResource.status, 403);
+    assert.equal(wrongResource.data.code, 'approval_required');
+
+    // 5c. Another session principal -> 403 WITHOUT consuming ticket
+    const origin = new URL(apiBaseUrl).origin;
+    const secondSessionResp = await fetch(`${apiBaseUrl}/api/auth/session`, { headers: { Origin: origin } });
+    assert.equal(secondSessionResp.status, 200);
+    const secondSession = (await secondSessionResp.json()) as { token: string };
+    const wrongSession = await fetch(`${apiBaseUrl}/api/projects/${encodeURIComponent(projectId)}/file`, {
+      method: 'PUT',
+      headers: {
+        Origin: origin,
+        Authorization: `Bearer ${secondSession.token}`,
+        'Content-Type': 'application/json',
+        'X-OneCore-Approval-Ticket': ticket,
+      },
+      body: JSON.stringify({ path: 'cross-session.txt', content: 'nope' }),
+    });
+    assert.equal(wrongSession.status, 403);
+    assert.equal(fs.existsSync(path.join(workdir, 'cross-session.txt')), false);
+
+    // 6. Exact matching principal + scope + resource succeeds once
+    const validWrite = await jsonReq<{ ok: boolean }>(
+      `/api/projects/${encodeURIComponent(projectId)}/file`,
+      {
+        method: 'PUT',
+        headers: { 'X-OneCore-Approval-Ticket': ticket },
+        body: JSON.stringify({ path: 'ticket-ok.txt', content: 'single-use ok\n' }),
+      },
+    );
+    assert.equal(validWrite.status, 200);
+    assert.equal(validWrite.data.ok, true);
+    assert.equal(fs.readFileSync(path.join(workdir, 'ticket-ok.txt'), 'utf-8'), 'single-use ok\n');
+
+    // 7. Replaying the exact same consumed ticket -> 409 Conflict
+    const replayWrite = await jsonReq<{ ok: boolean; code?: string }>(
+      `/api/projects/${encodeURIComponent(projectId)}/file`,
+      {
+        method: 'PUT',
+        headers: { 'X-OneCore-Approval-Ticket': ticket },
+        body: JSON.stringify({ path: 'ticket-replay.txt', content: 'must-not-run' }),
+      },
+    );
+    assert.equal(replayWrite.status, 409);
+    assert.equal(replayWrite.data.ok, false);
+    assert.equal(replayWrite.data.code, 'approval_ticket_replayed');
+    assert.equal(fs.existsSync(path.join(workdir, 'ticket-replay.txt')), false);
+  } finally {
+    if (projectId) {
+      await jsonReqApproved(
+        `/api/projects/${encodeURIComponent(projectId)}`,
+        'project.delete',
+        projectId,
+        { method: 'DELETE' },
+      ).catch(() => undefined);
+    }
+    fs.rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
+test('P0: execSystemCommandDirect strips secret env vars and terminates full process tree on abort', async () => {
+  const savedEnv = {
+    ONECORE_API_TOKEN: process.env.ONECORE_API_TOKEN,
+    MY_CUSTOM_API_KEY: process.env.MY_CUSTOM_API_KEY,
+    GITHUB_TOKEN: process.env.GITHUB_TOKEN,
+    ONECORE_TEST_VISIBLE_FLAG: process.env.ONECORE_TEST_VISIBLE_FLAG,
+  };
+
+  const workdir = fs.mkdtempSync(path.join(os.tmpdir(), 'onecore-p0-exec-'));
+  const pidFile = path.join(workdir, 'pids.json');
+
+  try {
+    process.env.ONECORE_API_TOKEN = 'internal-secret-token-value';
+    process.env.MY_CUSTOM_API_KEY = 'custom-api-key-secret';
+    process.env.GITHUB_TOKEN = 'ghp_secret_env_token';
+    process.env.ONECORE_TEST_VISIBLE_FLAG = 'safe-visible-value';
+
+    const envCheck = await execSystemCommandDirect(
+      `node -e "process.stdout.write(JSON.stringify({ internal: process.env.ONECORE_API_TOKEN ?? null, apiKey: process.env.MY_CUSTOM_API_KEY ?? null, gh: process.env.GITHUB_TOKEN ?? null, safe: process.env.ONECORE_TEST_VISIBLE_FLAG ?? null }))"`,
+      workdir,
+      5000,
+    );
+    assert.equal(envCheck.exitCode, 0);
+    const inspected = JSON.parse(envCheck.stdout.trim()) as {
+      internal: string | null;
+      apiKey: string | null;
+      gh: string | null;
+      safe: string | null;
+    };
+    assert.equal(inspected.internal, null);
+    assert.equal(inspected.apiKey, null);
+    assert.equal(inspected.gh, null);
+    assert.equal(inspected.safe, 'safe-visible-value');
+
+    // Spawn child + background grandchild (same process group) and abort via AbortSignal
+    const childScript = [
+      "const fs = require('fs');",
+      "const { spawn } = require('child_process');",
+      "const grandchild = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });",
+      `fs.writeFileSync(${JSON.stringify(pidFile)}, JSON.stringify({ childPid: process.pid, grandchildPid: grandchild.pid }));`,
+      'setInterval(() => {}, 1000);',
+    ].join(' ');
+
+    const abortController = new AbortController();
+    const runPromise = execSystemCommandDirect(
+      `node -e ${JSON.stringify(childScript)}`,
+      workdir,
+      15000,
+      abortController.signal,
+    );
+
+    let pids: { childPid: number; grandchildPid: number } | null = null;
+    for (let i = 0; i < 60; i += 1) {
+      if (fs.existsSync(pidFile)) {
+        try {
+          pids = JSON.parse(fs.readFileSync(pidFile, 'utf-8')) as { childPid: number; grandchildPid: number };
+          if (pids.childPid > 0 && pids.grandchildPid > 0) break;
+        } catch {
+          // Wait for write completion
+        }
+      }
+      await new Promise((resolve) => setTimeout(resolve, 40));
+    }
+    assert.ok(pids && pids.childPid > 0 && pids.grandchildPid > 0, 'Child and grandchild PIDs must be recorded');
+
+    abortController.abort();
+    const abortedResult = await runPromise;
+    assert.equal(abortedResult.exitCode, 130);
+
+    const isProcessAlive = (pid: number): boolean => {
+      try {
+        process.kill(pid, 0);
+        return true;
+      } catch {
+        return false;
+      }
+    };
+
+    for (let i = 0; i < 60; i += 1) {
+      if (!isProcessAlive(pids.childPid) && !isProcessAlive(pids.grandchildPid)) {
+        break;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    assert.equal(isProcessAlive(pids.childPid), false, 'Child process must be terminated on abort');
+    assert.equal(isProcessAlive(pids.grandchildPid), false, 'Grandchild process must be terminated on abort');
+  } finally {
+    if (fs.existsSync(pidFile)) {
+      try {
+        const pids = JSON.parse(fs.readFileSync(pidFile, 'utf-8')) as { childPid?: number; grandchildPid?: number };
+        for (const pid of [pids.childPid, pids.grandchildPid]) {
+          if (pid && pid > 0) {
+            try { process.kill(pid, 'SIGKILL'); } catch { /* already dead */ }
+          }
+        }
+      } catch {
+        // ignore cleanup parse error
+      }
+    }
+    for (const [k, v] of Object.entries(savedEnv)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+    fs.rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
 
 

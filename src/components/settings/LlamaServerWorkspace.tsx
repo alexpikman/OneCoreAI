@@ -182,7 +182,7 @@ export const LlamaServerWorkspace: React.FC<LlamaServerWorkspaceProps> = ({
       const activated = await apiFetch(`/api/models/local/${encodeURIComponent(model.id)}/activate`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ approved: true }),
+        body: JSON.stringify({}),
       });
       const activatedData = await activated.json() as { ok?: boolean; error?: string };
       if (!activated.ok || !activatedData.ok) throw new Error(activatedData.error || `HTTP ${activated.status}`);
@@ -194,7 +194,7 @@ export const LlamaServerWorkspace: React.FC<LlamaServerWorkspaceProps> = ({
       const started = await apiFetch('/api/models/llama-cpp/start', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ approved: true }),
+        body: JSON.stringify({}),
       });
       const startedData = await started.json() as { ok?: boolean; status?: ServerStatus; error?: string };
       if (!started.ok || !startedData.ok || startedData.status !== 'ready') throw new Error(startedData.error || 'llama-server не подтвердил готовность модели.');
@@ -217,7 +217,7 @@ export const LlamaServerWorkspace: React.FC<LlamaServerWorkspaceProps> = ({
       const response = await apiFetch('/api/models/llama-cpp/stop', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ approved: true }),
+        body: JSON.stringify({}),
       });
       const data = await response.json() as { ok?: boolean; error?: string };
       if (!response.ok || !data.ok) throw new Error(data.error || `HTTP ${response.status}`);
@@ -237,6 +237,7 @@ export const LlamaServerWorkspace: React.FC<LlamaServerWorkspaceProps> = ({
       description: 'Файл модели будет удалён из локальной библиотеки OneCoreAI. Это действие нельзя отменить.',
       itemName: model.filename,
       confirmLabel: 'Удалить модель',
+      approvalGrant: { scope: 'model.manage', resource: model.id },
     });
     if (!confirmed) return;
     setBusyModelId(model.id);
@@ -247,7 +248,7 @@ export const LlamaServerWorkspace: React.FC<LlamaServerWorkspaceProps> = ({
       const response = await apiFetch(`/api/models/local/${encodeURIComponent(model.id)}`, {
         method: 'DELETE',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ approved: true }),
+        body: JSON.stringify({}),
       });
       const data = await response.json() as { ok?: boolean; error?: string };
       if (!response.ok || !data.ok) throw new Error(data.error || `HTTP ${response.status}`);

@@ -203,7 +203,7 @@ export const LlamaServerSettingsPage: React.FC = () => {
       const response = await fetch(`/api/models/llama-cpp/${endpoint}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-        body: JSON.stringify({ approved: true }),
+        body: JSON.stringify({}),
       });
       const responseText = await response.text();
       let data: {
@@ -264,7 +264,7 @@ export const LlamaServerSettingsPage: React.FC = () => {
         const response = await fetch(`/api/models/llama-cpp/${endpoint}`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-          body: JSON.stringify({ approved: true }),
+          body: JSON.stringify({}),
         });
         const data = await response.json() as {
           ok?: boolean;
@@ -304,7 +304,6 @@ export const LlamaServerSettingsPage: React.FC = () => {
         headers: {
           'Content-Type': 'application/octet-stream',
           'X-Archive-Name': file.name,
-          'X-OneCore-Approval': 'user-confirmed',
         },
         body: file,
       });
@@ -841,37 +840,40 @@ export const LlamaServerSettingsPage: React.FC = () => {
             )}
           </div>
 
-          <div className="pt-4 border-t border-zinc-200 dark:border-zinc-800 space-y-3">
-            <div className="text-xs font-semibold text-zinc-900 dark:text-zinc-100 flex items-center gap-1.5">
-              <Shield className="w-3.5 h-3.5 text-zinc-500" />
-              Облачный fallback (опционально)
+          <div className="pt-4 border-t border-zinc-200 dark:border-zinc-800 space-y-3 opacity-75">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="text-xs font-semibold text-zinc-900 dark:text-zinc-100 flex items-center gap-1.5">
+                <Shield className="w-3.5 h-3.5 text-zinc-500" />
+                Облачный fallback (не подключён)
+              </div>
+              <span className="rounded bg-zinc-200/80 px-2 py-0.5 text-[10px] font-medium text-zinc-700 dark:bg-zinc-800 dark:text-zinc-300">
+                Не подключено к маршрутизации/инференсу
+              </span>
             </div>
+            <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
+              Автоматическое переключение чата или агента на резервного облачного провайдера при сбое локального сервера сейчас не подключено к runtime. Настройте облачных провайдеров напрямую в разделе «Провайдеры».
+            </p>
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <select
-                value={appSettings.cloudFallbackProvider}
-                onChange={(e) =>
-                  updateAppSettings({
-                    cloudFallbackProvider: e.target.value as typeof appSettings.cloudFallbackProvider,
-                  })
-                }
+                disabled
+                value="none"
+                onChange={() => undefined}
+                aria-label="Облачный fallback не подключён"
                 className={cn(
-                  'h-9 px-2.5 border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-950 text-xs text-zinc-900 dark:text-zinc-100',
+                  'h-9 px-2.5 border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-950 text-xs text-zinc-900 dark:text-zinc-100 disabled:cursor-not-allowed disabled:opacity-60',
                   tokens.inputRadius,
                 )}
               >
-                <option value="none">Отключён (100% локально)</option>
-                <option value="openai">OpenAI Compatible</option>
-                <option value="anthropic">Anthropic</option>
-                <option value="gemini">Google Gemini</option>
+                <option value="none">Не подключён (только локально)</option>
               </select>
               <input
                 type="password"
-                disabled={appSettings.cloudFallbackProvider === 'none'}
-                value={appSettings.cloudFallbackKey}
-                onChange={(e) => updateAppSettings({ cloudFallbackKey: e.target.value })}
-                placeholder="Сохраняется в локальном зашифрованном хранилище..."
+                disabled
+                value=""
+                readOnly
+                placeholder="Не используется в текущем runtime-контуре"
                 className={cn(
-                  'sm:col-span-2 h-9 px-3 border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-950 font-mono text-xs text-zinc-900 dark:text-zinc-100 disabled:opacity-45',
+                  'sm:col-span-2 h-9 px-3 border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-950 font-mono text-xs text-zinc-900 dark:text-zinc-100 disabled:cursor-not-allowed disabled:opacity-50',
                   tokens.inputRadius,
                 )}
               />

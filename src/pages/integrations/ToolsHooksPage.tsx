@@ -27,11 +27,12 @@ export const ExecutionEnvironmentPanel: React.FC = () => {
     id: ExecutionEnvKind;
     title: string;
     subtitle: string;
+    supported: boolean;
     icon: React.ComponentType<{ className?: string }>;
   }[] = [
-    { id: 'local', title: 'Локально (Windows)', subtitle: 'PowerShell / CMD напрямую в папке проекта', icon: Laptop },
-    { id: 'ssh', title: 'Удалённый SSH-хост', subtitle: 'Использует профили OpenSSH из раздела SSH и GitHub', icon: Server },
-    { id: 'docker', title: 'Docker-контейнер', subtitle: 'Изолированная песочница без риска для хоста', icon: Container },
+    { id: 'local', title: 'Локально (хост)', subtitle: 'PowerShell / sh напрямую в папке проекта', supported: true, icon: Laptop },
+    { id: 'ssh', title: 'Удалённый SSH-хост', subtitle: 'Не подключено к выполнению команд (только локальный хост)', supported: false, icon: Server },
+    { id: 'docker', title: 'Docker-контейнер', subtitle: 'Не подключено к выполнению команд (нет серверного контейнера)', supported: false, icon: Container },
   ];
 
   return (
@@ -41,30 +42,39 @@ export const ExecutionEnvironmentPanel: React.FC = () => {
           Среды выполнения команд (Execution Environments)
         </h2>
         <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">
-          Выберите, где агент запускает сборку, тесты и терминальные команды: локально, по SSH или внутри Docker.
+          Сейчас команды терминала и агента выполняются только локально на хосте; профили SSH и Docker не подключены к исполнителю.
         </p>
       </div>
 
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
         {envCards.map((card) => {
           const Icon = card.icon;
-          const selected = executionEnv.activeEnv === card.id;
+          const selected = card.supported && executionEnv.activeEnv === card.id;
           return (
             <button
               key={card.id}
               type="button"
-              onClick={() => setActiveExecutionEnv(card.id)}
+              disabled={!card.supported}
+              onClick={() => {
+                if (card.supported) setActiveExecutionEnv(card.id);
+              }}
               className={cn(
-                'p-4 border text-left transition-colors space-y-1.5',
+                'p-4 border text-left transition-colors space-y-1.5 disabled:opacity-55 disabled:cursor-not-allowed',
                 tokens.cardRadius,
                 selected
                   ? tokens.activeHighlight
                   : 'border-zinc-200 dark:border-zinc-800 bg-zinc-50/70 dark:bg-zinc-950/60',
               )}
             >
-              <div className="flex items-center justify-between">
-                <Icon className="w-4 h-4 text-blue-500" />
-                {selected && <Check className="w-4 h-4 text-blue-500" />}
+              <div className="flex items-center justify-between gap-2">
+                <Icon className={cn('w-4 h-4', card.supported ? 'text-blue-500' : 'text-zinc-400')} />
+                {selected ? (
+                  <Check className="w-4 h-4 text-blue-500" />
+                ) : !card.supported ? (
+                  <span className="rounded bg-zinc-200/80 px-1.5 py-0.5 text-[10px] font-medium text-zinc-600 dark:bg-zinc-800 dark:text-zinc-400">
+                    Не подключено
+                  </span>
+                ) : null}
               </div>
               <div className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">{card.title}</div>
               <div className="text-[11px] text-zinc-500 dark:text-zinc-400">{card.subtitle}</div>
@@ -73,110 +83,34 @@ export const ExecutionEnvironmentPanel: React.FC = () => {
         })}
       </div>
 
-      {executionEnv.activeEnv === 'local' && (
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t border-zinc-200 dark:border-zinc-800">
-          <div>
-            <label className="block text-[11px] text-zinc-500 mb-1">Оболочка Windows</label>
-            <select
-              value={executionEnv.localShell}
-              onChange={(e) => updateExecutionEnv({ localShell: e.target.value as 'powershell' | 'cmd' })}
-              className={cn(
-                'w-full h-9 px-2.5 border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-950 text-xs',
-                tokens.inputRadius,
-              )}
-            >
-              <option value="powershell">PowerShell 7 / Windows PowerShell</option>
-              <option value="cmd">Command Prompt (cmd.exe)</option>
-            </select>
-          </div>
-          <div>
-            <label className="block text-[11px] text-zinc-500 mb-1">Рабочий каталог</label>
-            <input
-              type="text"
-              value={executionEnv.localWorkdir}
-              onChange={(e) => updateExecutionEnv({ localWorkdir: e.target.value })}
-              className={cn(
-                'w-full h-9 px-3 border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-950 font-mono text-xs',
-                tokens.inputRadius,
-              )}
-            />
-          </div>
-        </div>
-      )}
-
-      {executionEnv.activeEnv === 'ssh' && (
-        <div className="space-y-3 pt-2 border-t border-zinc-200 dark:border-zinc-800">
-          <div className="flex items-center justify-between gap-2">
-            <label className="text-xs font-medium text-zinc-700 dark:text-zinc-300">
-              Целевой SSH-хост из ~/.ssh/config
-            </label>
-            <button
-              type="button"
-              onClick={() => openSettingsSection('ssh-github')}
-              className="text-xs text-blue-600 dark:text-blue-400 hover:underline"
-            >
-              Настроить ключи и хосты SSH →
-            </button>
-          </div>
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t border-zinc-200 dark:border-zinc-800">
+        <div>
+          <label className="block text-[11px] text-zinc-500 mb-1">Локальная оболочка</label>
           <select
-            value={executionEnv.sshHostId}
-            onChange={(e) => updateExecutionEnv({ sshHostId: e.target.value })}
+            value={executionEnv.localShell}
+            onChange={(e) => updateExecutionEnv({ localShell: e.target.value as 'powershell' | 'cmd' })}
+            className={cn(
+              'w-full h-9 px-2.5 border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-950 text-xs',
+              tokens.inputRadius,
+            )}
+          >
+            <option value="powershell">PowerShell 7 / Windows PowerShell (на POSIX: /bin/sh)</option>
+            <option value="cmd">Command Prompt (cmd.exe на Windows)</option>
+          </select>
+        </div>
+        <div>
+          <label className="block text-[11px] text-zinc-500 mb-1">Рабочий каталог по умолчанию</label>
+          <input
+            type="text"
+            value={executionEnv.localWorkdir}
+            onChange={(e) => updateExecutionEnv({ localWorkdir: e.target.value })}
             className={cn(
               'w-full h-9 px-3 border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-950 font-mono text-xs',
               tokens.inputRadius,
             )}
-          >
-            {sshHosts.map((h) => (
-              <option key={h.id} value={h.id}>
-                {h.alias} ({h.user}@{h.hostName}:{h.port})
-              </option>
-            ))}
-          </select>
+          />
         </div>
-      )}
-
-      {executionEnv.activeEnv === 'docker' && (
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2 border-t border-zinc-200 dark:border-zinc-800">
-          <div>
-            <label className="block text-[11px] text-zinc-500 mb-1">Образ контейнера</label>
-            <input
-              type="text"
-              value={executionEnv.dockerImage}
-              onChange={(e) => updateExecutionEnv({ dockerImage: e.target.value })}
-              className={cn(
-                'w-full h-9 px-3 border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-950 font-mono text-xs',
-                tokens.inputRadius,
-              )}
-            />
-          </div>
-          <div>
-            <label className="block text-[11px] text-zinc-500 mb-1">Каталог внутри (/workspace)</label>
-            <input
-              type="text"
-              value={executionEnv.dockerWorkdir}
-              onChange={(e) => updateExecutionEnv({ dockerWorkdir: e.target.value })}
-              className={cn(
-                'w-full h-9 px-3 border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-950 font-mono text-xs',
-                tokens.inputRadius,
-              )}
-            />
-          </div>
-          <div>
-            <label className="block text-[11px] text-zinc-500 mb-1">Сеть контейнера</label>
-            <select
-              value={executionEnv.dockerNetworkMode}
-              onChange={(e) => updateExecutionEnv({ dockerNetworkMode: e.target.value as 'bridge' | 'none' })}
-              className={cn(
-                'w-full h-9 px-2.5 border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-950 text-xs',
-                tokens.inputRadius,
-              )}
-            >
-              <option value="bridge">bridge (доступ в сеть)</option>
-              <option value="none">none (строгий офлайн)</option>
-            </select>
-          </div>
-        </div>
-      )}
+      </div>
 
       <label className="flex items-center gap-2 text-xs text-zinc-700 dark:text-zinc-300 cursor-pointer pt-2">
         <input

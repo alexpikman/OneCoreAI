@@ -294,7 +294,6 @@ export const UpdatesSettingsPage: React.FC = () => {
           repo: repoInput.trim(),
           branch: branchInput.trim(),
           authMethod: authMethodInput,
-          approved: true,
         }),
       });
       const data = (await res.json()) as { ok?: boolean; diff?: RepoSyncDiffReport; error?: string };
@@ -346,7 +345,6 @@ export const UpdatesSettingsPage: React.FC = () => {
           strategy: pullStrategy,
           gitUserName: gitUserNameInput.trim(),
           gitUserEmail: gitUserEmailInput.trim(),
-          approved: true,
         }),
       });
       const data = (await res.json()) as RepoSyncMutationResult & { error?: string };
@@ -409,7 +407,6 @@ export const UpdatesSettingsPage: React.FC = () => {
           gitUserEmail: gitUserEmailInput.trim(),
           commitMessage: commitMessage.trim(),
           forcePush,
-          approved: true,
         }),
       });
       const data = (await res.json()) as RepoSyncMutationResult & { error?: string };

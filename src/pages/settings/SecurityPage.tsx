@@ -78,9 +78,8 @@ export const SecurityPage: React.FC = () => {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'X-OneCore-Approval': 'user-confirmed',
         },
-        body: JSON.stringify({ approved: true }),
+        body: JSON.stringify({}),
       });
       const responseBody = await response.text();
       let data: {

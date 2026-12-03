@@ -196,13 +196,17 @@ export const SshGithubPage: React.FC = () => {
                     </button>
                   </div>
 
+                  <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-800 dark:text-amber-200">
+                    Профили OpenSSH-ключей и переключатель «ssh-agent» сохраняют заметки конфигурации для генерации <span className="font-mono">setup-ssh-github.ps1</span> и не запускают <span className="font-mono">ssh-keygen</span>/<span className="font-mono">ssh-add</span> на сервере.
+                  </div>
+
                   {showNewKeyForm && (
                     <form
                       onSubmit={handleCreateKey}
                       className="p-4 rounded-lg border border-blue-500/30 bg-blue-500/5 space-y-3"
                     >
                       <div className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">
-                        Генерация нового профиля ключа (ssh-keygen)
+                        Создание профиля ключа (для шаблона setup-ssh-github.ps1)
                       </div>
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                         <div>
@@ -313,9 +317,9 @@ export const SshGithubPage: React.FC = () => {
                                     ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
                                     : 'border-zinc-200 dark:border-zinc-800 text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-200',
                                 )}
-                                title="Состояние в службе Windows ssh-agent"
+                                title="Заметка для шаблона setup-ssh-github.ps1 (не вызывает ssh-add напрямую)"
                               >
-                                {key.addedToAgent ? 'В ssh-agent' : 'Добавить в агент'}
+                                {key.addedToAgent ? 'В профиле ssh-agent' : 'Отметить для ssh-agent'}
                               </button>
                               {sshKeys.length > 1 && (
                                 <button
@@ -431,6 +435,10 @@ export const SshGithubPage: React.FC = () => {
                       <Plus className="w-3.5 h-3.5" />
                       <span>Добавить хост</span>
                     </button>
+                  </div>
+
+                  <div className="rounded-lg border border-blue-500/30 bg-blue-500/5 px-3 py-2 text-xs text-zinc-700 dark:text-zinc-300">
+                    Список хостов хранится в профиле настроек (без автоматической перезаписи <span className="font-mono">~/.ssh/config</span>); кнопка «Проверить» выполняет реальную проверку SSH через серверный API.
                   </div>
 
                   {showNewHostForm && (
@@ -786,7 +794,7 @@ export const SshGithubPage: React.FC = () => {
                       className="accent-blue-600"
                     />
                     <span>
-                      Подписывать Git-коммиты активным SSH-ключом (<span className="font-mono">gpg.format = ssh</span>)
+                      Добавлять <span className="font-mono">gpg.format = ssh</span> в экспортируемый скрипт (локальный Git-инструмент коммиты автоматически не подписывает)
                     </span>
                   </label>
 

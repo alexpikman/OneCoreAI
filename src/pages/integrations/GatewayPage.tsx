@@ -68,46 +68,64 @@ export const GatewayPage: React.FC = () => {
                 <span>Шлюз мессенджеров (Telegram, Discord, Slack)</span>
               </h2>
               <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">
-                Управляйте агентом ONE CORE AI с телефона или командных чатов без платных шлюзов и ограничений.
+                Для Telegram доступна реальная проверка токена (<span className="font-mono">getMe</span>) и экспорт скрипта запуска; постоянный серверный listener-демон для приёма сообщений и шлюзы Discord/Slack пока не подключены.
               </p>
             </div>
 
             <div className="grid grid-cols-3 gap-2">
-              {gateways.map((gw) => (
-                <button
-                  key={gw.id}
-                  type="button"
-                  onClick={() => setGatewayPlatform(gw.id)}
-                  className={cn(
-                    'p-3 border text-left transition-colors',
-                    tokens.cardRadius,
-                    gatewayPlatform === gw.id
-                      ? tokens.activeHighlight
-                      : 'border-zinc-200 dark:border-zinc-800 bg-zinc-50/70 dark:bg-zinc-950/60',
-                  )}
-                >
-                  <div className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">{gw.name}</div>
-                  <div className="text-[11px] font-mono text-zinc-500 mt-0.5">
-                    {gw.enabled ? 'Включён' : 'Отключён'} · {gw.prefixCommand}
-                  </div>
-                </button>
-              ))}
+              {gateways.map((gw) => {
+                const isSupported = gw.id === 'telegram';
+                return (
+                  <button
+                    key={gw.id}
+                    type="button"
+                    onClick={() => setGatewayPlatform(gw.id)}
+                    className={cn(
+                      'p-3 border text-left transition-colors',
+                      tokens.cardRadius,
+                      gatewayPlatform === gw.id
+                        ? tokens.activeHighlight
+                        : 'border-zinc-200 dark:border-zinc-800 bg-zinc-50/70 dark:bg-zinc-950/60',
+                    )}
+                  >
+                    <div className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">{gw.name}</div>
+                    <div className="text-[11px] font-mono text-zinc-500 mt-0.5">
+                      {isSupported ? (gw.enabled ? 'Токен настроен' : 'Отключён') : 'Не подключено'} · {gw.prefixCommand}
+                    </div>
+                  </button>
+                );
+              })}
             </div>
 
-            {activeGateway && (
+            {activeGateway && (() => {
+              const isTelegram = activeGateway.id === 'telegram';
+              return (
               <div className="space-y-4 pt-2 border-t border-zinc-200 dark:border-zinc-800">
+                {!isTelegram ? (
+                  <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-800 dark:text-amber-200">
+                    Шлюз {activeGateway.name} не подключён: на сервере нет приёмника или отправки сообщений для этой платформы.
+                  </div>
+                ) : (
+                  <div className="rounded-lg border border-blue-500/30 bg-blue-500/5 px-3 py-2 text-xs text-zinc-700 dark:text-zinc-300">
+                    Серверный API выполняет проверку токена Telegram (<span className="font-mono">getMe</span>) и сохраняет секрет в vault, но встроенный фоновый бот-демон на сервере не запускается — для запуска используйте экспортируемый PowerShell-скрипт.
+                  </div>
+                )}
+
                 <div className="flex items-center justify-between gap-2">
-                  <label className="inline-flex items-center gap-2 text-xs font-medium text-zinc-800 dark:text-zinc-200 cursor-pointer">
+                  <label className={cn('inline-flex items-center gap-2 text-xs font-medium text-zinc-800 dark:text-zinc-200', isTelegram ? 'cursor-pointer' : 'cursor-not-allowed opacity-55')}>
                     <input
                       type="checkbox"
-                      checked={activeGateway.enabled}
-                      onChange={(e) => updateGateway(activeGateway.id, { enabled: e.target.checked })}
+                      disabled={!isTelegram}
+                      checked={isTelegram ? activeGateway.enabled : false}
+                      onChange={(e) => {
+                        if (isTelegram) updateGateway(activeGateway.id, { enabled: e.target.checked });
+                      }}
                       className="accent-blue-600"
                     />
-                    <span>Активировать шлюз {activeGateway.name}</span>
+                    <span>Сохранить параметры шлюза {activeGateway.name} для скрипта</span>
                   </label>
 
-                  {activeGateway.id === 'telegram' && (
+                  {isTelegram && (
                     <button
                       type="button"
                       onClick={() => verifyTelegramGateway()}
@@ -133,11 +151,14 @@ export const GatewayPage: React.FC = () => {
                     <label className="block text-[11px] text-zinc-500 mb-1">Bot Token</label>
                     <input
                       type="password"
-                      value={activeGateway.botToken}
-                      onChange={(e) => updateGateway(activeGateway.id, { botToken: e.target.value })}
-                      placeholder={activeGateway.id === 'telegram' ? '123456789:AAH...' : 'Токен бота...'}
+                      disabled={!isTelegram}
+                      value={isTelegram ? activeGateway.botToken : ''}
+                      onChange={(e) => {
+                        if (isTelegram) updateGateway(activeGateway.id, { botToken: e.target.value });
+                      }}
+                      placeholder={isTelegram ? '123456789:AAH...' : 'Не подключено (нет серверного шлюза)'}
                       className={cn(
-                        'w-full h-9 px-3 border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-950 font-mono text-xs',
+                        'w-full h-9 px-3 border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-950 font-mono text-xs disabled:opacity-55 disabled:cursor-not-allowed',
                         tokens.inputRadius,
                       )}
                     />
@@ -148,11 +169,14 @@ export const GatewayPage: React.FC = () => {
                     </label>
                     <input
                       type="text"
-                      value={activeGateway.allowedChatIds}
-                      onChange={(e) => updateGateway(activeGateway.id, { allowedChatIds: e.target.value })}
-                      placeholder="Например: 123456789, 987654321"
+                      disabled={!isTelegram}
+                      value={isTelegram ? activeGateway.allowedChatIds : ''}
+                      onChange={(e) => {
+                        if (isTelegram) updateGateway(activeGateway.id, { allowedChatIds: e.target.value });
+                      }}
+                      placeholder={isTelegram ? 'Например: 123456789, 987654321' : 'Не подключено'}
                       className={cn(
-                        'w-full h-9 px-3 border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-950 font-mono text-xs',
+                        'w-full h-9 px-3 border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-950 font-mono text-xs disabled:opacity-55 disabled:cursor-not-allowed',
                         tokens.inputRadius,
                       )}
                     />
@@ -160,25 +184,27 @@ export const GatewayPage: React.FC = () => {
                 </div>
 
                 <div className="flex flex-wrap gap-4 text-xs text-zinc-700 dark:text-zinc-300">
-                  <label className="inline-flex items-center gap-2 cursor-pointer">
+                  <label className={cn('inline-flex items-center gap-2', isTelegram ? 'cursor-pointer' : 'cursor-not-allowed opacity-55')}>
                     <input
                       type="checkbox"
-                      checked={activeGateway.requireApprovalForWrite}
-                      onChange={(e) =>
-                        updateGateway(activeGateway.id, { requireApprovalForWrite: e.target.checked })
-                      }
+                      disabled={!isTelegram}
+                      checked={isTelegram ? activeGateway.requireApprovalForWrite : false}
+                      onChange={(e) => {
+                        if (isTelegram) updateGateway(activeGateway.id, { requireApprovalForWrite: e.target.checked });
+                      }}
                       className="accent-blue-600"
                     />
-                    <span>Требовать подтверждение в чате перед записью файлов</span>
+                    <span>Требовать подтверждение в скрипте перед записью файлов</span>
                   </label>
-                  <label className="inline-flex items-center gap-2 cursor-pointer">
+                  <label className="inline-flex items-center gap-2 cursor-not-allowed opacity-55">
                     <input
                       type="checkbox"
-                      checked={activeGateway.autoReplyVoiceNotes}
-                      onChange={(e) => updateGateway(activeGateway.id, { autoReplyVoiceNotes: e.target.checked })}
+                      disabled
+                      checked={false}
+                      onChange={() => undefined}
                       className="accent-blue-600"
                     />
-                    <span>Распознавать голосовые заметки (Whisper local)</span>
+                    <span>Автоответ на голосовые сообщения (не подключено к шлюзу)</span>
                   </label>
                 </div>
 
@@ -186,17 +212,18 @@ export const GatewayPage: React.FC = () => {
                   className={cn(
                     'p-3 border text-xs font-mono flex items-center gap-2',
                     tokens.cardRadius,
-                    activeGateway.status === 'connected'
+                    isTelegram && activeGateway.status === 'connected'
                       ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
-                      : activeGateway.status === 'error'
+                      : isTelegram && activeGateway.status === 'error'
                         ? 'border-rose-500/40 bg-rose-500/10 text-rose-700 dark:text-rose-300'
                         : 'border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-950 text-zinc-500',
                   )}
                 >
-                  <span>{activeGateway.statusMessage}</span>
+                  <span>{isTelegram ? activeGateway.statusMessage : 'Не подключено: серверный шлюз для этой платформы не реализован.'}</span>
                 </div>
               </div>
-            )}
+              );
+            })()}
 
             <div className={cn('bg-zinc-950 text-zinc-100 p-4 space-y-2', tokens.cardRadius)}>
               <div className="flex items-center justify-between gap-2 text-xs">
