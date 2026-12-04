@@ -9075,4 +9075,60 @@ test('Authority labels, OCC sidebar, pipeline/subagent provider resolution, OCC 
   assert.match(storeSrc, /setPermissionPolicy:\s*\([^)]*\)\s*=>\s*\{[\s\S]*?void get\(\)\.saveSettings\(\)/);
 });
 
+test('Intelligence Library promotes Ontology to Approved, keeps Playbook Schema Draft, and resolves every localPath offline', async () => {
+  // 1. Workflow graph scanner recognizes Ontology as approved while Playbook Schema remains draft
+  const graphRes = await jsonReq<{
+    ok: boolean;
+    graph: {
+      documentsCatalog: Array<{ path: string; status?: string }>;
+    };
+  }>('/api/system-graph');
+  assert.equal(graphRes.status, 200);
+  const catalogByPath = new Map(graphRes.data.graph.documentsCatalog.map((d) => [d.path, d]));
+  assert.equal(catalogByPath.get('docs/intelligence-architecture/ontology.md')?.status, 'approved');
+  assert.equal(catalogByPath.get('docs/intelligence-architecture/playbook-schema.md')?.status, 'draft');
 
+  // 2. UI metadata & modal source checks
+  const pageSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/pages/ai-resources/IntelligenceLibraryPage.tsx'),
+    'utf-8',
+  );
+  const modalSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/components/ai-resources/IntelligenceDocumentViewerModal.tsx'),
+    'utf-8',
+  );
+  assert.match(pageSrc, /<IntelligenceDocumentViewerModal/);
+  assert.match(modalSrc, /\/api\/system-graph\/document\?path=/);
+  assert.match(
+    pageSrc,
+    /title:\s*'Ontology — онтология General Agent'[\s\S]*?localPath:\s*'docs\/intelligence-architecture\/ontology\.md'[\s\S]*?status:\s*'Approved'/,
+  );
+  assert.match(
+    pageSrc,
+    /title:\s*'Playbook Schema'[\s\S]*?localPath:\s*'docs\/intelligence-architecture\/playbook-schema\.md'[\s\S]*?status:\s*'Draft'/,
+  );
+
+  // 3. Every localPath / extraLocalFiles path referenced on IntelligenceLibraryPage must exist on disk and load offline
+  const referencedPaths = new Set<string>();
+  for (const match of pageSrc.matchAll(/(?:localPath|path):\s*'([^']+)'/g)) {
+    const candidate = match[1];
+    if (candidate.startsWith('docs/')) {
+      referencedPaths.add(candidate);
+    }
+  }
+  assert.ok(referencedPaths.size >= 15, `Expected >= 15 local docs, got ${referencedPaths.size}`);
+
+  for (const relPath of referencedPaths) {
+    const absPath = path.resolve(process.cwd(), relPath);
+    assert.equal(fs.existsSync(absPath), true, `Missing local Intelligence Library file: ${relPath}`);
+
+    const docRes = await jsonReq<{
+      ok: boolean;
+      document: { path: string; content: string; format: string };
+    }>(`/api/system-graph/document?path=${encodeURIComponent(relPath)}`);
+    assert.equal(docRes.status, 200, `Failed to read ${relPath} via /api/system-graph/document`);
+    assert.equal(docRes.data.ok, true);
+    assert.equal(docRes.data.document.path, relPath);
+    assert.ok(docRes.data.document.content.length > 20, `Empty document content for ${relPath}`);
+  }
+});

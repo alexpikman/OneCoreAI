@@ -32,7 +32,7 @@ type CategoryFilter = 'all' | ScannedDocEntry['category'] | 'source';
 const CATEGORY_LABELS: Record<CategoryFilter, string> = {
   all: 'Все документы',
   architecture: 'Архитектура',
-  intelligence: 'Intelligence (Draft)',
+  intelligence: 'Intelligence Library',
   knowledge: 'Knowledge Base',
   schema: 'JSON-схемы',
   governance: 'Governance',

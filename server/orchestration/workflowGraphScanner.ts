@@ -258,6 +258,7 @@ function inferDocStatus(relPath: string, frontmatterStatus: string | undefined, 
   if (frontmatterStatus) return frontmatterStatus;
   if (relPath.endsWith('.schema.json')) return 'active-schema';
   if (/\*\*Status:?\s*partially implemented/i.test(content)) return 'partial';
+  if (/Статус:\s*\*\*Approved/i.test(content) || /status:\s*approved/i.test(content)) return 'approved';
   if (/Статус:\s*\*\*Draft/i.test(content) || /status:\s*draft/i.test(content)) return 'draft';
   if (/\*\*Status:?\*\*?\s*normative/i.test(content)) return 'normative';
   if (relPath.startsWith('docs/governance/')) return 'normative';

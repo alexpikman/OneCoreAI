@@ -7,7 +7,9 @@ import {
   CheckCircle2,
   ClipboardCheck,
   FileCode2,
+  FileText,
   FolderGit2,
+  FolderOpen,
   GitBranch,
   Layers3,
   Network,
@@ -16,6 +18,11 @@ import {
   ShieldCheck,
   Workflow,
 } from 'lucide-react';
+import {
+  IntelligenceDocumentViewerModal,
+  type IntelligenceDocStatus,
+  type IntelligenceViewerCatalogItem,
+} from '../../components/ai-resources/IntelligenceDocumentViewerModal';
 import { AIResourcePageLayout } from '../../components/layout/AIResourcePageLayout';
 import { PageContent } from '../../components/layout/PageContent';
 import { PageHeader } from '../../components/layout/PageHeader';
@@ -25,7 +32,7 @@ import type { IntelligenceSectionId } from '../../types/onecore';
 import { apiFetch } from '../../utils/apiFetch';
 import { cn } from '../../utils/cn';
 
-const DOCUMENT_BASE_URL =
+const GITHUB_DOC_BASE_URL =
   'https://github.com/alexpikman/OneCoreAI/blob/main/docs/intelligence-architecture/';
 
 interface PlaybookRunSummary {
@@ -98,34 +105,47 @@ interface PlaybookResponse {
   recentRunsCount?: number;
 }
 
+interface IntelligenceDocumentItem {
+  title: string;
+  description: string;
+  localPath: string;
+  githubUrl?: string;
+  extraLocalFiles?: Array<{ label: string; path: string }>;
+  icon: React.ComponentType<{ className?: string }>;
+  status: IntelligenceDocStatus;
+  opensPlaybookTab?: boolean;
+}
+
 const DOCUMENTS: Array<{
   id: Exclude<IntelligenceSectionId, 'all' | 'playbook'>;
   group: string;
-  items: Array<{
-    title: string;
-    description: string;
-    path: string;
-    url?: string;
-    icon: React.ComponentType<{ className?: string }>;
-    status: 'Draft' | 'Approved' | 'Canonical';
-    opensPlaybookTab?: boolean;
-  }>;
+  items: IntelligenceDocumentItem[];
 }> = [
   {
     id: 'fundament',
     group: 'Фундамент',
     items: [
       {
-        title: 'Ontology',
-        description: 'Сущности General Agent, специализации, компетенции, роли, связи и архитектурные инварианты.',
-        path: 'ontology.md',
+        title: 'Ontology — онтология General Agent',
+        description:
+          'Утверждённая терминологическая база General Agent: Identity, Playbook, Role, Specialization, Competency, Capability, Tool, Approval Ticket и инварианты.',
+        localPath: 'docs/intelligence-architecture/ontology.md',
+        githubUrl: `${GITHUB_DOC_BASE_URL}ontology.md`,
         icon: GitBranch,
-        status: 'Draft',
+        status: 'Approved',
       },
       {
         title: 'Playbook Schema',
-        description: 'Структура сценария, фаз, условий, переходов, outputs и бюджетов (встроенный обзор + JSON Schema v1).',
-        path: 'playbook-schema.md',
+        description:
+          'Структура сценария, фаз, transitions, bounded fan_out и бюджетов. Валидатор и engine работают частично (DecisionPoint/wait_policy ещё не реализованы).',
+        localPath: 'docs/intelligence-architecture/playbook-schema.md',
+        githubUrl: `${GITHUB_DOC_BASE_URL}playbook-schema.md`,
+        extraLocalFiles: [
+          {
+            label: 'playbook.v1.schema.json',
+            path: 'docs/intelligence-architecture/schemas/playbook.v1.schema.json',
+          },
+        ],
         icon: FileCode2,
         status: 'Draft',
         opensPlaybookTab: true,
@@ -139,21 +159,24 @@ const DOCUMENTS: Array<{
       {
         title: 'Execution Model',
         description: 'Preflight, Runtime Resolver, Execution Snapshot, Playbook Engine и Control Layer.',
-        path: 'execution-model.md',
+        localPath: 'docs/intelligence-architecture/execution-model.md',
+        githubUrl: `${GITHUB_DOC_BASE_URL}execution-model.md`,
         icon: Workflow,
         status: 'Draft',
       },
       {
         title: 'Capability Contract',
         description: 'Операции Tool, эффекты, Authorization, Guardrails, Confirmation и enforcement.',
-        path: 'capability-contract.md',
+        localPath: 'docs/intelligence-architecture/capability-contract.md',
+        githubUrl: `${GITHUB_DOC_BASE_URL}capability-contract.md`,
         icon: ShieldCheck,
         status: 'Draft',
       },
       {
         title: 'Decision Trace',
         description: 'Аудит решений, проверок политик, операций и фактических результатов.',
-        path: 'decision-trace.md',
+        localPath: 'docs/intelligence-architecture/decision-trace.md',
+        githubUrl: `${GITHUB_DOC_BASE_URL}decision-trace.md`,
         icon: ClipboardCheck,
         status: 'Draft',
       },
@@ -166,7 +189,8 @@ const DOCUMENTS: Array<{
       {
         title: 'Delegation Model',
         description: 'Manager, Dispatcher и workers; handoff, изоляция контекста и приёмка результатов.',
-        path: 'delegation-model.md',
+        localPath: 'docs/intelligence-architecture/delegation-model.md',
+        githubUrl: `${GITHUB_DOC_BASE_URL}delegation-model.md`,
         icon: Network,
         status: 'Draft',
       },
@@ -179,14 +203,16 @@ const DOCUMENTS: Array<{
       {
         title: 'Skill Registry',
         description: 'Происхождение, версии, доверие, проверка и безопасное подключение внешних SKILL.md.',
-        path: 'skill-registry.md',
+        localPath: 'docs/intelligence-architecture/skill-registry.md',
+        githubUrl: `${GITHUB_DOC_BASE_URL}skill-registry.md`,
         icon: BookOpen,
         status: 'Draft',
       },
       {
         title: 'Task Context Package',
         description: 'Сборка минимального контекста задачи из Skills, инструкций, ограничений и evidence.',
-        path: 'task-context-package.md',
+        localPath: 'docs/intelligence-architecture/task-context-package.md',
+        githubUrl: `${GITHUB_DOC_BASE_URL}task-context-package.md`,
         icon: Layers3,
         status: 'Draft',
       },
@@ -199,40 +225,40 @@ const DOCUMENTS: Array<{
       {
         title: 'Multi-agent Runtime',
         description: 'Утверждённая архитектура текущего оркестратора, Manager/Dispatcher и workers.',
-        path: '',
-        url: 'https://github.com/alexpikman/OneCoreAI/blob/main/docs/knowledge/architecture/multi-agent-runtime.md',
+        localPath: 'docs/knowledge/architecture/multi-agent-runtime.md',
+        githubUrl: 'https://github.com/alexpikman/OneCoreAI/blob/main/docs/knowledge/architecture/multi-agent-runtime.md',
         icon: Network,
         status: 'Approved',
       },
       {
         title: 'Agent Handoff v1',
         description: 'Действующий контракт передачи поручения субагенту.',
-        path: '',
-        url: 'https://github.com/alexpikman/OneCoreAI/blob/main/docs/knowledge/protocols/task-handoff.md',
+        localPath: 'docs/knowledge/protocols/task-handoff.md',
+        githubUrl: 'https://github.com/alexpikman/OneCoreAI/blob/main/docs/knowledge/protocols/task-handoff.md',
         icon: FileCode2,
         status: 'Approved',
       },
       {
         title: 'Worker Result v1',
         description: 'Действующий протокол возврата результата и evidence от worker.',
-        path: '',
-        url: 'https://github.com/alexpikman/OneCoreAI/blob/main/docs/knowledge/protocols/worker-result.md',
+        localPath: 'docs/knowledge/protocols/worker-result.md',
+        githubUrl: 'https://github.com/alexpikman/OneCoreAI/blob/main/docs/knowledge/protocols/worker-result.md',
         icon: ClipboardCheck,
         status: 'Approved',
       },
       {
         title: 'agent-handoff.v1.schema.json',
         description: 'Рабочая JSON Schema входящего handoff. В этой ветке не меняется.',
-        path: '',
-        url: 'https://github.com/alexpikman/OneCoreAI/blob/main/docs/knowledge/schemas/agent-handoff.v1.schema.json',
+        localPath: 'docs/knowledge/schemas/agent-handoff.v1.schema.json',
+        githubUrl: 'https://github.com/alexpikman/OneCoreAI/blob/main/docs/knowledge/schemas/agent-handoff.v1.schema.json',
         icon: ShieldCheck,
         status: 'Approved',
       },
       {
         title: 'worker-result.v1.schema.json',
         description: 'Рабочая JSON Schema результата worker. В этой ветке не меняется.',
-        path: '',
-        url: 'https://github.com/alexpikman/OneCoreAI/blob/main/docs/knowledge/schemas/worker-result.v1.schema.json',
+        localPath: 'docs/knowledge/schemas/worker-result.v1.schema.json',
+        githubUrl: 'https://github.com/alexpikman/OneCoreAI/blob/main/docs/knowledge/schemas/worker-result.v1.schema.json',
         icon: ShieldCheck,
         status: 'Approved',
       },
@@ -245,14 +271,16 @@ const DOCUMENTS: Array<{
       {
         title: 'Code Audit',
         description: 'Первый вертикальный сценарий: анализ, тестирование и ревью в режиме read-only.',
-        path: 'code-audit.md',
+        localPath: 'docs/intelligence-architecture/code-audit.md',
+        githubUrl: `${GITHUB_DOC_BASE_URL}code-audit.md`,
         icon: BookOpen,
         status: 'Draft',
       },
       {
         title: 'Implementation Roadmap',
         description: 'Аудит текущего кода, read-only прототип, Registry и контролируемое исполнение.',
-        path: 'implementation-roadmap.md',
+        localPath: 'docs/intelligence-architecture/implementation-roadmap.md',
+        githubUrl: `${GITHUB_DOC_BASE_URL}implementation-roadmap.md`,
         icon: Workflow,
         status: 'Draft',
       },
@@ -260,37 +288,47 @@ const DOCUMENTS: Array<{
   },
   {
     id: 'sources',
-    group: 'Внешние источники',
+    group: 'Каталоги репозитория (локально)',
     items: [
       {
         title: 'docs/intelligence-architecture/',
-        description: 'Канонический каталог спецификаций General Agent (Ontology, Execution, Delegation, Registry).',
-        path: '',
-        url: 'https://github.com/alexpikman/OneCoreAI/tree/main/docs/intelligence-architecture',
+        description: 'Индекс и канонические спецификации General Agent (Ontology, Playbook, Execution, Delegation, Registry).',
+        localPath: 'docs/intelligence-architecture/README.md',
+        githubUrl: 'https://github.com/alexpikman/OneCoreAI/tree/main/docs/intelligence-architecture',
         icon: FolderGit2,
         status: 'Canonical',
       },
       {
         title: 'docs/knowledge/',
         description: 'Регламенты ролей, процедуры и исполняемые документы Knowledge Catalog.',
-        path: '',
-        url: 'https://github.com/alexpikman/OneCoreAI/tree/main/docs/knowledge',
+        localPath: 'docs/knowledge/README.md',
+        githubUrl: 'https://github.com/alexpikman/OneCoreAI/tree/main/docs/knowledge',
         icon: FolderGit2,
         status: 'Canonical',
       },
       {
         title: 'docs/knowledge/schemas/',
         description: 'Канонические JSON Schema контрактов оркестрации v1.',
-        path: '',
-        url: 'https://github.com/alexpikman/OneCoreAI/tree/main/docs/knowledge/schemas',
+        localPath: 'docs/knowledge/schemas/agent-handoff.v1.schema.json',
+        extraLocalFiles: [
+          {
+            label: 'worker-result.v1.schema.json',
+            path: 'docs/knowledge/schemas/worker-result.v1.schema.json',
+          },
+        ],
+        githubUrl: 'https://github.com/alexpikman/OneCoreAI/tree/main/docs/knowledge/schemas',
         icon: FileCode2,
         status: 'Canonical',
       },
       {
         title: 'docs/project/',
-        description: 'Проектные спецификации, карты интеграций и заметки реализации репозитория.',
-        path: '',
-        url: 'https://github.com/alexpikman/OneCoreAI/tree/main/docs/project',
+        description: 'Проектные спецификации, карты интеграций и статусы реализации репозитория.',
+        localPath: 'docs/project/README.md',
+        extraLocalFiles: [
+          { label: 'CURRENT_WORK.md', path: 'docs/project/CURRENT_WORK.md' },
+          { label: 'IMPLEMENTATION_STATUS.md', path: 'docs/architecture/IMPLEMENTATION_STATUS.md' },
+        ],
+        githubUrl: 'https://github.com/alexpikman/OneCoreAI/tree/main/docs/project',
         icon: FolderGit2,
         status: 'Canonical',
       },
@@ -308,12 +346,59 @@ export const IntelligenceLibraryPage = () => {
   const [playbookError, setPlaybookError] = useState<string | null>(null);
   const [playbookRuns, setPlaybookRuns] = useState<PlaybookRunSummary[]>([]);
   const [runnerActionBusy, setRunnerActionBusy] = useState(false);
+  const [viewerPath, setViewerPath] = useState<string | null>(null);
   const [validationReport, setValidationReport] = useState<{
     valid: boolean;
     errors: string[];
     warnings: string[];
     phaseCount: number;
   } | null>(null);
+
+  const openLocalDoc = useCallback((docPath: string) => {
+    setViewerPath(docPath);
+  }, []);
+
+  const viewerCatalog = useMemo<IntelligenceViewerCatalogItem[]>(() => {
+    const seen = new Set<string>();
+    const items: IntelligenceViewerCatalogItem[] = [];
+    const pushItem = (item: IntelligenceViewerCatalogItem) => {
+      if (seen.has(item.path)) return;
+      seen.add(item.path);
+      items.push(item);
+    };
+
+    pushItem({
+      title: 'Индекс Intelligence Architecture (README)',
+      group: 'Каталог',
+      path: 'docs/intelligence-architecture/README.md',
+      status: 'Canonical',
+      githubUrl: 'https://github.com/alexpikman/OneCoreAI/blob/main/docs/intelligence-architecture/README.md',
+    });
+
+    for (const section of DOCUMENTS) {
+      for (const doc of section.items) {
+        pushItem({
+          title: doc.title,
+          group: section.group,
+          path: doc.localPath,
+          status: doc.status,
+          githubUrl: doc.githubUrl,
+        });
+        if (doc.extraLocalFiles) {
+          for (const extra of doc.extraLocalFiles) {
+            pushItem({
+              title: extra.label,
+              group: section.group,
+              path: extra.path,
+              status: doc.status,
+            });
+          }
+        }
+      }
+    }
+
+    return items;
+  }, []);
 
   const loadPlaybook = useCallback(async () => {
     setPlaybookLoading(true);
@@ -524,9 +609,25 @@ export const IntelligenceLibraryPage = () => {
                     ))}
                   </div>
                   {playbookData && (
-                    <span className="font-mono text-[10px] text-zinc-400">
-                      {playbookData.markdownPath} · {playbookData.schemaPath}
-                    </span>
+                    <div className="flex flex-wrap items-center gap-2 font-mono text-[10px]">
+                      <button
+                        type="button"
+                        onClick={() => openLocalDoc(playbookData.markdownPath)}
+                        className="text-zinc-500 underline decoration-zinc-400/50 underline-offset-2 hover:text-blue-600 dark:text-zinc-400 dark:hover:text-blue-400"
+                        title="Открыть локально во встроенном просмотре"
+                      >
+                        {playbookData.markdownPath}
+                      </button>
+                      <span className="text-zinc-400">·</span>
+                      <button
+                        type="button"
+                        onClick={() => openLocalDoc(playbookData.schemaPath)}
+                        className="text-zinc-500 underline decoration-zinc-400/50 underline-offset-2 hover:text-blue-600 dark:text-zinc-400 dark:hover:text-blue-400"
+                        title="Открыть локально во встроенном просмотре"
+                      >
+                        {playbookData.schemaPath}
+                      </button>
+                    </div>
                   )}
                 </div>
 
@@ -908,13 +1009,20 @@ export const IntelligenceLibraryPage = () => {
                         Библиотека архитектуры General Agent
                       </h2>
                       <p className="mt-1 max-w-3xl text-xs leading-relaxed text-zinc-500 dark:text-zinc-400">
-                        Канонические документы и контракты. Источник истины — файлы в репозитории; этот экран служит
-                        структурированным каталогом и навигацией.
+                        Все спецификации, схемы и runtime-контракты читаются напрямую из локального репозитория без доступа
+                        к интернету. Внешние ссылки на GitHub оставлены как дополнительный ориентир.
                       </p>
                     </div>
-                    <span className="text-xs font-semibold text-amber-700 dark:text-amber-300">
-                      Проектирование · Draft / Approved
-                    </span>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => openLocalDoc('docs/intelligence-architecture/README.md')}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-blue-500/30 bg-blue-500/10 px-3 py-1.5 text-xs font-medium text-blue-700 hover:bg-blue-500/20 dark:text-blue-300"
+                      >
+                        <FolderOpen className="h-3.5 w-3.5" />
+                        Открыть индекс локально
+                      </button>
+                    </div>
                   </div>
                 </section>
 
@@ -929,28 +1037,47 @@ export const IntelligenceLibraryPage = () => {
                     <div className="grid gap-3 xl:grid-cols-2">
                       {section.items.map((document) => {
                         const Icon = document.icon;
-                        if (document.opensPlaybookTab) {
-                          return (
-                            <div
-                              key={document.title}
-                              className="flex min-w-0 items-start gap-3 rounded-xl border border-zinc-200 bg-white p-4 dark:border-zinc-800 dark:bg-zinc-950/50"
-                            >
-                              <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-zinc-100 text-zinc-600 dark:bg-zinc-900 dark:text-zinc-300">
-                                <Icon className="h-4 w-4" />
-                              </span>
-                              <div className="min-w-0 flex-1">
-                                <div className="flex flex-wrap items-center gap-2">
-                                  <span className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
-                                    {document.title}
-                                  </span>
-                                  <span className="font-mono text-[10px] font-semibold text-amber-700 dark:text-amber-400">
-                                    {document.status}
-                                  </span>
-                                </div>
-                                <p className="mt-1 text-xs leading-relaxed text-zinc-500 dark:text-zinc-400">
-                                  {document.description}
-                                </p>
-                                <div className="mt-2.5 flex flex-wrap items-center gap-3">
+                        const statusClass =
+                          document.status === 'Approved'
+                            ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                            : document.status === 'Canonical'
+                              ? 'border-blue-500/30 bg-blue-500/10 text-blue-700 dark:text-blue-300'
+                              : 'border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-300';
+
+                        return (
+                          <div
+                            key={document.title}
+                            className="flex min-w-0 items-start gap-3 rounded-xl border border-zinc-200 bg-white p-4 transition-colors hover:border-blue-400/70 dark:border-zinc-800 dark:bg-zinc-950/50 dark:hover:border-blue-700/70"
+                          >
+                            <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-zinc-100 text-zinc-600 dark:bg-zinc-900 dark:text-zinc-300">
+                              <Icon className="h-4 w-4" />
+                            </span>
+                            <div className="min-w-0 flex-1">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <button
+                                  type="button"
+                                  onClick={() => openLocalDoc(document.localPath)}
+                                  className="text-left text-sm font-semibold text-zinc-900 hover:text-blue-600 dark:text-zinc-100 dark:hover:text-blue-400"
+                                >
+                                  {document.title}
+                                </button>
+                                <span
+                                  className={cn(
+                                    'rounded border px-1.5 py-0.5 font-mono text-[10px] font-semibold',
+                                    statusClass,
+                                  )}
+                                >
+                                  {document.status}
+                                </span>
+                              </div>
+                              <p className="mt-1 text-xs leading-relaxed text-zinc-500 dark:text-zinc-400">
+                                {document.description}
+                              </p>
+                              <div className="mt-1.5 truncate font-mono text-[10.5px] text-zinc-400 dark:text-zinc-500">
+                                {document.localPath}
+                              </div>
+                              <div className="mt-2.5 flex flex-wrap items-center gap-2">
+                                {document.opensPlaybookTab && (
                                   <button
                                     type="button"
                                     onClick={openPlaybookTab}
@@ -958,53 +1085,44 @@ export const IntelligenceLibraryPage = () => {
                                   >
                                     Открыть Playbook (Draft)
                                   </button>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() => openLocalDoc(document.localPath)}
+                                  className={cn(
+                                    'inline-flex items-center gap-1 rounded-md border px-2.5 py-1 text-[11px] font-medium transition-colors',
+                                    document.opensPlaybookTab
+                                      ? 'border-zinc-200 bg-zinc-50 text-zinc-700 hover:bg-zinc-100 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-300 dark:hover:bg-zinc-800'
+                                      : 'border-blue-500/40 bg-blue-500/10 font-semibold text-blue-700 hover:bg-blue-500/20 dark:text-blue-300',
+                                  )}
+                                >
+                                  <FileText className="h-3 w-3" />
+                                  Открыть локально
+                                </button>
+                                {document.extraLocalFiles?.map((extra) => (
+                                  <button
+                                    key={extra.path}
+                                    type="button"
+                                    onClick={() => openLocalDoc(extra.path)}
+                                    className="inline-flex items-center gap-1 rounded-md border border-zinc-200 bg-zinc-50 px-2 py-1 font-mono text-[10.5px] text-zinc-700 hover:bg-zinc-100 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-300 dark:hover:bg-zinc-800"
+                                  >
+                                    {extra.label}
+                                  </button>
+                                ))}
+                                {document.githubUrl && (
                                   <a
-                                    href={DOCUMENT_BASE_URL + document.path}
+                                    href={document.githubUrl}
                                     target="_blank"
                                     rel="noreferrer"
-                                    className="inline-flex items-center gap-1 text-[11px] text-zinc-500 hover:text-blue-600 dark:text-zinc-400"
+                                    className="inline-flex items-center gap-1 px-1.5 py-1 text-[11px] text-zinc-400 hover:text-blue-600 dark:text-zinc-500 dark:hover:text-blue-400"
+                                    title="Дополнительная внешняя ссылка на GitHub (требует интернет)"
                                   >
                                     GitHub <ArrowUpRight className="h-3 w-3" />
                                   </a>
-                                </div>
+                                )}
                               </div>
                             </div>
-                          );
-                        }
-                        return (
-                          <a
-                            key={document.title}
-                            href={document.url || DOCUMENT_BASE_URL + document.path}
-                            target="_blank"
-                            rel="noreferrer"
-                            className="group flex min-w-0 items-start gap-3 rounded-xl border border-zinc-200 bg-white p-4 transition-colors hover:border-blue-400 hover:bg-blue-50/40 dark:border-zinc-800 dark:bg-zinc-950/50 dark:hover:border-blue-700 dark:hover:bg-blue-950/20"
-                          >
-                            <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-zinc-100 text-zinc-600 dark:bg-zinc-900 dark:text-zinc-300">
-                              <Icon className="h-4 w-4" />
-                            </span>
-                            <span className="min-w-0 flex-1">
-                              <span className="flex flex-wrap items-center gap-2">
-                                <span className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
-                                  {document.title}
-                                </span>
-                                <span
-                                  className={
-                                    document.status === 'Approved'
-                                      ? 'font-mono text-[10px] font-semibold text-emerald-700 dark:text-emerald-400'
-                                      : document.status === 'Canonical'
-                                        ? 'font-mono text-[10px] font-semibold text-blue-700 dark:text-blue-400'
-                                        : 'font-mono text-[10px] font-semibold text-amber-700 dark:text-amber-400'
-                                  }
-                                >
-                                  {document.status}
-                                </span>
-                              </span>
-                              <span className="mt-1 block text-xs leading-relaxed text-zinc-500 dark:text-zinc-400">
-                                {document.description}
-                              </span>
-                            </span>
-                            <ArrowUpRight className="mt-1 h-4 w-4 shrink-0 text-zinc-400 transition-colors group-hover:text-blue-500" />
-                          </a>
+                          </div>
                         );
                       })}
                     </div>
@@ -1012,14 +1130,24 @@ export const IntelligenceLibraryPage = () => {
                 ))}
 
                 <p className="text-[11px] leading-relaxed text-zinc-500 dark:text-zinc-400">
-                  Черновые спецификации пока не являются исполняемыми runtime-контрактами. Публикация и подключение к
-                  General Agent возможны только после ревью, утверждения схем и проверки реализации.
+                  Утверждённая онтология (<code className="font-mono">Ontology: Approved</code>) и контракты из{' '}
+                  <code className="font-mono">docs/knowledge/</code> описывают каноническую модель и действующие
+                  ограничения реализации. Спецификации со статусом <code className="font-mono">Draft</code> (включая{' '}
+                  <code className="font-mono">Playbook Schema</code> с экспериментальным частичным runner) проходят
+                  поэтапную реализацию и проверку до перевода в <code className="font-mono">Approved</code>.
                 </p>
               </>
             )}
           </div>
         </div>
       </PageContent>
+      <IntelligenceDocumentViewerModal
+        open={viewerPath !== null}
+        onClose={() => setViewerPath(null)}
+        activePath={viewerPath}
+        onSelectPath={setViewerPath}
+        catalog={viewerCatalog}
+      />
     </AIResourcePageLayout>
   );
 };

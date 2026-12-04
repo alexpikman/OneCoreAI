@@ -227,6 +227,12 @@ DecisionOption — закрытый объект `{ id: string, description: str
 
 ## 12. Статус и итоги
 
-Спецификация, Draft JSON Schema Draft 2020-12 и контрактные тесты созданы. В runtime работает экспериментальный частичный контур (`server/orchestration/playbookValidator.ts` и `server/orchestration/playbookEngine.ts`), поддерживающий строгую валидацию схемы и графа, условные переходы (`transitions` + Expression DSL) и контролируемое параллельное разветвление `fan_out` с защитой от runaway и эскалацией на `Manager`. Полноценное ожидание `DecisionPoint` (pause/resume) остаётся в разработке; документ сохраняет статус **Draft**.
+Спецификация, Draft JSON Schema Draft 2020-12 и контрактные тесты созданы. В runtime работает экспериментальный частичный контур (`server/orchestration/playbookValidator.ts` и `server/orchestration/playbookEngine.ts`), поддерживающий строгую валидацию схемы и графа, условные переходы (`transitions` + Expression DSL) и контролируемое параллельное разветвление `fan_out` с защитой от runaway и эскалацией на `Manager`.
+
+Документ сохраняет статус **Draft**, так как следующие требования спецификации ещё не реализованы полностью в runtime:
+- интерактивное ожидание `DecisionPoint` (`awaits_external_input` pause/resume и `WaitPolicy` timeout/revoked);
+- валидация фактического содержимого `inputs` и `expected_outputs` по версионированным `schema_ref` (сейчас проверяется только наличие ключей);
+- встроенный исполнитель фаз `activity_type: execution` (по умолчанию блокируется, если вызывающий код не передал `phaseExecutors.execution`);
+- динамический `Runtime Resolver` для выбора между несколькими кандидатами в режимах `agent_choice` / `system_choice`.
 
 Схема намеренно расположена вне `docs/knowledge/schemas/` и не включается в `loadKnowledgeSchemas()`, который обслуживает только approved v1 runtime-контракты Agent Handoff и Worker Result.

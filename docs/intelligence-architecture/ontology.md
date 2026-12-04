@@ -1,6 +1,6 @@
 # Ontology — онтология General Agent
 
-Статус: **Draft**. Наличие сущности в онтологии не означает, что она уже реализована в приложении.
+Статус: **Approved**. Каноническая онтология терминов, связей и архитектурных инвариантов General Agent; фактическое покрытие в runtime зафиксировано в §6.
 
 ## 1. Сущности
 
@@ -92,6 +92,8 @@ Registry хранит канонические версии сущностей �
 
 Runtime Resolver выбирает фактическую специализацию непосредственно перед фазой, когда доступны её runtime-входы.
 
-## 6. Границы реализации
+## 6. Границы реализации (аудит исходного кода)
 
-Эта онтология не утверждает, что Registry, Resolver, Execution Snapshot, Playbook Engine или Control Layer уже существуют в OneCoreAI. Статус подтверждается отдельным аудитом исходников и тестами.
+Каноническая онтология утверждена как терминологический и инвариантный фундамент. По состоянию аудита:
+- **Реализовано и покрыто тестами:** `Identity` (General Agent в `server/agentOrchestrator.ts`), `Role` и `readOnly`/capabilities-контракты (`ROLE_CONTRACTS` в `server/orchestration/roleContracts.ts`), допуск кандидатов `hasAll` по `Competency`/`Specialization`/`Skill`/`Tool` (`DEFAULT_ROLE_ADMISSION_PROFILES` и `checkPhaseRoleAdmission` в `server/orchestration/playbookValidator.ts`), реестр инструментов и схем взаимодействия (`server/orchestration/toolsRegistry.ts`), `Instruction` (`server/knowledgeManager.ts`), `Schema` (`docs/knowledge/schemas/*.json`, `playbook.v1.schema.json`), `Permission` + Approval Tickets (`server/permissionManager.ts`), `Guardrails` (`godModeGuard.ts`, изоляция путей в `projectAgent.ts`), ограниченный `PlaybookEngine` (`server/orchestration/playbookEngine.ts`) и журнал решений (`server/agentJournal.ts`).
+- **Частично реализовано / в разработке:** единый редактируемый `Registry`, динамический `Runtime Resolver` (выбор между несколькими кандидатами `agent_choice`/`system_choice`), неизменяемый preflight `Execution Snapshot` и полный `Control Layer`. Подробный статус — в `docs/architecture/IMPLEMENTATION_STATUS.md` и `docs/architecture/IMPLEMENTATION_AUDIT_BY_STAGE.md`.
