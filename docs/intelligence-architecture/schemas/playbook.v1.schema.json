@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://onecore.ai/schemas/playbook.v1.schema.json",
-  "title": "ONE CORE AI Playbook v1 (Draft)",
+  "title": "ONE CORE AI Playbook v1",
   "type": "object",
   "additionalProperties": false,
   "required": [

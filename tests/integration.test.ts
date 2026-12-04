@@ -51,7 +51,15 @@ import {
 } from '../server/orchestration/godModeGuard';
 import { resolveRoleContract } from '../server/orchestration/roleContracts';
 import { getBuiltinLinearAuditPlaybook, type PlaybookDefinition, validatePlaybook } from '../server/orchestration/playbookValidator';
-import { cancelPlaybookRun, evaluatePlaybookExpression, getPlaybookRun, runPlaybook } from '../server/orchestration/playbookEngine';
+import {
+  awaitPlaybookRun,
+  cancelPlaybookRun,
+  evaluatePlaybookExpression,
+  getPlaybookRun,
+  revokePlaybookDecisionAccess,
+  runPlaybook,
+  submitPlaybookDecision,
+} from '../server/orchestration/playbookEngine';
 import {
   createAppearanceStylesheet,
   DEFAULT_APPEARANCE_TOKENS,
@@ -7397,7 +7405,7 @@ test('Playbook v1 Draft schema defines strict structure and rejects invalid cont
   assert.equal(validateSchema(invalidSource), false);
 });
 
-test('navigation restructuring migration upgrades saved 10-group layouts safely and /api/intelligence/playbook serves Draft spec only', async () => {
+test('navigation restructuring migration upgrades saved 10-group layouts safely and /api/intelligence/playbook serves Approved runtime metadata', async () => {
   const legacyLayout = {
     schemaVersion: 1 as const,
     groups: [
@@ -7515,7 +7523,7 @@ test('navigation restructuring migration upgrades saved 10-group layouts safely 
   const voicePageSrc = fs.readFileSync(path.join(process.cwd(), 'src/pages/settings/VoiceSettingsPage.tsx'), 'utf-8');
   assert.match(voicePageSrc, /VoiceSettingsViewMode = 'providers' \| 'models' \| 'settings'/);
 
-  // Auth enforced + Playbook endpoint returns Draft markdown & schema while runtime schemas remain isolated
+  // Auth enforced + Playbook endpoint returns Approved markdown, schema, and full Playbook Engine capabilities
   const unauthPlaybook = await fetch(`${apiBaseUrl}/api/intelligence/playbook`, {
     headers: { Origin: new URL(apiBaseUrl).origin },
   });
@@ -7525,6 +7533,12 @@ test('navigation restructuring migration upgrades saved 10-group layouts safely 
     ok: boolean;
     draftOnly: boolean;
     engineImplemented: boolean;
+    runtimeStatus: string;
+    decisionPointWaitImplemented: boolean;
+    schemaRefValidationImplemented: boolean;
+    executionControlLayerImplemented: boolean;
+    runtimeResolverImplemented: boolean;
+    builtinPayloadSchemas: Array<{ id: string; version: string; title: string }>;
     markdownPath: string;
     schemaPath: string;
     markdown: string;
@@ -7532,8 +7546,15 @@ test('navigation restructuring migration upgrades saved 10-group layouts safely 
   }>('/api/intelligence/playbook');
   assert.equal(playbookRes.status, 200);
   assert.equal(playbookRes.data.ok, true);
-  assert.equal(playbookRes.data.draftOnly, true);
-  assert.equal(playbookRes.data.engineImplemented, false);
+  assert.equal(playbookRes.data.draftOnly, false);
+  assert.equal(playbookRes.data.engineImplemented, true);
+  assert.equal(playbookRes.data.runtimeStatus, 'implemented');
+  assert.equal(playbookRes.data.decisionPointWaitImplemented, true);
+  assert.equal(playbookRes.data.schemaRefValidationImplemented, true);
+  assert.equal(playbookRes.data.executionControlLayerImplemented, true);
+  assert.equal(playbookRes.data.runtimeResolverImplemented, true);
+  assert.equal(Array.isArray(playbookRes.data.builtinPayloadSchemas), true);
+  assert.ok(playbookRes.data.builtinPayloadSchemas.some((s) => s.id === 'schema.context_manifest' && s.version === '1.0.0'));
   assert.equal(playbookRes.data.markdownPath, 'docs/intelligence-architecture/playbook-schema.md');
   assert.equal(playbookRes.data.schemaPath, 'docs/intelligence-architecture/schemas/playbook.v1.schema.json');
   assert.match(playbookRes.data.markdown, /# Playbook Schema/);
@@ -7790,7 +7811,9 @@ test('Playbook Engine executes linear 3-phase run, handles on_failure escalation
       experimentalRunnerImplemented: boolean;
     }>('/api/intelligence/playbook');
     assert.equal(metaRes.status, 200);
-    assert.equal(metaRes.data.runtimeStatus, 'experimental-partial');
+    assert.equal(metaRes.data.draftOnly, false);
+    assert.equal(metaRes.data.engineImplemented, true);
+    assert.equal(metaRes.data.runtimeStatus, 'implemented');
     assert.equal(metaRes.data.validatorImplemented, true);
     assert.equal(metaRes.data.experimentalRunnerImplemented, true);
 
@@ -9075,8 +9098,8 @@ test('Authority labels, OCC sidebar, pipeline/subagent provider resolution, OCC 
   assert.match(storeSrc, /setPermissionPolicy:\s*\([^)]*\)\s*=>\s*\{[\s\S]*?void get\(\)\.saveSettings\(\)/);
 });
 
-test('Intelligence Library promotes Ontology to Approved, keeps Playbook Schema Draft, and resolves every localPath offline', async () => {
-  // 1. Workflow graph scanner recognizes Ontology as approved while Playbook Schema remains draft
+test('Intelligence Library promotes both Ontology and Playbook Schema to Approved, and resolves every localPath offline', async () => {
+  // 1. Workflow graph scanner recognizes Ontology and Playbook Schema as approved
   const graphRes = await jsonReq<{
     ok: boolean;
     graph: {
@@ -9086,7 +9109,7 @@ test('Intelligence Library promotes Ontology to Approved, keeps Playbook Schema 
   assert.equal(graphRes.status, 200);
   const catalogByPath = new Map(graphRes.data.graph.documentsCatalog.map((d) => [d.path, d]));
   assert.equal(catalogByPath.get('docs/intelligence-architecture/ontology.md')?.status, 'approved');
-  assert.equal(catalogByPath.get('docs/intelligence-architecture/playbook-schema.md')?.status, 'draft');
+  assert.equal(catalogByPath.get('docs/intelligence-architecture/playbook-schema.md')?.status, 'approved');
 
   // 2. UI metadata & modal source checks
   const pageSrc = fs.readFileSync(
@@ -9105,7 +9128,7 @@ test('Intelligence Library promotes Ontology to Approved, keeps Playbook Schema 
   );
   assert.match(
     pageSrc,
-    /title:\s*'Playbook Schema'[\s\S]*?localPath:\s*'docs\/intelligence-architecture\/playbook-schema\.md'[\s\S]*?status:\s*'Draft'/,
+    /title:\s*'Playbook Schema'[\s\S]*?localPath:\s*'docs\/intelligence-architecture\/playbook-schema\.md'[\s\S]*?status:\s*'Approved'/,
   );
 
   // 3. Every localPath / extraLocalFiles path referenced on IntelligenceLibraryPage must exist on disk and load offline
@@ -9130,5 +9153,668 @@ test('Intelligence Library promotes Ontology to Approved, keeps Playbook Schema 
     assert.equal(docRes.data.ok, true);
     assert.equal(docRes.data.document.path, relPath);
     assert.ok(docRes.data.document.content.length > 20, `Empty document content for ${relPath}`);
+  }
+});
+
+test('Playbook Engine handles DecisionPoint / WaitPolicy (pause, resume, timeout race, revoke, cancel, and HTTP decision API)', async () => {
+  const base = getBuiltinLinearAuditPlaybook();
+  const makeDecisionPlaybook = (timeoutMs = 5000): PlaybookDefinition => ({
+    ...structuredClone(base),
+    id: 'playbook.decision_wait_policy_test',
+    entry_phase_id: 'inspect_step',
+    inputs: [
+      {
+        id: 'objective',
+        type: 'string',
+        required: true,
+        description: 'Цель проверки',
+        schema_ref: { id: 'schema.objective', version: '1.0.0' },
+      },
+    ],
+    context_requirements: [],
+    decision_points: [
+      {
+        id: 'dp.confirm_next',
+        phase_id: 'inspect_step',
+        description: 'Подтвердить продолжение или эскалировать задачу?',
+        awaits_external_input: true,
+        options: [
+          { id: 'proceed', description: 'Продолжить к отчёту' },
+          { id: 'abort_escalate', description: 'Остановить и эскалировать' },
+        ],
+        default_option_id: 'proceed',
+        wait_policy: {
+          timeout_ms: timeoutMs,
+          on_timeout: 'escalated',
+          on_cancel: 'cancelled',
+          on_revoked: 'blocked',
+        },
+      },
+    ],
+    phases: [
+      {
+        ...structuredClone(base.phases[0]),
+        id: 'inspect_step',
+        name: 'Предварительный сбор',
+        expected_outputs: [],
+        next: undefined,
+        transitions: [
+          {
+            when: { op: 'eq', left: { path: 'artifacts.last_decision_option' }, right: { value: 'proceed' } },
+            target: 'verify_step',
+          },
+          { when: 'always', target: 'escalated' },
+        ],
+      },
+      {
+        ...structuredClone(base.phases[2]),
+        id: 'verify_step',
+        name: 'Итоговый отчёт',
+        entry_condition: undefined,
+        expected_outputs: [],
+        transitions: undefined,
+        next: 'completed',
+      },
+    ],
+  });
+
+  // 1. Pause in waiting_decision and resume via submitPlaybookDecision
+  let pausedRunId = '';
+  const waitRunPromise = runPlaybook({
+    playbook: makeDecisionPlaybook(5000),
+    inputs: { objective: 'Проверка паузы и возобновления DecisionPoint' },
+    onWaitingDecision: (paused) => {
+      pausedRunId = paused.runId;
+      assert.equal(paused.status, 'waiting_decision');
+      assert.equal(paused.pendingDecision?.decisionPointId, 'dp.confirm_next');
+      const submitted = submitPlaybookDecision(paused.runId, {
+        decisionPointId: 'dp.confirm_next',
+        optionId: 'proceed',
+        actor: 'test.operator',
+        rationale: 'Разрешено в тесте',
+      });
+      assert.equal(submitted.ok, true);
+    },
+  });
+
+  const resolvedRun = await waitRunPromise;
+  assert.ok(pausedRunId);
+  assert.equal(resolvedRun.status, 'completed');
+  assert.equal(resolvedRun.pendingDecision, null);
+  assert.equal(resolvedRun.decisionHistory.length, 1);
+  assert.equal(resolvedRun.decisionHistory[0].outcome, 'resolved');
+  assert.equal(resolvedRun.decisionHistory[0].optionId, 'proceed');
+  assert.equal(resolvedRun.artifacts.last_decision_option, 'proceed');
+
+  await flushAgentJournal();
+  const dpJournal = readAgentJournal(5000).filter((e) => e.details?.runId === resolvedRun.runId);
+  const dpEvents = new Set(dpJournal.map((e) => e.details?.playbookEvent));
+  assert.equal(dpEvents.has('decision_point.waiting'), true);
+  assert.equal(dpEvents.has('decision_point.resolved'), true);
+
+  // 2. WaitPolicy timeout_ms expires atomically and rejects late decision with 409
+  const timedOutRun = await runPlaybook({
+    playbook: makeDecisionPlaybook(40),
+    inputs: { objective: 'Проверка таймаута DecisionPoint' },
+  });
+  assert.equal(timedOutRun.status, 'escalated');
+  assert.equal(timedOutRun.decisionHistory[0]?.outcome, 'timeout');
+  assert.equal(timedOutRun.transitionsHistory.at(-1)?.kind, 'decision_timeout');
+  const lateSubmit = submitPlaybookDecision(timedOutRun.runId, { optionId: 'proceed' });
+  assert.equal(lateSubmit.ok, false);
+  assert.equal(lateSubmit.statusCode, 409);
+
+  // 3. Revocation during waiting_decision triggers on_revoked ('blocked')
+  const revokedRun = await runPlaybook({
+    playbook: makeDecisionPlaybook(5000),
+    inputs: { objective: 'Проверка отзыва доступа DecisionPoint' },
+    onWaitingDecision: (paused) => {
+      const revoked = revokePlaybookDecisionAccess(paused.runId, 'Доступ к проекту отозван');
+      assert.equal(revoked.ok, true);
+    },
+  });
+  assert.equal(revokedRun.status, 'blocked');
+  assert.equal(revokedRun.decisionHistory[0]?.outcome, 'revoked');
+  assert.equal(revokedRun.transitionsHistory.at(-1)?.kind, 'decision_revoked');
+
+  // 4. Cancel during waiting_decision terminates in 'cancelled'
+  const cancelledWaitRun = await runPlaybook({
+    playbook: makeDecisionPlaybook(5000),
+    inputs: { objective: 'Проверка отмены DecisionPoint' },
+    onWaitingDecision: (paused) => {
+      assert.equal(cancelPlaybookRun(paused.runId, 'Отмена пользователем'), true);
+    },
+  });
+  assert.equal(cancelledWaitRun.status, 'cancelled');
+  assert.equal(cancelledWaitRun.decisionHistory[0]?.outcome, 'cancelled');
+
+  // 5. HTTP API flow: POST /run pauses (waitingDecision: true), auth & approval enforced on /decision & /revoke, then completes
+  const pbApi = makeDecisionPlaybook(5000);
+  const startApiRes = await jsonReqApproved<{
+    ok: boolean;
+    waitingDecision: boolean;
+    run: { runId: string; status: string; pendingDecision: { decisionPointId: string } | null };
+  }>(
+    '/api/intelligence/playbook/run',
+    'agent.playbook-run',
+    `${pbApi.id}:context-only`,
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        playbook: pbApi,
+        inputs: { objective: 'HTTP тест паузы DecisionPoint' },
+      }),
+    },
+  );
+  assert.equal(startApiRes.status, 200);
+  assert.equal(startApiRes.data.ok, true);
+  assert.equal(startApiRes.data.waitingDecision, true);
+  assert.equal(startApiRes.data.run.status, 'waiting_decision');
+  const apiRunId = startApiRes.data.run.runId;
+
+  const unauthDecision = await fetch(`${apiBaseUrl}/api/intelligence/playbook/runs/${encodeURIComponent(apiRunId)}/decision`, {
+    method: 'POST',
+    headers: { Origin: new URL(apiBaseUrl).origin, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ optionId: 'proceed' }),
+  });
+  assert.equal(unauthDecision.status, 401);
+
+  const unapprovedDecision = await jsonReq<{ ok: boolean }>(
+    `/api/intelligence/playbook/runs/${encodeURIComponent(apiRunId)}/decision`,
+    {
+      method: 'POST',
+      body: JSON.stringify({ optionId: 'proceed' }),
+    },
+  );
+  assert.equal(unapprovedDecision.status, 403);
+
+  const submitApiRes = await jsonReqApproved<{ ok: boolean; run: { status: string } }>(
+    `/api/intelligence/playbook/runs/${encodeURIComponent(apiRunId)}/decision`,
+    'agent.playbook-run',
+    `decision:${apiRunId}`,
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        decisionPointId: 'dp.confirm_next',
+        optionId: 'proceed',
+        actor: 'api.tester',
+      }),
+    },
+  );
+  assert.equal(submitApiRes.status, 200);
+  assert.equal(submitApiRes.data.ok, true);
+  const finishedApiRun = await awaitPlaybookRun(apiRunId);
+  assert.equal(finishedApiRun?.status, 'completed');
+});
+
+test('Playbook Validator & Engine enforce runtime schema_ref payload validation for inputs and expected_outputs', async () => {
+  const base = getBuiltinLinearAuditPlaybook();
+
+  // 1. strictSchemaRef rejects unregistered schema_ref during validation
+  const unknownSchemaPb = structuredClone(base);
+  unknownSchemaPb.inputs[0].schema_ref = { id: 'schema.unknown_custom', version: '1.0.0' };
+  const strictValidation = validatePlaybook(unknownSchemaPb, { strictSchemaRef: true });
+  assert.equal(strictValidation.ok, false);
+  assert.ok(strictValidation.errors.some((e) => e.includes('schema.unknown_custom@1.0.0')));
+
+  // 2. Runtime blocks input violating declared type / schema_ref
+  const badInputRun = await runPlaybook({
+    playbook: getBuiltinLinearAuditPlaybook(),
+    inputs: { objective: 12345 as unknown as string },
+  });
+  assert.equal(badInputRun.status, 'blocked');
+  assert.equal(badInputRun.phaseHistory.length, 0);
+  assert.ok(badInputRun.error?.includes('schema_ref') || badInputRun.error?.includes('objective'));
+
+  // 3. Runtime rejects phase expected_outputs violating built-in or custom JSON Schema (Ajv2020)
+  const customSchemaPb: PlaybookDefinition = {
+    ...structuredClone(base),
+    id: 'playbook.schema_ref_runtime_test',
+    entry_phase_id: 'produce_manifest',
+    inputs: [
+      {
+        id: 'objective',
+        type: 'string',
+        required: true,
+        description: 'Цель проверки',
+        schema_ref: { id: 'schema.objective', version: '1.0.0' },
+      },
+    ],
+    context_requirements: [],
+    phases: [
+      {
+        ...structuredClone(base.phases[0]),
+        id: 'produce_manifest',
+        name: 'Проверка схемы вывода',
+        on_failure: undefined,
+        expected_outputs: [
+          {
+            id: 'custom_report',
+            schema_ref: { id: 'schema.custom_audit_score', version: '1.0.0' },
+            required: true,
+            description: 'Пользовательский отчёт оценки',
+          },
+        ],
+        next: 'completed',
+      },
+    ],
+  };
+
+  const payloadSchemas = {
+    'schema.custom_audit_score@1.0.0': {
+      $schema: 'https://json-schema.org/draft/2020-12/schema',
+      type: 'object',
+      required: ['score', 'passed'],
+      additionalProperties: false,
+      properties: {
+        score: { type: 'integer', minimum: 0, maximum: 100 },
+        passed: { type: 'boolean' },
+      },
+    },
+  };
+
+  const invalidOutputRun = await runPlaybook({
+    playbook: customSchemaPb,
+    inputs: { objective: 'Проверка некорректного вывода по schema_ref' },
+    payloadSchemas,
+    phaseHandler: async () => ({
+      status: 'completed',
+      summary: 'Вернули невалидный score',
+      artifactsPatch: {
+        custom_report: { score: 999, passed: 'yes' },
+      },
+    }),
+  });
+  assert.equal(invalidOutputRun.status, 'blocked');
+  assert.equal(invalidOutputRun.phaseHistory[0]?.status, 'blocked');
+  assert.match(invalidOutputRun.phaseHistory[0]?.error || '', /schema_ref/);
+
+  const validOutputRun = await runPlaybook({
+    playbook: customSchemaPb,
+    inputs: { objective: 'Проверка валидного вывода по schema_ref' },
+    payloadSchemas,
+    phaseHandler: async () => ({
+      status: 'completed',
+      summary: 'Вернули валидный отчёт по схеме',
+      artifactsPatch: {
+        custom_report: { score: 95, passed: true },
+      },
+    }),
+  });
+  assert.equal(validOutputRun.status, 'completed');
+});
+
+test('Playbook Engine built-in execution executor enforces Control Layer guardrails and executes real project actions when authorized', async () => {
+  const projectDir = fs.mkdtempSync(path.join(os.tmpdir(), 'onecore-pb-exec-'));
+  fs.writeFileSync(path.join(projectDir, 'README.md'), '# Exec Test\n', 'utf-8');
+  const createdProj = await jsonReq<{ ok: boolean; project: { id: string } }>('/api/projects', {
+    method: 'POST',
+    body: JSON.stringify({
+      name: 'Playbook Exec Control Layer Project',
+      folderSource: 'local',
+      folderPath: projectDir,
+    }),
+  });
+  assert.equal(createdProj.status, 201);
+  const projectId = createdProj.data.project.id;
+
+  const base = getBuiltinLinearAuditPlaybook();
+  const makeExecPlaybook = (readOnly = false): PlaybookDefinition => ({
+    ...structuredClone(base),
+    id: 'playbook.builtin_exec_control_layer_test',
+    entry_phase_id: 'exec_phase',
+    inputs: [
+      {
+        id: 'objective',
+        type: 'string',
+        required: true,
+        description: 'Цель выполнения',
+        schema_ref: { id: 'schema.objective', version: '1.0.0' },
+      },
+    ],
+    context_requirements: [],
+    phases: [
+      {
+        id: 'exec_phase',
+        name: 'Контролируемое выполнение',
+        activity_type: 'execution',
+        required_competencies: ['implementation', 'execution'],
+        role: 'role.developer',
+        mode: 'mode.write',
+        skills: ['skill.coding'],
+        selection: 'fixed',
+        fixed_specialization: 'specialist.development',
+        read_only: readOnly,
+        required_tools: ['write_file', 'run_command'],
+        required_capabilities: ['write_file_proposal', 'run_command_proposal'],
+        expected_outputs: [
+          {
+            id: 'execution_report',
+            schema_ref: { id: 'schema.execution_report', version: '1.0.0' },
+            required: true,
+            description: 'Отчёт Control Layer об исполнении шага',
+          },
+        ],
+        next: 'completed',
+      },
+    ],
+  });
+
+  try {
+    // 1. Default dry-run without mutating actions succeeds with dry_run_proposal
+    const dryRunRes = await runPlaybook({
+      playbook: makeExecPlaybook(false),
+      projectId,
+      inputs: { objective: 'Подготовить план без побочных эффектов' },
+    });
+    assert.equal(dryRunRes.status, 'completed');
+    assert.equal((dryRunRes.artifacts.execution_report as { mode: string }).mode, 'dry_run_proposal');
+
+    // 2. read_only=true + execution is rejected/blocked cleanly
+    const roPb = makeExecPlaybook(true);
+    const roRun = await runPlaybook({
+      playbook: roPb,
+      projectId,
+      inputs: { objective: 'Проверка read_only блокировки' },
+      allowSideEffects: true,
+      context: {
+        executionActions: [{ type: 'write_file', path: 'out.txt', content: 'blocked' }],
+      },
+    });
+    assert.equal(roRun.status, 'blocked');
+
+    // 3. Mutating action without allowSideEffects is blocked
+    const noSideEffectsRun = await runPlaybook({
+      playbook: makeExecPlaybook(false),
+      projectId,
+      inputs: { objective: 'Проверка блокировки без allowSideEffects' },
+      allowSideEffects: false,
+      context: {
+        executionActions: [{ type: 'write_file', path: 'out.txt', content: 'blocked' }],
+      },
+    });
+    assert.equal(noSideEffectsRun.status, 'blocked');
+    assert.match(noSideEffectsRun.error || '', /allowSideEffects/);
+
+    // 4. Critical path (.env) and destructive shell command (rm -rf) are blocked by godModeGuard
+    const criticalFileRun = await runPlaybook({
+      playbook: makeExecPlaybook(false),
+      projectId,
+      inputs: { objective: 'Проверка блокировки .env' },
+      allowSideEffects: true,
+      context: {
+        executionActions: [{ type: 'write_file', path: '.env', content: 'SECRET=1' }],
+      },
+    });
+    assert.equal(criticalFileRun.status, 'blocked');
+    assert.match(criticalFileRun.error || '', /guardrail/);
+
+    const destructiveCmdRun = await runPlaybook({
+      playbook: makeExecPlaybook(false),
+      projectId,
+      inputs: { objective: 'Проверка блокировки rm -rf' },
+      allowSideEffects: true,
+      context: {
+        executionActions: [{ type: 'run_command', command: 'rm -rf /tmp/nonexistent-onecore-test' }],
+      },
+    });
+    assert.equal(destructiveCmdRun.status, 'blocked');
+    assert.match(destructiveCmdRun.error || '', /guardrail/);
+
+    // 5. Authorized non-critical write_file + benign run_command execute via Control Layer and verify FS & checks
+    const authorizedRun = await runPlaybook({
+      playbook: makeExecPlaybook(false),
+      projectId,
+      inputs: { objective: 'Записать файл и выполнить безопасную проверку' },
+      allowSideEffects: true,
+      context: {
+        executionActions: [
+          {
+            type: 'write_file',
+            path: 'generated/playbook-note.txt',
+            content: 'created-by-playbook-control-layer\n',
+            summary: 'Тестовая запись Control Layer',
+          },
+          {
+            type: 'run_command',
+            command: 'node -e "console.log(\'pb-ok\')"',
+          },
+        ],
+      },
+    });
+    assert.equal(authorizedRun.status, 'completed');
+    const writtenAbs = path.join(projectDir, 'generated', 'playbook-note.txt');
+    assert.equal(fs.existsSync(writtenAbs), true);
+    assert.equal(fs.readFileSync(writtenAbs, 'utf-8'), 'created-by-playbook-control-layer\n');
+    const report = authorizedRun.artifacts.execution_report as {
+      mode: string;
+      confirmedWrittenFiles: string[];
+      confirmedChecks: Array<{ command: string; exitCode: number }>;
+    };
+    assert.equal(report.mode, 'executed');
+    assert.deepEqual(report.confirmedWrittenFiles, ['generated/playbook-note.txt']);
+    assert.equal(report.confirmedChecks[0]?.exitCode, 0);
+  } finally {
+    await jsonReqApproved(
+      `/api/projects/${encodeURIComponent(projectId)}`,
+      'project.delete',
+      projectId,
+      { method: 'DELETE' },
+    );
+    fs.rmSync(projectDir, { recursive: true, force: true });
+  }
+});
+
+test('Playbook Engine creates immutable Execution Snapshot and runs Dynamic Runtime Resolver with live privilege & project tool enforcement', async () => {
+  const projectDir = fs.mkdtempSync(path.join(os.tmpdir(), 'onecore-pb-resolver-'));
+  fs.writeFileSync(path.join(projectDir, 'index.ts'), 'export const ok = true;\n', 'utf-8');
+  const createdProj = await jsonReq<{ ok: boolean; project: { id: string } }>('/api/projects', {
+    method: 'POST',
+    body: JSON.stringify({
+      name: 'Playbook Resolver Project',
+      folderSource: 'local',
+      folderPath: projectDir,
+    }),
+  });
+  assert.equal(createdProj.status, 201);
+  const projectId = createdProj.data.project.id;
+
+  const base = getBuiltinLinearAuditPlaybook();
+  try {
+    // 1. system_choice across allowed_specializations picks highest-scoring admitted role without locking snapshot to 1 role
+    const systemChoicePb: PlaybookDefinition = {
+      ...structuredClone(base),
+      id: 'playbook.runtime_resolver_system_choice',
+      entry_phase_id: 'analyze_dynamic',
+      inputs: [
+        {
+          id: 'objective',
+          type: 'string',
+          required: true,
+          description: 'Цель динамического анализа',
+          schema_ref: { id: 'schema.objective', version: '1.0.0' },
+        },
+      ],
+      context_requirements: [],
+      phases: [
+        {
+          id: 'analyze_dynamic',
+          name: 'Динамический анализ',
+          activity_type: 'analysis',
+          required_competencies: ['analysis'],
+          role: 'role.architect',
+          mode: 'mode.read',
+          skills: ['skill.reasoning'],
+          selection: 'system_choice',
+          allowed_specializations: ['specialist.architecture', 'specialist.qa'],
+          read_only: true,
+          required_tools: ['read_file', 'search_code'],
+          required_capabilities: ['read_file', 'search_code'],
+          expected_outputs: [],
+          next: 'completed',
+        },
+      ],
+    };
+
+    const sysRun = await runPlaybook({
+      playbook: systemChoicePb,
+      projectId,
+      inputs: { objective: 'Проверка system_choice скоринга' },
+      phaseHandler: async (ctx) => ({
+        status: 'completed',
+        summary: `Выбрана роль ${ctx.admission.roleId}`,
+      }),
+    });
+    assert.equal(sysRun.status, 'completed');
+    assert.ok(sysRun.snapshot.snapshotId);
+    assert.ok(sysRun.snapshot.candidatesByPhase.analyze_dynamic.length >= 2);
+    assert.equal(sysRun.runtimeResolutions[0]?.strategy, 'system_scoring');
+    assert.equal(sysRun.runtimeResolutions[0]?.selectedRoleId, 'architect');
+
+    // 2. agent_choice rejects privilege escalation (developer on read_only=true) in strictAgentChoice and falls back otherwise
+    const agentChoicePb: PlaybookDefinition = {
+      ...structuredClone(systemChoicePb),
+      id: 'playbook.runtime_resolver_agent_choice',
+      entry_phase_id: 'agent_pick_phase',
+      phases: [
+        {
+          ...structuredClone(systemChoicePb.phases[0]),
+          id: 'agent_pick_phase',
+          selection: 'agent_choice',
+          allowed_specializations: ['specialist.qa', 'specialist.architecture'],
+        },
+      ],
+    };
+
+    const strictDeniedRun = await runPlaybook({
+      playbook: agentChoicePb,
+      projectId,
+      inputs: { objective: 'Попытка эскалации роли в agent_choice' },
+      strictAgentChoice: true,
+      runtimeResolverHandler: async () => ({
+        role: 'developer',
+        specialization: 'specialist.development',
+        reason: 'Попытка выбрать write-роль вне allowed_specializations',
+      }),
+    });
+    assert.equal(strictDeniedRun.status, 'blocked');
+    assert.equal(strictDeniedRun.runtimeResolutions[0]?.strategy, 'denied');
+    assert.equal(strictDeniedRun.transitionsHistory.at(-1)?.kind, 'admission_denied');
+
+    const fallbackAllowedRun = await runPlaybook({
+      playbook: agentChoicePb,
+      projectId,
+      inputs: { objective: 'Безопасный fallback при некорректном agent_choice' },
+      strictAgentChoice: false,
+      runtimeResolverHandler: async () => ({
+        role: 'developer',
+        specialization: 'specialist.development',
+      }),
+      phaseHandler: async () => ({ status: 'completed', summary: 'Отработал безопасный fallback' }),
+    });
+    assert.equal(fallbackAllowedRun.status, 'completed');
+    assert.equal(fallbackAllowedRun.runtimeResolutions[0]?.strategy, 'agent_choice_fallback');
+    assert.notEqual(fallbackAllowedRun.runtimeResolutions[0]?.selectedRoleId, 'developer');
+
+    const validAgentPickRun = await runPlaybook({
+      playbook: agentChoicePb,
+      projectId,
+      inputs: { objective: 'Легитимный выбор допустимой роли' },
+      runtimeResolverHandler: async () => ({
+        role: 'qa',
+        specialization: 'specialist.qa',
+      }),
+      phaseHandler: async () => ({ status: 'completed', summary: 'Выбрана допущенная QA-роль' }),
+    });
+    assert.equal(validAgentPickRun.status, 'completed');
+    assert.equal(validAgentPickRun.runtimeResolutions[0]?.strategy, 'agent_choice');
+    assert.equal(validAgentPickRun.runtimeResolutions[0]?.selectedRoleId, 'qa');
+
+    // 3. Live projectAllowedTools revocation mid-run causes Runtime Resolver to deny phase requiring disabled tool
+    const liveRevokePb: PlaybookDefinition = {
+      ...structuredClone(base),
+      id: 'playbook.runtime_resolver_live_tools',
+      entry_phase_id: 'step_read',
+      inputs: [
+        {
+          id: 'objective',
+          type: 'string',
+          required: true,
+          description: 'Цель живой проверки разрешений',
+          schema_ref: { id: 'schema.objective', version: '1.0.0' },
+        },
+      ],
+      context_requirements: [],
+      phases: [
+        {
+          id: 'step_read',
+          name: 'Шаг чтения',
+          activity_type: 'analysis',
+          required_competencies: ['analysis'],
+          role: 'role.architect',
+          mode: 'mode.read',
+          skills: ['skill.reasoning'],
+          selection: 'fixed',
+          fixed_specialization: 'specialist.architecture',
+          read_only: true,
+          required_tools: ['read_file'],
+          required_capabilities: ['read_file'],
+          expected_outputs: [],
+          next: 'step_write',
+        },
+        {
+          id: 'step_write',
+          name: 'Шаг записи после отзыва write_file',
+          activity_type: 'execution',
+          required_competencies: ['implementation'],
+          role: 'role.developer',
+          mode: 'mode.write',
+          skills: ['skill.coding'],
+          selection: 'fixed',
+          fixed_specialization: 'specialist.development',
+          read_only: false,
+          required_tools: ['write_file'],
+          required_capabilities: ['write_file_proposal'],
+          expected_outputs: [],
+          next: 'completed',
+        },
+      ],
+    };
+
+    const liveToolRun = await runPlaybook({
+      playbook: liveRevokePb,
+      projectId,
+      inputs: { objective: 'Отключение write_file между фазами' },
+      phaseHandler: async (ctx) => {
+        if (ctx.phase.id === 'step_read') {
+          const patchRes = await jsonReq<{ ok: boolean }>(
+            `/api/projects/${encodeURIComponent(projectId)}`,
+            {
+              method: 'PUT',
+              body: JSON.stringify({
+                name: 'Playbook Resolver Project',
+                folderSource: 'local',
+                folderPath: projectDir,
+                allowedTools: ['read_file', 'list_files'],
+              }),
+            },
+          );
+          assert.equal(patchRes.status, 200);
+        }
+        return { status: 'completed', summary: 'ok' };
+      },
+    });
+    assert.equal(liveToolRun.status, 'blocked');
+    assert.equal(liveToolRun.runtimeResolutions.length, 2);
+    assert.equal(liveToolRun.runtimeResolutions[1]?.strategy, 'denied');
+    assert.equal(liveToolRun.transitionsHistory.at(-1)?.kind, 'admission_denied');
+  } finally {
+    await jsonReqApproved(
+      `/api/projects/${encodeURIComponent(projectId)}`,
+      'project.delete',
+      projectId,
+      { method: 'DELETE' },
+    );
+    fs.rmSync(projectDir, { recursive: true, force: true });
   }
 });

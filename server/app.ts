@@ -89,7 +89,16 @@ import { listKnowledgeDocuments, readApprovedKnowledgeDocument } from './knowled
 import { loadKnowledgeSchemas } from './orchestration/contractValidator';
 import { runTeamExecution } from './orchestration/teamOrchestrator';
 import { getBuiltinLinearAuditPlaybook, validatePlaybook } from './orchestration/playbookValidator';
-import { cancelPlaybookRun, getPlaybookRun, listPlaybookRuns, runPlaybook } from './orchestration/playbookEngine';
+import {
+  awaitPlaybookRun,
+  cancelPlaybookRun,
+  getPlaybookRun,
+  listPlaybookRuns,
+  revokePlaybookDecisionAccess,
+  runPlaybook,
+  submitPlaybookDecision,
+} from './orchestration/playbookEngine';
+import { listBuiltinPayloadSchemaIds } from './orchestration/playbookSchemaRegistry';
 import { getEffectiveRoleContracts, ROLE_CONTRACTS } from './orchestration/roleContracts';
 import { inspectMcpServer } from './orchestration/mcpInspector';
 import { runLifecycleHooks } from './orchestration/hookRunner';
@@ -1372,14 +1381,18 @@ export function createApiApp(
       res.setHeader('Cache-Control', 'no-store');
       res.json({
         ok: true,
-        draftOnly: true,
-        engineImplemented: false,
-        runtimeStatus: 'experimental-partial',
+        draftOnly: false,
+        engineImplemented: true,
+        runtimeStatus: 'implemented',
         validatorImplemented: true,
         experimentalRunnerImplemented: true,
         conditionalTransitionsImplemented: true,
         fanOutImplemented: true,
-        decisionPointWaitImplemented: false,
+        decisionPointWaitImplemented: true,
+        schemaRefValidationImplemented: true,
+        executionControlLayerImplemented: true,
+        runtimeResolverImplemented: true,
+        builtinPayloadSchemas: listBuiltinPayloadSchemaIds(),
         markdownPath: markdownRel,
         schemaPath: schemaRel,
         markdown,
@@ -1408,6 +1421,7 @@ export function createApiApp(
         rootDir,
         projectAllowedTools: project?.allowedTools,
         strictAdmission: req.body?.strictAdmission === true,
+        strictSchemaRef: req.body?.strictSchemaRef === true,
       });
       res.setHeader('Cache-Control', 'no-store');
       res.status(validation.ok ? 200 : 400).json({
@@ -1451,6 +1465,7 @@ export function createApiApp(
       rootDir,
       projectAllowedTools: projectId ? getProjectById(projectId)?.allowedTools : undefined,
       strictAdmission: false,
+      strictSchemaRef: req.body?.strictSchemaRef !== false,
     });
     if (!validation.ok) {
       res.status(400).json({
@@ -1464,8 +1479,11 @@ export function createApiApp(
     const controller = new AbortController();
     const operationSignal = res.locals.operationSignal as AbortSignal | undefined;
     const requestSignal = operationSignal ? AbortSignal.any([controller.signal, operationSignal]) : controller.signal;
+    let respondedWaiting = false;
     res.on('close', () => {
-      if (!res.writableEnded) controller.abort(new Error('Клиент прервал запуск Playbook.'));
+      if (!res.writableEnded && !respondedWaiting) {
+        controller.abort(new Error('Клиент прервал запуск Playbook.'));
+      }
     });
 
     try {
@@ -1480,20 +1498,35 @@ export function createApiApp(
         projectId,
         inputs,
         context,
+        allowSideEffects: req.body?.allowSideEffects !== false,
+        allowCriticalActions: req.body?.allowCriticalActions === true,
+        strictSchemaRef: req.body?.strictSchemaRef !== false,
+        strictAgentChoice: req.body?.strictAgentChoice === true,
         parentOperationId: res.locals.operationId as string | undefined,
         sessionId: req.header('X-OneCore-Session-Id') || undefined,
         messageId: req.header('X-OneCore-Message-Id') || undefined,
         rootDir,
         signal: requestSignal,
+        onWaitingDecision: (pausedRun) => {
+          if (!respondedWaiting && !res.destroyed && !res.writableEnded) {
+            respondedWaiting = true;
+            res.json({
+              ok: true,
+              waitingDecision: true,
+              run: pausedRun,
+            });
+          }
+        },
       });
-      if (!res.destroyed) {
+      if (!respondedWaiting && !res.destroyed && !res.writableEnded) {
         res.json({
           ok: run.status === 'completed',
+          waitingDecision: false,
           run,
         });
       }
     } catch (error) {
-      if (res.destroyed) return;
+      if (respondedWaiting || res.destroyed || res.writableEnded) return;
       res.status(400).json({
         ok: false,
         error: error instanceof Error ? error.message : 'Ошибка выполнения Playbook Engine.',
@@ -1518,6 +1551,68 @@ export function createApiApp(
     res.json({ ok: true, run });
   });
 
+  app.post('/api/intelligence/playbook/runs/:runId/decision', async (req, res) => {
+    const runId = String(req.params.runId ?? '').trim();
+    if (!requireSideEffectApproval(req, res, 'agent.playbook-run', `decision:${runId || 'unknown'}`)) {
+      return;
+    }
+    const optionId = typeof req.body?.optionId === 'string' ? req.body.optionId.trim() : '';
+    if (!optionId) {
+      res.status(400).json({ ok: false, error: 'Требуется непустой optionId для DecisionPoint.' });
+      return;
+    }
+    const result = submitPlaybookDecision(runId, {
+      decisionPointId: typeof req.body?.decisionPointId === 'string' ? req.body.decisionPointId.trim() : undefined,
+      optionId,
+      actor: typeof req.body?.actor === 'string' ? req.body.actor : 'human.operator',
+      rationale: typeof req.body?.rationale === 'string' ? req.body.rationale : undefined,
+    });
+    if (!result.ok) {
+      res.status(result.statusCode || 400).json({
+        ok: false,
+        error: result.error || 'Не удалось применить решение.',
+        ...(result.run ? { run: result.run } : {}),
+      });
+      return;
+    }
+    await Promise.race([
+      awaitPlaybookRun(runId),
+      new Promise<void>((resolve) => setTimeout(resolve, 400)),
+    ]);
+    res.json({
+      ok: true,
+      run: getPlaybookRun(runId),
+    });
+  });
+
+  app.post('/api/intelligence/playbook/runs/:runId/revoke', async (req, res) => {
+    const runId = String(req.params.runId ?? '').trim();
+    if (!requireSideEffectApproval(req, res, 'agent.playbook-run', `revoke:${runId || 'unknown'}`)) {
+      return;
+    }
+    const reason =
+      typeof req.body?.reason === 'string' && req.body.reason.trim()
+        ? req.body.reason.trim()
+        : 'Доступ отозван оператором во время ожидания DecisionPoint.';
+    const result = revokePlaybookDecisionAccess(runId, reason);
+    if (!result.ok) {
+      res.status(result.statusCode || 400).json({
+        ok: false,
+        error: result.error || 'Не удалось отозвать доступ.',
+        ...(result.run ? { run: result.run } : {}),
+      });
+      return;
+    }
+    await Promise.race([
+      awaitPlaybookRun(runId),
+      new Promise<void>((resolve) => setTimeout(resolve, 400)),
+    ]);
+    res.json({
+      ok: true,
+      run: getPlaybookRun(runId),
+    });
+  });
+
   app.post('/api/intelligence/playbook/runs/:runId/cancel', (req, res) => {
     const runId = String(req.params.runId ?? '').trim();
     if (!requireSideEffectApproval(req, res, 'agent.playbook-run', `cancel:${runId || 'unknown'}`)) {
@@ -1528,7 +1623,7 @@ export function createApiApp(
       res.status(404).json({ ok: false, error: 'Прогон Playbook не найден.' });
       return;
     }
-    if (existing.status !== 'running') {
+    if (existing.status !== 'running' && existing.status !== 'waiting_decision') {
       res.status(409).json({ ok: false, error: 'Прогон Playbook уже завершён.', run: existing });
       return;
     }

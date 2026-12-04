@@ -321,7 +321,7 @@ export const NAV_GROUPS: NavigationGroup[] = [
         section: 'intelligence-library',
         subItems: [
           { id: 'sub-intel-fund', label: 'Фундамент', icon: 'brain', tab: 'instructions', section: 'intelligence-library', intelligenceSection: 'fundament' },
-          { id: 'sub-intel-playbook', label: 'Playbook (Draft)', icon: 'workflow', tab: 'instructions', section: 'intelligence-library', intelligenceSection: 'playbook' },
+          { id: 'sub-intel-playbook', label: 'Playbook Engine', icon: 'workflow', tab: 'instructions', section: 'intelligence-library', intelligenceSection: 'playbook' },
           { id: 'sub-intel-exec', label: 'Исполнение', icon: 'terminal', tab: 'instructions', section: 'intelligence-library', intelligenceSection: 'execution' },
           { id: 'sub-intel-deleg', label: 'Делегирование', icon: 'users', tab: 'instructions', section: 'intelligence-library', intelligenceSection: 'delegation' },
           { id: 'sub-intel-ctx', label: 'Контекст', icon: 'folder', tab: 'instructions', section: 'intelligence-library', intelligenceSection: 'context' },

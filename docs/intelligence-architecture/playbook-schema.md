@@ -1,12 +1,12 @@
 # Playbook Schema
 
-Статус: **Draft**. Структура и правила спецификации определены; в runtime реализован экспериментальный частичный контур Playbook Engine (`playbookValidator`, условные `transitions`, ограниченный `fan_out` с защитой от runaway). Интерактивное ожидание `DecisionPoint` (pause/resume) ещё не реализовано.
+Статус: **Approved**. Структура, JSON Schema 2020-12 и полный runtime-контур Playbook Engine реализованы и проверены: статический и графовый валидатор (`playbookValidator`), preflight `Execution Snapshot` + динамический `Runtime Resolver`, runtime-валидация payload по `schema_ref` (`playbookSchemaRegistry`), интерактивное ожидание `DecisionPoint` / `WaitPolicy` (pause/resume, timeout, cancel, revoke) и безопасный исполнитель `execution` с Control Layer (`playbookEngine`).
 
 ## 1. Назначение и область действия
 
 Playbook — версионируемый сценарий выполнения Intent. Он описывает входы, требования к контексту, фазы, выбор исполнителей, переходы, результаты, бюджеты, эскалацию и наблюдаемость. Playbook не содержит копий системных промптов и не выдаёт исполнителю права доступа. Фактические права определяются runtime-контрактами и механизмами разрешений.
 
-JSON Schema находится в `docs/intelligence-architecture/schemas/playbook.v1.schema.json`. Она является отдельной проектной схемой и намеренно не размещается в `docs/knowledge/schemas/`: загрузчик approved v1 runtime-схем `loadKnowledgeSchemas()` не должен автоматически подхватывать Draft Playbook.
+JSON Schema находится в `docs/intelligence-architecture/schemas/playbook.v1.schema.json`. Она является канонической спецификацией Playbook v1 и проверяется `playbookValidator` / `playbookEngine` отдельно от `docs/knowledge/schemas/`, чтобы загрузчик `loadKnowledgeSchemas()` обслуживал контракты Handoff/WorkerResult v1 без смешения пространств имён.
 
 ## 2. Корневой объект
 
@@ -227,12 +227,12 @@ DecisionOption — закрытый объект `{ id: string, description: str
 
 ## 12. Статус и итоги
 
-Спецификация, Draft JSON Schema Draft 2020-12 и контрактные тесты созданы. В runtime работает экспериментальный частичный контур (`server/orchestration/playbookValidator.ts` и `server/orchestration/playbookEngine.ts`), поддерживающий строгую валидацию схемы и графа, условные переходы (`transitions` + Expression DSL) и контролируемое параллельное разветвление `fan_out` с защитой от runaway и эскалацией на `Manager`.
+Спецификация переведена в статус **Approved**. Все ключевые требования Playbook v1 реализованы в runtime и подтверждены интеграционными тестами:
+- JSON Schema Draft 2020-12 + статический/графовый валидатор и допуск `hasAll` (`server/orchestration/playbookValidator.ts`);
+- runtime-валидация `inputs` и `expected_outputs` по версионированным `schema_ref` (`server/orchestration/playbookSchemaRegistry.ts`);
+- preflight-снимок кандидатов `Execution Snapshot` (без преждевременной фиксации выбора) и динамический `Runtime Resolver` для `fixed` / `system_choice` / `agent_choice` (`server/orchestration/playbookResolver.ts`);
+- условные переходы `transitions` + Expression DSL, ограниченный параллельный `fan_out` с изоляцией артефактов и эскалацией на `role.manager`;
+- интерактивное ожидание `DecisionPoint` (`awaits_external_input`) с `WaitPolicy` (`timeout_ms`, `on_timeout`, `on_cancel=cancelled`, `on_revoked`) и атомарным победителем гонки событий (`submitPlaybookDecision`, `revokePlaybookDecisionAccess`, `cancelPlaybookRun`);
+- безопасный встроенный исполнитель `execution` с Control Layer (проверка `read_only`, `allowSideEffects`, `ROLE_CONTRACTS` / `isProjectToolAllowed`, guardrails `godModeGuard` и подтверждённая запись/запуск команд через `projectAgent`).
 
-Документ сохраняет статус **Draft**, так как следующие требования спецификации ещё не реализованы полностью в runtime:
-- интерактивное ожидание `DecisionPoint` (`awaits_external_input` pause/resume и `WaitPolicy` timeout/revoked);
-- валидация фактического содержимого `inputs` и `expected_outputs` по версионированным `schema_ref` (сейчас проверяется только наличие ключей);
-- встроенный исполнитель фаз `activity_type: execution` (по умолчанию блокируется, если вызывающий код не передал `phaseExecutors.execution`);
-- динамический `Runtime Resolver` для выбора между несколькими кандидатами в режимах `agent_choice` / `system_choice`.
-
-Схема намеренно расположена вне `docs/knowledge/schemas/` и не включается в `loadKnowledgeSchemas()`, который обслуживает только approved v1 runtime-контракты Agent Handoff и Worker Result.
+Схема расположена в `docs/intelligence-architecture/schemas/playbook.v1.schema.json` и используется `playbookValidator`, тогда как `loadKnowledgeSchemas()` в `docs/knowledge/schemas/` по-прежнему обслуживает approved v1 runtime-контракты Agent Handoff и Worker Result.

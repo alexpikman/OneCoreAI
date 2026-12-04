@@ -3,11 +3,19 @@ import { recordAgentEvent, runWithAgentOperationContext } from '../agentJournal'
 import { readApprovedKnowledgeDocument } from '../knowledgeManager';
 import { cancelOperation, finishOperation, startOperation } from '../operationRegistry';
 import { isProjectToolAllowed } from '../permissionManager';
-import { listProjectFiles, readProjectFile } from '../projectAgent';
+import { execProjectCommand, listProjectFiles, readProjectFile, writeProjectFile } from '../projectAgent';
 import { getProjectById } from '../projectsManager';
 import { readOccConfig } from '../occ/occManager';
 import type { AgentHandoffContract, AgentHandoffFileEntry, WorkerResultContract } from '../../src/types/onecore';
 import { validateAgentHandoff, validateWorkerResult } from './contractValidator';
+import { evaluateCriticalActionRisk } from './godModeGuard';
+import { validatePayloadAgainstSchemaRef } from './playbookSchemaRegistry';
+import {
+  createPlaybookExecutionSnapshot,
+  resolvePhaseRuntimeCandidate,
+  type AgentChoiceProposal,
+  type RuntimeResolutionRecord,
+} from './playbookResolver';
 import {
   checkPhaseRoleAdmission,
   isPlaybookTerminalState,
@@ -16,6 +24,7 @@ import {
   MAX_FAN_OUT_DEPTH,
   type PhaseAdmissionResult,
   type PlaybookActivityType,
+  type PlaybookDecisionPoint,
   type PlaybookDefinition,
   type PlaybookExpression,
   type PlaybookExpressionOperand,
@@ -26,7 +35,45 @@ import {
 } from './playbookValidator';
 
 export type PlaybookTerminalOutcome = PlaybookTerminalState | 'partial';
-export type PlaybookRunStatus = 'running' | PlaybookTerminalOutcome;
+export type PlaybookRunStatus = 'running' | 'waiting_decision' | PlaybookTerminalOutcome;
+
+export interface PlaybookPendingDecision {
+  decisionPointId: string;
+  phaseId: string;
+  description: string;
+  options: Array<{ id: string; description: string }>;
+  defaultOptionId?: string;
+  enteredAt: string;
+  timeoutMs: number;
+  expiresAt: string;
+  onTimeout: 'blocked' | 'failed' | 'escalated';
+  onCancel: 'cancelled';
+  onRevoked: 'blocked' | 'escalated';
+}
+
+export interface PlaybookDecisionRecord {
+  decisionPointId: string;
+  phaseId: string;
+  optionId: string;
+  outcome: 'resolved' | 'timeout' | 'cancelled' | 'revoked';
+  resolvedBy?: 'external_user' | 'context' | 'default' | 'handler' | 'auto';
+  actor?: string;
+  rationale?: string;
+  durationMs: number;
+  timestamp: string;
+}
+
+export interface PlaybookExecutionAction {
+  type: 'write_file' | 'run_command' | 'proposal';
+  path?: string;
+  content?: string;
+  expectedSha256?: string | null;
+  summary?: string;
+  command?: string;
+  timeoutMs?: number;
+  dryRun?: boolean;
+  allowCritical?: boolean;
+}
 
 export interface PlaybookFanOutBranchRecord {
   branchId: string;
@@ -76,6 +123,8 @@ export interface PlaybookPhaseExecutionRecord {
   handoff?: AgentHandoffContract;
   workerResult?: WorkerResultContract;
   validationErrors?: string[];
+  runtimeResolution?: RuntimeResolutionRecord;
+  decisionPoint?: PlaybookDecisionRecord;
   selectedTransition?: {
     when: string;
     target: string;
@@ -108,7 +157,9 @@ export interface PlaybookTransitionRecord {
     | 'budget_limit'
     | 'fan_out_limit'
     | 'cancelled'
-    | 'admission_denied';
+    | 'admission_denied'
+    | 'decision_timeout'
+    | 'decision_revoked';
   conditionResult?: boolean;
   reason?: string;
   timestamp: string;
@@ -123,8 +174,16 @@ export interface PlaybookRunState {
   projectId?: string;
   status: PlaybookRunStatus;
   currentPhaseId: string | null;
+  snapshot: {
+    snapshotId: string;
+    createdAt: string;
+    candidatesByPhase: Record<string, Array<{ roleId: string; specialization: string }>>;
+  };
+  runtimeResolutions: RuntimeResolutionRecord[];
   phaseHistory: PlaybookPhaseExecutionRecord[];
   transitionsHistory: PlaybookTransitionRecord[];
+  decisionHistory: PlaybookDecisionRecord[];
+  pendingDecision: PlaybookPendingDecision | null;
   escalations: PlaybookEscalationRecord[];
   context: Record<string, unknown>;
   artifacts: Record<string, unknown>;
@@ -180,6 +239,7 @@ export interface PlaybookPhaseOutcome {
   summary: string;
   artifactsPatch?: Record<string, unknown>;
   confirmedReadFiles?: string[];
+  confirmedWrittenFiles?: string[];
   confirmedChecks?: Array<{ command: string; exitCode: number }>;
   toolCallsUsed?: number;
   tokensUsed?: number;
@@ -205,15 +265,48 @@ export interface RunPlaybookInput {
   rootDir?: string;
   signal?: AbortSignal;
   roleProfiles?: Record<string, RoleAdmissionProfile>;
+  payloadSchemas?: Record<string, Record<string, unknown>>;
+  strictSchemaRef?: boolean;
+  allowSideEffects?: boolean;
+  allowCriticalActions?: boolean;
+  strictAgentChoice?: boolean;
   phaseExecutors?: Partial<Record<PlaybookActivityType, PlaybookPhaseExecutor>>;
   phaseHandler?: PlaybookPhaseExecutor;
+  runtimeResolverHandler?: (ctx: {
+    runId: string;
+    playbook: PlaybookDefinition;
+    phase: PlaybookPhase;
+    snapshotCandidates: Array<{ roleId: string; specialization: string }>;
+    context: Record<string, unknown>;
+    artifacts: Record<string, unknown>;
+  }) => Promise<AgentChoiceProposal | null>;
+  decisionHandler?: (ctx: {
+    runId: string;
+    playbook: PlaybookDefinition;
+    phase: PlaybookPhase;
+    decisionPoint: PlaybookDecisionPoint;
+    context: Record<string, unknown>;
+    artifacts: Record<string, unknown>;
+  }) => Promise<{ optionId: string; actor?: string; rationale?: string } | null>;
+  onWaitingDecision?: (run: PlaybookRunState) => void;
 }
+
+type DecisionWaitEvent =
+  | { kind: 'resolved'; optionId: string; actor?: string; rationale?: string }
+  | { kind: 'timeout'; reason: string }
+  | { kind: 'revoked'; reason: string }
+  | { kind: 'cancelled'; reason: string };
 
 const MAX_STORED_RUNS = 100;
 const runStore = new Map<string, PlaybookRunState>();
+const runCompletionPromises = new Map<string, Promise<PlaybookRunState>>();
 const activeControllers = new Map<string, {
   operationId: string;
   abort: (reason: string) => void;
+}>();
+const activeDecisionWaiters = new Map<string, {
+  decisionPoint: PlaybookDecisionPoint;
+  settle: (event: DecisionWaitEvent) => boolean;
 }>();
 
 const FORBIDDEN_PATH_SEGMENTS = new Set(['__proto__', 'constructor', 'prototype']);
@@ -348,9 +441,105 @@ export function listPlaybookRuns(limit = 50): PlaybookRunState[] {
     .map((item) => structuredClone(item));
 }
 
+export async function awaitPlaybookRun(runId: string): Promise<PlaybookRunState | null> {
+  const promise = runCompletionPromises.get(runId);
+  if (promise) {
+    return promise;
+  }
+  return getPlaybookRun(runId);
+}
+
+export function submitPlaybookDecision(
+  runId: string,
+  input: {
+    decisionPointId?: string;
+    optionId: string;
+    actor?: string;
+    rationale?: string;
+  },
+): { ok: boolean; error?: string; statusCode?: number; run?: PlaybookRunState } {
+  const run = runStore.get(runId);
+  if (!run) {
+    return { ok: false, statusCode: 404, error: 'Прогон Playbook не найден.' };
+  }
+  const waiter = activeDecisionWaiters.get(runId);
+  if (run.status !== 'waiting_decision' || !waiter) {
+    return {
+      ok: false,
+      statusCode: 409,
+      error: 'Прогон Playbook не находится в состоянии ожидания решения (waiting_decision).',
+      run: getPlaybookRun(runId) ?? undefined,
+    };
+  }
+  if (input.decisionPointId && input.decisionPointId !== waiter.decisionPoint.id) {
+    return {
+      ok: false,
+      statusCode: 400,
+      error: `Неверный decisionPointId "${input.decisionPointId}" (ожидается "${waiter.decisionPoint.id}").`,
+    };
+  }
+  const optionId = typeof input.optionId === 'string' ? input.optionId.trim() : '';
+  const optionExists = waiter.decisionPoint.options.some((opt) => opt.id === optionId);
+  if (!optionId || !optionExists) {
+    return {
+      ok: false,
+      statusCode: 400,
+      error: `Недопустимый вариант решения "${optionId}" для DecisionPoint "${waiter.decisionPoint.id}".`,
+    };
+  }
+  const accepted = waiter.settle({
+    kind: 'resolved',
+    optionId,
+    ...(typeof input.actor === 'string' && input.actor.trim() ? { actor: input.actor.trim() } : {}),
+    ...(typeof input.rationale === 'string' && input.rationale.trim() ? { rationale: input.rationale.trim() } : {}),
+  });
+  if (!accepted) {
+    return {
+      ok: false,
+      statusCode: 409,
+      error: 'Решение уже обработано (race/timeout/cancel/revoke).',
+      run: getPlaybookRun(runId) ?? undefined,
+    };
+  }
+  return { ok: true, statusCode: 200, run: getPlaybookRun(runId) ?? undefined };
+}
+
+export function revokePlaybookDecisionAccess(
+  runId: string,
+  reason = 'Доступ к ресурсу или проекту отозван во время ожидания DecisionPoint.',
+): { ok: boolean; error?: string; statusCode?: number; run?: PlaybookRunState } {
+  const run = runStore.get(runId);
+  if (!run) {
+    return { ok: false, statusCode: 404, error: 'Прогон Playbook не найден.' };
+  }
+  const waiter = activeDecisionWaiters.get(runId);
+  if (run.status !== 'waiting_decision' || !waiter) {
+    return {
+      ok: false,
+      statusCode: 409,
+      error: 'Отзыв доступа применим только к прогону в статусе waiting_decision.',
+      run: getPlaybookRun(runId) ?? undefined,
+    };
+  }
+  const accepted = waiter.settle({ kind: 'revoked', reason });
+  if (!accepted) {
+    return {
+      ok: false,
+      statusCode: 409,
+      error: 'Ожидание решения уже завершено.',
+      run: getPlaybookRun(runId) ?? undefined,
+    };
+  }
+  return { ok: true, statusCode: 200, run: getPlaybookRun(runId) ?? undefined };
+}
+
 export function cancelPlaybookRun(runId: string, reason = 'Выполнение Playbook отменено.'): boolean {
+  const waiter = activeDecisionWaiters.get(runId);
+  if (waiter) {
+    waiter.settle({ kind: 'cancelled', reason });
+  }
   const active = activeControllers.get(runId);
-  if (!active) return false;
+  if (!active) return Boolean(waiter);
   active.abort(reason);
   cancelOperation(active.operationId, reason);
   return true;
@@ -369,7 +558,51 @@ function throwIfAborted(signal: AbortSignal): void {
   }
 }
 
-function buildDefaultPhaseExecutors(rootDir: string): Record<PlaybookActivityType, PlaybookPhaseExecutor> {
+function extractExecutionActions(ctx: PlaybookPhaseContext): PlaybookExecutionAction[] {
+  const rawList: unknown[] = [];
+  const pushFrom = (candidate: unknown) => {
+    if (Array.isArray(candidate)) rawList.push(...candidate);
+    else if (isPlainObject(candidate)) rawList.push(candidate);
+  };
+
+  if (ctx.branchInput) {
+    pushFrom(ctx.branchInput.executionActions);
+    pushFrom(ctx.branchInput.executionAction);
+  }
+  pushFrom(ctx.context.executionActions);
+  pushFrom(ctx.context.executionAction);
+  if (isPlainObject(ctx.artifacts.execution_plan)) {
+    pushFrom(ctx.artifacts.execution_plan.actions);
+  }
+
+  return rawList
+    .filter((item): item is Record<string, unknown> => isPlainObject(item))
+    .map((item) => {
+      const actionType =
+        item.type === 'write_file' || item.type === 'run_command' || item.type === 'proposal'
+          ? item.type
+          : 'proposal';
+      return {
+        type: actionType,
+        path: typeof item.path === 'string' ? item.path : undefined,
+        content: typeof item.content === 'string' ? item.content : undefined,
+        expectedSha256:
+          typeof item.expectedSha256 === 'string' || item.expectedSha256 === null
+            ? item.expectedSha256
+            : undefined,
+        summary: typeof item.summary === 'string' ? item.summary : undefined,
+        command: typeof item.command === 'string' ? item.command : undefined,
+        timeoutMs: typeof item.timeoutMs === 'number' && item.timeoutMs > 0 ? item.timeoutMs : undefined,
+        dryRun: item.dryRun === true,
+        allowCritical: item.allowCritical === true,
+      };
+    });
+}
+
+function buildDefaultPhaseExecutors(
+  rootDir: string,
+  runtimeOptions?: { allowSideEffects?: boolean; allowCriticalActions?: boolean },
+): Record<PlaybookActivityType, PlaybookPhaseExecutor> {
   return {
     analysis: async (ctx) => {
       throwIfAborted(ctx.signal);
@@ -497,13 +730,303 @@ function buildDefaultPhaseExecutors(rootDir: string): Record<PlaybookActivityTyp
         return {
           status: 'blocked',
           summary: `Фаза execution "${ctx.phase.id}" помечена read_only=true и не может выполнять побочные действия.`,
-          error: 'Несовместимость activity_type=execution с read_only=true без пользовательского executor.',
+          error: 'Несовместимость activity_type=execution с read_only=true.',
         };
       }
+
+      if (Array.isArray(ctx.context.__revokedResources) && ctx.context.__revokedResources.length > 0) {
+        return {
+          status: 'blocked',
+          summary: `Доступ к ресурсу отозван — шаг execution "${ctx.phase.id}" заблокирован Control Layer.`,
+          error: 'Выполнение execution заблокировано: ресурс или полномочия отозваны.',
+        };
+      }
+
+      const actions = extractExecutionActions(ctx);
+      const mutatingActions = actions.filter((a) => !a.dryRun && (a.type === 'write_file' || a.type === 'run_command'));
+
+      // Safe default when no side-effecting actions requested: structured dry-run proposal + execution_report
+      if (mutatingActions.length === 0) {
+        const proposals = actions.length > 0
+          ? actions
+          : [{ type: 'proposal', summary: ctx.handoff.objective, dryRun: true }];
+        const executionReport = {
+          phaseId: ctx.phase.id,
+          roleId: ctx.admission.roleId,
+          mode: 'dry_run_proposal' as const,
+          status: 'completed' as const,
+          summary: `Подготовлен контролируемый план выполнения (dry-run proposal) для фазы "${ctx.phase.name}" без прямых мутаций ФС.`,
+          appliedActions: [],
+          proposals,
+          confirmedWrittenFiles: [],
+          confirmedChecks: [],
+        };
+        return {
+          status: 'completed',
+          summary: executionReport.summary,
+          confirmedReadFiles: [],
+          confirmedWrittenFiles: [],
+          confirmedChecks: [],
+          toolCallsUsed: 0,
+          artifactsPatch: {
+            execution_report: executionReport,
+            [`phase_${ctx.phase.id}`]: executionReport,
+          },
+        };
+      }
+
+      if (!runtimeOptions?.allowSideEffects) {
+        return {
+          status: 'blocked',
+          summary: `Control Layer заблокировал мутирующие действия фазы "${ctx.phase.id}": требуется явное разрешение allowSideEffects.`,
+          error: 'Побочные эффекты execution заблокированы (allowSideEffects=false).',
+        };
+      }
+
+      if (!ctx.projectId || !getProjectById(ctx.projectId)) {
+        return {
+          status: 'blocked',
+          summary: `Control Layer заблокировал execution фазы "${ctx.phase.id}": не подключён локальный проект.`,
+          error: 'Для write_file и run_command в Playbook требуется активный projectId.',
+        };
+      }
+
+      const appliedActions: Array<Record<string, unknown>> = [];
+      const proposals: Array<Record<string, unknown>> = [];
+      const confirmedWrittenFiles: string[] = [];
+      const confirmedChecks: Array<{ command: string; exitCode: number }> = [];
+      const workerChecks: WorkerResultContract['checks'] = [];
+      let toolCallsUsed = 0;
+
+      for (const action of actions) {
+        throwIfAborted(ctx.signal);
+
+        if (action.type === 'proposal' || action.dryRun) {
+          proposals.push({ ...action, dryRun: true });
+          continue;
+        }
+
+        if (toolCallsUsed >= ctx.budgetsRemaining.toolCalls) {
+          return {
+            status: 'blocked',
+            summary: `Превышен остаток бюджета toolCalls (${ctx.budgetsRemaining.toolCalls}) на фазе execution "${ctx.phase.id}".`,
+            confirmedWrittenFiles,
+            confirmedChecks,
+            toolCallsUsed,
+            error: 'Превышен бюджет toolCalls в Control Layer.',
+          };
+        }
+
+        if (action.type === 'write_file') {
+          if (ctx.admission.contract?.readOnly) {
+            return {
+              status: 'blocked',
+              summary: `Control Layer: роль "${ctx.admission.roleId}" является readOnly и не может выполнять write_file.`,
+              confirmedWrittenFiles,
+              confirmedChecks,
+              toolCallsUsed,
+              error: `Роль "${ctx.admission.roleId}" не допускает write_file.`,
+            };
+          }
+          if (
+            !ctx.admission.effectiveCapabilities.includes('write_file_proposal') ||
+            !isProjectToolAllowed(ctx.projectId, 'write_file')
+          ) {
+            return {
+              status: 'blocked',
+              summary: `Control Layer: отсутствует разрешение write_file / write_file_proposal для роли "${ctx.admission.roleId}".`,
+              confirmedWrittenFiles,
+              confirmedChecks,
+              toolCallsUsed,
+              error: 'Инструмент write_file отключён или не входит в контракт роли.',
+            };
+          }
+          const targetPath = typeof action.path === 'string' ? action.path.trim() : '';
+          if (!targetPath || typeof action.content !== 'string') {
+            return {
+              status: 'failed',
+              summary: 'Некорректные аргументы write_file (требуются path и content).',
+              confirmedWrittenFiles,
+              confirmedChecks,
+              toolCallsUsed,
+              error: 'Некорректный payload действия write_file.',
+            };
+          }
+
+          const risk = evaluateCriticalActionRisk({
+            toolName: 'write_project_file',
+            args: { path: targetPath, content: action.content },
+            authorityMode: action.allowCritical && runtimeOptions?.allowCriticalActions ? 'god-pro' : 'standard',
+          });
+          if (risk.critical) {
+            const riskMsg = `Control Layer (guardrail ${risk.rule?.id ?? 'critical'}): запись "${targetPath}" заблокирована (${risk.rule?.titleRu ?? 'критический файл/путь'}).`;
+            return {
+              status: 'blocked',
+              summary: riskMsg,
+              confirmedWrittenFiles,
+              confirmedChecks,
+              toolCallsUsed,
+              error: riskMsg,
+            };
+          }
+
+          const writeRes = writeProjectFile(
+            ctx.projectId,
+            targetPath,
+            action.content,
+            action.summary || `Playbook ${ctx.playbook.id} (${ctx.phase.id})`,
+            action.expectedSha256 ?? null,
+          );
+          toolCallsUsed += 1;
+          confirmedWrittenFiles.push(writeRes.path);
+          appliedActions.push({
+            type: 'write_file',
+            path: writeRes.path,
+            existedBefore: writeRes.existedBefore,
+            verified: writeRes.verification.verified,
+          });
+          continue;
+        }
+
+        if (action.type === 'run_command') {
+          if (
+            !ctx.admission.effectiveCapabilities.includes('run_command_proposal') ||
+            !isProjectToolAllowed(ctx.projectId, 'run_command')
+          ) {
+            return {
+              status: 'blocked',
+              summary: `Control Layer: отсутствует разрешение run_command / run_command_proposal для роли "${ctx.admission.roleId}".`,
+              confirmedWrittenFiles,
+              confirmedChecks,
+              toolCallsUsed,
+              error: 'Инструмент run_command отключён или не входит в контракт роли.',
+            };
+          }
+          const commandStr = typeof action.command === 'string' ? action.command.trim() : '';
+          if (!commandStr) {
+            return {
+              status: 'failed',
+              summary: 'Пустая команда в действии run_command.',
+              confirmedWrittenFiles,
+              confirmedChecks,
+              toolCallsUsed,
+              error: 'Пустая команда run_command.',
+            };
+          }
+
+          const risk = evaluateCriticalActionRisk({
+            toolName: 'run_project_command',
+            args: { command: commandStr },
+            authorityMode: 'standard',
+          });
+          if (
+            risk.critical &&
+            risk.rule &&
+            (risk.rule.id === 'god-rule-destructive-shell' || risk.rule.id === 'god-rule-outside-project') &&
+            !(action.allowCritical && runtimeOptions?.allowCriticalActions)
+          ) {
+            const riskMsg = `Control Layer (guardrail ${risk.rule.id}): команда "${commandStr}" заблокирована (${risk.rule.titleRu}).`;
+            return {
+              status: 'blocked',
+              summary: riskMsg,
+              confirmedWrittenFiles,
+              confirmedChecks,
+              toolCallsUsed,
+              error: riskMsg,
+            };
+          }
+
+          const cmdRes = await execProjectCommand(
+            ctx.projectId,
+            commandStr,
+            action.timeoutMs ?? 15000,
+            ctx.signal,
+          );
+          toolCallsUsed += 1;
+          confirmedChecks.push({ command: cmdRes.command, exitCode: cmdRes.exitCode });
+          workerChecks.push({
+            command: cmdRes.command,
+            status: cmdRes.cancelled ? 'skipped' : cmdRes.exitCode === 0 ? 'passed' : 'failed',
+            exitCode: cmdRes.exitCode,
+            output: (cmdRes.stdout || cmdRes.stderr || '').slice(0, 500),
+          });
+          appliedActions.push({
+            type: 'run_command',
+            command: cmdRes.command,
+            exitCode: cmdRes.exitCode,
+            timedOut: cmdRes.timedOut,
+            cancelled: cmdRes.cancelled,
+            durationMs: cmdRes.durationMs,
+            stdout: cmdRes.stdout.slice(0, 500),
+            stderr: cmdRes.stderr.slice(0, 500),
+          });
+
+          if (cmdRes.cancelled) {
+            return {
+              status: 'cancelled',
+              summary: `Выполнение команды "${cmdRes.command}" отменено.`,
+              confirmedWrittenFiles,
+              confirmedChecks,
+              toolCallsUsed,
+              workerResult: { checks: workerChecks },
+              error: 'Команда отменена.',
+            };
+          }
+          if (cmdRes.exitCode !== 0 || cmdRes.timedOut) {
+            const failMsg = `Команда "${cmdRes.command}" завершилась с exitCode=${cmdRes.exitCode}${cmdRes.timedOut ? ' (timeout)' : ''}.`;
+            const failReport = {
+              phaseId: ctx.phase.id,
+              roleId: ctx.admission.roleId,
+              mode: 'executed' as const,
+              status: 'failed' as const,
+              summary: failMsg,
+              appliedActions,
+              proposals,
+              confirmedWrittenFiles,
+              confirmedChecks,
+            };
+            return {
+              status: 'failed',
+              summary: failMsg,
+              confirmedWrittenFiles,
+              confirmedChecks,
+              toolCallsUsed,
+              workerResult: { checks: workerChecks },
+              artifactsPatch: {
+                execution_report: failReport,
+                [`phase_${ctx.phase.id}`]: failReport,
+              },
+              error: failMsg,
+            };
+          }
+        }
+      }
+
+      const executionReport = {
+        phaseId: ctx.phase.id,
+        roleId: ctx.admission.roleId,
+        mode: 'executed' as const,
+        status: 'completed' as const,
+        summary: `Control Layer выполнил шагов: ${appliedActions.length} (записано файлов: ${confirmedWrittenFiles.length}, проверок: ${confirmedChecks.length}).`,
+        appliedActions,
+        proposals,
+        confirmedWrittenFiles,
+        confirmedChecks,
+      };
+
       return {
-        status: 'blocked',
-        summary: `Для фазы execution "${ctx.phase.id}" не передан безопасный исполнитель шага.`,
-        error: 'Исполнение побочных эффектов в Playbook Engine требует явного executor/разрешения.',
+        status: 'completed',
+        summary: executionReport.summary,
+        confirmedReadFiles: [],
+        confirmedWrittenFiles,
+        confirmedChecks,
+        toolCallsUsed,
+        workerResult: { checks: workerChecks },
+        artifactsPatch: {
+          execution_report: executionReport,
+          written_files: confirmedWrittenFiles,
+          [`phase_${ctx.phase.id}`]: executionReport,
+        },
       };
     },
 
@@ -603,6 +1126,8 @@ export async function runPlaybook(input: RunPlaybookInput): Promise<PlaybookRunS
     projectAllowedTools: project?.allowedTools,
     roleProfiles: input.roleProfiles,
     strictAdmission: false,
+    payloadSchemas: input.payloadSchemas,
+    strictSchemaRef: input.strictSchemaRef === true,
   });
 
   if (!validation.ok || !validation.playbook) {
@@ -631,6 +1156,19 @@ export async function runPlaybook(input: RunPlaybookInput): Promise<PlaybookRunS
     ? { ...input.initialArtifacts }
     : {};
 
+  // Build immutable pre-run Execution Snapshot (without prematurely locking agent_choice / system_choice)
+  const executionSnapshot = createPlaybookExecutionSnapshot(playbook, {
+    projectAllowedTools: project?.allowedTools,
+    roleProfiles: input.roleProfiles,
+  });
+  const snapshotCandidatesSummary: Record<string, Array<{ roleId: string; specialization: string }>> = {};
+  for (const [pId, list] of Object.entries(executionSnapshot.candidatesByPhase)) {
+    snapshotCandidatesSummary[pId] = list.map((c) => ({
+      roleId: c.roleId,
+      specialization: c.specialization,
+    }));
+  }
+
   const occLimits = readOccConfig().orchestrationLimits;
   const effectiveMaxPhases = Math.min(playbook.budgets.max_phases, Math.max(1, occLimits.playbookDefaultMaxPhases));
   const effectiveMaxToolCalls = Math.min(playbook.budgets.max_tool_calls, Math.max(1, occLimits.playbookDefaultMaxToolCalls));
@@ -645,8 +1183,16 @@ export async function runPlaybook(input: RunPlaybookInput): Promise<PlaybookRunS
     projectId: input.projectId,
     status: 'running',
     currentPhaseId: playbook.entry_phase_id,
+    snapshot: {
+      snapshotId: executionSnapshot.snapshotId,
+      createdAt: executionSnapshot.createdAt,
+      candidatesByPhase: snapshotCandidatesSummary,
+    },
+    runtimeResolutions: [],
     phaseHistory: [],
     transitionsHistory: [],
+    decisionHistory: [],
+    pendingDecision: null,
     escalations: [],
     context: initialContext,
     artifacts: initialArtifacts,
@@ -696,19 +1242,44 @@ export async function runPlaybook(input: RunPlaybookInput): Promise<PlaybookRunS
     },
   });
 
-  const timeoutHandle = setTimeout(() => {
-    timedOutByBudget = true;
-    const msg = `Превышен бюджет длительности Playbook (${effectiveMaxDurationMs} мс).`;
-    localController.abort(new Error(msg));
-    cancelOperation(rootOpId, msg);
-  }, Math.max(1, effectiveMaxDurationMs));
+  // Pausable budget duration timer (does not fire while suspended on awaits_external_input DecisionPoint)
+  let timeoutHandle: ReturnType<typeof setTimeout> | null = null;
+  let activeRunSegmentStartMs = Date.now();
+  let accumulatedActiveMs = 0;
+
+  const pauseBudgetTimer = () => {
+    if (timeoutHandle) {
+      clearTimeout(timeoutHandle);
+      timeoutHandle = null;
+      accumulatedActiveMs += Math.max(0, Date.now() - activeRunSegmentStartMs);
+    }
+  };
+
+  const resumeBudgetTimer = () => {
+    if (timeoutHandle || localController.signal.aborted) return;
+    const remainingMs = Math.max(1, effectiveMaxDurationMs - accumulatedActiveMs);
+    activeRunSegmentStartMs = Date.now();
+    timeoutHandle = setTimeout(() => {
+      timedOutByBudget = true;
+      const msg = `Превышен бюджет длительности Playbook (${effectiveMaxDurationMs} мс).`;
+      localController.abort(new Error(msg));
+      cancelOperation(rootOpId, msg);
+    }, remainingMs);
+  };
+
+  resumeBudgetTimer();
 
   const recordLifecycleEvent = (params: {
     playbookEvent:
       | 'playbook.started'
+      | 'runtime.resolved'
       | 'phase.entered'
       | 'transition.evaluated'
       | 'phase.completed'
+      | 'decision_point.waiting'
+      | 'decision_point.resolved'
+      | 'decision_point.timeout'
+      | 'decision_point.revoked'
       | 'fan_out.started'
       | 'fan_out.branch_completed'
       | 'fan_out.limit_triggered'
@@ -771,10 +1342,12 @@ export async function runPlaybook(input: RunPlaybookInput): Promise<PlaybookRunS
   persistRunSnapshot(state);
 
   const finalize = (terminalStatus: PlaybookTerminalOutcome, stopReason: string, errorMsg: string | null = null): PlaybookRunState => {
-    clearTimeout(timeoutHandle);
+    pauseBudgetTimer();
+    activeDecisionWaiters.delete(runId);
     activeControllers.delete(runId);
     state.status = terminalStatus;
     state.currentPhaseId = null;
+    state.pendingDecision = null;
     state.stopReason = stopReason;
     state.error = errorMsg;
     state.finishedAt = new Date().toISOString();
@@ -801,6 +1374,7 @@ export async function runPlaybook(input: RunPlaybookInput): Promise<PlaybookRunS
         phasesExecuted: state.budgetsUsed.phasesExecuted,
         retriesUsed: state.budgetsUsed.retriesUsed,
         escalationsCount: state.escalations.length,
+        decisionsCount: state.decisionHistory.length,
       },
       traceActorType: 'verification',
       outputSummary: `${terminalStatus}: ${stopReason}`,
@@ -809,7 +1383,7 @@ export async function runPlaybook(input: RunPlaybookInput): Promise<PlaybookRunS
     return persistRunSnapshot(state);
   };
 
-  return runWithAgentOperationContext(
+  const runPromise = runWithAgentOperationContext(
     { operationId: rootOpId, sessionId: input.sessionId, messageId: input.messageId },
     async () => {
       recordLifecycleEvent({
@@ -821,10 +1395,13 @@ export async function runPlaybook(input: RunPlaybookInput): Promise<PlaybookRunS
         title: `Playbook запущен: ${playbook.name}`,
         summary: `Старт ${playbook.id} v${playbook.version} с фазы "${playbook.entry_phase_id}"`,
         phaseId: playbook.entry_phase_id,
+        details: {
+          snapshotId: executionSnapshot.snapshotId,
+        },
         inputSummary: JSON.stringify(sanitizeForObservability(initialContext)),
       });
 
-      // Validate required inputs & context requirements before first phase
+      // Validate required inputs & schema_ref payload schemas before first phase
       for (const spec of playbook.inputs) {
         if (spec.required && state.context[spec.id] === undefined) {
           return finalize(
@@ -832,6 +1409,25 @@ export async function runPlaybook(input: RunPlaybookInput): Promise<PlaybookRunS
             `Отсутствует обязательный вход Playbook "${spec.id}".`,
             `Отсутствует обязательный вход "${spec.id}".`,
           );
+        }
+        if (state.context[spec.id] !== undefined) {
+          const inputCheck = validatePayloadAgainstSchemaRef({
+            label: `input.${spec.id}`,
+            value: state.context[spec.id],
+            schemaRef: spec.schema_ref,
+            declaredType: spec.type,
+            rootDir,
+            customSchemas: input.payloadSchemas,
+            allowUnknownSchemaRef: input.strictSchemaRef === false,
+          });
+          if (!inputCheck.ok) {
+            const schemaErr = inputCheck.errors.join('; ');
+            return finalize(
+              'blocked',
+              `Вход Playbook "${spec.id}" не прошёл runtime-валидацию schema_ref: ${schemaErr}`,
+              schemaErr,
+            );
+          }
         }
       }
 
@@ -858,7 +1454,10 @@ export async function runPlaybook(input: RunPlaybookInput): Promise<PlaybookRunS
 
       const phaseMap = new Map(playbook.phases.map((p) => [p.id, p]));
       const phaseAttempts = new Map<string, number>();
-      const defaultExecutors = buildDefaultPhaseExecutors(rootDir);
+      const defaultExecutors = buildDefaultPhaseExecutors(rootDir, {
+        allowSideEffects: input.allowSideEffects === true,
+        allowCriticalActions: input.allowCriticalActions === true,
+      });
       let transitionStep = 0;
 
       const recordTransition = (entry: Omit<PlaybookTransitionRecord, 'step' | 'timestamp'>) => {
@@ -1002,6 +1601,364 @@ export async function runPlaybook(input: RunPlaybookInput): Promise<PlaybookRunS
         return null;
       };
 
+      const evaluatePhaseDecisionPoints = async (
+        phase: PlaybookPhase,
+        phaseRecord: PlaybookPhaseExecutionRecord,
+      ): Promise<{ terminal: PlaybookTerminalOutcome; reason: string; error: string | null } | null> => {
+        const phaseDecisionPoints = playbook.decision_points.filter((dp) => dp.phase_id === phase.id);
+        if (phaseDecisionPoints.length === 0) return null;
+
+        if (!isPlainObject(state.artifacts.decisions)) {
+          state.artifacts.decisions = {};
+        }
+        const decisionsArtifact = state.artifacts.decisions as Record<string, unknown>;
+
+        for (const dp of phaseDecisionPoints) {
+          if (!dp.awaits_external_input) {
+            const startedDpMs = Date.now();
+            let chosenOption: { optionId: string; resolvedBy: PlaybookDecisionRecord['resolvedBy']; actor?: string; rationale?: string } | null = null;
+
+            if (input.decisionHandler) {
+              const handlerChoice = await input.decisionHandler({
+                runId,
+                playbook,
+                phase,
+                decisionPoint: dp,
+                context: structuredClone(state.context),
+                artifacts: structuredClone(state.artifacts),
+              });
+              if (handlerChoice && dp.options.some((o) => o.id === handlerChoice.optionId)) {
+                chosenOption = {
+                  optionId: handlerChoice.optionId,
+                  resolvedBy: 'handler',
+                  actor: handlerChoice.actor,
+                  rationale: handlerChoice.rationale,
+                };
+              }
+            }
+
+            if (!chosenOption && isPlainObject(state.context.decisions)) {
+              const ctxChoice = state.context.decisions[dp.id];
+              if (typeof ctxChoice === 'string' && dp.options.some((o) => o.id === ctxChoice)) {
+                chosenOption = { optionId: ctxChoice, resolvedBy: 'context' };
+              }
+            }
+
+            if (!chosenOption) {
+              const fallbackId = dp.default_option_id ?? dp.options[0]?.id;
+              if (!fallbackId) {
+                return {
+                  terminal: 'blocked',
+                  reason: `DecisionPoint "${dp.id}" не содержит допустимых вариантов.`,
+                  error: `DecisionPoint "${dp.id}" не имеет вариантов выбора.`,
+                };
+              }
+              chosenOption = {
+                optionId: fallbackId,
+                resolvedBy: dp.default_option_id ? 'default' : 'auto',
+              };
+            }
+
+            const ts = new Date().toISOString();
+            const rec: PlaybookDecisionRecord = {
+              decisionPointId: dp.id,
+              phaseId: phase.id,
+              optionId: chosenOption.optionId,
+              outcome: 'resolved',
+              resolvedBy: chosenOption.resolvedBy,
+              ...(chosenOption.actor ? { actor: chosenOption.actor } : {}),
+              ...(chosenOption.rationale ? { rationale: chosenOption.rationale } : {}),
+              durationMs: Date.now() - startedDpMs,
+              timestamp: ts,
+            };
+            state.decisionHistory.push(rec);
+            phaseRecord.decisionPoint = rec;
+            decisionsArtifact[dp.id] = {
+              decisionPointId: dp.id,
+              phaseId: phase.id,
+              optionId: chosenOption.optionId,
+              resolvedBy: chosenOption.resolvedBy ?? 'auto',
+              ...(chosenOption.actor ? { actor: chosenOption.actor } : {}),
+              ...(chosenOption.rationale ? { rationale: chosenOption.rationale } : {}),
+              timestamp: ts,
+            };
+            state.artifacts.last_decision_option = chosenOption.optionId;
+            recordLifecycleEvent({
+              playbookEvent: 'decision_point.resolved',
+              operationId: rootOpId,
+              level: 'info',
+              status: 'info',
+              title: `Решение DecisionPoint (${dp.id}): ${chosenOption.optionId}`,
+              summary: `Автоматический выбор (${chosenOption.resolvedBy}): ${chosenOption.optionId}`,
+              phaseId: phase.id,
+              details: { decisionPointId: dp.id, optionId: chosenOption.optionId, awaitsExternalInput: false },
+            });
+            continue;
+          }
+
+          // External DecisionPoint with WaitPolicy pause/resume & atomic race winner
+          const waitPolicy = dp.wait_policy ?? {
+            timeout_ms: 60000,
+            on_timeout: 'blocked' as const,
+            on_cancel: 'cancelled' as const,
+            on_revoked: 'blocked' as const,
+          };
+
+          pauseBudgetTimer();
+          const waitStartMs = Date.now();
+          const enteredAt = new Date(waitStartMs).toISOString();
+          const expiresAt = new Date(waitStartMs + waitPolicy.timeout_ms).toISOString();
+
+          state.status = 'waiting_decision';
+          state.currentPhaseId = phase.id;
+          state.pendingDecision = {
+            decisionPointId: dp.id,
+            phaseId: phase.id,
+            description: dp.description,
+            options: dp.options.map((o) => ({ id: o.id, description: o.description })),
+            ...(dp.default_option_id ? { defaultOptionId: dp.default_option_id } : {}),
+            enteredAt,
+            timeoutMs: waitPolicy.timeout_ms,
+            expiresAt,
+            onTimeout: waitPolicy.on_timeout,
+            onCancel: waitPolicy.on_cancel,
+            onRevoked: waitPolicy.on_revoked,
+          };
+
+          const waitingSnapshot = persistRunSnapshot(state);
+          recordLifecycleEvent({
+            playbookEvent: 'decision_point.waiting',
+            operationId: rootOpId,
+            level: 'warning',
+            status: 'info',
+            title: `Ожидание решения (${dp.id}): ${dp.description}`,
+            summary: `Фаза "${phase.id}" переведена в waiting_decision (timeout=${waitPolicy.timeout_ms} мс, on_timeout=${waitPolicy.on_timeout}, on_revoked=${waitPolicy.on_revoked}).`,
+            phaseId: phase.id,
+            details: {
+              decisionPointId: dp.id,
+              timeoutMs: waitPolicy.timeout_ms,
+              onTimeout: waitPolicy.on_timeout,
+              onCancel: waitPolicy.on_cancel,
+              onRevoked: waitPolicy.on_revoked,
+            },
+          });
+
+          const waitEvent = await new Promise<DecisionWaitEvent>((resolveWait) => {
+            let settled = false;
+            let waitTimer: ReturnType<typeof setTimeout> | null = null;
+
+            const onAbort = () => {
+              const reason = combinedSignal.reason instanceof Error
+                ? combinedSignal.reason.message
+                : typeof combinedSignal.reason === 'string' && combinedSignal.reason
+                  ? combinedSignal.reason
+                  : 'Выполнение Playbook отменено во время ожидания решения.';
+              settle({ kind: 'cancelled', reason });
+            };
+
+            const settle = (ev: DecisionWaitEvent): boolean => {
+              if (settled) return false;
+              settled = true;
+              if (waitTimer) {
+                clearTimeout(waitTimer);
+                waitTimer = null;
+              }
+              combinedSignal.removeEventListener('abort', onAbort);
+              activeDecisionWaiters.delete(runId);
+              resolveWait(ev);
+              return true;
+            };
+
+            if (combinedSignal.aborted) {
+              onAbort();
+              return;
+            }
+
+            activeDecisionWaiters.set(runId, {
+              decisionPoint: dp,
+              settle,
+            });
+
+            combinedSignal.addEventListener('abort', onAbort, { once: true });
+
+            waitTimer = setTimeout(() => {
+              settle({
+                kind: 'timeout',
+                reason: `Истёк таймаут ожидания DecisionPoint "${dp.id}" (${waitPolicy.timeout_ms} мс).`,
+              });
+            }, Math.max(1, waitPolicy.timeout_ms));
+
+            try {
+              input.onWaitingDecision?.(waitingSnapshot);
+            } catch {
+              // Do not crash engine if notification listener throws
+            }
+
+            if (input.decisionHandler) {
+              void Promise.resolve(
+                input.decisionHandler({
+                  runId,
+                  playbook,
+                  phase,
+                  decisionPoint: dp,
+                  context: structuredClone(state.context),
+                  artifacts: structuredClone(state.artifacts),
+                }),
+              )
+                .then((choice) => {
+                  if (choice && dp.options.some((o) => o.id === choice.optionId)) {
+                    settle({
+                      kind: 'resolved',
+                      optionId: choice.optionId,
+                      actor: choice.actor,
+                      rationale: choice.rationale,
+                    });
+                  }
+                })
+                .catch(() => {
+                  // Ignore handler error unless signal aborts or timeout fires
+                });
+            }
+          });
+
+          state.pendingDecision = null;
+          const waitDurationMs = Date.now() - waitStartMs;
+          const ts = new Date().toISOString();
+
+          if (waitEvent.kind === 'resolved') {
+            state.status = 'running';
+            resumeBudgetTimer();
+            const rec: PlaybookDecisionRecord = {
+              decisionPointId: dp.id,
+              phaseId: phase.id,
+              optionId: waitEvent.optionId,
+              outcome: 'resolved',
+              resolvedBy: 'external_user',
+              ...(waitEvent.actor ? { actor: waitEvent.actor } : {}),
+              ...(waitEvent.rationale ? { rationale: waitEvent.rationale } : {}),
+              durationMs: waitDurationMs,
+              timestamp: ts,
+            };
+            state.decisionHistory.push(rec);
+            phaseRecord.decisionPoint = rec;
+            decisionsArtifact[dp.id] = {
+              decisionPointId: dp.id,
+              phaseId: phase.id,
+              optionId: waitEvent.optionId,
+              resolvedBy: 'external_user',
+              ...(waitEvent.actor ? { actor: waitEvent.actor } : {}),
+              ...(waitEvent.rationale ? { rationale: waitEvent.rationale } : {}),
+              timestamp: ts,
+            };
+            state.artifacts.last_decision_option = waitEvent.optionId;
+            persistRunSnapshot(state);
+            recordLifecycleEvent({
+              playbookEvent: 'decision_point.resolved',
+              operationId: rootOpId,
+              level: 'info',
+              status: 'info',
+              title: `DecisionPoint "${dp.id}" разрешён: ${waitEvent.optionId}`,
+              summary: `Пользователь выбрал "${waitEvent.optionId}" через ${waitDurationMs} мс.`,
+              phaseId: phase.id,
+              durationMs: waitDurationMs,
+              details: {
+                decisionPointId: dp.id,
+                optionId: waitEvent.optionId,
+                ...(waitEvent.actor ? { actor: waitEvent.actor } : {}),
+              },
+            });
+            continue;
+          }
+
+          if (waitEvent.kind === 'timeout') {
+            const rec: PlaybookDecisionRecord = {
+              decisionPointId: dp.id,
+              phaseId: phase.id,
+              optionId: '__timeout__',
+              outcome: 'timeout',
+              durationMs: waitDurationMs,
+              timestamp: ts,
+            };
+            state.decisionHistory.push(rec);
+            phaseRecord.decisionPoint = rec;
+            recordLifecycleEvent({
+              playbookEvent: 'decision_point.timeout',
+              operationId: rootOpId,
+              level: waitPolicy.on_timeout === 'failed' ? 'error' : 'warning',
+              status: 'failed',
+              title: `Таймаут DecisionPoint "${dp.id}" -> ${waitPolicy.on_timeout}`,
+              summary: waitEvent.reason,
+              phaseId: phase.id,
+              durationMs: waitDurationMs,
+              details: { decisionPointId: dp.id, onTimeout: waitPolicy.on_timeout },
+            });
+            const terminal = applyTarget(phase.id, waitPolicy.on_timeout, 'decision_timeout', waitEvent.reason);
+            return {
+              terminal: terminal ?? waitPolicy.on_timeout,
+              reason: waitEvent.reason,
+              error: waitEvent.reason,
+            };
+          }
+
+          if (waitEvent.kind === 'revoked') {
+            const prevRevoked = Array.isArray(state.context.__revokedResources)
+              ? state.context.__revokedResources
+              : [];
+            state.context.__revokedResources = [...prevRevoked, dp.id];
+            const rec: PlaybookDecisionRecord = {
+              decisionPointId: dp.id,
+              phaseId: phase.id,
+              optionId: '__revoked__',
+              outcome: 'revoked',
+              rationale: waitEvent.reason,
+              durationMs: waitDurationMs,
+              timestamp: ts,
+            };
+            state.decisionHistory.push(rec);
+            phaseRecord.decisionPoint = rec;
+            recordLifecycleEvent({
+              playbookEvent: 'decision_point.revoked',
+              operationId: rootOpId,
+              level: 'error',
+              status: 'failed',
+              title: `Доступ отозван для DecisionPoint "${dp.id}" -> ${waitPolicy.on_revoked}`,
+              summary: waitEvent.reason,
+              phaseId: phase.id,
+              durationMs: waitDurationMs,
+              details: { decisionPointId: dp.id, onRevoked: waitPolicy.on_revoked },
+            });
+            const terminal = applyTarget(phase.id, waitPolicy.on_revoked, 'decision_revoked', waitEvent.reason);
+            return {
+              terminal: terminal ?? waitPolicy.on_revoked,
+              reason: waitEvent.reason,
+              error: waitEvent.reason,
+            };
+          }
+
+          // waitEvent.kind === 'cancelled'
+          const rec: PlaybookDecisionRecord = {
+            decisionPointId: dp.id,
+            phaseId: phase.id,
+            optionId: '__cancelled__',
+            outcome: 'cancelled',
+            rationale: waitEvent.reason,
+            durationMs: waitDurationMs,
+            timestamp: ts,
+          };
+          state.decisionHistory.push(rec);
+          phaseRecord.decisionPoint = rec;
+          cancelOperation(rootOpId, waitEvent.reason);
+          applyTarget(phase.id, waitPolicy.on_cancel, 'cancelled', waitEvent.reason);
+          return {
+            terminal: waitPolicy.on_cancel,
+            reason: waitEvent.reason,
+            error: null,
+          };
+        }
+
+        return null;
+      };
+
       try {
         while (state.currentPhaseId) {
           if (combinedSignal.aborted) {
@@ -1058,13 +2015,41 @@ export async function runPlaybook(input: RunPlaybookInput): Promise<PlaybookRunS
           const currentAttempt = prevAttempts + 1;
           phaseAttempts.set(phase.id, currentAttempt);
 
-          // Admission check before phase execution
+          // Dynamic Runtime Resolver against immutable Execution Snapshot + live project constraints
           const currentProjectTools = input.projectId ? getProjectById(input.projectId)?.allowedTools : undefined;
-          const admission = checkPhaseRoleAdmission(phase, {
-            projectAllowedTools: currentProjectTools,
-            roleProfiles: input.roleProfiles,
-          });
+          let agentProposal: AgentChoiceProposal | null = null;
+          if (phase.selection === 'agent_choice') {
+            if (input.runtimeResolverHandler) {
+              agentProposal = await input.runtimeResolverHandler({
+                runId,
+                playbook,
+                phase,
+                snapshotCandidates: snapshotCandidatesSummary[phase.id] ?? [],
+                context: structuredClone(state.context),
+                artifacts: structuredClone(state.artifacts),
+              });
+            } else if (isPlainObject(state.context.agent_choices) && isPlainObject(state.context.agent_choices[phase.id])) {
+              const rawProposal = state.context.agent_choices[phase.id] as Record<string, unknown>;
+              agentProposal = {
+                role: typeof rawProposal.role === 'string' ? rawProposal.role : undefined,
+                specialization: typeof rawProposal.specialization === 'string' ? rawProposal.specialization : undefined,
+                reason: typeof rawProposal.reason === 'string' ? rawProposal.reason : undefined,
+              };
+            }
+          }
 
+          const resolvedRuntime = resolvePhaseRuntimeCandidate({
+            snapshot: executionSnapshot,
+            phase,
+            projectAllowedTools: currentProjectTools,
+            agentChoice: agentProposal,
+            context: state.context,
+            strictAgentChoice: input.strictAgentChoice === true,
+          });
+          const admission = resolvedRuntime.admission;
+          state.runtimeResolutions.push(resolvedRuntime.resolution);
+
+          const resolvedRoleLabel = admission.admitted ? admission.roleId : phase.role;
           const childOpId = `${rootOpId}-${phase.id}-a${currentAttempt}`;
           state.childOperationIds.push(childOpId);
           const childSignal = startOperation({
@@ -1080,6 +2065,26 @@ export async function runPlaybook(input: RunPlaybookInput): Promise<PlaybookRunS
           const phaseStartedAt = new Date(phaseStartedMs).toISOString();
 
           recordLifecycleEvent({
+            playbookEvent: 'runtime.resolved',
+            operationId: childOpId,
+            parentOperationId: rootOpId,
+            category: 'subagent',
+            level: resolvedRuntime.admitted ? 'info' : 'warning',
+            status: resolvedRuntime.admitted ? 'info' : 'failed',
+            title: `Runtime Resolver [${phase.selection}]: ${resolvedRuntime.admitted ? `${resolvedRuntime.candidate?.roleId}/${resolvedRuntime.candidate?.specialization}` : 'отклонён'}`,
+            summary: resolvedRuntime.resolution.reason,
+            phaseId: phase.id,
+            details: {
+              snapshotId: executionSnapshot.snapshotId,
+              selectionMode: phase.selection,
+              strategy: resolvedRuntime.resolution.strategy,
+              selectedRoleId: resolvedRuntime.resolution.selectedRoleId,
+              selectedSpecialization: resolvedRuntime.resolution.selectedSpecialization,
+            },
+            traceActorType: 'runtime',
+          });
+
+          recordLifecycleEvent({
             playbookEvent: 'phase.entered',
             operationId: childOpId,
             parentOperationId: rootOpId,
@@ -1087,15 +2092,17 @@ export async function runPlaybook(input: RunPlaybookInput): Promise<PlaybookRunS
             level: 'info',
             status: 'running',
             title: `Фаза [${phase.activity_type}]: ${phase.name}`,
-            summary: `Вход в фазу "${phase.id}" (попытка ${currentAttempt}, роль ${phase.role})`,
+            summary: `Вход в фазу "${phase.id}" (попытка ${currentAttempt}, роль ${resolvedRoleLabel}${resolvedRuntime.candidate ? ` / ${resolvedRuntime.candidate.specialization}` : ''})`,
             phaseId: phase.id,
             details: {
               activityType: phase.activity_type,
-              role: phase.role,
+              role: resolvedRoleLabel,
+              selection: phase.selection,
+              specialization: resolvedRuntime.candidate?.specialization ?? null,
               attempt: currentAttempt,
               readOnly: phase.read_only,
             },
-            traceActorId: phase.role,
+            traceActorId: resolvedRoleLabel,
             traceActorType: 'agent',
           });
 
@@ -1106,7 +2113,7 @@ export async function runPlaybook(input: RunPlaybookInput): Promise<PlaybookRunS
               phaseId: phase.id,
               phaseName: phase.name,
               activityType: phase.activity_type,
-              roleId: phase.role,
+              roleId: resolvedRoleLabel,
               operationId: childOpId,
               attempt: currentAttempt,
               status: 'blocked',
@@ -1114,6 +2121,7 @@ export async function runPlaybook(input: RunPlaybookInput): Promise<PlaybookRunS
               finishedAt: new Date().toISOString(),
               durationMs: Date.now() - phaseStartedMs,
               summary: `Допуск роли отклонён: ${admissionReason}`,
+              runtimeResolution: resolvedRuntime.resolution,
               error: admissionReason,
             });
             recordLifecycleEvent({
@@ -1127,7 +2135,7 @@ export async function runPlaybook(input: RunPlaybookInput): Promise<PlaybookRunS
               summary: admissionReason,
               phaseId: phase.id,
               durationMs: Date.now() - phaseStartedMs,
-              traceActorId: phase.role,
+              traceActorId: resolvedRoleLabel,
               traceActorType: 'verification',
             });
             const fallbackTarget = phase.on_failure?.target ?? 'blocked';
@@ -1158,6 +2166,7 @@ export async function runPlaybook(input: RunPlaybookInput): Promise<PlaybookRunS
                 finishedAt: new Date().toISOString(),
                 durationMs: Date.now() - phaseStartedMs,
                 summary: entryMsg,
+                runtimeResolution: resolvedRuntime.resolution,
                 error: entryMsg,
               });
               const fallbackTarget = phase.on_failure?.target ?? 'blocked';
@@ -1187,7 +2196,7 @@ export async function runPlaybook(input: RunPlaybookInput): Promise<PlaybookRunS
             operationId: childOpId,
             parentOperationId: rootOpId,
             fromRole: 'playbook.engine',
-            toRole: admission.contract?.knowledgeDocId ?? phase.role,
+            toRole: admission.contract?.knowledgeDocId ?? resolvedRoleLabel,
             objective: `[${phase.name}] ${String(state.context.objective ?? playbook.description)}`,
             acceptanceCriteria: phase.expected_outputs.length > 0
               ? phase.expected_outputs.map((o) => `${o.id}: ${o.description}`)
@@ -1199,6 +2208,7 @@ export async function runPlaybook(input: RunPlaybookInput): Promise<PlaybookRunS
               constraints: [
                 `readOnly=${String(phase.read_only)}`,
                 `activityType=${phase.activity_type}`,
+                ...(resolvedRuntime.candidate ? [`specialization=${resolvedRuntime.candidate.specialization}`] : []),
               ],
             },
             files: filesManifest,
@@ -1856,9 +2866,24 @@ export async function runPlaybook(input: RunPlaybookInput): Promise<PlaybookRunS
             let missingOutputErr: string | null = null;
             if (fanOutStatus === 'completed') {
               for (const expectedOut of phase.expected_outputs) {
-                if (expectedOut.required && !Object.hasOwn(state.artifacts, expectedOut.id)) {
+                const hasOutput = Object.hasOwn(state.artifacts, expectedOut.id);
+                if (expectedOut.required && !hasOutput) {
                   missingOutputErr = `Отсутствует обязательный результат фазы "${phase.id}": "${expectedOut.id}".`;
                   break;
+                }
+                if (hasOutput) {
+                  const outputCheck = validatePayloadAgainstSchemaRef({
+                    label: `artifacts.${expectedOut.id}`,
+                    value: state.artifacts[expectedOut.id],
+                    schemaRef: expectedOut.schema_ref,
+                    rootDir,
+                    customSchemas: input.payloadSchemas,
+                    allowUnknownSchemaRef: input.strictSchemaRef === false,
+                  });
+                  if (!outputCheck.ok) {
+                    missingOutputErr = `Результат фазы "${phase.id}.${expectedOut.id}" не прошёл проверку schema_ref: ${outputCheck.errors.join('; ')}`;
+                    break;
+                  }
                 }
               }
             }
@@ -1896,6 +2921,7 @@ export async function runPlaybook(input: RunPlaybookInput): Promise<PlaybookRunS
               durationMs: phaseDurationMs,
               summary: fanOutSummary,
               handoff,
+              runtimeResolution: resolvedRuntime.resolution,
               fanOut: {
                 totalRequested: plannedBranches.length,
                 launchedCount,
@@ -1945,6 +2971,11 @@ export async function runPlaybook(input: RunPlaybookInput): Promise<PlaybookRunS
               }
               persistRunSnapshot(state);
               continue;
+            }
+
+            const decisionInterrupt = await evaluatePhaseDecisionPoints(phase, phaseRecord);
+            if (decisionInterrupt) {
+              return finalize(decisionInterrupt.terminal, decisionInterrupt.reason, decisionInterrupt.error);
             }
 
             // Transition routing after completed fan_out phase
@@ -2139,13 +3170,28 @@ export async function runPlaybook(input: RunPlaybookInput): Promise<PlaybookRunS
           finishOperation(childOpId, effectiveStatus === 'completed' ? 'completed' : 'failed');
           const phaseDurationMs = Date.now() - phaseStartedMs;
 
-          // Check required expected_outputs when phase reported completed
+          // Check required expected_outputs and runtime schema_ref validation when phase reported completed
           let missingRequiredOutput: string | null = null;
           if (effectiveStatus === 'completed') {
             for (const expectedOut of phase.expected_outputs) {
-              if (expectedOut.required && !Object.hasOwn(state.artifacts, expectedOut.id)) {
+              const hasOutput = Object.hasOwn(state.artifacts, expectedOut.id);
+              if (expectedOut.required && !hasOutput) {
                 missingRequiredOutput = `Отсутствует обязательный результат фазы "${phase.id}": "${expectedOut.id}".`;
                 break;
+              }
+              if (hasOutput) {
+                const schemaCheck = validatePayloadAgainstSchemaRef({
+                  label: `artifacts.${expectedOut.id}`,
+                  value: state.artifacts[expectedOut.id],
+                  schemaRef: expectedOut.schema_ref,
+                  rootDir,
+                  customSchemas: input.payloadSchemas,
+                  allowUnknownSchemaRef: input.strictSchemaRef === false,
+                });
+                if (!schemaCheck.ok) {
+                  missingRequiredOutput = `Результат фазы "${phase.id}.${expectedOut.id}" не прошёл проверку schema_ref: ${schemaCheck.errors.join('; ')}`;
+                  break;
+                }
               }
             }
           }
@@ -2183,6 +3229,7 @@ export async function runPlaybook(input: RunPlaybookInput): Promise<PlaybookRunS
             handoff,
             workerResult: workerCheck.value ?? rawWorkerResult,
             validationErrors: phaseValidationErrors,
+            runtimeResolution: resolvedRuntime.resolution,
             ...(phaseError ? { error: phaseError } : {}),
           };
           state.phaseHistory.push(phaseRecord);
@@ -2225,6 +3272,11 @@ export async function runPlaybook(input: RunPlaybookInput): Promise<PlaybookRunS
             }
             persistRunSnapshot(state);
             continue;
+          }
+
+          const decisionInterrupt = await evaluatePhaseDecisionPoints(phase, phaseRecord);
+          if (decisionInterrupt) {
+            return finalize(decisionInterrupt.terminal, decisionInterrupt.reason, decisionInterrupt.error);
           }
 
           // Normal transition evaluation: next XOR transitions[]
@@ -2327,4 +3379,10 @@ export async function runPlaybook(input: RunPlaybookInput): Promise<PlaybookRunS
       }
     },
   );
+
+  runCompletionPromises.set(runId, runPromise);
+  void runPromise.finally(() => {
+    setTimeout(() => runCompletionPromises.delete(runId), 60_000);
+  });
+  return runPromise;
 }

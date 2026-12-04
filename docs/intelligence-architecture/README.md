@@ -1,6 +1,6 @@
 # Intelligence Library — архитектура General Agent
 
-Статус: **Mixed (Ontology: Approved; остальные спецификации: Draft)**. Документы описывают канонические сущности и целевую архитектуру General Agent; статус `Draft` означает, что механизм находится в проектировании или частичной runtime-реализации.
+Статус: **Mixed (Фундамент: Ontology и Playbook Schema — Approved; остальные спецификации: Draft)**. Документы описывают канонические сущности и целевую архитектуру General Agent; статус `Draft` означает, что механизм находится в проектировании или частичной runtime-реализации.
 
 ## Назначение
 
@@ -11,7 +11,7 @@ Intelligence Library — каталог канонических архитек�
 | Документ | Назначение | Статус |
 |---|---|---|
 | [Ontology](ontology.md) | Термины, сущности, связи и инварианты | Approved |
-| [Playbook Schema](playbook-schema.md) | Структура исполняемого сценария (validator + bounded engine работают; DecisionPoint pause/resume в разработке) | Draft |
+| [Playbook Schema](playbook-schema.md) | Каноническая схема, валидатор, Runtime Resolver, DecisionPoint/WaitPolicy, schema_ref и Control Layer | Approved |
 | [Execution Model](execution-model.md) | Resolver, Engine, Control Layer и выполнение | Draft |
 | [Capability Contract](capability-contract.md) | Контракт возможностей Tool и фактических эффектов | Draft |
 | [Decision Trace](decision-trace.md) | Аудит решений и операций | Draft |

@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
-  AlertTriangle,
   ArrowRight,
   ArrowUpRight,
   BookOpen,
@@ -35,18 +34,50 @@ import { cn } from '../../utils/cn';
 const GITHUB_DOC_BASE_URL =
   'https://github.com/alexpikman/OneCoreAI/blob/main/docs/intelligence-architecture/';
 
+interface PlaybookPendingDecision {
+  decisionPointId: string;
+  phaseId: string;
+  description: string;
+  options: Array<{ id: string; description: string }>;
+  defaultOptionId?: string;
+  enteredAt: string;
+  timeoutMs: number;
+  expiresAt: string;
+  onTimeout: string;
+  onCancel: string;
+  onRevoked: string;
+}
+
 interface PlaybookRunSummary {
   runId: string;
   playbookId: string;
   playbookVersion: string;
   operationId: string;
   projectId?: string;
-  status: 'running' | 'completed' | 'failed' | 'blocked' | 'cancelled' | 'escalated' | 'partial';
+  status: 'running' | 'waiting_decision' | 'completed' | 'failed' | 'blocked' | 'cancelled' | 'escalated' | 'partial';
   stopReason: string | null;
   error: string | null;
   finalReport: string | null;
   startedAt: string;
   finishedAt: string | null;
+  pendingDecision?: PlaybookPendingDecision | null;
+  decisionHistory?: Array<{
+    decisionPointId: string;
+    phaseId: string;
+    optionId: string;
+    outcome: 'resolved' | 'timeout' | 'cancelled' | 'revoked';
+    resolvedBy?: string;
+    durationMs: number;
+  }>;
+  runtimeResolutions?: Array<{
+    phaseId: string;
+    selectionMode: string;
+    strategy: string;
+    admitted: boolean;
+    selectedRoleId: string | null;
+    selectedSpecialization: string | null;
+    reason: string;
+  }>;
   escalations?: Array<{
     id: string;
     phaseId: string;
@@ -84,12 +115,16 @@ interface PlaybookResponse {
   ok: boolean;
   draftOnly: boolean;
   engineImplemented: boolean;
-  runtimeStatus?: 'experimental-partial' | 'not-implemented';
+  runtimeStatus?: 'implemented' | 'experimental-partial' | 'not-implemented';
   validatorImplemented?: boolean;
   experimentalRunnerImplemented?: boolean;
   conditionalTransitionsImplemented?: boolean;
   fanOutImplemented?: boolean;
   decisionPointWaitImplemented?: boolean;
+  schemaRefValidationImplemented?: boolean;
+  executionControlLayerImplemented?: boolean;
+  runtimeResolverImplemented?: boolean;
+  builtinPayloadSchemas?: Array<{ id: string; version: string; title: string }>;
   markdownPath: string;
   schemaPath: string;
   markdown: string;
@@ -137,7 +172,7 @@ const DOCUMENTS: Array<{
       {
         title: 'Playbook Schema',
         description:
-          'Структура сценария, фаз, transitions, bounded fan_out и бюджетов. Валидатор и engine работают частично (DecisionPoint/wait_policy ещё не реализованы).',
+          'Утверждённая спецификация Playbook v1: Ajv-валидатор, transitions, bounded fan_out, DecisionPoint/WaitPolicy pause/resume, runtime-валидация schema_ref, Execution Control Layer и динамический Runtime Resolver.',
         localPath: 'docs/intelligence-architecture/playbook-schema.md',
         githubUrl: `${GITHUB_DOC_BASE_URL}playbook-schema.md`,
         extraLocalFiles: [
@@ -147,7 +182,7 @@ const DOCUMENTS: Array<{
           },
         ],
         icon: FileCode2,
-        status: 'Draft',
+        status: 'Approved',
         opensPlaybookTab: true,
       },
     ],
@@ -490,6 +525,190 @@ export const IntelligenceLibraryPage = () => {
     }
   }, [activeProjectId]);
 
+  const handleRunInteractiveDecisionDemo = useCallback(async () => {
+    if (!playbookData?.builtinPlaybook) return;
+    setRunnerActionBusy(true);
+    setPlaybookError(null);
+    try {
+      const base = playbookData.builtinPlaybook as unknown as Record<string, unknown>;
+      const demoPlaybook = {
+        ...base,
+        id: 'playbook.decision_resolver_demo',
+        name: 'Интерактивный сценарий: Resolver + DecisionPoint + Execution',
+        status: 'approved',
+        phases: [
+          {
+            id: 'inspect_context',
+            name: 'Сбор контекста и выбор специалиста (system_choice)',
+            activity_type: 'analysis',
+            required_competencies: ['context_discovery', 'analysis'],
+            selection: 'system_choice',
+            allowed_specializations: ['specialist.research', 'specialist.analysis'],
+            role: 'role.researcher',
+            mode: 'mode.read',
+            skills: ['skill.project_inspection'],
+            required_tools: ['list_files', 'read_file'],
+            required_capabilities: ['list_files', 'read_file'],
+            read_only: true,
+            next: 'controlled_execution',
+            on_failure: { target: 'failed', reason: 'Ошибка этапа анализа' },
+            expected_outputs: [
+              {
+                id: 'context_manifest',
+                schema_ref: { id: 'schema.context_manifest', version: '1.0.0' },
+                required: true,
+                description: 'Манифест собранного контекста.',
+              },
+            ],
+          },
+          {
+            id: 'controlled_execution',
+            name: 'Контролируемый шаг Execution (dry-run + DecisionPoint)',
+            activity_type: 'execution',
+            required_competencies: ['implementation', 'execution'],
+            selection: 'fixed',
+            fixed_specialization: 'specialist.development',
+            role: 'role.developer',
+            mode: 'mode.act',
+            skills: ['skill.coding'],
+            required_tools: [],
+            required_capabilities: [],
+            read_only: false,
+            transitions: [
+              {
+                when: {
+                  op: 'eq',
+                  left: { path: 'artifacts.last_decision_option' },
+                  right: { value: 'approve_report' },
+                },
+                target: 'verify_and_report',
+              },
+              {
+                when: 'always',
+                target: 'blocked',
+              },
+            ],
+            on_failure: { target: 'blocked', reason: 'Шаг execution заблокирован Control Layer' },
+            expected_outputs: [
+              {
+                id: 'execution_report',
+                schema_ref: { id: 'schema.execution_report', version: '1.0.0' },
+                required: true,
+                description: 'Отчёт Control Layer о плане/исполнении.',
+              },
+            ],
+          },
+          {
+            id: 'verify_and_report',
+            name: 'Верификация и финальный отчёт',
+            activity_type: 'verification',
+            required_competencies: ['verification', 'reporting'],
+            selection: 'fixed',
+            fixed_specialization: 'specialist.qa',
+            role: 'role.qa',
+            mode: 'mode.verify',
+            skills: ['skill.verification', 'skill.reporting'],
+            required_tools: ['read_file'],
+            required_capabilities: ['read_file', 'read_knowledge'],
+            read_only: true,
+            transitions: [
+              {
+                when: {
+                  op: 'eq',
+                  left: { path: 'artifacts.verification_passed' },
+                  right: { value: true },
+                },
+                target: 'completed',
+              },
+              { when: 'always', target: 'failed' },
+            ],
+            on_failure: { target: 'failed', reason: 'Финальная проверка не пройдена' },
+            expected_outputs: [
+              {
+                id: 'final_report',
+                schema_ref: { id: 'schema.final_report', version: '1.0.0' },
+                required: true,
+                description: 'Финальный отчёт.',
+              },
+            ],
+          },
+        ],
+        decision_points: [
+          {
+            id: 'dp.confirm_execution',
+            phase_id: 'controlled_execution',
+            description: 'Подтвердите переход к финальной верификации или заблокируйте прогон.',
+            options: [
+              { id: 'approve_report', description: 'Продолжить к верификации и отчёту' },
+              { id: 'reject_execution', description: 'Остановить сценарий (blocked)' },
+            ],
+            default_option_id: 'reject_execution',
+            awaits_external_input: true,
+            wait_policy: {
+              timeout_ms: 120000,
+              on_timeout: 'blocked',
+              on_cancel: 'cancelled',
+              on_revoked: 'escalated',
+            },
+          },
+        ],
+      };
+
+      const response = await apiFetch('/api/intelligence/playbook/run', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          playbook: demoPlaybook,
+          ...(activeProjectId ? { projectId: activeProjectId } : {}),
+          inputs: {
+            objective: 'Интерактивная проверка Runtime Resolver, Control Layer и DecisionPoint',
+          },
+        }),
+      });
+      const data = (await response.json()) as { ok?: boolean; run?: PlaybookRunSummary; error?: string };
+      if (data.run) {
+        setPlaybookRuns((prev) => [data.run!, ...prev.filter((r) => r.runId !== data.run!.runId)].slice(0, 10));
+      } else if (!response.ok) {
+        throw new Error(data.error || `HTTP ${response.status}`);
+      }
+    } catch (cause) {
+      setPlaybookError(cause instanceof Error ? cause.message : 'Ошибка интерактивного прогона Playbook.');
+    } finally {
+      setRunnerActionBusy(false);
+    }
+  }, [activeProjectId, playbookData]);
+
+  const handleDecisionAction = useCallback(
+    async (
+      runId: string,
+      action: 'decision' | 'revoke' | 'cancel',
+      payload?: { optionId: string; decisionPointId: string },
+    ) => {
+      setRunnerActionBusy(true);
+      setPlaybookError(null);
+      try {
+        const endpoint = `/api/intelligence/playbook/runs/${encodeURIComponent(runId)}/${action}`;
+        const response = await apiFetch(endpoint, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload ?? {}),
+        });
+        const data = (await response.json()) as { ok?: boolean; run?: PlaybookRunSummary; error?: string };
+        if (data.run) {
+          setPlaybookRuns((prev) => [data.run!, ...prev.filter((r) => r.runId !== data.run!.runId)].slice(0, 10));
+        }
+        if (!response.ok && data.error) {
+          throw new Error(data.error);
+        }
+      } catch (cause) {
+        setPlaybookError(cause instanceof Error ? cause.message : 'Не удалось обработать действие DecisionPoint.');
+      } finally {
+        setRunnerActionBusy(false);
+      }
+    },
+    [],
+  );
+
   useEffect(() => {
     if (intelligenceSection === 'playbook' && !playbookData && !playbookLoading) {
       void loadPlaybook();
@@ -534,7 +753,7 @@ export const IntelligenceLibraryPage = () => {
             items={[
               { id: 'all', label: 'Все разделы' },
               { id: 'fundament', label: 'Фундамент' },
-              { id: 'playbook', label: 'Playbook (Draft)' },
+              { id: 'playbook', label: 'Playbook Engine' },
               { id: 'execution', label: 'Исполнение' },
               { id: 'delegation', label: 'Делегирование' },
               { id: 'context', label: 'Контекст' },
@@ -549,25 +768,27 @@ export const IntelligenceLibraryPage = () => {
           <div className="min-h-0 flex-1 overflow-y-auto py-5 space-y-5">
             {intelligenceSection === 'playbook' ? (
               <div className="space-y-4">
-                <section className="rounded-xl border border-amber-300 bg-amber-50/70 p-4 dark:border-amber-800/70 dark:bg-amber-950/25">
+                <section className="rounded-xl border border-emerald-300 bg-emerald-50/70 p-4 dark:border-emerald-800/70 dark:bg-emerald-950/25">
                   <div className="flex flex-wrap items-start justify-between gap-3">
                     <div className="flex items-start gap-2.5">
-                      <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
+                      <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
                       <div>
-                        <div className="text-xs font-semibold text-amber-900 dark:text-amber-200">
-                          Draft спецификация · Экспериментальный Playbook Engine (transitions + bounded fan_out, partial)
+                        <div className="text-xs font-semibold text-emerald-900 dark:text-emerald-200">
+                          Approved спецификация · Playbook Engine v1 (Runtime Resolver + Control Layer + DecisionPoint)
                         </div>
-                        <p className="mt-1 text-xs leading-relaxed text-amber-800/90 dark:text-amber-200/80">
-                          Спецификация сохраняет статус <code className="font-mono">Draft</code>. Экспериментальный runtime
-                          поддерживает <code className="font-mono">playbookValidator</code>, условные переходы{' '}
-                          <code className="font-mono">transitions</code> (Expression DSL + <code className="font-mono">always</code> /{' '}
-                          <code className="font-mono">on_failure</code>), контролируемый параллельный <code className="font-mono">fan_out</code>{' '}
-                          с защитой от runaway (переход в <code className="font-mono">blocked</code>/<code className="font-mono">partial</code> и эскалация на{' '}
-                          <code className="font-mono">role.manager</code>), <code className="font-mono">OperationRegistry</code> и трассировку в
-                          «Журнал операций». Интерактивное ожидание <code className="font-mono">DecisionPoint</code> (pause/resume) ещё не реализовано.
+                        <p className="mt-1 text-xs leading-relaxed text-emerald-800/90 dark:text-emerald-200/80">
+                          Спецификация <code className="font-mono">Playbook Schema</code> переведена в статус{' '}
+                          <code className="font-mono">Approved</code>. В движке работают:{' '}
+                          <code className="font-mono">playbookValidator</code>, preflight{' '}
+                          <code className="font-mono">Execution Snapshot</code> + динамический{' '}
+                          <code className="font-mono">Runtime Resolver</code>, runtime-валидация payload по{' '}
+                          <code className="font-mono">schema_ref</code> (inputs и expected_outputs), интерактивное ожидание{' '}
+                          <code className="font-mono">DecisionPoint / wait_policy</code> (pause/resume, timeout, cancel, revoke),
+                          безопасный <code className="font-mono">execution</code> executor с Control Layer, условные переходы{' '}
+                          <code className="font-mono">transitions</code> и ограниченный <code className="font-mono">fan_out</code>.
                           Схема <code className="font-mono">docs/intelligence-architecture/schemas/playbook.v1.schema.json</code>{' '}
-                          хранится отдельно от <code className="font-mono">docs/knowledge/schemas/</code>, чтобы{' '}
-                          <code className="font-mono">loadKnowledgeSchemas()</code> обслуживал только утверждённые v1-контракты.
+                          хранится в каталоге спецификаций и проверяется независимо от{' '}
+                          <code className="font-mono">docs/knowledge/schemas/</code>.
                         </p>
                       </div>
                     </div>
@@ -575,7 +796,7 @@ export const IntelligenceLibraryPage = () => {
                       type="button"
                       onClick={() => void loadPlaybook()}
                       disabled={playbookLoading}
-                      className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg border border-amber-300 bg-white/80 px-3 text-xs font-medium text-amber-900 hover:bg-white dark:border-amber-700 dark:bg-zinc-900 dark:text-amber-200"
+                      className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg border border-emerald-300 bg-white/80 px-3 text-xs font-medium text-emerald-900 hover:bg-white dark:border-emerald-700 dark:bg-zinc-900 dark:text-emerald-200"
                     >
                       <RefreshCw className={cn('h-3.5 w-3.5', playbookLoading && 'animate-spin')} />
                       Обновить
@@ -587,8 +808,8 @@ export const IntelligenceLibraryPage = () => {
                   <div className="inline-flex flex-wrap rounded-lg border border-zinc-200 bg-zinc-50 p-1 dark:border-zinc-800 dark:bg-zinc-900/60">
                     {(
                       [
-                        ['diagram', 'Структура (Draft Flow)'],
-                        ['runner', `Экспериментальный runner (${playbookRuns.length})`],
+                        ['diagram', 'Структура (Approved v1)'],
+                        ['runner', `Playbook Runner (${playbookRuns.length})`],
                         ['markdown', 'Спецификация (playbook-schema.md)'],
                         ['schema', 'JSON Schema v1 (playbook.v1.schema.json)'],
                       ] as const
@@ -788,8 +1009,8 @@ export const IntelligenceLibraryPage = () => {
                             <h2 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
                               {playbookData?.builtinPlaybook?.name || 'Линейный аудит проекта (v1)'}
                             </h2>
-                            <span className="font-mono text-[10px] text-amber-600 dark:text-amber-400">
-                              experimental · transitions + bounded fan_out
+                            <span className="font-mono text-[10px] text-emerald-600 dark:text-emerald-400">
+                              approved v1 · Resolver + Control Layer + DecisionPoint
                             </span>
                           </div>
                           <p className="mt-1 text-xs text-zinc-500 dark:text-zinc-400">
@@ -802,6 +1023,12 @@ export const IntelligenceLibraryPage = () => {
                             <span>
                               проект: {activeProjectId ? activeProjectId : 'context-only (проект не выбран)'}
                             </span>
+                            {playbookData?.builtinPayloadSchemas && (
+                              <>
+                                <span>·</span>
+                                <span>schema_ref реестр: {playbookData.builtinPayloadSchemas.length}</span>
+                              </>
+                            )}
                           </div>
                         </div>
                         <div className="flex flex-wrap items-center gap-2">
@@ -822,6 +1049,15 @@ export const IntelligenceLibraryPage = () => {
                           >
                             <Play className="h-3.5 w-3.5" />
                             Запустить линейный прогон
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleRunInteractiveDecisionDemo()}
+                            disabled={runnerActionBusy || !playbookData?.builtinPlaybook}
+                            className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-amber-400/60 bg-amber-500/10 px-3 text-xs font-medium text-amber-800 hover:bg-amber-500/20 disabled:opacity-50 dark:text-amber-300"
+                          >
+                            <Workflow className="h-3.5 w-3.5" />
+                            Демо DecisionPoint
                           </button>
                         </div>
                       </div>
@@ -905,7 +1141,7 @@ export const IntelligenceLibraryPage = () => {
                                       ? 'text-emerald-600 dark:text-emerald-400'
                                       : run.status === 'running'
                                         ? 'text-blue-600 dark:text-blue-400'
-                                        : run.status === 'partial' || run.status === 'escalated'
+                                        : run.status === 'waiting_decision' || run.status === 'partial' || run.status === 'escalated'
                                           ? 'text-amber-600 dark:text-amber-400'
                                           : 'text-rose-600 dark:text-rose-400',
                                   )}
@@ -914,13 +1150,62 @@ export const IntelligenceLibraryPage = () => {
                                   {run.escalations && run.escalations.length > 0 ? ` · эскалаций: ${run.escalations.length}` : ''}
                                 </span>
                               </div>
+                              {run.status === 'waiting_decision' && run.pendingDecision && (
+                                <div className="rounded-lg border border-amber-300 bg-amber-50/80 p-3 dark:border-amber-800/70 dark:bg-amber-950/30 space-y-2">
+                                  <div className="flex flex-wrap items-center justify-between gap-2">
+                                    <span className="font-mono text-[11px] font-semibold text-amber-900 dark:text-amber-200">
+                                      Ожидание DecisionPoint: {run.pendingDecision.decisionPointId}
+                                    </span>
+                                    <span className="font-mono text-[10px] text-amber-700 dark:text-amber-300">
+                                      timeout: {run.pendingDecision.timeoutMs} мс · on_timeout={run.pendingDecision.onTimeout} · on_revoked={run.pendingDecision.onRevoked}
+                                    </span>
+                                  </div>
+                                  <p className="text-[11px] text-amber-900/90 dark:text-amber-200/90">
+                                    {run.pendingDecision.description}
+                                  </p>
+                                  <div className="flex flex-wrap items-center gap-2 pt-1">
+                                    {run.pendingDecision.options.map((opt) => (
+                                      <button
+                                        key={opt.id}
+                                        type="button"
+                                        disabled={runnerActionBusy}
+                                        onClick={() =>
+                                          void handleDecisionAction(run.runId, 'decision', {
+                                            decisionPointId: run.pendingDecision!.decisionPointId,
+                                            optionId: opt.id,
+                                          })
+                                        }
+                                        className="inline-flex h-7 items-center gap-1.5 rounded-md border border-blue-500/40 bg-white px-2.5 text-[11px] font-medium text-blue-700 hover:bg-blue-50 disabled:opacity-50 dark:bg-zinc-900 dark:text-blue-300 dark:hover:bg-zinc-800"
+                                      >
+                                        {opt.description} ({opt.id})
+                                      </button>
+                                    ))}
+                                    <button
+                                      type="button"
+                                      disabled={runnerActionBusy}
+                                      onClick={() => void handleDecisionAction(run.runId, 'revoke')}
+                                      className="inline-flex h-7 items-center rounded-md border border-amber-400/50 bg-white px-2.5 text-[11px] font-medium text-amber-800 hover:bg-amber-100 disabled:opacity-50 dark:bg-zinc-900 dark:text-amber-300"
+                                    >
+                                      Отозвать доступ
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={runnerActionBusy}
+                                      onClick={() => void handleDecisionAction(run.runId, 'cancel')}
+                                      className="inline-flex h-7 items-center rounded-md border border-rose-400/50 bg-white px-2.5 text-[11px] font-medium text-rose-700 hover:bg-rose-50 disabled:opacity-50 dark:bg-zinc-900 dark:text-rose-300"
+                                    >
+                                      Отменить
+                                    </button>
+                                  </div>
+                                </div>
+                              )}
                               {run.stopReason && (
                                 <p className="text-[11px] text-zinc-600 dark:text-zinc-300">{run.stopReason}</p>
                               )}
                               <div className="space-y-1">
-                                {run.phaseHistory.map((ph) => (
+                                {run.phaseHistory.map((ph, idx) => (
                                   <div
-                                    key={`${run.runId}-${ph.phaseId}`}
+                                    key={`${run.runId}-${ph.phaseId}-${idx}`}
                                     className="flex flex-wrap items-center justify-between gap-2 rounded border border-zinc-200/70 bg-white/80 px-2.5 py-1.5 text-[11px] dark:border-zinc-800 dark:bg-zinc-950/60"
                                   >
                                     <span className="font-mono text-zinc-700 dark:text-zinc-200">
@@ -930,6 +1215,20 @@ export const IntelligenceLibraryPage = () => {
                                   </div>
                                 ))}
                               </div>
+                              {run.runtimeResolutions && run.runtimeResolutions.length > 0 && (
+                                <div className="flex flex-wrap gap-1.5 pt-0.5">
+                                  {run.runtimeResolutions.map((res, idx) => (
+                                    <span
+                                      key={`${run.runId}-res-${res.phaseId}-${idx}`}
+                                      className="rounded border border-zinc-200 bg-white px-2 py-0.5 font-mono text-[10px] text-zinc-600 dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-400"
+                                      title={res.reason}
+                                    >
+                                      {res.phaseId}: {res.strategy} -&gt; {res.selectedRoleId || 'none'}
+                                      {res.selectedSpecialization ? `/${res.selectedSpecialization}` : ''}
+                                    </span>
+                                  ))}
+                                </div>
+                              )}
                             </div>
                           ))}
                         </div>
@@ -1083,7 +1382,7 @@ export const IntelligenceLibraryPage = () => {
                                     onClick={openPlaybookTab}
                                     className="inline-flex items-center gap-1 rounded-md border border-blue-500/40 bg-blue-500/10 px-2.5 py-1 text-[11px] font-semibold text-blue-700 hover:bg-blue-500/20 dark:text-blue-300"
                                   >
-                                    Открыть Playbook (Draft)
+                                    Открыть Playbook Engine
                                   </button>
                                 )}
                                 <button
@@ -1130,11 +1429,11 @@ export const IntelligenceLibraryPage = () => {
                 ))}
 
                 <p className="text-[11px] leading-relaxed text-zinc-500 dark:text-zinc-400">
-                  Утверждённая онтология (<code className="font-mono">Ontology: Approved</code>) и контракты из{' '}
-                  <code className="font-mono">docs/knowledge/</code> описывают каноническую модель и действующие
-                  ограничения реализации. Спецификации со статусом <code className="font-mono">Draft</code> (включая{' '}
-                  <code className="font-mono">Playbook Schema</code> с экспериментальным частичным runner) проходят
-                  поэтапную реализацию и проверку до перевода в <code className="font-mono">Approved</code>.
+                  Утверждённый фундамент (<code className="font-mono">Ontology: Approved</code> и{' '}
+                  <code className="font-mono">Playbook Schema: Approved</code>) вместе с контрактами из{' '}
+                  <code className="font-mono">docs/knowledge/</code> образуют рабочую базу General Agent и Playbook Engine.
+                  Последующие механизмы исполнения (<code className="font-mono">Draft</code>) проходят поэтапный аудит и проверку
+                  до перевода в <code className="font-mono">Approved</code>.
                 </p>
               </>
             )}

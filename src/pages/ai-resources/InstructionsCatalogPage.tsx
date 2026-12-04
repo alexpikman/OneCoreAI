@@ -479,7 +479,7 @@ export const InstructionsCatalogPage: FC<{ defaultTab?: CatalogTab }> = ({ defau
                   }}
                   className="inline-flex h-8 shrink-0 items-center rounded-lg border border-amber-400 bg-white/90 px-3 text-xs font-semibold text-amber-900 hover:bg-white dark:border-amber-700 dark:bg-zinc-900 dark:text-amber-200"
                 >
-                  Открыть Playbook (Draft)
+                  Открыть Playbook Engine
                 </button>
               </div>
             </section>

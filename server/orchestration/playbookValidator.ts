@@ -2,10 +2,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import Ajv2020, { type ValidateFunction } from 'ajv/dist/2020.js';
 import {
+  getEffectiveRoleContracts,
   intersectCapabilities,
-  ROLE_CONTRACTS,
   type RoleCapabilityContract,
 } from './roleContracts';
+import { formatSchemaRefKey, hasPayloadSchemaRef } from './playbookSchemaRegistry';
 
 export type PlaybookTerminalState =
   | 'completed'
@@ -348,8 +349,9 @@ export function isPlaybookTerminalState(value: string): value is PlaybookTermina
 export function resolveStrictRoleContract(roleInput: string): RoleCapabilityContract | null {
   const normalized = roleInput.trim().toLowerCase().replace(/^role[.-]/, '');
   if (!normalized) return null;
-  if (normalized === 'reviewer') return ROLE_CONTRACTS.analyst;
-  return ROLE_CONTRACTS[normalized] ?? null;
+  const effectiveContracts = getEffectiveRoleContracts();
+  if (normalized === 'reviewer') return effectiveContracts.analyst ?? null;
+  return effectiveContracts[normalized] ?? null;
 }
 
 function normalizeToolToCapability(toolOrCapability: string): string {
@@ -464,7 +466,7 @@ export function checkPhaseRoleAdmission(
       }
     }
     if (
-      phase.selection === 'system_choice' &&
+      (phase.selection === 'system_choice' || phase.selection === 'agent_choice') &&
       Array.isArray(phase.allowed_specializations) &&
       phase.allowed_specializations.length > 0
     ) {
@@ -562,6 +564,8 @@ export function validatePlaybook(
     projectAllowedTools?: string[];
     roleProfiles?: Record<string, RoleAdmissionProfile>;
     strictAdmission?: boolean;
+    payloadSchemas?: Record<string, Record<string, unknown>>;
+    strictSchemaRef?: boolean;
   },
 ): PlaybookValidationResult {
   const rootDir = options?.rootDir ?? process.cwd();
@@ -628,7 +632,7 @@ export function validatePlaybook(
     }
   }
 
-  // 2. Unique input IDs
+  // 2. Unique input IDs & schema_ref registry verification
   const inputIds = new Set<string>();
   for (const inp of Array.isArray(pb.inputs) ? pb.inputs : []) {
     if (!inp || typeof inp.id !== 'string') continue;
@@ -636,6 +640,22 @@ export function validatePlaybook(
       errors.push(`Дублирующийся ID входа "${inp.id}".`);
     }
     inputIds.add(inp.id);
+    if (
+      inp.schema_ref &&
+      typeof inp.schema_ref.id === 'string' &&
+      typeof inp.schema_ref.version === 'string' &&
+      !hasPayloadSchemaRef(inp.schema_ref, {
+        rootDir,
+        customSchemas: options?.payloadSchemas,
+      })
+    ) {
+      const schemaMsg = `Вход "${inp.id}": schema_ref "${formatSchemaRefKey(inp.schema_ref)}" не зарегистрирован в реестре схем Playbook.`;
+      if (options?.strictSchemaRef) {
+        errors.push(schemaMsg);
+      } else {
+        warnings.push(schemaMsg);
+      }
+    }
   }
 
   // 3. Entry phase must exist
@@ -865,12 +885,49 @@ export function validatePlaybook(
       }
     }
 
+    for (const outSpec of Array.isArray(phase.expected_outputs) ? phase.expected_outputs : []) {
+      if (
+        outSpec?.schema_ref &&
+        typeof outSpec.schema_ref.id === 'string' &&
+        typeof outSpec.schema_ref.version === 'string' &&
+        !hasPayloadSchemaRef(outSpec.schema_ref, {
+          rootDir,
+          customSchemas: options?.payloadSchemas,
+        })
+      ) {
+        const schemaMsg = `Фаза "${phase.id}", expected_output "${outSpec.id}": schema_ref "${formatSchemaRefKey(outSpec.schema_ref)}" не зарегистрирован в реестре схем Playbook.`;
+        if (options?.strictSchemaRef) {
+          errors.push(schemaMsg);
+        } else {
+          warnings.push(schemaMsg);
+        }
+      }
+    }
+
     outgoingEdges.set(phase.id, phaseTargets);
 
-    const admission = checkPhaseRoleAdmission(phase, {
+    let admission = checkPhaseRoleAdmission(phase, {
       projectAllowedTools: options?.projectAllowedTools,
       roleProfiles: options?.roleProfiles,
     });
+
+    if (!admission.admitted && (phase.selection === 'system_choice' || phase.selection === 'agent_choice')) {
+      const candidateContracts = Object.keys(getEffectiveRoleContracts());
+      for (const roleKey of candidateContracts) {
+        const altAdmission = checkPhaseRoleAdmission(
+          { ...phase, role: roleKey },
+          {
+            projectAllowedTools: options?.projectAllowedTools,
+            roleProfiles: options?.roleProfiles,
+          },
+        );
+        if (altAdmission.admitted) {
+          admission = altAdmission;
+          break;
+        }
+      }
+    }
+
     admissionByPhase.push(admission);
     if (!admission.admitted) {
       if (options?.strictAdmission) {
@@ -905,6 +962,13 @@ export function validatePlaybook(
       errors.push(
         `DecisionPoint "${dp.id}": default_option_id "${dp.default_option_id}" отсутствует в options.`,
       );
+    }
+    if (dp.awaits_external_input) {
+      if (!dp.wait_policy || typeof dp.wait_policy.timeout_ms !== 'number' || dp.wait_policy.timeout_ms < 1) {
+        errors.push(
+          `DecisionPoint "${dp.id}": при awaits_external_input=true требуется wait_policy с положительным timeout_ms.`,
+        );
+      }
     }
   }
 
