@@ -23,6 +23,8 @@ import { isNavigationVisibilityEnabled } from '../../data/navigationVisibility';
 import { NavTablerIcon } from './NavTablerIcon';
 import { NavigationGroupPopup } from './NavigationGroupPopup';
 import { WorkspaceControlsModal, type WorkspaceModalSection } from './WorkspaceControlsModal';
+import { LlamaStartupControl } from './LlamaStartupControl';
+import { SystemTrayControl } from './SystemTrayControl';
 
 export const AppNavigation: React.FC = () => {
   const {
@@ -296,20 +298,24 @@ export const AppNavigation: React.FC = () => {
                 </span>
               )}
             </div>
-            {showNav('nav.ai-settings') && showNav('nav.ai-settings.icon') && (
-              <button
-                type="button"
-                onClick={() => {
-                  setPopupGroupId(null);
-                  window.dispatchEvent(new CustomEvent('onecore:open-model-switcher'));
-                }}
-                title="Выбор модели ИИ"
-                aria-label="Открыть выбор модели ИИ"
-                className={cn('ml-1 h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-zinc-200 dark:border-zinc-800 text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800/70 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/70 focus-visible:ring-offset-2 dark:focus-visible:ring-offset-zinc-950', mobileExpanded ? 'inline-flex' : 'hidden lg:inline-flex')}
-              >
-                <Settings className="h-4 w-4" />
-              </button>
-            )}
+            <div className={cn('ml-auto shrink-0 items-center gap-1', mobileExpanded ? 'flex' : 'hidden lg:flex')}>
+              {showNav('nav.ai-settings') && showNav('nav.ai-settings.icon') && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPopupGroupId(null);
+                    window.dispatchEvent(new CustomEvent('onecore:open-model-switcher'));
+                  }}
+                  title="Выбор модели ИИ"
+                  aria-label="Открыть выбор модели ИИ"
+                  className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-zinc-200 text-zinc-600 transition-colors hover:bg-zinc-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/70 dark:border-zinc-800 dark:text-zinc-300 dark:hover:bg-zinc-800/70"
+                >
+                  <Settings className="h-4 w-4" />
+                </button>
+              )}
+              <LlamaStartupControl />
+              {showNav('right.quick-actions.tray') && <SystemTrayControl />}
+            </div>
           </div>
         </div>
 

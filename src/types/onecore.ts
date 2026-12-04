@@ -852,6 +852,8 @@ export interface InferenceSettings {
 export interface AppSettings {
   modelsDir: string;
   llamaServerPath: string;
+  autoStartLlamaServer: boolean;
+  llamaServerStartupDelaySeconds: number;
   autoCheckSha256: boolean;
   includeOpenFilesByDefault: boolean;
   includeTreeByDefault: boolean;

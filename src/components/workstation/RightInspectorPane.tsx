@@ -1,6 +1,5 @@
-import React, { useEffect, useState, useRef } from 'react';
-import { AnimatePresence, motion } from 'motion/react';
-import { Activity, Archive, MessageSquarePlus, Search, Bell, Bot, ChevronDown, CheckCircle2, Cpu, Download, FileText, FilePenLine, Monitor, MonitorDown, Moon, Pause, Power, RefreshCw, RotateCcw, ShieldCheck, SlidersHorizontal, Sun, Trash2, TerminalSquare, GitBranch, Server, Github, History, Layers, Play, X, XCircle } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { Activity, Archive, MessageSquarePlus, Search, Bot, ChevronDown, CheckCircle2, Cpu, Download, FileText, FilePenLine, MonitorDown, Moon, Power, RefreshCw, RotateCcw, ShieldCheck, SlidersHorizontal, Sun, Trash2, TerminalSquare, GitBranch, Server, Github, History, Layers, Play, X, XCircle } from 'lucide-react';
 import { useOneCoreStore } from '../../store/useOneCoreStore';
 import { usePWAInstall } from '../../hooks/usePWAInstall';
 import type { GpuBackend } from '../../types/onecore';
@@ -73,15 +72,9 @@ export const RightInspectorPane: React.FC<RightInspectorPaneProps> = ({ mobileOp
     setActiveTab,
     theme,
     toggleTheme,
-    trayOpen,
-    setTrayOpen,
-    markAllNotificationsRead,
-    togglePauseDownload,
-    notifications,
   } = useOneCoreStore();
 
   const { isInstallable, isInstalled, install } = usePWAInstall();
-  const trayRef = useRef<HTMLDivElement>(null);
 
   const [quickSubagentPrompt, setQuickSubagentPrompt] = useState('');
   const [sessionQuery, setSessionQuery] = useState('');
@@ -129,16 +122,6 @@ export const RightInspectorPane: React.FC<RightInspectorPaneProps> = ({ mobileOp
     checkModelCapabilities,
   ]);
 
-  useEffect(() => {
-    const onOutsideClick = (e: MouseEvent) => {
-      if (trayOpen && trayRef.current && !trayRef.current.contains(e.target as Node)) {
-        setTrayOpen(false);
-      }
-    };
-    document.addEventListener('mousedown', onOutsideClick);
-    return () => document.removeEventListener('mousedown', onOutsideClick);
-  }, [trayOpen, setTrayOpen]);
-
   const includedTokens =
     files.filter((f) => f.inContext).reduce((acc, f) => acc + f.tokensEstimate, 0) +
     (includeProjectTree ? 180 : 0) +
@@ -165,7 +148,6 @@ export const RightInspectorPane: React.FC<RightInspectorPaneProps> = ({ mobileOp
             : 'Модель выбрана';
 
   const activeDownloads = localModels.filter((m) => m.status === 'downloading');
-  const unreadCount = notifications.filter((n) => !n.read).length;
 
   const handleLaunchQuickSubagent = (e: React.FormEvent) => {
     e.preventDefault();
@@ -325,157 +307,6 @@ export const RightInspectorPane: React.FC<RightInspectorPaneProps> = ({ mobileOp
             {theme === 'dark' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
           </button>}
 
-          {/* Кнопка системного трея с выпадающим меню */}
-          {showRight('right.quick-actions.tray') && <div className="relative shrink-0" ref={trayRef}>
-            <button
-              type="button"
-              onClick={() => setTrayOpen(!trayOpen)}
-              title="Системный трей Windows"
-              aria-label="Открыть системный трей"
-              className={cn(
-                'h-9 px-3 inline-flex items-center gap-2 rounded-lg border text-xs font-medium transition-colors whitespace-nowrap shrink-0',
-                trayOpen
-                  ? 'border-blue-500/60 bg-blue-500/10 text-blue-600 dark:text-blue-400'
-                  : 'border-zinc-200 dark:border-zinc-800 text-zinc-700 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800/70',
-              )}
-            >
-              <Monitor className="w-3.5 h-3.5" />
-              <span>Трей</span>
-              {unreadCount > 0 && (
-                <span className="font-mono tabular-nums text-[11px] text-blue-600 dark:text-blue-400">
-                  ({unreadCount})
-                </span>
-              )}
-            </button>
-
-            <AnimatePresence>
-              {trayOpen && (
-                <motion.div
-                  initial={{ opacity: 0, y: 6, scale: 0.98 }}
-                  animate={{ opacity: 1, y: 0, scale: 1 }}
-                  exit={{ opacity: 0, y: 4, scale: 0.98 }}
-                  transition={{ duration: 0.15, ease: [0.16, 1, 0.3, 1] }}
-                  className="absolute right-0 mt-2 w-80 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white/95 dark:bg-[#141418]/95 mica-panel shadow-2xl p-4 z-50"
-                >
-                  <div className="space-y-3">
-                    <div className="flex items-center justify-between gap-3 px-1 mb-1">
-                      <span className="flex items-center gap-2 text-xs font-medium text-zinc-900 dark:text-zinc-100">
-                        <Server className="w-3.5 h-3.5 text-zinc-500" />
-                        Сервер OneCore AI
-                      </span>
-                      <button
-                        type="button"
-                        onClick={toggleServerPower}
-                        className={cn(
-                          'px-2 py-1 rounded border text-[10px] font-medium transition-colors',
-                          serverStatus === 'stopped'
-                            ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/20'
-                            : 'border-zinc-200 bg-zinc-100 text-zinc-700 dark:border-zinc-800 dark:bg-zinc-800/50 dark:text-zinc-300 hover:bg-zinc-200 dark:hover:bg-zinc-800/70',
-                        )}
-                      >
-                        {serverStatus === 'stopped' ? 'Запустить' : 'Остановить'}
-                      </button>
-                    </div>
-
-                    <div className="space-y-1 text-xs text-zinc-500 dark:text-zinc-400">
-                      <div className="flex justify-between">
-                        <span className="text-zinc-600 dark:text-zinc-300">Модель</span>
-                        <span className="font-mono tabular-nums">
-                          {activeModel?.name || '—'}
-                        </span>
-                      </div>
-                      <div className="flex justify-between">
-                        <span className="text-zinc-600 dark:text-zinc-300">Провайдер</span>
-                        <span className="font-mono tabular-nums">
-                          {activeProvider?.name || '—'}
-                        </span>
-                      </div>
-                    </div>
-
-                    <div className="pt-1.5 border-t border-zinc-100 dark:border-zinc-800/60">
-                      <div className="flex items-center justify-between mb-2">
-                        <span className="text-[10px] font-medium text-zinc-500 dark:text-zinc-400 inline-flex items-center gap-1">
-                          <Bell className="w-3 h-3" />
-                          Уведомления ({unreadCount})
-                        </span>
-                        {unreadCount > 0 && (
-                          <button
-                            type="button"
-                            onClick={markAllNotificationsRead}
-                            className="text-[10px] text-blue-600 dark:text-blue-400 hover:underline"
-                          >
-                            Прочитать всё
-                          </button>
-                        )}
-                      </div>
-                      <div className="space-y-1.5 max-h-32 overflow-y-auto">
-                        {notifications.slice(0, 5).map((n) => (
-                          <div
-                            key={n.id}
-                            className={cn(
-                              'p-1.5 rounded text-xs',
-                              n.read
-                                ? 'border-zinc-200/60 dark:border-zinc-800/40 bg-zinc-50/40 dark:bg-zinc-900/30'
-                                : 'border-blue-500/20 bg-blue-500/10 border-l-2 border-l-blue-500',
-                            )}
-                          >
-                            <div className="flex items-center justify-between gap-1 mb-0.5">
-                              <span className="font-medium text-zinc-900 dark:text-zinc-100 leading-none">
-                                {n.title}
-                              </span>
-                              <span className="font-mono text-[9px] text-zinc-400 tabular-nums">{n.timestamp}</span>
-                            </div>
-                            <p className="text-[10px] text-zinc-500 dark:text-zinc-400 leading-tight">{n.detail}</p>
-                          </div>
-                        ))}
-                        {notifications.length === 0 && (
-                          <p className="text-[10px] text-zinc-400 italic">Новых уведомлений нет</p>
-                        )}
-                      </div>
-                    </div>
-
-                    {activeDownloads.length > 0 && (
-                      <div className="pt-1.5 border-t border-zinc-100 dark:border-zinc-800/60">
-                        <div className="text-[10px] font-medium text-zinc-500 dark:text-zinc-400 mb-1">
-                          Активные загрузки GGUF
-                        </div>
-                        {activeDownloads.map((dl) => (
-                          <div key={dl.id} className="flex items-center justify-between gap-2 text-xs">
-                            <span className="truncate text-zinc-800 dark:text-zinc-200">{dl.name}</span>
-                            <div className="flex items-center gap-1 shrink-0">
-                              <span className="font-mono text-[10px] text-zinc-500 tabular-nums">{dl.progressPct}%</span>
-                              <button
-                                type="button"
-                                onClick={() => togglePauseDownload(dl.id)}
-                                className="p-1 rounded hover:bg-zinc-200 dark:hover:bg-zinc-800 text-zinc-500"
-                                title="Пауза"
-                              >
-                                <Pause className="w-3 h-3" />
-                              </button>
-                            </div>
-                          </div>
-                        ))}
-                      </div>
-                    )}
-
-                    <div className="pt-2 border-t border-zinc-100 dark:border-zinc-800/60">
-                      {latestUpdate?.isNewer && (
-                        <button
-                          type="button"
-                          onClick={() => openSettingsSection('updates')}
-                          title={`Доступна версия ${latestUpdate.version}`}
-                          className="w-full py-1.5 rounded border border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 text-xs font-medium hover:bg-emerald-500/20 transition-colors"
-                        >
-                          <Download className="w-3 h-3 shrink-0 mr-1.5" />
-                          Обновление {latestUpdate.version}
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                </motion.div>
-              )}
-            </AnimatePresence>
-          </div>}
         </div>
       </div>}
 

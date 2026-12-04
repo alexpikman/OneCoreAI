@@ -472,6 +472,8 @@ function createDefaultPersistedSettings(): PersistedAppSettings {
     appSettings: {
       modelsDir: getDefaultModelsDir(),
       llamaServerPath: '',
+      autoStartLlamaServer: false,
+      llamaServerStartupDelaySeconds: 10,
       autoCheckSha256: true,
       includeOpenFilesByDefault: true,
       includeTreeByDefault: true,

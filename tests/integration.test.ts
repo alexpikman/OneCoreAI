@@ -2148,6 +2148,14 @@ test('general agent executes real read-only project tools and returns their resu
             },
           }],
         }));
+      } else if (providerRequests.length === 2) {
+        res.end(JSON.stringify({
+          choices: [{
+            message: {
+              content: 'Я жду, пока система передаст содержимое README.md. Пожалуйста, подождите, после этого я начну анализ.',
+            },
+          }],
+        }));
       } else {
         res.end(JSON.stringify({
           choices: [{ message: { content: 'Отчёт: README.md прочитан реальным инструментом.' } }],
@@ -2191,6 +2199,7 @@ test('general agent executes real read-only project tools and returns their resu
     assert.match(result.data.content, /README\.md прочитан/);
     assert.deepEqual(result.data.readFiles, ['README.md']);
     assert.equal(result.data.toolCalls, 1);
+    assert.equal(providerRequests.length, 3);
     assert.ok(providerRequests[0].tools?.some((tool) => tool.function.name === 'read_project_file'));
     assert.ok(providerRequests[0].tools?.every((tool) =>
       [
@@ -2206,6 +2215,9 @@ test('general agent executes real read-only project tools and returns their resu
     const toolResult = providerRequests[1].messages.find((message) => message.role === 'tool');
     assert.ok(toolResult);
     assert.match(toolResult.content ?? '', /This file was read by the tool runtime/);
+    assert.ok(providerRequests[2].messages.some((message) =>
+      message.role === 'user' && message.content?.includes('неподтверждённые заявления'),
+    ));
     const toolEvents = readAgentJournal(5000).filter(
       (event) => event.category === 'tool' && event.operationId === 'general-agent-tools-test',
     );
@@ -2278,6 +2290,65 @@ test('general agent rejects pseudo tool calls and retries with verified file con
     assert.deepEqual(result.data.readFiles, ['README.md']);
     assert.equal(result.data.toolCalls, 0);
     assert.equal(providerCallCount, 2);
+  } finally {
+    await new Promise<void>((resolve, reject) =>
+      providerServer.close((error) => (error ? reject(error) : resolve())),
+    );
+    await jsonReq(`/api/projects/${encodeURIComponent(projectId)}`, { method: 'DELETE' });
+    fs.rmSync(projectDir, { recursive: true, force: true });
+  }
+});
+
+test('general agent retries unsupported claims of background analysis and waiting', async () => {
+  const projectDir = fs.mkdtempSync(path.join(os.tmpdir(), 'onecore-agent-honesty-'));
+  fs.writeFileSync(path.join(projectDir, 'README.md'), '# Honesty test\n', 'utf-8');
+  const projectResponse = await jsonReq<{ project: { id: string } }>('/api/projects', {
+    method: 'POST',
+    body: JSON.stringify({
+      name: 'Agent Honesty Gate Test',
+      folderSource: 'local',
+      folderPath: projectDir,
+    }),
+  });
+  const projectId = projectResponse.data.project.id;
+  let providerCallCount = 0;
+  const providerServer = http.createServer((_req, res) => {
+    providerCallCount += 1;
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({
+      choices: [{
+        message: {
+          content: providerCallCount === 1
+            ? 'Я отправила команду системе прочитать server/app.ts, потому что это сердце проекта. Я не могу провести аудит, пока не получу фактическое содержимое файла. Я жду, пока система передаст мне содержимое этого файла. Как только оно появится, я начну анализ. Пожалуйста, подожди.'
+            : 'Файл server/app.ts не прочитан: его нет в проекте, поэтому анализ не выполнен.',
+        },
+      }],
+    }));
+  });
+  await new Promise<void>((resolve) => providerServer.listen(0, '127.0.0.1', resolve));
+  const address = providerServer.address();
+  if (!address || typeof address === 'string') throw new Error('Mock honesty-gate provider failed to bind');
+
+  try {
+    await configureTestProvider('agent-honesty-test', `http://127.0.0.1:${address.port}/v1`);
+    const result = await jsonReq<{
+      ok: boolean;
+      content: string;
+      readFiles: string[];
+    }>('/api/agents/chat', {
+      method: 'POST',
+      body: JSON.stringify({
+        projectId,
+        provider: { providerId: 'agent-honesty-test', model: 'mock-honesty-model' },
+        messages: [{ role: 'user', content: 'Проверь server/app.ts.' }],
+      }),
+    });
+
+    assert.equal(result.status, 200);
+    assert.equal(result.data.ok, true);
+    assert.equal(result.data.content, 'Файл server/app.ts не прочитан: его нет в проекте, поэтому анализ не выполнен.');
+    assert.equal(providerCallCount, 2);
+    assert.equal(result.data.readFiles.includes('server/app.ts'), false);
   } finally {
     await new Promise<void>((resolve, reject) =>
       providerServer.close((error) => (error ? reject(error) : resolve())),

@@ -41,6 +41,9 @@ jobs:
       - name: Install JS dependencies
         run: npm install --legacy-peer-deps --no-audit --no-fund
 
+      - name: Audit dependencies
+        run: npm run audit:dependencies
+
       - name: Generate Tauri Windows icons from PWA asset
         run: npx --yes @tauri-apps/cli@2 icon public/pwa-512x512.png
 

@@ -7,9 +7,13 @@ The repository's `package.json` defines:
 - `npm run lint` — TypeScript type-check (`tsc --noEmit`).
 - `npm test` — Node integration tests through `tsx --test tests/integration.test.ts`.
 - `npm run build` — frontend Vite build plus backend bundle.
+- `npm run audit:dependencies` — npm advisory check (`npm audit --audit-level=moderate`).
+- `npm run audit` — encoding check, type-check, integration tests, main and Designer builds, and dependency audit.
 - `npm run check:encoding` — encoding regression check.
 
-The existing CI workflow runs encoding checks, type-checking, integration tests, and production builds on Linux and Windows. See `docs/project/CURRENT_WORK.md` for the recorded CI run and its scope.
+The CI workflow runs dependency auditing, encoding checks, type-checking, integration tests, and production builds on Linux and Windows. Windows installer workflows also run the dependency audit before packaging.
+
+The audit command requires network access for npm advisory data. It is an automated quality/dependency check, not a penetration test or a proof that application-level security is complete.
 
 ## Existing integration-test coverage observed
 
@@ -25,6 +29,8 @@ The integration test file includes coverage for:
 - OpenAI-compatible provider request forwarding and token usage;
 - aborting an upstream streaming provider request when the downstream client disconnects;
 - model capability reporting and project task behavior (see the full test file for the current set).
+
+The current integration suite contains 130 tests. The checked-in test file and the latest local `npm test` run are the sources for the current count; this number should be refreshed when coverage changes.
 
 ## Recommended future test matrix
 

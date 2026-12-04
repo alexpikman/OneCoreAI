@@ -26,6 +26,7 @@ If implementation diverges from an architecture contract, record and investigate
 
 | Area | Purpose | Start here |
 |---|---|---|
+| User guide | Installation, models, project workflow, updates, and security limitations | [Russian user guide](USER_GUIDE.ru.md) |
 | Official Dossier | Multi-page HTML overview, reality table, security audit, and roadmap | [Official HTML Dossier](official/index.html) |
 | Governance | Rules for AI-assisted engineering and Project Agent behavior | [AI Working Rules](governance/AI_WORKING_RULES.md) |
 | Project | Current state, future work, completed milestone history | [Project records](project/README.md) |

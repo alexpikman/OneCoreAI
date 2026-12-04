@@ -77,6 +77,7 @@ npm run build
 
 ## Documentation
 
+- [Руководство пользователя](docs/USER_GUIDE.ru.md) — установка, подключение моделей, работа с проектом, обновления и ограничения безопасности.
 - [Documentation index](docs/README.md) — canonical map of governance, project records, architecture, and agent knowledge.
 - [Architecture index](docs/architecture/README.md) — system map, operation lifecycle, security/approvals, implementation status, and test map.
 - [Knowledge base](docs/knowledge/README.md) — versioned roles, procedures, protocols, and schemas.

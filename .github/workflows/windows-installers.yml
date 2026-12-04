@@ -38,6 +38,9 @@ jobs:
       - name: Install JavaScript dependencies
         run: npm install --legacy-peer-deps --no-audit --no-fund
 
+      - name: Audit dependencies
+        run: npm run audit:dependencies
+
       - name: Build Windows installers
         run: npm run tauri:build
 

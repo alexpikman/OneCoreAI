@@ -996,6 +996,8 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
   appSettings: {
     modelsDir: '~/.onecoreai/models',
     llamaServerPath: 'llama-server',
+    autoStartLlamaServer: false,
+    llamaServerStartupDelaySeconds: 10,
     autoCheckSha256: true,
     includeOpenFilesByDefault: true,
     includeTreeByDefault: true,
@@ -1803,7 +1805,14 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
           // Legacy default 99 prevented llama-server from using automatic VRAM fitting.
           gpuLayers: saved.inferenceSettings.gpuLayers === 99 ? null : saved.inferenceSettings.gpuLayers,
         },
-        appSettings: saved.appSettings,
+        appSettings: {
+          ...state.appSettings,
+          ...saved.appSettings,
+          autoStartLlamaServer: saved.appSettings.autoStartLlamaServer ?? false,
+          llamaServerStartupDelaySeconds: Number.isFinite(saved.appSettings.llamaServerStartupDelaySeconds)
+            ? Math.max(0, Math.min(300, Math.round(saved.appSettings.llamaServerStartupDelaySeconds)))
+            : 10,
+        },
         systemConfig: { ...DEFAULT_SYSTEM_CONFIG, ...(saved.systemConfig ?? {}) },
         tokenBudget: normalizeTokenBudget(saved.tokenBudget),
         roles: saved.roles,
