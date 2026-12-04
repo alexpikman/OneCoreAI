@@ -64,11 +64,11 @@ Target requirements:
 6. Process cancellation must account for the complete process tree. On Windows, do not assume `child.kill()` terminates descendants; use a tree-aware strategy and verify process exit.
 7. Cleanup of timers, listeners, readers, and process handles must run on success, failure, timeout, and cancellation.
 
-Implemented runtime slice: `server/operationRegistry.ts` owns an `AbortController` per registered operation, links registered children to parents, preserves child-local cancellation, and exposes `cancelOperation`. The protected API exposes operation list/detail/cancel routes. Cancellation signals reach general-agent/provider requests, project command execution, and the team Worker execution path. The team Worker combines its child signal with the parent signal; a child-local cancellation does not cancel sibling Workers.
+Implemented runtime slice: `server/operationRegistry.ts` owns an `AbortController` per registered operation, links registered children to parents, preserves child-local cancellation, and exposes `cancelOperation`. The protected API exposes operation list/detail/cancel routes. Cancellation signals reach general-agent/provider requests, project command execution (with Windows `taskkill /T` -> `/F` process-tree termination in `server/projectAgent.ts` and `server/agentOrchestrator.ts`), `teamOrchestrator` workers, and Playbook Engine `fan_out` branches.
 
-File reads in `server/projectAgent.ts` use synchronous `fs.readFileSync()`. Their `AbortSignal` is checked before the read and immediately after it returns; the synchronous system call itself cannot be interrupted. Team Workers are executed sequentially, not concurrently.
+File reads in `server/projectAgent.ts` use synchronous `fs.readFileSync()`. Their `AbortSignal` is checked before the read and immediately after it returns; the synchronous system call itself cannot be interrupted.
 
-This implementation does not yet guarantee process-tree termination on Windows, streaming idle-timeout enforcement, or cancellation across every pipeline execution path.
+This implementation does not yet enforce universal streaming idle-timeout or automatic cancellation across every external non-playbook orchestration path.
 
 ## 5. Parent/child operations
 
@@ -98,7 +98,7 @@ Approval must be revalidated by the backend at execution time. A stale UI state 
 
 An operation is complete only after its result is checked against operation-specific criteria:
 
-- **File write:** the current gate verifies that the destination is a regular file and its persisted bytes match the requested content. Optimistic concurrency/stale-proposal rejection is still outstanding.
+- **File write:** the current gate verifies that the destination is a regular file and its persisted bytes match the requested content. Project file writes, deletes, undo, and action-log updates also use `expectedSha256` checks and cooperative project-scoped `proper-lockfile` locking (returning HTTP 409 on conflict). Mandatory OS-level locking remains outstanding.
 - **Command:** the current gate records verification checks for exit code, timeout, and cancellation. Semantic output/acceptance checks remain operation-specific and are not yet implemented.
 - **Git:** post-action repository-state verification remains a target.
 - **Pipeline stage:** verify its declared output artifact or explicit acceptance criteria, not only that the model returned text.
@@ -108,14 +108,13 @@ The current project task status type is `todo | in-progress | done`; this design
 
 ## 8. Recovery and idempotency
 
-The server persists the bounded operation registry as individual records in the `operations/` directory, using atomic replacement for each state transition. On startup, previously running operations and journal events are marked `INTERRUPTED` with a recovery reason and completion timestamp; they are not resumed or retried. Invalid registry records fail startup rather than silently discarding operation history.
+The server persists the bounded operation registry as individual records in the `operations/` directory, using atomic replacement for each state transition. On startup, previously running operations and journal events are marked `INTERRUPTED` with a recovery reason and completion timestamp; they are not resumed or retried. Invalid registry records fail startup rather than silently discarding operation history. Additionally, `server/orchestration/controlLayer.ts` persists `idempotency_key` deduplication records and payload conflict hashes to `%ONECORE_HOME%/control-layer-idempotency.json`.
 
 Still outstanding:
 
-- which operations can be safely retried;
-- how duplicate submissions are detected;
-- which side effects require idempotency keys;
-- how incomplete approvals and orphaned child operations are reconciled.
+- which non-playbook operations can be safely retried automatically after crash;
+- automatic mid-flight workflow replay across restarts;
+- universal reconciliation for incomplete approvals and external side effects.
 
 This recovery behavior does not make side effects idempotent and does not establish whether an interrupted external action completed before the backend stopped. The operation journal should not be treated as proof of the external system's final state.
 

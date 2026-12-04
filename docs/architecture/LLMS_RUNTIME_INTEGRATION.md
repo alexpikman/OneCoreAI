@@ -1,7 +1,8 @@
 # LLMS Runtime Integration Plan
 
-**Status:** approved implementation direction; staged migration plan.
-**Target:** replace the current managed llama.cpp runtime implementation in ONE CORE AI with the proven runtime and GGUF capabilities from LLMS, while keeping ONE CORE AI as the application and orchestration layer.
+**Status:** migration implemented in `Провайдеры → LlamaServer` (`Настройки`, `Управление запуском`, `PagedAttention`, `API Console`, `Бенчмарк`) and `Модели → Модели GGUF / Установленные модели`.
+**Note on §2 & §5:** The table in §2 and historical navigation plan in §5 preserve the original LLMS extraction boundary; in the current 9-group shell (`src/data/appNavigation.ts`), LlamaServer lives under **Провайдеры → LlamaServer** and GGUF hub/installed models live under **Модели**.
+**Target:** replace the legacy managed llama.cpp runtime implementation in ONE CORE AI with proven runtime and GGUF capabilities while keeping ONE CORE AI as the application and orchestration layer.
 
 ## 1. Architecture decision
 

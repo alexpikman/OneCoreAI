@@ -171,7 +171,7 @@ const DIRECTORY_TERMS: TermEntry[] = [
   {
     term: 'Execution Environment',
     category: 'Изоляция',
-    definition: 'Среда исполнения терминальных команд агента: локальная оболочка ОС, удалённый SSH-хост из ~/.ssh/config или изолированный Docker-контейнер.',
+    definition: 'Среда исполнения терминальных команд агента: локальная оболочка ОС активна; удалённый SSH-хост и Docker-контейнер пока не подключены к исполнителю команд.',
     source: 'ExecutionEnvConfig',
   },
   {

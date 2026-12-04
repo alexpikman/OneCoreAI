@@ -33,11 +33,13 @@ docs/knowledge/
 │   ├── team-execution.md
 │   └── ui-audit.md
 ├── protocols/
-│   ├── task-handoff.md
+│   ├── file-content-provisioning.md
 │   ├── procedure-lifecycle.md
+│   ├── task-handoff.md
 │   └── worker-result.md
 ├── schemas/
-│   └── agent-handoff.v1.schema.json
+│   ├── agent-handoff.v1.schema.json
+│   └── worker-result.v1.schema.json
 ├── proposals/
 │   └── README.md
 └── lessons/
@@ -101,4 +103,4 @@ The protocol catalog contains task-handoff, procedure-lifecycle, and worker-resu
 
 Knowledge role IDs (for example, `role.manager`) identify versioned instruction documents. They are distinct from configurable UI model-role profile IDs (for example, `role-developer`) in `src/data/rolesAndRules.ts`; do not merge or rename one namespace based on similar display names.
 
-The runtime integration exposes an approved-document catalog and read-only document retrieval to the project coordinator. The approved role and procedure set now defines a Manager/Dispatcher/specialist team model, bounded sequential execution, and deterministic-first lightweight discovery. These documents are available as knowledge; they do not mean runtime delegation, worker-result validation, model-tier routing, proposal review UI, or publication approval workflows are implemented.
+The runtime integration exposes an approved-document catalog and read-only document retrieval (`server/knowledgeManager.ts`), bounded Manager/Dispatcher/Worker execution (`server/orchestration/teamOrchestrator.ts`, `server/orchestration/delegationEngine.ts`), handoff/worker-result validation (`server/orchestration/contractValidator.ts`), task-aware `Model Router` (`server/orchestration/modelRouter.ts`), and skill quarantine (`server/orchestration/skillRegistry.ts`). UI proposal-review and `proposals/` / `lessons/` automatic promotion workflows remain unimplemented; drafts and lessons stay outside automatic runtime loading.

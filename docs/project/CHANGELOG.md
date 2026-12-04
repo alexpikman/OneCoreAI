@@ -2,6 +2,12 @@
 
 This file records completed project milestones, not every commit. Git history remains the source for exact diffs and timestamps. Imported entries are undated where the source did not establish a reliable date.
 
+## Release 1.0.0 baseline
+- Consolidated left navigation into 9 primary groups (`Чат`, `Контекст`, `Провайдеры`, `Модели`, `Агенты`, `Настройки`, `Интеграции`, `Знания`, `Журналы`) with independent visibility settings, `One Core Construct` (OCC), and `OneCore Designer` (`designer/`) pairing configurator.
+- Completed Intelligence Library runtime core (`Control Layer` with disk-persisted idempotency cache, `Playbook Engine` + `playbook.code_audit`, `Delegation Model v2` DAG/scope reconciliation, `Skill Registry` quarantine/hash-pinning, `Task Context Package`, `Decision Trace` with secret scrubbing, task-aware `Model Router`, and external OpenAI-compatible `/v1/*` API gateway).
+- Added managed Voice Server runtime (`Piper`/`Kokoro`) and local notes workspace (`/api/notes`).
+- Completed full documentation, cross-reference, and menu-to-runtime audit; aligned version `1.0.0` across `package.json`, Tauri/Cargo manifests (`src-tauri/`, `designer/src-tauri/`), `APP_VERSION`, and project documentation as the binary packaging baseline.
+
 ## Stabilization and security foundations
 - Restored corrupted Russian UI text and introduced UTF-8/encoding checks; removed BOMs from affected source and installer files.
 - Added loopback Host validation, same-origin checks, canonical project-root validation, traversal and symlink protections.

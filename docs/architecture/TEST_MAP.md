@@ -30,7 +30,7 @@ The integration test file includes coverage for:
 - aborting an upstream streaming provider request when the downstream client disconnects;
 - model capability reporting and project task behavior (see the full test file for the current set).
 
-The current integration suite contains 130 tests. The checked-in test file and the latest local `npm test` run are the sources for the current count; this number should be refreshed when coverage changes.
+The current integration suite contains 138 tests. The checked-in test file and the latest local `npm test` run are the sources for the current count; this number should be refreshed when coverage changes.
 
 ## Recommended future test matrix
 

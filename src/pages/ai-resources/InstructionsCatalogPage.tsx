@@ -456,17 +456,17 @@ export const InstructionsCatalogPage: FC<{ defaultTab?: CatalogTab }> = ({ defau
         {/* 4. JSON-схемы контрактов */}
         {activeTab === 'schemas' && (
           <div className="space-y-4">
-            <section className="rounded-xl border border-amber-300 bg-amber-50/70 p-4 dark:border-amber-800/70 dark:bg-amber-950/25">
+            <section className="rounded-xl border border-emerald-300 bg-emerald-50/70 p-4 dark:border-emerald-800/70 dark:bg-emerald-950/25">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div className="space-y-1">
-                  <div className="text-xs font-semibold text-amber-900 dark:text-amber-200">
-                    Draft: Playbook v1 Schema (Engine не реализован)
+                  <div className="text-xs font-semibold text-emerald-900 dark:text-emerald-200">
+                    Approved: Runtime Schemas v1 & Playbook Engine
                   </div>
-                  <p className="text-[11px] text-amber-800/90 dark:text-amber-200/80">
-                    <code className="font-mono">loadKnowledgeSchemas()</code> загружает только утверждённые runtime v1
-                    схемы ниже. Проектная схема{' '}
+                  <p className="text-[11px] text-emerald-800/90 dark:text-emerald-200/80">
+                    <code className="font-mono">loadKnowledgeSchemas()</code> загружает утверждённые v1-схемы из{' '}
+                    <code className="font-mono">docs/knowledge/schemas/</code>. Каноническая схема{' '}
                     <code className="font-mono">docs/intelligence-architecture/schemas/playbook.v1.schema.json</code>{' '}
-                    доступна для обзора в Intelligence Library.
+                    и исполняемый Playbook Engine (включая <code className="font-mono">playbook.code_audit</code>) доступны в Intelligence Library.
                   </p>
                 </div>
                 <button

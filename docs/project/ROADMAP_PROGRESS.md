@@ -1,7 +1,7 @@
 # Development Plan Progress
 
-**Updated:** 2026-12-03T11:04:30+03:00  
-**Product version:** `0.2.1`  
+**Updated:** 2026-12-04  
+**Product version:** `1.0.0`  
 **Overall progress:** **66% (93/140 tracked checklist items)**  
 **Active phase:** Phase 2 — Local API security.
 

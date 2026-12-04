@@ -38,6 +38,7 @@ const CONTEXT_TITLES: Record<string, string> = {
   'tasks-history': 'История задач',
   'agent-journal': 'История диалогов',
   'one-core-construct': 'One Core Construct',
+  'debug-flow': 'Отладчик запросов (Debug Flow)',
 };
 
 export const PageContextSidebar: React.FC<PageContextSidebarProps> = ({

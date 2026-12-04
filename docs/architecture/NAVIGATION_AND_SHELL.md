@@ -2,25 +2,26 @@
 
 ## Navigation model
 
-The left navigation is organized around `NAV_GROUPS` (`src/data/appNavigation.ts`) and renders up to 10 top-level navigation groups with floating sub-navigation popups (`NavigationGroupPopup`) plus a compact workspace launcher (`WorkspaceControlsModal`) and a bottom `PLAN / ACT` mode switch:
+The left navigation is organized around `NAV_GROUPS` (`src/data/appNavigation.ts`) and renders up to 9 top-level navigation groups with floating sub-navigation popups (`NavigationGroupPopup`) plus a compact workspace launcher (`WorkspaceControlsModal`), a `PROD / DEBUG` footer switch (`debug-flow`), and a bottom `PLAN / ACT` mode switch:
 
 - **Primary groups** — top-level sections rendered in `AppNavigation.tsx`. Each group can be hidden through Interface visibility settings (`src/data/navigationVisibility.ts`). A group with no visible items is omitted.
-- **Popup & sub-items** — clicking a group opens `NavigationGroupPopup` (except direct single-item `workstation` chat group, which navigates directly). Selecting an item or sub-item activates its target `AppTab` and synchronized subpage/section state (`settingsSection`, `projectsSection`, `llamaModelsSection`, etc.).
+- **Popup & sub-items** — clicking a group opens `NavigationGroupPopup` (except direct single-item `chat-group`, which navigates directly). Selecting an item or sub-item activates its target `AppTab` and synchronized subpage/section state (`settingsSection`, `projectsSection`, `llamaModelsSection`, `occSubPage`, etc.).
 
 ## Navigation groups and items
 
 | Group | Items, in order |
 |---|---|
 | Чат (`chat-group`) | Чат |
-| Инструменты (`tools`) | Терминал, Браузер, Заметки |
-| Контекст (`context`) | Проекты (`Список проектов`, `Разрешённые инструменты`), Задачи, Процессы, Файлы, История проекта |
-| Провайдеры (`providers-group`) | Провайдеры (`Local`, `Cloud`, `Compatible`), LlamaServer (`Настройки`, `PagedAttention`, `API Console`, `Бенчмарк`) |
-| Агенты OneCore (`ai-agents`) | General Agent, SUB Agents |
-| Центр GGUF (`gguf-center`) | Модели (`Каталог`, `Библиотека`, `Импорт`), LLAMASERVER (`Управление запуском`, `Установленные модели`) |
-| Библиотека знаний (`knowledge`) | Библиотека навыков, Регламенты и схемы, Intelligence Library, Справочники |
-| Интеграции (`integrations`) | Remote connection (`GitHub`, `SSH-ХОСТЫ`, `SSH-Ключи`, `Configuration`), Messaging Gateway (`Telegram`, `Discord`, `Slack`), Execution Environments, Hooks (`Lifecycle Hooks`), MCP |
-| Настройки (`settings`) | Интерфейс, Разрешения, Безопасность, Система, Обновления |
-| Журналы (`logs`) | Журнал операций, Журнал ошибок, Память, История задач, История агентов |
+| Контекст (`context`) | Проекты (`Список проектов`, `Разрешённые инструменты`), Задачи, Процессы, Файлы, История проекта, Память |
+| Провайдеры (`providers-group`) | Провайдеры (`Local`, `Cloud`, `Compatible`), LlamaServer (`Настройки`, `Управление запуском`, `PagedAttention`, `API Console`, `Бенчмарк`), Голосовой сервер |
+| Модели (`models-group`) | Модели GGUF (`Каталог`, `Библиотека`, `Импорт`), Установленные модели, Голосовые модели |
+| Агенты (`ai-agents`) | General Agent (`Разрешения`, `Системные указания`, `Инструкции`, `Роли`, `Инструменты агента`), SUB Agents (`Субагенты и делегирование`, `Командное выполнение`, `Реестр субагентов`), One Core Construct (`Плеер «СОЗДАЙ ФАЙЛ»`, `Конструктор прав и UI`, `Документы и код`, `Диагностика и история`, `Модульная карта ядра`) |
+| Настройки (`settings`) | Интерфейс, Голос, Безопасность, Система (`Установка приложения`, `AI и диагностика`, `Токены и контекст`), Обновления |
+| Интеграции (`integrations`) | Терминал, Браузер, Заметки, Remote connection (`GitHub`, `SSH-ХОСТЫ`, `SSH-Ключи`, `Configuration`), Messaging Gateway (`Telegram`, `Discord`, `Slack`), Execution Environments, Hooks, MCP |
+| Знания (`knowledge`) | Библиотека навыков (`Каталог`, `Проверка`, `Просмотр`, `Подключение`), Регламенты и схемы (`Каталог`, `Просмотр`, `Редактирование`), Intelligence Library (`Фундамент`, `Playbook Engine`, `Исполнение`, `Делегирование`, `Контекст`, `Runtime`, `Реализация`, `Источники`), Справочники (`Данные`, `Термины`, `Константы`, `Поиск`) |
+| Журналы (`logs`) | Журнал операций, История задач |
+
+Secondary routes reachable outside `NAV_GROUPS`: `dashboard` (context sidebar card), `agent-journal` (`AgentHistoryPage`, from `RightInspectorPane`), `permissions` & `error-log` (`OperationsLogPage` views), and `debug-flow` (`DebugFlowPage`, from `PROD / DEBUG` footer switch).
 
 ## Routing behavior and subpage system
 
@@ -28,9 +29,9 @@ The left navigation is organized around `NAV_GROUPS` (`src/data/appNavigation.ts
 - Pages with internal sub-sections share the unified `<SecondaryTabBar>` + `<PageContent scrollable={false}>` pattern:
   - `ProjectsPage.tsx`: **Список проектов** (`projectsSection: 'list'`) and **Разрешённые инструменты** (`projectsSection: 'allowed-tools'`, rendering `ProjectAllowedToolsSection`). Selecting a project updates the active project context; its optional single plan is edited in `ProjectPlanModal`.
   - `AgentTeamPage.tsx` (`General Agent`): **Разрешения**, **Системные указания**, **Инструкции**, **Роли**, and **Инструменты агента** (`AgentToolsRegistryPage.tsx`, backed by `GET /api/tools/registry` with subagent access mapping, `(SYS)` single-subagent markers, and document/entity-bound interaction schemas).
-  - `ProvidersPage.tsx`, `LlamaServerSettingsPage.tsx`, `LlamaServerModelsPage.tsx`, `ModelHubView.tsx`, `SubAgentsPage.tsx`, `SkillsDirectoryPage.tsx`, `InstructionsCatalogPage.tsx`, `IntelligenceLibraryPage.tsx`, `DirectoriesPage.tsx`, `SshGithubPage.tsx`, and `SystemPage.tsx`.
-- `Настройки → Разрешения` (`PermissionsPage.tsx`) acts as a read-only security overview and tool/terminal audit stream linking directly to the authoritative editors (`General Agent → Разрешения`, `General Agent → Инструменты агента`, `Проекты → Разрешённые инструменты`) without duplicating policy/tool toggles.
-- `ToolsHooksPage.tsx` renders **Lifecycle Hooks** (`hooks-item`) inside `Интеграции`.
+  - `ProvidersPage.tsx`, `LlamaServerSettingsPage.tsx`, `LlamaServerModelsPage.tsx`, `ModelHubView.tsx`, `SubAgentsPage.tsx`, `OneCoreConstructPage.tsx`, `SkillsDirectoryPage.tsx`, `InstructionsCatalogPage.tsx`, `IntelligenceLibraryPage.tsx`, `DirectoriesPage.tsx`, `SshGithubPage.tsx`, `VoiceSettingsPage.tsx`, and `SystemPage.tsx`.
+- `OperationsLogPage.tsx` serves `operations-log`, `permissions`, and `error-log`, exposing both the operation journal and read-only permission/policy views linked to the authoritative policy editors (`General Agent → Разрешения`, `General Agent → Инструменты агента`, `Проекты → Разрешённые инструменты`).
+- `ToolsHooksPage.tsx` renders **Hooks** (`hooks-item`) inside `Интеграции`; `ExecutionEnvPage.tsx` renders **Execution Environments**.
 - `tasks` renders `TasksPage`, a cross-project list backed by `GET /api/tasks`; `processes` renders `ProcessesPage` with `Event Graph (Сканер)` (`SystemEventGraphView.tsx`, backed by `GET /api/system-graph`), live system-map, journal event views, and an openable `SystemDocsWindowModal` document & path inspector (`GET /api/system-graph/document`); `directories` renders versioned ONE CORE AI knowledge documents and the isolated external research library (`external-references.json`).
 - The active navigation group is derived from `getActiveNavigationGroupId` / `getActiveNavigationGroup` using the current tab and section state, keeping `AppNavigation`, `NavigationGroupPopup`, `PageSubNavigation`, and `PageContextSidebar` synchronized.
 
@@ -69,7 +70,7 @@ Preserve the shared floating left/right surfaces and open central workspace with
 
 `InterfaceSettingsPage.tsx` exposes two collapsible visibility trees (`LEFT_MENU_VISIBILITY` and `RIGHT_MENU_VISIBILITY`):
 
-- **Left menu:** brand/header, the 10 primary navigation groups and their items, the workspace modal/sidebar controls, and navigation controls.
+- **Left menu:** brand/header, the 9 primary navigation groups and their items, the workspace modal/sidebar controls, and navigation controls.
 - **Right menu:** workstation inspector sections (`RightInspectorPane.tsx`).
 
 Visibility preferences are stored in `navigationVisibility`, hydrated from `/api/settings`, and persisted on explicit Save Settings. Missing keys default to visible (`!== false`).

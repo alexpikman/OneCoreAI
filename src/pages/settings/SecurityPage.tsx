@@ -527,7 +527,7 @@ export const SecurityPage: React.FC = () => {
               })}
             </div>
             {providerGroups.length === 0 && !loadingStatus && (
-              <p className="text-sm text-zinc-500">Сначала добавьте провайдера в разделе AI Инструменты → Провайдеры.</p>
+              <p className="text-sm text-zinc-500">Сначала добавьте провайдера в разделе Провайдеры → Провайдеры.</p>
             )}
           </section>
 
@@ -582,13 +582,13 @@ export const SecurityPage: React.FC = () => {
             })}
           </section>
 
-          <section className="rounded-xl border border-dashed border-zinc-300 p-5 dark:border-zinc-700">
+          <section className="rounded-xl border border-zinc-200 bg-white p-5 dark:border-zinc-800 dark:bg-zinc-950">
             <div className="flex items-center gap-2">
-              <KeyRound className="h-4 w-4 text-zinc-500" />
-              <h2 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">Realtime Server API</h2>
+              <KeyRound className="h-4 w-4 text-emerald-500" />
+              <h2 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">Внешний OpenAI API шлюз (/v1/*)</h2>
             </div>
             <p className="mt-2 text-sm text-zinc-600 dark:text-zinc-400">
-              Управление клиентскими ключами требует серверного контракта аутентификации: выпуск, хеширование, scopes, срок действия, отзыв и аудит должны выполняться realtime-сервером.
+              Выпуск, SHA-256 хеширование, scopes (<code className="font-mono text-xs">models:read</code>, <code className="font-mono text-xs">chat:completions</code>), allowlist моделей, отзыв ключей (<code className="font-mono text-xs">oc_live_*</code>) и редактируемый JSONL-аудит реализованы на сервере (<code className="font-mono text-xs">/api/gateway/keys</code>). Управление ключами доступно в Знания → Intelligence Library → Исполнение, а консоль запросов — в Провайдеры → LlamaServer → API Console.
             </p>
           </section>
 

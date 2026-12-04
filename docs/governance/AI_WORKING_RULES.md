@@ -349,22 +349,22 @@ For changes to Tauri startup, capabilities, bundling, or Rust code, also run the
 
 ## Fixed primary navigation
 
-The primary navigation is a stable application structure and is not user-hideable or user-reorderable.
+The primary navigation is organized around `NAV_GROUPS` in `src/data/appNavigation.ts` and contains nine top-level sections, in this order:
 
-It must always contain exactly six top-level sections, in this order. The current subsection catalog is:
+1. **Чат:** Чат (`workstation`).
+2. **Контекст:** Проекты (`Список проектов`, `Разрешённые инструменты`); Задачи; Процессы; Файлы; История проекта; Память.
+3. **Провайдеры:** Провайдеры (`Local`, `Cloud`, `Compatible`); LlamaServer (`Настройки`, `Управление запуском`, `PagedAttention`, `API Console`, `Бенчмарк`); Голосовой сервер.
+4. **Модели:** Модели GGUF (`Каталог`, `Библиотека`, `Импорт`); Установленные модели; Голосовые модели.
+5. **Агенты:** General Agent (`Разрешения`, `Системные указания`, `Инструкции`, `Роли`, `Инструменты агента`); SUB Agents (`Субагенты и делегирование`, `Командное выполнение`, `Реестр субагентов`); One Core Construct (`Плеер «СОЗДАЙ ФАЙЛ»`, `Конструктор прав и UI`, `Документы и код`, `Диагностика и история`, `Модульная карта ядра`).
+6. **Настройки:** Интерфейс; Голос; Безопасность; Система (`Установка приложения`, `AI и диагностика`, `Токены и контекст`); Обновления.
+7. **Интеграции:** Терминал; Браузер; Заметки; Remote connection (`GitHub`, `SSH-ХОСТЫ`, `SSH-Ключи`, `Configuration`); Messaging Gateway (`Telegram`, `Discord`, `Slack`); Execution Environments; Hooks; MCP.
+8. **Знания:** Библиотека навыков (`Каталог`, `Проверка`, `Просмотр`, `Подключение`); Регламенты и схемы (`Каталог`, `Просмотр`, `Редактирование`); Intelligence Library (`Фундамент`, `Playbook Engine`, `Исполнение`, `Делегирование`, `Контекст`, `Runtime`, `Реализация`, `Источники`); Справочники (`Данные`, `Термины`, `Константы`, `Поиск`).
+9. **Журналы:** Журнал операций; История задач.
 
-1. **Рабочее пространство:** Дашборд; Чат; Терминал; Браузер; Заметки.
-2. **Контекст:** Проекты; Задачи; Процессы; Файлы; История проекта.
-3. **AI-ресурсы:** Провайдеры / Модели; LlamaServer (Установка llama-server; Поиск моделей); Агенты и роли; Навыки и память; Справочники; Навыки; Инструкции.
-4. **Интеграции:** GitHub; SSH; Шлюз мессенджеров; MCP; Инструменты и Hooks.
-5. **Настройки:** Интерфейс; Разрешения; Безопасность; Система; Обновления.
-6. **Журналы:** Журнал операций; Журнал ошибок; Память; История задач; История агентов.
-
-- Do not hide, remove, or reorder primary sections or their configured subsection destinations through visibility settings.
-- Visibility settings may still control auxiliary navigation elements, workspace sidebars, and the right inspector.
-- A menu item may open a page containing its own secondary navigation. Use that internal navigation for related functions instead of adding more primary menu items.
-- Every primary item must resolve to a deliberate page or route. A placeholder is temporary and must not be mistaken for a completed feature.
-- «Заметки» is planned as the user's personal space for writing, editing, and revisiting their own thoughts and notes. Its functional implementation is deferred.
+- Keep `NAV_GROUPS` and `LEFT_MENU_VISIBILITY` strictly synchronized (`tests/integration.test.ts` verifies group count, order, item parity, and sub-items).
+- Visibility settings control auxiliary navigation elements, group/item visibility, workspace sidebars, and the right inspector; a group with no visible items is omitted.
+- A menu item may open a page containing its own secondary navigation (`SecondaryTabBar` + `PageSubNavigation`). Use internal tabs instead of adding unnecessary top-level sections.
+- Every primary item and secondary route must resolve to a deliberate page or route. «Заметки» is implemented in `NotesPage` (`Интеграции → Заметки`) backed by `/api/notes`.
 - Chat is explicitly excluded from navigation-driven redesign and page refactoring. Do not change its interface, structure, or behavior as part of work on the other pages.
 
 

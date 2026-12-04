@@ -11,8 +11,9 @@ Documentation has two independent authority axes.
 Defines what AI agents are allowed to do and how they must work. Higher-level rules constrain lower-level procedures.
 
 1. [AI Working Rules](governance/AI_WORKING_RULES.md) — engineering constitution: workflow, security, UI constraints, source hierarchy, verification.
-2. [Project Agent Instructions](governance/PROJECT_AGENT_INSTRUCTIONS.md) — runtime contract for the Project Agent operating inside user projects.
-3. [Knowledge base](knowledge/README.md) — reusable roles, procedures, protocols, and lifecycle rules.
+2. [Interface & Dependent Feature Rules](governance/INTERFACE_AND_DEPENDENT_FEATURE_DEVELOPMENT_RULES.md) — single-source-of-truth UI and cross-feature integrity rules.
+3. [Project Agent Instructions](governance/PROJECT_AGENT_INSTRUCTIONS.md) — runtime contract for the Project Agent operating inside user projects.
+4. [Knowledge base](knowledge/README.md) — reusable roles, procedures, protocols, and lifecycle rules.
 
 ### B. Facts about the application
 

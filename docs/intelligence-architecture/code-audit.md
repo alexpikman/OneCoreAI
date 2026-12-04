@@ -39,9 +39,9 @@
 ## 5. Artifacts и Ajv Schema Validation
 
 Схемы определены в `server/orchestration/playbookSchemaRegistry.ts` и валидируются между фазами:
-- `schema.analysis_report@1.0.0`: `inspectedFilesCount`, `filesRead`, и массив реальных находок `findings[]` с `id`, `severity`, `title`, `file`, `line`, `evidence` (с замаскированными секретами), `impact`, `recommendation`. При чистом коде массив `findings` пуст (синтетические находки запрещены).
-- `schema.test_report@1.0.0`: `status` (`passed` | `failed` | `skipped` | `blocked`), `commands[]` (`command`, `status`, `exitCode`, `durationMs`, `output`, `readOnlyVerified`, `reason`), `limitations[]`, `summary`.
-- `schema.review_report@1.0.0`: `completenessPassed`, `confirmedDefects[]`, `falsePositivesFiltered[]` (отсев неподтверждённых находок, не опирающихся на реально прочитанные файлы и `evidence`), `residualRisks[]`, `priorities[]`, `verificationPassed`, `summary`.
+- `schema.analysis_report@1.0.0`: `phaseId`, `roleId`, `inspectedFilesCount`, `inspectedFiles`, `limitations[]`, `summary`, и массив реальных находок `findings[]` с `id`, `severity`, `title`, `file`, `line`, `evidence` (с замаскированными секретами), `impact`, `recommendation`. При чистом коде массив `findings` пуст (синтетические находки запрещены).
+- `schema.test_report@1.0.0`: `phaseId`, `roleId`, `status` (`passed` | `failed` | `skipped` | `blocked`), `commands[]` (`command`, `status`, `exitCode`, `durationMs`, `output`, `readOnlyVerified`, `reason`), `limitations[]`, `summary`.
+- `schema.review_report@1.0.0`: `phaseId`, `roleId`, `completenessPassed`, `confirmedDefects[]`, `hypothesesAndRisks[]`, `falsePositivesFiltered[]` (отсев неподтверждённых находок, не опирающихся на реально прочитанные файлы и `evidence`), `priorities[]`, `residualRisks[]`, `summary`, `finalReport`.
 
 ## 6. Интеграция в API, UI и тесты
 

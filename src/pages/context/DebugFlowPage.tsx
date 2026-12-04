@@ -25,10 +25,7 @@ export const DebugFlowPage: React.FC = () => {
           <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-purple-500/10 text-purple-600 dark:text-purple-400">
             <Bug className="h-5 w-5" />
           </div>
-          <div>
-            <h1 className="text-lg font-semibold">Живой отладчик запросов (Debug Flow)</h1>
-            <p className="text-xs text-zinc-500 dark:text-zinc-400">Пошаговый разбор выполнения запросов от А до Я: роутинг, правила, системные указания, вызовы инструментов и верификация.</p>
-          </div>
+          <h1 className="text-lg font-semibold">Отладчик запросов (Debug Flow)</h1>
         </div>
       </PageHeader>
       <PageContent>
@@ -42,14 +39,16 @@ export const DebugFlowPage: React.FC = () => {
               <div>
                 <div className="flex items-center gap-2">
                   <h3 className="text-sm font-bold text-zinc-900 dark:text-zinc-100">
-                    {debugMode ? 'Режим DEBUG (Пошаговый контроль)' : 'Режим PROD (Стандартный поток)'}
+                    {debugMode ? 'Режим DEBUG (Клиентский буфер шагов)' : 'Режим PROD (Стандартный поток)'}
                   </h3>
                   <span className={`inline-flex items-center rounded-full px-2 py-0.5 text-[10px] font-semibold ${debugMode ? 'bg-purple-100 text-purple-700 dark:bg-purple-950/60 dark:text-purple-300' : 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'}`}>
                     {debugMode ? 'DEBUG ACTIVE' : 'PROD MODE'}
                   </span>
                 </div>
                 <p className="text-xs text-zinc-500 dark:text-zinc-400">
-                  {debugMode ? 'Выполнение приостанавливается на каждом шаге для инспекции payload и правил.' : 'Автоматическое выполнение с проверками безопасности.'}
+                  {debugMode
+                    ? 'Клиентский буфер отладки активен; реальная трассировка backend-вызовов и Decision Trace пишется в «Процессы» и «Intelligence Library» без принудительной паузы выполнения.'
+                    : 'Стандартное выполнение запросов с проверками безопасности, Journal SSE и Decision Trace.'}
                 </p>
               </div>
             </div>
@@ -90,16 +89,27 @@ export const DebugFlowPage: React.FC = () => {
               {debugSteps.length === 0 ? (
                 <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-zinc-200 bg-zinc-50/50 p-8 text-center dark:border-zinc-800 dark:bg-zinc-900/50">
                   <Clock className="h-8 w-8 text-zinc-400 mb-2" />
-                  <p className="text-sm font-medium text-zinc-700 dark:text-zinc-300">Лог шагов пуст</p>
-                  <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-1">Отправьте сообщение в чат или выполните запрос к агенту, чтобы увидеть детальный разбор от А до Я.</p>
-                  <button
-                    type="button"
-                    onClick={() => setActiveTab('workstation')}
-                    className="mt-4 inline-flex items-center gap-1.5 rounded-xl bg-blue-600 px-3.5 py-2 text-xs font-semibold text-white shadow-sm hover:bg-blue-500"
-                  >
-                    <span>Перейти в Чат / Workstation</span>
-                    <ArrowRight className="h-3.5 w-3.5" />
-                  </button>
+                  <p className="text-sm font-medium text-zinc-700 dark:text-zinc-300">Локальный буфер пошаговой отладки пуст</p>
+                  <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-1">
+                    Актуальная трассировка операций, роутинга и Decision Trace фиксируется на сервере в разделе «Контекст → Процессы» и «Знания → Intelligence Library».
+                  </p>
+                  <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab('processes')}
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-blue-600 px-3.5 py-2 text-xs font-semibold text-white shadow-sm hover:bg-blue-500"
+                    >
+                      <span>Открыть Процессы</span>
+                      <ArrowRight className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab('workstation')}
+                      className="inline-flex items-center gap-1.5 rounded-xl border border-zinc-300 bg-white px-3.5 py-2 text-xs font-semibold text-zinc-700 shadow-sm hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-200"
+                    >
+                      <span>Перейти в Чат</span>
+                    </button>
+                  </div>
                 </div>
               ) : (
                 <div className="space-y-2 max-h-[600px] overflow-y-auto pr-1">

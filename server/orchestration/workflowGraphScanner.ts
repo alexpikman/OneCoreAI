@@ -2070,7 +2070,7 @@ export async function scanSystemWorkflowGraph(rootDir: string): Promise<SystemWo
           layer: 'Layer 4/6 · Runtime Knowledge Manager',
           stateName: 'SCAN_FRONTMATTER -> FILTER_APPROVED_ONLY',
           actor: 'knowledgeManager.ts',
-          summary: 'Читает роли, процедуры, протоколы и уроки из docs/knowledge; к загрузке агентом допускаются только status: approved.',
+          summary: 'Читает роли, процедуры и протоколы из docs/knowledge; к загрузке агентом допускаются только status: approved.',
           nodeIds: ['tool-fs-read-search', 'state-knowledge-vs-external'],
           deadEnds: ['dead-draft-knowledge-blocked'],
         },
