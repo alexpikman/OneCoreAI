@@ -1,10 +1,10 @@
 # Intelligence Library — архитектура General Agent
 
-Статус: **Mixed (Фундамент: Ontology и Playbook Schema — Approved; остальные спецификации: Draft)**. Документы описывают канонические сущности и целевую архитектуру General Agent; статус `Draft` означает, что механизм находится в проектировании или частичной runtime-реализации.
+Статус: **Approved (Базовые контракты и runtime-ядро: Ontology, Playbook Schema, Execution Model, Capability Contract, Decision Trace, Delegation Model, Skill Registry, Task Context Package — Approved; сценарий и дорожная карта Code Audit и Implementation Roadmap — Draft)**.
 
 ## Назначение
 
-Intelligence Library — каталог канонических архитектурных сущностей, контрактов и исполняемых сценариев General Agent. Источник истины — версионируемые документы в Git. UI должен отображать эти документы и связи, а не хранить независимые копии.
+Intelligence Library — локальный каталог канонических архитектурных сущностей, JSON Schemas (Draft 2020-12), контрактов и исполняемых модулей General Agent. Все документы и схемы хранятся в проекте и открываются полностью офлайн (без обращения к интернету) через `/api/system-graph/document` и страницу `Библиотека интеллекта`.
 
 ## Документы
 
@@ -12,32 +12,38 @@ Intelligence Library — каталог канонических архитек�
 |---|---|---|
 | [Ontology](ontology.md) | Термины, сущности, связи и инварианты | Approved |
 | [Playbook Schema](playbook-schema.md) | Каноническая схема, валидатор, Runtime Resolver, DecisionPoint/WaitPolicy, schema_ref и Control Layer | Approved |
-| [Execution Model](execution-model.md) | Resolver, Engine, Control Layer и выполнение | Draft |
-| [Capability Contract](capability-contract.md) | Контракт возможностей Tool и фактических эффектов | Draft |
-| [Decision Trace](decision-trace.md) | Аудит решений и операций | Draft |
-| [Delegation Model](delegation-model.md) | Субагенты, Manager/Dispatcher, handoff, изоляция контекста и приёмка | Draft |
-| [Skill Registry](skill-registry.md) | Импорт, происхождение, версии, доверие и подбор Skills | Draft |
-| [Task Context Package](task-context-package.md) | Контекст конкретной задачи и его безопасная передача workers | Draft |
+| [Execution Model](execution-model.md) | Жизненный цикл, Snapshot, Runtime Resolver, 4-слойная авторизация и Control Layer | Approved |
+| [Capability Contract](capability-contract.md) | Контракт возможностей Tool, подтверждения, идемпотентности, компенсации и сверки эффектов | Approved |
+| [Decision Trace](decision-trace.md) | Структурированный аудит решений, preflight_refusal, редактирование секретов и трассировка попыток | Approved |
+| [Delegation Model](delegation-model.md) | Субагенты v2, ацикличный граф, пересечение полномочий, приёмка Manager и совместимость с v1 | Approved |
+| [Skill Registry](skill-registry.md) | Карантинный импорт SKILL.md, статический security-аудит, версии, отзыв и подбор | Approved |
+| [Task Context Package](task-context-package.md) | 9-слойный пакет контекста, 8-уровневые приоритеты, бюджет токенов и изоляция субагентов | Approved |
 | [Code Audit](code-audit.md) | Первый сквозной сценарий проверки кода | Draft |
 | [Implementation Roadmap](implementation-roadmap.md) | Этапы проектирования, реализации и проверки | Draft |
 
+## JSON Schemas (Draft 2020-12)
+
+Канонические локальные схемы лежат в `docs/intelligence-architecture/schemas/` (отдельно от `docs/knowledge/schemas/`, чтобы не смешиваться с v1 `agent-handoff` / `worker-result`):
+- `docs/intelligence-architecture/schemas/playbook.v1.schema.json`
+- `docs/intelligence-architecture/schemas/capability-contract.v1.schema.json`
+- `docs/intelligence-architecture/schemas/decision-trace.v1.schema.json`
+- `docs/intelligence-architecture/schemas/delegation-handoff.v2.schema.json`
+- `docs/intelligence-architecture/schemas/delegation-result.v2.schema.json`
+- `docs/intelligence-architecture/schemas/skill-registry.v1.schema.json`
+- `docs/intelligence-architecture/schemas/task-context-package.v1.schema.json`
+
 ## Границы источников истины
 
-- docs/intelligence-architecture — архитектурные контракты General Agent и Intelligence Library.
-- docs/knowledge — утверждённые runtime-роли, процедуры и протоколы в рамках текущего Knowledge Manager.
-- docs/knowledge/schemas — действующие JSON-схемы конкретных runtime-контрактов.
-- docs/intelligence-architecture — проектные схемы будущих механизмов; они не заменяют текущие handoff/result schemas.
-- Исходный код, тесты и runtime-проверки определяют, что действительно реализовано.
-- UI Intelligence Library — представление канонических документов, а не отдельное хранилище правил.
+- `docs/intelligence-architecture` — утверждённые канонические контракты и схемы General Agent и Intelligence Library.
+- `docs/knowledge` — утверждённые runtime-роли, процедуры и протоколы в рамках Knowledge Manager (`status: approved`).
+- `docs/knowledge/schemas` — действующие JSON-схемы `agent-handoff.v1.schema.json` и `worker-result.v1.schema.json`.
+- Исходный код (`server/orchestration/*.ts`), API-эндпоинты (`/api/intelligence/*`) и тесты (`tests/integration.test.ts`) подтверждают фактическую реализацию каждого утверждённого контракта.
+- UI Intelligence Library (`src/pages/ai-resources/IntelligenceLibraryPage.tsx`) отображает локальные документы, схемы и живые инспекторы runtime без сетевых зависимостей.
 
 ## Публикация
 
-1. Новые архитектурные документы создаются со статусом Draft.
-2. Draft не является исполняемой инструкцией и не попадает автоматически в контекст агента.
-3. Изменение утверждённого контракта требует новой версии, проверки совместимости и сохранения Git-истории.
-4. Нельзя обозначать механизм как Implemented без подтверждения исходным кодом и тестами.
-5. Полные определения хранятся в одном каноническом документе; остальные документы ссылаются на него.
-
-## Открытые вопросы (Этап 0 завершен)
-
-Архитектурное ревью Этапа 0 успешно проведено. Вопросы покрытия компетенций кандидатов, формализации Authorization, риск-ориентированного подтверждения, компенсационных операций и enforcement фактических эффектов Tool зафиксированы в соответствующих канонических контрактах. Для Delegation Model, Skill Registry и Task Context Package завершен аудит runtime-путей и определены правила обратной совместимости. Этап 1 (аудит текущей реализации) завершён; Этапы 2–4 находятся в статусе частичной реализации, Этап 5 запланирован (см. [Implementation Roadmap](implementation-roadmap.md) и `docs/architecture/IMPLEMENTATION_STATUS.md`).
+1. Новые архитектурные документы создаются со статусом `Draft`.
+2. `Draft` не является исполняемой инструкцией и не попадает автоматически в контекст агента.
+3. Изменение утверждённого (`Approved`) контракта требует новой версии схемы, проверки обратной совместимости и прохождения интеграционных тестов.
+4. Перевод в `Approved` допускается только при наличии реализации в коде и подтверждении тестами.
+5. Полные определения хранятся в одном каноническом документе и JSON-схеме; остальные документы ссылаются на них.

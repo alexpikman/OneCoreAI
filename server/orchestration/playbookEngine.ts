@@ -3,12 +3,11 @@ import { recordAgentEvent, runWithAgentOperationContext } from '../agentJournal'
 import { readApprovedKnowledgeDocument } from '../knowledgeManager';
 import { cancelOperation, finishOperation, startOperation } from '../operationRegistry';
 import { isProjectToolAllowed } from '../permissionManager';
-import { execProjectCommand, listProjectFiles, readProjectFile, writeProjectFile } from '../projectAgent';
+import { listProjectFiles, readProjectFile } from '../projectAgent';
 import { getProjectById } from '../projectsManager';
 import { readOccConfig } from '../occ/occManager';
 import type { AgentHandoffContract, AgentHandoffFileEntry, WorkerResultContract } from '../../src/types/onecore';
 import { validateAgentHandoff, validateWorkerResult } from './contractValidator';
-import { evaluateCriticalActionRisk } from './godModeGuard';
 import { validatePayloadAgainstSchemaRef } from './playbookSchemaRegistry';
 import {
   createPlaybookExecutionSnapshot,
@@ -16,6 +15,29 @@ import {
   type AgentChoiceProposal,
   type RuntimeResolutionRecord,
 } from './playbookResolver';
+import {
+  executeThroughControlLayer,
+  resolveExecutionIntent,
+  selectPlaybookForIntent,
+  type ExecutionFailureCategory,
+  type ResolvedExecutionIntent,
+} from './controlLayer';
+import {
+  computeCanonicalHash,
+  recordDecisionTraceEvent,
+  recordPreflightRefusal,
+} from './decisionTrace';
+import { buildTaskContextPackage, buildWorkerContextSubset } from './taskContextPackage';
+import {
+  computeDelegatedPermissionScope,
+  createDelegationHandoffV2,
+  reconcileDelegationResults,
+  validateDelegationGraph,
+  type DelegationHandoffV2,
+  type DelegationResultV2,
+} from './delegationEngine';
+import { resolveRoleContract } from './roleContracts';
+import type { VerifiedWorkerEvidence } from './contractValidator';
 import {
   checkPhaseRoleAdmission,
   isPlaybookTerminalState,
@@ -73,6 +95,9 @@ export interface PlaybookExecutionAction {
   timeoutMs?: number;
   dryRun?: boolean;
   allowCritical?: boolean;
+  confirmationTicketId?: string;
+  requireConfirmationTicket?: boolean;
+  idempotencyKey?: string;
 }
 
 export interface PlaybookFanOutBranchRecord {
@@ -167,12 +192,15 @@ export interface PlaybookTransitionRecord {
 
 export interface PlaybookRunState {
   runId: string;
+  executionAttemptId: string;
   playbookId: string;
   playbookVersion: string;
   operationId: string;
   parentOperationId?: string;
   projectId?: string;
   status: PlaybookRunStatus;
+  failureCategory?: ExecutionFailureCategory;
+  intentResolution?: ResolvedExecutionIntent;
   currentPhaseId: string | null;
   snapshot: {
     snapshotId: string;
@@ -211,6 +239,8 @@ export interface PlaybookRunState {
 
 export interface PlaybookPhaseContext {
   runId: string;
+  executionAttemptId?: string;
+  snapshotId?: string | null;
   playbook: PlaybookDefinition;
   phase: PlaybookPhase;
   attempt: number;
@@ -595,6 +625,9 @@ function extractExecutionActions(ctx: PlaybookPhaseContext): PlaybookExecutionAc
         timeoutMs: typeof item.timeoutMs === 'number' && item.timeoutMs > 0 ? item.timeoutMs : undefined,
         dryRun: item.dryRun === true,
         allowCritical: item.allowCritical === true,
+        confirmationTicketId: typeof item.confirmationTicketId === 'string' ? item.confirmationTicketId : undefined,
+        requireConfirmationTicket: item.requireConfirmationTicket === true,
+        idempotencyKey: typeof item.idempotencyKey === 'string' ? item.idempotencyKey : undefined,
       };
     });
 }
@@ -726,22 +759,6 @@ function buildDefaultPhaseExecutors(
 
     execution: async (ctx) => {
       throwIfAborted(ctx.signal);
-      if (ctx.phase.read_only) {
-        return {
-          status: 'blocked',
-          summary: `Фаза execution "${ctx.phase.id}" помечена read_only=true и не может выполнять побочные действия.`,
-          error: 'Несовместимость activity_type=execution с read_only=true.',
-        };
-      }
-
-      if (Array.isArray(ctx.context.__revokedResources) && ctx.context.__revokedResources.length > 0) {
-        return {
-          status: 'blocked',
-          summary: `Доступ к ресурсу отозван — шаг execution "${ctx.phase.id}" заблокирован Control Layer.`,
-          error: 'Выполнение execution заблокировано: ресурс или полномочия отозваны.',
-        };
-      }
-
       const actions = extractExecutionActions(ctx);
       const mutatingActions = actions.filter((a) => !a.dryRun && (a.type === 'write_file' || a.type === 'run_command'));
 
@@ -776,18 +793,38 @@ function buildDefaultPhaseExecutors(
       }
 
       if (!runtimeOptions?.allowSideEffects) {
+        // Record blocked attempt in Decision Trace via Control Layer before returning
+        const firstMut = mutatingActions[0];
+        const opId = firstMut.type === 'write_file' ? 'fs.project.write_file' : 'process.project.exec';
+        await executeThroughControlLayer({
+          executionAttemptId: ctx.executionAttemptId ?? ctx.runId,
+          snapshotId: ctx.snapshotId ?? null,
+          phaseId: ctx.phase.id,
+          operationId: opId,
+          projectId: ctx.projectId,
+          args: {
+            projectId: ctx.projectId ?? '',
+            ...(firstMut.path ? { path: firstMut.path } : {}),
+            ...(firstMut.content !== undefined ? { content: firstMut.content } : {}),
+            ...(firstMut.command ? { command: firstMut.command } : {}),
+          },
+          authorizationContext: {
+            readOnlyPhase: ctx.phase.read_only,
+            mode: ctx.phase.mode,
+            allowSideEffects: false,
+            allowCriticalActions: false,
+            revokedResources: Array.isArray(ctx.context.__revokedResources)
+              ? (ctx.context.__revokedResources as string[])
+              : undefined,
+            admission: ctx.admission,
+          },
+          signal: ctx.signal,
+          rootDir,
+        });
         return {
           status: 'blocked',
           summary: `Control Layer заблокировал мутирующие действия фазы "${ctx.phase.id}": требуется явное разрешение allowSideEffects.`,
           error: 'Побочные эффекты execution заблокированы (allowSideEffects=false).',
-        };
-      }
-
-      if (!ctx.projectId || !getProjectById(ctx.projectId)) {
-        return {
-          status: 'blocked',
-          summary: `Control Layer заблокировал execution фазы "${ctx.phase.id}": не подключён локальный проект.`,
-          error: 'Для write_file и run_command в Playbook требуется активный projectId.',
         };
       }
 
@@ -798,6 +835,16 @@ function buildDefaultPhaseExecutors(
       const workerChecks: WorkerResultContract['checks'] = [];
       let toolCallsUsed = 0;
 
+      const revokedResources = Array.isArray(ctx.context.__revokedResources)
+        ? (ctx.context.__revokedResources as string[])
+        : undefined;
+      const contextHash = computeCanonicalHash({
+        projectId: ctx.projectId ?? null,
+        phaseId: ctx.phase.id,
+        mode: ctx.phase.mode,
+        objective: ctx.handoff.objective,
+      });
+
       for (const action of actions) {
         throwIfAborted(ctx.signal);
 
@@ -806,174 +853,90 @@ function buildDefaultPhaseExecutors(
           continue;
         }
 
-        if (toolCallsUsed >= ctx.budgetsRemaining.toolCalls) {
-          return {
-            status: 'blocked',
-            summary: `Превышен остаток бюджета toolCalls (${ctx.budgetsRemaining.toolCalls}) на фазе execution "${ctx.phase.id}".`,
-            confirmedWrittenFiles,
-            confirmedChecks,
-            toolCallsUsed,
-            error: 'Превышен бюджет toolCalls в Control Layer.',
-          };
+        const operationId = action.type === 'write_file' ? 'fs.project.write_file' : 'process.project.exec';
+        const args: Record<string, unknown> =
+          action.type === 'write_file'
+            ? {
+                projectId: ctx.projectId ?? '',
+                path: typeof action.path === 'string' ? action.path.trim() : '',
+                content: action.content,
+                summary: action.summary || `Playbook ${ctx.playbook.id} (${ctx.phase.id})`,
+                ...(action.expectedSha256 !== undefined ? { expectedSha256: action.expectedSha256 } : {}),
+              }
+            : {
+                projectId: ctx.projectId ?? '',
+                command: typeof action.command === 'string' ? action.command.trim() : '',
+                ...(action.timeoutMs !== undefined ? { timeoutMs: action.timeoutMs } : {}),
+              };
+
+        const clResult = await executeThroughControlLayer({
+          executionAttemptId: ctx.executionAttemptId ?? ctx.runId,
+          snapshotId: ctx.snapshotId ?? null,
+          phaseId: ctx.phase.id,
+          operationId,
+          projectId: ctx.projectId,
+          args,
+          contextHash,
+          authorizationContext: {
+            readOnlyPhase: ctx.phase.read_only,
+            mode: ctx.phase.mode,
+            allowSideEffects: runtimeOptions?.allowSideEffects === true,
+            allowCriticalActions: action.allowCritical === true && runtimeOptions?.allowCriticalActions === true,
+            revokedResources,
+            admission: ctx.admission,
+          },
+          confirmationTicketId: action.confirmationTicketId,
+          requireConfirmationTicket: action.requireConfirmationTicket,
+          idempotencyKey: action.idempotencyKey,
+          budgetsRemaining: {
+            toolCalls: Math.max(0, ctx.budgetsRemaining.toolCalls - toolCallsUsed),
+          },
+          signal: ctx.signal,
+          rootDir,
+          summary: action.summary || `Playbook ${ctx.playbook.id} (${ctx.phase.id})`,
+        });
+
+        if (clResult.ok && !clResult.idempotentReplay) {
+          toolCallsUsed += 1;
+        } else if (!clResult.ok && (action.type === 'run_command' && clResult.data && typeof clResult.data.exitCode === 'number')) {
+          toolCallsUsed += 1;
         }
 
-        if (action.type === 'write_file') {
-          if (ctx.admission.contract?.readOnly) {
-            return {
-              status: 'blocked',
-              summary: `Control Layer: роль "${ctx.admission.roleId}" является readOnly и не может выполнять write_file.`,
-              confirmedWrittenFiles,
-              confirmedChecks,
-              toolCallsUsed,
-              error: `Роль "${ctx.admission.roleId}" не допускает write_file.`,
-            };
-          }
-          if (
-            !ctx.admission.effectiveCapabilities.includes('write_file_proposal') ||
-            !isProjectToolAllowed(ctx.projectId, 'write_file')
-          ) {
-            return {
-              status: 'blocked',
-              summary: `Control Layer: отсутствует разрешение write_file / write_file_proposal для роли "${ctx.admission.roleId}".`,
-              confirmedWrittenFiles,
-              confirmedChecks,
-              toolCallsUsed,
-              error: 'Инструмент write_file отключён или не входит в контракт роли.',
-            };
-          }
-          const targetPath = typeof action.path === 'string' ? action.path.trim() : '';
-          if (!targetPath || typeof action.content !== 'string') {
-            return {
-              status: 'failed',
-              summary: 'Некорректные аргументы write_file (требуются path и content).',
-              confirmedWrittenFiles,
-              confirmedChecks,
-              toolCallsUsed,
-              error: 'Некорректный payload действия write_file.',
-            };
-          }
-
-          const risk = evaluateCriticalActionRisk({
-            toolName: 'write_project_file',
-            args: { path: targetPath, content: action.content },
-            authorityMode: action.allowCritical && runtimeOptions?.allowCriticalActions ? 'god-pro' : 'standard',
-          });
-          if (risk.critical) {
-            const riskMsg = `Control Layer (guardrail ${risk.rule?.id ?? 'critical'}): запись "${targetPath}" заблокирована (${risk.rule?.titleRu ?? 'критический файл/путь'}).`;
-            return {
-              status: 'blocked',
-              summary: riskMsg,
-              confirmedWrittenFiles,
-              confirmedChecks,
-              toolCallsUsed,
-              error: riskMsg,
-            };
-          }
-
-          const writeRes = writeProjectFile(
-            ctx.projectId,
-            targetPath,
-            action.content,
-            action.summary || `Playbook ${ctx.playbook.id} (${ctx.phase.id})`,
-            action.expectedSha256 ?? null,
-          );
-          toolCallsUsed += 1;
-          confirmedWrittenFiles.push(writeRes.path);
-          appliedActions.push({
-            type: 'write_file',
-            path: writeRes.path,
-            existedBefore: writeRes.existedBefore,
-            verified: writeRes.verification.verified,
-          });
-          continue;
-        }
-
-        if (action.type === 'run_command') {
-          if (
-            !ctx.admission.effectiveCapabilities.includes('run_command_proposal') ||
-            !isProjectToolAllowed(ctx.projectId, 'run_command')
-          ) {
-            return {
-              status: 'blocked',
-              summary: `Control Layer: отсутствует разрешение run_command / run_command_proposal для роли "${ctx.admission.roleId}".`,
-              confirmedWrittenFiles,
-              confirmedChecks,
-              toolCallsUsed,
-              error: 'Инструмент run_command отключён или не входит в контракт роли.',
-            };
-          }
-          const commandStr = typeof action.command === 'string' ? action.command.trim() : '';
-          if (!commandStr) {
-            return {
-              status: 'failed',
-              summary: 'Пустая команда в действии run_command.',
-              confirmedWrittenFiles,
-              confirmedChecks,
-              toolCallsUsed,
-              error: 'Пустая команда run_command.',
-            };
-          }
-
-          const risk = evaluateCriticalActionRisk({
-            toolName: 'run_project_command',
-            args: { command: commandStr },
-            authorityMode: 'standard',
-          });
-          if (
-            risk.critical &&
-            risk.rule &&
-            (risk.rule.id === 'god-rule-destructive-shell' || risk.rule.id === 'god-rule-outside-project') &&
-            !(action.allowCritical && runtimeOptions?.allowCriticalActions)
-          ) {
-            const riskMsg = `Control Layer (guardrail ${risk.rule.id}): команда "${commandStr}" заблокирована (${risk.rule.titleRu}).`;
-            return {
-              status: 'blocked',
-              summary: riskMsg,
-              confirmedWrittenFiles,
-              confirmedChecks,
-              toolCallsUsed,
-              error: riskMsg,
-            };
-          }
-
-          const cmdRes = await execProjectCommand(
-            ctx.projectId,
-            commandStr,
-            action.timeoutMs ?? 15000,
-            ctx.signal,
-          );
-          toolCallsUsed += 1;
-          confirmedChecks.push({ command: cmdRes.command, exitCode: cmdRes.exitCode });
-          workerChecks.push({
-            command: cmdRes.command,
-            status: cmdRes.cancelled ? 'skipped' : cmdRes.exitCode === 0 ? 'passed' : 'failed',
-            exitCode: cmdRes.exitCode,
-            output: (cmdRes.stdout || cmdRes.stderr || '').slice(0, 500),
-          });
-          appliedActions.push({
-            type: 'run_command',
-            command: cmdRes.command,
-            exitCode: cmdRes.exitCode,
-            timedOut: cmdRes.timedOut,
-            cancelled: cmdRes.cancelled,
-            durationMs: cmdRes.durationMs,
-            stdout: cmdRes.stdout.slice(0, 500),
-            stderr: cmdRes.stderr.slice(0, 500),
-          });
-
-          if (cmdRes.cancelled) {
+        if (!clResult.ok) {
+          if (clResult.status === 'cancelled') {
             return {
               status: 'cancelled',
-              summary: `Выполнение команды "${cmdRes.command}" отменено.`,
+              summary: clResult.error || `Операция ${operationId} отменена.`,
               confirmedWrittenFiles,
               confirmedChecks,
               toolCallsUsed,
-              workerResult: { checks: workerChecks },
-              error: 'Команда отменена.',
+              ...(workerChecks.length > 0 ? { workerResult: { checks: workerChecks } } : {}),
+              error: clResult.error || 'Операция отменена.',
             };
           }
-          if (cmdRes.exitCode !== 0 || cmdRes.timedOut) {
-            const failMsg = `Команда "${cmdRes.command}" завершилась с exitCode=${cmdRes.exitCode}${cmdRes.timedOut ? ' (timeout)' : ''}.`;
+
+          if (action.type === 'run_command' && clResult.data && typeof clResult.data.exitCode === 'number') {
+            const cmdStr = String(clResult.data.command ?? action.command ?? '');
+            const exitCode = Number(clResult.data.exitCode);
+            const timedOut = clResult.data.timedOut === true;
+            confirmedChecks.push({ command: cmdStr, exitCode });
+            workerChecks.push({
+              command: cmdStr,
+              status: 'failed',
+              exitCode,
+              output: String(clResult.data.stdout || clResult.data.stderr || '').slice(0, 500),
+            });
+            appliedActions.push({
+              type: 'run_command',
+              command: cmdStr,
+              exitCode,
+              timedOut,
+              cancelled: false,
+              durationMs: Number(clResult.data.durationMs ?? clResult.durationMs),
+              stdout: String(clResult.data.stdout ?? '').slice(0, 500),
+              stderr: String(clResult.data.stderr ?? '').slice(0, 500),
+            });
+            const failMsg = clResult.error || `Команда "${cmdStr}" завершилась с exitCode=${exitCode}.`;
             const failReport = {
               phaseId: ctx.phase.id,
               roleId: ctx.admission.roleId,
@@ -999,6 +962,49 @@ function buildDefaultPhaseExecutors(
               error: failMsg,
             };
           }
+
+          const mappedStatus = clResult.status === 'failed' ? 'failed' : 'blocked';
+          return {
+            status: mappedStatus,
+            summary: clResult.error || `Control Layer отклонил ${operationId}.`,
+            confirmedWrittenFiles,
+            confirmedChecks,
+            toolCallsUsed,
+            error: clResult.error || `Control Layer отклонил ${operationId}.`,
+          };
+        }
+
+        if (action.type === 'write_file' && clResult.data) {
+          const writtenPath = String(clResult.data.path ?? '');
+          if (writtenPath) confirmedWrittenFiles.push(writtenPath);
+          appliedActions.push({
+            type: 'write_file',
+            path: writtenPath,
+            existedBefore: Boolean(clResult.data.existedBefore),
+            verified: Boolean(clResult.data.verified),
+            idempotentReplay: clResult.idempotentReplay,
+          });
+        } else if (action.type === 'run_command' && clResult.data) {
+          const cmdStr = String(clResult.data.command ?? '');
+          const exitCode = Number(clResult.data.exitCode ?? 0);
+          confirmedChecks.push({ command: cmdStr, exitCode });
+          workerChecks.push({
+            command: cmdStr,
+            status: 'passed',
+            exitCode,
+            output: String(clResult.data.stdout || clResult.data.stderr || '').slice(0, 500),
+          });
+          appliedActions.push({
+            type: 'run_command',
+            command: cmdStr,
+            exitCode,
+            timedOut: Boolean(clResult.data.timedOut),
+            cancelled: Boolean(clResult.data.cancelled),
+            durationMs: Number(clResult.data.durationMs ?? clResult.durationMs),
+            stdout: String(clResult.data.stdout ?? '').slice(0, 500),
+            stderr: String(clResult.data.stderr ?? '').slice(0, 500),
+            idempotentReplay: clResult.idempotentReplay,
+          });
         }
       }
 
@@ -1116,8 +1122,16 @@ function buildExpressionScope(
 
 export async function runPlaybook(input: RunPlaybookInput): Promise<PlaybookRunState> {
   const rootDir = input.rootDir ?? process.cwd();
+  const runId = `pb-run-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
+  const executionAttemptId = runId;
   const project = input.projectId ? getProjectById(input.projectId) : undefined;
   if (input.projectId && !project) {
+    recordPreflightRefusal({
+      execution_attempt_id: executionAttemptId,
+      decision: `Preflight refusal: проект "${input.projectId}" не найден.`,
+      failure_code: 'validation_failure',
+      policy_checks: [{ gate: 'preflight', outcome: 'fail', rule_id: 'project.exists', reason: `Проект ${input.projectId} не найден.` }],
+    });
     throw new Error(`Проект ${input.projectId} не найден.`);
   }
 
@@ -1131,11 +1145,17 @@ export async function runPlaybook(input: RunPlaybookInput): Promise<PlaybookRunS
   });
 
   if (!validation.ok || !validation.playbook) {
+    recordPreflightRefusal({
+      execution_attempt_id: executionAttemptId,
+      decision: `Preflight refusal: Playbook не прошёл валидацию (${validation.errors.join('; ')}).`,
+      failure_code: 'validation_failure',
+      policy_checks: [{ gate: 'preflight', outcome: 'fail', rule_id: 'playbook.validate', reason: validation.errors.join('; ') }],
+      projectId: input.projectId,
+    });
     throw new Error(`Playbook не прошёл валидацию: ${validation.errors.join('; ')}`);
   }
 
   const playbook = validation.playbook;
-  const runId = `pb-run-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
   const rootOpId = `playbook-${runId}`;
   const startedAtMs = Date.now();
   const startedAt = new Date(startedAtMs).toISOString();
@@ -1155,6 +1175,15 @@ export async function runPlaybook(input: RunPlaybookInput): Promise<PlaybookRunS
   const initialArtifacts: Record<string, unknown> = isPlainObject(input.initialArtifacts)
     ? { ...input.initialArtifacts }
     : {};
+
+  const resolvedIntent = resolveExecutionIntent({
+    objective: typeof initialContext.objective === 'string' ? initialContext.objective : playbook.description,
+    explicitIntent: playbook.intent,
+  });
+  const playbookSelection = selectPlaybookForIntent({
+    intent: resolvedIntent.intent,
+    candidates: [playbook],
+  });
 
   // Build immutable pre-run Execution Snapshot (without prematurely locking agent_choice / system_choice)
   const executionSnapshot = createPlaybookExecutionSnapshot(playbook, {
@@ -1176,12 +1205,14 @@ export async function runPlaybook(input: RunPlaybookInput): Promise<PlaybookRunS
 
   const state: PlaybookRunState = {
     runId,
+    executionAttemptId,
     playbookId: playbook.id,
     playbookVersion: playbook.version,
     operationId: rootOpId,
     parentOperationId: input.parentOperationId,
     projectId: input.projectId,
     status: 'running',
+    intentResolution: resolvedIntent,
     currentPhaseId: playbook.entry_phase_id,
     snapshot: {
       snapshotId: executionSnapshot.snapshotId,
@@ -1337,15 +1368,70 @@ export async function runPlaybook(input: RunPlaybookInput): Promise<PlaybookRunS
         ...(params.outputSummary ? { outputSummary: params.outputSummary.slice(0, 240) } : {}),
       },
     });
+
+    const mappedTraceType =
+      params.playbookEvent === 'runtime.resolved'
+        ? ('specialization_selection' as const)
+        : params.playbookEvent === 'transition.evaluated'
+          ? ('phase_transition' as const)
+          : params.playbookEvent === 'decision_point.waiting'
+            ? ('confirmation_request' as const)
+            : params.playbookEvent === 'decision_point.resolved' ||
+                params.playbookEvent === 'decision_point.timeout' ||
+                params.playbookEvent === 'decision_point.revoked'
+              ? ('confirmation_response' as const)
+              : params.playbookEvent === 'fan_out.limit_triggered'
+                ? ('budget_event' as const)
+                : params.playbookEvent === 'playbook.escalated'
+                  ? ('escalation' as const)
+                  : null;
+
+    if (mappedTraceType) {
+      try {
+        recordDecisionTraceEvent(
+          {
+            execution_attempt_id: executionAttemptId,
+            snapshot_id: executionSnapshot.snapshotId,
+            event_type: mappedTraceType,
+            actor: {
+              type: params.traceActorType === 'agent' ? 'specialization' : 'runtime',
+              id: params.traceActorId ?? 'playbook-engine',
+            },
+            phase_id: params.phaseId ?? null,
+            decision: `${params.title}: ${params.summary}`,
+            status:
+              params.playbookEvent === 'decision_point.waiting'
+                ? 'waiting'
+                : params.playbookEvent === 'playbook.escalated'
+                  ? 'escalated'
+                  : params.status === 'failed'
+                    ? 'blocked'
+                    : params.status === 'cancelled'
+                      ? 'cancelled'
+                      : 'ok',
+            contract_versions: { playbook: playbook.version },
+          },
+          { rootDir },
+        );
+      } catch {
+        // Non-fatal trace recording fallback
+      }
+    }
   };
 
   persistRunSnapshot(state);
 
-  const finalize = (terminalStatus: PlaybookTerminalOutcome, stopReason: string, errorMsg: string | null = null): PlaybookRunState => {
+  const finalize = (
+    terminalStatus: PlaybookTerminalOutcome,
+    stopReason: string,
+    errorMsg: string | null = null,
+    failureCategory?: ExecutionFailureCategory,
+  ): PlaybookRunState => {
     pauseBudgetTimer();
     activeDecisionWaiters.delete(runId);
     activeControllers.delete(runId);
     state.status = terminalStatus;
+    state.failureCategory = failureCategory;
     state.currentPhaseId = null;
     state.pendingDecision = null;
     state.stopReason = stopReason;
@@ -1380,12 +1466,72 @@ export async function runPlaybook(input: RunPlaybookInput): Promise<PlaybookRunS
       outputSummary: `${terminalStatus}: ${stopReason}`,
     });
 
+    try {
+      recordDecisionTraceEvent({
+        execution_attempt_id: executionAttemptId,
+        snapshot_id: executionSnapshot.snapshotId,
+        event_type:
+          terminalStatus === 'completed'
+            ? 'execution_completed'
+            : terminalStatus === 'cancelled'
+              ? 'execution_cancelled'
+              : 'execution_failed',
+        actor: { type: 'runtime', id: 'playbook-engine' },
+        phase_id: null,
+        decision: stopReason,
+        output_refs: Object.keys(state.artifacts).map((k) => `artifact:${k}`),
+        status:
+          terminalStatus === 'completed'
+            ? 'ok'
+            : terminalStatus === 'cancelled'
+              ? 'cancelled'
+              : terminalStatus === 'partial'
+                ? 'partial'
+                : terminalStatus === 'escalated'
+                  ? 'escalated'
+                  : terminalStatus === 'blocked'
+                    ? 'blocked'
+                    : 'failed',
+        failure_code: failureCategory ?? (terminalStatus === 'completed' ? null : terminalStatus),
+        contract_versions: { playbook: playbook.version },
+      }, { rootDir });
+    } catch {
+      // Keep run result resilient
+    }
+
     return persistRunSnapshot(state);
   };
 
   const runPromise = runWithAgentOperationContext(
     { operationId: rootOpId, sessionId: input.sessionId, messageId: input.messageId },
     async () => {
+      try {
+        recordDecisionTraceEvent({
+          execution_attempt_id: executionAttemptId,
+          snapshot_id: executionSnapshot.snapshotId,
+          event_type: 'intent_resolution',
+          actor: { type: 'general_agent', id: 'execution-model.intent-resolver' },
+          phase_id: null,
+          decision: `Resolved intent ${resolvedIntent.intent.id}@${resolvedIntent.intent.version} (confidence=${resolvedIntent.confidence})`,
+          alternatives: resolvedIntent.candidates,
+          status: 'ok',
+          contract_versions: { execution_model: '1.0.0' },
+        }, { rootDir });
+        recordDecisionTraceEvent({
+          execution_attempt_id: executionAttemptId,
+          snapshot_id: executionSnapshot.snapshotId,
+          event_type: 'playbook_selection',
+          actor: { type: 'general_agent', id: 'execution-model.playbook-selector' },
+          phase_id: playbook.entry_phase_id,
+          decision: playbookSelection.reason,
+          alternatives: playbookSelection.candidates,
+          status: 'ok',
+          contract_versions: { playbook: playbook.version },
+        }, { rootDir });
+      } catch {
+        // Non-fatal trace recording fallback
+      }
+
       recordLifecycleEvent({
         playbookEvent: 'playbook.started',
         operationId: rootOpId,
@@ -1404,11 +1550,16 @@ export async function runPlaybook(input: RunPlaybookInput): Promise<PlaybookRunS
       // Validate required inputs & schema_ref payload schemas before first phase
       for (const spec of playbook.inputs) {
         if (spec.required && state.context[spec.id] === undefined) {
-          return finalize(
-            'blocked',
-            `Отсутствует обязательный вход Playbook "${spec.id}".`,
-            `Отсутствует обязательный вход "${spec.id}".`,
-          );
+          const msg = `Отсутствует обязательный вход Playbook "${spec.id}".`;
+          recordPreflightRefusal({
+            execution_attempt_id: executionAttemptId,
+            decision: msg,
+            failure_code: 'validation_failure',
+            policy_checks: [{ gate: 'preflight', outcome: 'fail', rule_id: `input.${spec.id}.required`, reason: msg }],
+            projectId: input.projectId,
+            operationId: rootOpId,
+          });
+          return finalize('blocked', msg, `Отсутствует обязательный вход "${spec.id}".`, 'validation_failure');
         }
         if (state.context[spec.id] !== undefined) {
           const inputCheck = validatePayloadAgainstSchemaRef({
@@ -1422,11 +1573,16 @@ export async function runPlaybook(input: RunPlaybookInput): Promise<PlaybookRunS
           });
           if (!inputCheck.ok) {
             const schemaErr = inputCheck.errors.join('; ');
-            return finalize(
-              'blocked',
-              `Вход Playbook "${spec.id}" не прошёл runtime-валидацию schema_ref: ${schemaErr}`,
-              schemaErr,
-            );
+            const msg = `Вход Playbook "${spec.id}" не прошёл runtime-валидацию schema_ref: ${schemaErr}`;
+            recordPreflightRefusal({
+              execution_attempt_id: executionAttemptId,
+              decision: msg,
+              failure_code: 'validation_failure',
+              policy_checks: [{ gate: 'schema', outcome: 'fail', rule_id: `input.${spec.id}.schema_ref`, reason: schemaErr }],
+              projectId: input.projectId,
+              operationId: rootOpId,
+            });
+            return finalize('blocked', msg, schemaErr, 'validation_failure');
           }
         }
       }
@@ -1436,18 +1592,28 @@ export async function runPlaybook(input: RunPlaybookInput): Promise<PlaybookRunS
         const lookup = resolveExpressionPath(reqSpec.path, initialScope);
         if (reqSpec.required && !lookup.exists) {
           if (reqSpec.on_missing === 'block') {
-            return finalize(
-              'blocked',
-              `Отсутствует обязательный контекст "${reqSpec.path}" (${reqSpec.description}).`,
-              `Отсутствует контекст "${reqSpec.path}".`,
-            );
+            const msg = `Отсутствует обязательный контекст "${reqSpec.path}" (${reqSpec.description}).`;
+            recordPreflightRefusal({
+              execution_attempt_id: executionAttemptId,
+              decision: msg,
+              failure_code: 'validation_failure',
+              policy_checks: [{ gate: 'preflight', outcome: 'fail', rule_id: `context.${reqSpec.path}`, reason: msg }],
+              projectId: input.projectId,
+              operationId: rootOpId,
+            });
+            return finalize('blocked', msg, `Отсутствует контекст "${reqSpec.path}".`, 'validation_failure');
           }
           if (reqSpec.on_missing === 'escalate') {
-            return finalize(
-              'escalated',
-              `Требуется эскалация: отсутствует обязательный контекст "${reqSpec.path}".`,
-              `Отсутствует контекст "${reqSpec.path}".`,
-            );
+            const msg = `Требуется эскалация: отсутствует обязательный контекст "${reqSpec.path}".`;
+            recordPreflightRefusal({
+              execution_attempt_id: executionAttemptId,
+              decision: msg,
+              failure_code: 'validation_failure',
+              policy_checks: [{ gate: 'preflight', outcome: 'fail', rule_id: `context.${reqSpec.path}`, reason: msg }],
+              projectId: input.projectId,
+              operationId: rootOpId,
+            });
+            return finalize('escalated', msg, `Отсутствует контекст "${reqSpec.path}".`, 'validation_failure');
           }
         }
       }
@@ -2358,7 +2524,51 @@ export async function runPlaybook(input: RunPlaybookInput): Promise<PlaybookRunS
               };
             }
 
+            const phaseContextPkg = buildTaskContextPackage({
+              executionAttemptId,
+              taskId: `${runId}:${phase.id}`,
+              phaseId: phase.id,
+              playbookRef: { id: playbook.id, version: playbook.version },
+              snapshotId: executionSnapshot.snapshotId,
+              objective: handoff.objective,
+              acceptanceCriteria: handoff.acceptanceCriteria,
+              projectId: input.projectId ?? null,
+              rootLabel: project?.name ?? 'context-only',
+              allowedTools: currentProjectTools,
+              readOnly: phase.read_only,
+              mode: phase.mode,
+              roleRef: admission.contract?.knowledgeDocId ?? phase.role,
+              specializationRef: resolvedRuntime.candidate?.specialization ?? null,
+              allowedCapabilities: admission.effectiveCapabilities,
+              evidence: filesManifest.map((f) => ({
+                source: 'playbook_artifact',
+                path: f.path,
+                required: false,
+              })),
+              tokenLimit: Math.min(state.budgets.maxTokens, 16000),
+              rootDir,
+            });
+
+            const branchGraphValidation = validateDelegationGraph(
+              plannedBranches.map((b) => ({
+                delegation_id: `${childOpId}::${b.id}`,
+                parent_delegation_id: childOpId,
+                dependency_ids: [],
+                depth: 1,
+              })),
+              { maxDepth: MAX_FAN_OUT_DEPTH, allowNested: false, rootParentId: childOpId },
+            );
+            if (!branchGraphValidation.ok && !limitTriggered) {
+              limitTriggered = {
+                trigger: 'fan_out_nested_forbidden',
+                reason: `Граф делегирования fan_out отклонил ветки: ${branchGraphValidation.errors.join('; ')}`,
+              };
+            }
+
             const branchResultsByIndex = new Map<number, PlaybookFanOutBranchRecord>();
+            const branchHandoffsV2: DelegationHandoffV2[] = [];
+            const branchResultsV2: DelegationResultV2[] = [];
+            const branchVerifiedEvidence: Record<string, VerifiedWorkerEvidence> = {};
             const confirmedBranchReads: string[] = [];
             let maxObservedConcurrency = 0;
             let launchedCount = 0;
@@ -2448,6 +2658,53 @@ export async function runPlaybook(input: RunPlaybookInput): Promise<PlaybookRunS
                       roleProfiles: input.roleProfiles,
                     });
 
+                    const branchContract = branchAdmission.contract ?? resolveRoleContract(branch.role);
+                    const branchDelegatedScope = computeDelegatedPermissionScope({
+                      sessionAllowedTools: currentProjectTools ?? [],
+                      parentReadOnly: phase.read_only,
+                      parentCapabilities: admission.effectiveCapabilities,
+                      phaseReadOnly: effectivePhaseForBranch.read_only,
+                      phaseAllowedCapabilities: branchAdmission.effectiveCapabilities,
+                      workerContract: branchContract,
+                    });
+                    const branchContextBuild = buildWorkerContextSubset({
+                      parentPackage: phaseContextPkg.package,
+                      workerTaskId: `${runId}:${phase.id}:branch:${branch.id}:${currentAttempt}`,
+                      workerRoleRef: branchContract.knowledgeDocId,
+                      workerObjective: branch.objective || `[${phase.name} / ${branch.name}] ${String(baseContextSnapshot.objective ?? playbook.description)}`,
+                      workerAllowedCapabilities: branchDelegatedScope.allowedCapabilities,
+                      workerReadOnly: branchDelegatedScope.readOnly,
+                      rootDir,
+                    });
+                    const branchHandoffV2Build = createDelegationHandoffV2({
+                      delegationId: `${childOpId}::${branch.id}`,
+                      parentDelegationId: childOpId,
+                      executionAttemptId,
+                      phaseId: phase.id,
+                      taskId: `${runId}:${phase.id}:branch:${branch.id}:${currentAttempt}`,
+                      operationId: branchOpId,
+                      parentOperationId: childOpId,
+                      fromRole: admission.contract?.knowledgeDocId ?? phase.role,
+                      toRole: branchContract.knowledgeDocId,
+                      playbookRef: { id: playbook.id, version: playbook.version },
+                      objective: branch.objective || `[${phase.name} / ${branch.name}] ${String(baseContextSnapshot.objective ?? playbook.description)}`,
+                      acceptanceCriteria: handoff.acceptanceCriteria,
+                      taskContextPackage: branchContextBuild.package,
+                      permissionScope: branchDelegatedScope,
+                      budget: {
+                        maxTokens: branchContextBuild.package.token_budget.total_limit,
+                        maxToolCalls: Math.max(1, state.budgets.maxToolCalls - state.budgetsUsed.toolCalls),
+                        maxDurationMs: state.budgets.maxDurationMs,
+                      },
+                      cancellationPolicy: 'cascade_children',
+                      depth: 1,
+                      status: 'ready',
+                      rootDir,
+                    });
+                    if (branchHandoffV2Build.validation.ok) {
+                      branchHandoffsV2.push(branchHandoffV2Build.handoff);
+                    }
+
                     void (async () => {
                       let bOutcome: PlaybookPhaseOutcome;
                       const bHandoff: AgentHandoffContract = {
@@ -2457,7 +2714,7 @@ export async function runPlaybook(input: RunPlaybookInput): Promise<PlaybookRunS
                         parentOperationId: childOpId,
                         toRole: branchAdmission.contract?.knowledgeDocId ?? branch.role,
                         objective: branch.objective || `[${phase.name} / ${branch.name}] ${String(baseContextSnapshot.objective ?? playbook.description)}`,
-                        allowedCapabilities: branchAdmission.effectiveCapabilities,
+                        allowedCapabilities: branchDelegatedScope.allowedCapabilities,
                       };
 
                       if (!branchAdmission.admitted) {
@@ -2484,6 +2741,8 @@ export async function runPlaybook(input: RunPlaybookInput): Promise<PlaybookRunS
                             () =>
                               executor({
                                 runId,
+                                executionAttemptId,
+                                snapshotId: executionSnapshot.snapshotId,
                                 playbook,
                                 phase: effectivePhaseForBranch,
                                 attempt: currentAttempt,
@@ -2612,6 +2871,35 @@ export async function runPlaybook(input: RunPlaybookInput): Promise<PlaybookRunS
                       };
                       branchResultsByIndex.set(idx, bRecord);
 
+                      if (branchHandoffV2Build.validation.ok) {
+                        const bConfirmedReads = bOutcome.confirmedReadFiles ?? [];
+                        const bConfirmedChecks = bOutcome.confirmedChecks ?? [];
+                        const bChecks = Array.isArray(bOutcome.workerResult?.checks) ? bOutcome.workerResult!.checks : [];
+                        branchVerifiedEvidence[branchHandoffV2Build.handoff.delegation_id] = {
+                          confirmedReadFiles: bConfirmedReads,
+                          confirmedChecks: bConfirmedChecks,
+                        };
+                        branchResultsV2.push({
+                          schemaVersion: 2,
+                          delegation_id: branchHandoffV2Build.handoff.delegation_id,
+                          taskId: bHandoff.taskId,
+                          operationId: branchOpId,
+                          status: finalBranchStatus,
+                          acceptance_state: 'pending_manager_review',
+                          summary: bOutcome.summary || `Ветка "${branch.name}" завершена (${finalBranchStatus})`,
+                          findings: Array.isArray(bOutcome.workerResult?.findings) ? bOutcome.workerResult!.findings : [],
+                          filesInspected: Array.isArray(bOutcome.workerResult?.filesInspected)
+                            ? bOutcome.workerResult!.filesInspected
+                            : bConfirmedReads,
+                          checks: bChecks,
+                          evidence_refs: bConfirmedReads.map((p) => `file:${p}`),
+                          unresolvedQuestions: Array.isArray(bOutcome.workerResult?.unresolvedQuestions)
+                            ? bOutcome.workerResult!.unresolvedQuestions
+                            : [],
+                          limitations: branchErr ? [branchErr] : [],
+                        });
+                      }
+
                       recordLifecycleEvent({
                         playbookEvent: 'fan_out.branch_completed',
                         operationId: branchOpId,
@@ -2700,6 +2988,34 @@ export async function runPlaybook(input: RunPlaybookInput): Promise<PlaybookRunS
               artifacts: structuredClone(rec.artifacts),
             }));
 
+            const branchReconciliation = branchHandoffsV2.length > 0
+              ? reconcileDelegationResults({
+                  handoffs: branchHandoffsV2,
+                  results: branchResultsV2,
+                  verifiedEvidenceByDelegationId: branchVerifiedEvidence,
+                  managerActorId: 'role.manager',
+                  rootDir,
+                })
+              : null;
+
+            if (branchReconciliation) {
+              try {
+                recordDecisionTraceEvent({
+                  execution_attempt_id: executionAttemptId,
+                  snapshot_id: executionSnapshot.snapshotId,
+                  event_type: 'artifact_validation',
+                  actor: { type: 'verification', id: 'role.manager' },
+                  phase_id: phase.id,
+                  decision: `Reconciled fan_out (${phase.id}): accepted=${branchReconciliation.acceptedIds.length}, rejected=${branchReconciliation.rejectedIds.length}`,
+                  output_refs: branchReconciliation.acceptedIds.map((id) => `delegation:${id}`),
+                  status: branchReconciliation.rejectedIds.length === 0 ? 'ok' : 'partial',
+                  contract_versions: { delegation: '2.0.0' },
+                }, { rootDir });
+              } catch {
+                // Non-fatal trace recording fallback
+              }
+            }
+
             if (!isPlainObject(state.artifacts.fan_out)) {
               state.artifacts.fan_out = {};
             }
@@ -2720,6 +3036,16 @@ export async function runPlaybook(input: RunPlaybookInput): Promise<PlaybookRunS
               branchesOrder: orderedRecords.map((r) => r.branchId),
               branchesById: branchesByIdSummary,
               aggregatedResults,
+              ...(branchReconciliation
+                ? {
+                    delegationReconciliation: {
+                      acceptedIds: branchReconciliation.acceptedIds,
+                      rejectedIds: branchReconciliation.rejectedIds,
+                      needsRevisionIds: branchReconciliation.needsRevisionIds,
+                      overallStatus: branchReconciliation.overallStatus,
+                    },
+                  }
+                : {}),
             };
             (state.artifacts.fan_out as Record<string, unknown>)[phase.id] = fanOutAggregate;
             state.artifacts[`phase_${phase.id}`] = fanOutAggregate;
@@ -3056,6 +3382,8 @@ export async function runPlaybook(input: RunPlaybookInput): Promise<PlaybookRunS
               () =>
                 executor({
                   runId,
+                  executionAttemptId,
+                  snapshotId: executionSnapshot.snapshotId,
                   playbook,
                   phase,
                   attempt: currentAttempt,

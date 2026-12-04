@@ -1,0 +1,185 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://onecore.ai/schemas/task-context-package.v1.schema.json",
+  "title": "ONE CORE AI Task Context Package v1",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "context_package_id",
+    "version",
+    "created_at",
+    "execution_attempt_id",
+    "task_id",
+    "phase_id",
+    "intent_ref",
+    "playbook_ref",
+    "snapshot_id",
+    "objective",
+    "acceptance_criteria",
+    "project_scope",
+    "constraints",
+    "instruction_refs",
+    "skill_refs",
+    "specialization_ref",
+    "role_ref",
+    "mode",
+    "tool_capability_refs",
+    "evidence_refs",
+    "artifact_refs",
+    "delegation_refs",
+    "token_budget",
+    "incomplete",
+    "exclusions",
+    "conflicts",
+    "context_hash"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": { "const": 1 },
+    "context_package_id": { "type": "string", "minLength": 1 },
+    "parent_package_id": { "type": ["string", "null"] },
+    "version": { "type": "integer", "minimum": 1 },
+    "created_at": { "type": "string", "minLength": 1 },
+    "execution_attempt_id": { "type": "string", "minLength": 1 },
+    "task_id": { "type": "string", "minLength": 1 },
+    "phase_id": { "type": ["string", "null"] },
+    "intent_ref": {
+      "type": ["object", "null"],
+      "properties": { "id": { "type": "string" }, "version": { "type": "string" } }
+    },
+    "playbook_ref": {
+      "type": ["object", "null"],
+      "properties": { "id": { "type": "string" }, "version": { "type": "string" } }
+    },
+    "snapshot_id": { "type": ["string", "null"] },
+    "objective": { "type": "string", "minLength": 1 },
+    "acceptance_criteria": { "type": "array", "items": { "type": "string" } },
+    "project_scope": {
+      "type": "object",
+      "required": ["project_id", "root_label"],
+      "additionalProperties": true,
+      "properties": {
+        "project_id": { "type": ["string", "null"] },
+        "root_label": { "type": "string" },
+        "allowed_tools": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "constraints": { "type": "array", "items": { "type": "string" } },
+    "instruction_refs": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "version", "content_hash"],
+        "properties": {
+          "id": { "type": "string" },
+          "version": { "type": "string" },
+          "content_hash": { "type": "string" },
+          "tokens": { "type": "integer", "minimum": 0 }
+        }
+      }
+    },
+    "skill_refs": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["skill_id", "version", "content_hash", "inclusion_mode", "selection_reason", "tokens"],
+        "properties": {
+          "skill_id": { "type": "string" },
+          "version": { "type": "string" },
+          "content_hash": { "type": "string" },
+          "inclusion_mode": { "enum": ["metadata_only", "summary", "full_content", "referenced_resources"] },
+          "selection_reason": { "type": "string" },
+          "tokens": { "type": "integer", "minimum": 0 }
+        }
+      }
+    },
+    "specialization_ref": { "type": ["string", "null"] },
+    "role_ref": { "type": "string", "minLength": 1 },
+    "mode": { "type": "string", "minLength": 1 },
+    "tool_capability_refs": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["operation_id", "capability", "allowed"],
+        "properties": {
+          "operation_id": { "type": "string" },
+          "capability": { "type": "string" },
+          "allowed": { "type": "boolean" },
+          "scope": { "type": "string" }
+        }
+      }
+    },
+    "evidence_refs": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["source", "path", "timestamp", "content_hash"],
+        "properties": {
+          "source": { "type": "string" },
+          "path": { "type": "string" },
+          "range": { "type": "string" },
+          "timestamp": { "type": "string" },
+          "content_hash": { "type": "string" },
+          "excerpt": { "type": "string" },
+          "tokens": { "type": "integer", "minimum": 0 }
+        }
+      }
+    },
+    "artifact_refs": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["key", "content_hash"],
+        "properties": {
+          "key": { "type": "string" },
+          "content_hash": { "type": "string" },
+          "tokens": { "type": "integer", "minimum": 0 }
+        }
+      }
+    },
+    "delegation_refs": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "token_budget": {
+      "type": "object",
+      "required": ["total_limit", "reserved", "used", "remaining", "by_layer"],
+      "properties": {
+        "total_limit": { "type": "integer", "minimum": 1 },
+        "reserved": { "type": "integer", "minimum": 0 },
+        "used": { "type": "integer", "minimum": 0 },
+        "remaining": { "type": "integer", "minimum": 0 },
+        "by_layer": { "type": "object", "additionalProperties": { "type": "integer", "minimum": 0 } }
+      }
+    },
+    "incomplete": { "type": "boolean" },
+    "incomplete_reasons": { "type": "array", "items": { "type": "string" } },
+    "exclusions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["item", "layer", "reason"],
+        "properties": {
+          "item": { "type": "string" },
+          "layer": { "type": "string" },
+          "reason": { "type": "string" }
+        }
+      }
+    },
+    "conflicts": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["higher_layer", "lower_layer", "description", "resolution"],
+        "properties": {
+          "higher_layer": { "type": "string" },
+          "lower_layer": { "type": "string" },
+          "description": { "type": "string" },
+          "resolution": { "type": "string" }
+        }
+      }
+    },
+    "secret_redacted_count": { "type": "integer", "minimum": 0 },
+    "context_hash": { "type": "string", "pattern": "^[a-f0-9]{64}$" }
+  }
+}

@@ -1703,7 +1703,7 @@ export async function scanSystemWorkflowGraph(rootDir: string): Promise<SystemWo
       emittedEvents: ['terminal:BLOCKED_UNAPPROVED_DOC'],
       microFeatures: [
         'Файлы недоверенного проекта с похожим YAML frontmatter никогда не считаются системными знаниями',
-        'Intelligence Library сейчас имеет статус Draft / архитектурный контракт',
+        'В Intelligence Library утверждены 8 базовых спецификаций (Approved); Code Audit и Implementation Roadmap остаются Draft',
       ],
       sourceFiles: ['server/knowledgeManager.ts', 'server/externalReferences.ts'],
       apiRoutes: [],
@@ -2086,7 +2086,7 @@ export async function scanSystemWorkflowGraph(rootDir: string): Promise<SystemWo
       docRefs: [
         docRef('docs/architecture/DOCUMENTATION_FIRST_KNOWLEDGE.md', 'Knowledge rules'),
         docRef('docs/knowledge/README.md', 'Runtime knowledge boundary'),
-        docRef('docs/intelligence-architecture/README.md', 'Draft Intelligence Library'),
+        docRef('docs/intelligence-architecture/README.md', 'Intelligence Library'),
       ],
       sourceFiles: ['server/knowledgeManager.ts', 'server/externalReferences.ts'],
     },

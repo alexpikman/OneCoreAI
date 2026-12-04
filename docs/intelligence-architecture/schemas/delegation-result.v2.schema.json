@@ -1,0 +1,38 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://onecore.ai/schemas/delegation-result.v2.schema.json",
+  "title": "ONE CORE AI Delegation Worker Result v2",
+  "type": "object",
+  "required": [
+    "schemaVersion",
+    "delegation_id",
+    "taskId",
+    "operationId",
+    "status",
+    "acceptance_state",
+    "summary",
+    "findings",
+    "filesInspected",
+    "checks",
+    "evidence_refs",
+    "unresolvedQuestions",
+    "limitations"
+  ],
+  "additionalProperties": true,
+  "properties": {
+    "schemaVersion": { "const": 2 },
+    "delegation_id": { "type": "string", "minLength": 1 },
+    "taskId": { "type": "string", "minLength": 1 },
+    "operationId": { "type": "string", "minLength": 1 },
+    "status": { "enum": ["completed", "blocked", "needs_more_context", "failed", "cancelled"] },
+    "acceptance_state": { "enum": ["pending_manager_review", "accepted", "rejected", "needs_revision"] },
+    "accepted_by_manager": { "type": "boolean" },
+    "summary": { "type": "string", "minLength": 1 },
+    "findings": { "type": "array" },
+    "filesInspected": { "type": "array", "items": { "type": "string" } },
+    "checks": { "type": "array" },
+    "evidence_refs": { "type": "array", "items": { "type": "string" } },
+    "unresolvedQuestions": { "type": "array", "items": { "type": "string" } },
+    "limitations": { "type": "array", "items": { "type": "string" } }
+  }
+}

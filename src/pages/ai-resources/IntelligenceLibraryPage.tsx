@@ -193,27 +193,42 @@ const DOCUMENTS: Array<{
     items: [
       {
         title: 'Execution Model',
-        description: 'Preflight, Runtime Resolver, Execution Snapshot, Playbook Engine и Control Layer.',
+        description:
+          'Утверждённая модель исполнения: Intent Resolution, Preflight, immutable Execution Snapshot, Runtime Resolver, Playbook Engine и 10-шаговый Control Layer.',
         localPath: 'docs/intelligence-architecture/execution-model.md',
         githubUrl: `${GITHUB_DOC_BASE_URL}execution-model.md`,
         icon: Workflow,
-        status: 'Draft',
+        status: 'Approved',
       },
       {
         title: 'Capability Contract',
-        description: 'Операции Tool, эффекты, Authorization, Guardrails, Confirmation и enforcement.',
+        description:
+          'Утверждённые контракты Tool: input/output schema, объявленные и наблюдаемые эффекты, Guardrails, Confirmation Ticket с привязкой к args_hash/context_hash и компенсация undo.',
         localPath: 'docs/intelligence-architecture/capability-contract.md',
         githubUrl: `${GITHUB_DOC_BASE_URL}capability-contract.md`,
+        extraLocalFiles: [
+          {
+            label: 'capability-contract.v1.schema.json',
+            path: 'docs/intelligence-architecture/schemas/capability-contract.v1.schema.json',
+          },
+        ],
         icon: ShieldCheck,
-        status: 'Draft',
+        status: 'Approved',
       },
       {
         title: 'Decision Trace',
-        description: 'Аудит решений, проверок политик, операций и фактических результатов.',
+        description:
+          'Утверждённый аудит решений: append-only журнал с монотонным seq, обязательной редакцией секретов и preflight_refusal (snapshot_id: null).',
         localPath: 'docs/intelligence-architecture/decision-trace.md',
         githubUrl: `${GITHUB_DOC_BASE_URL}decision-trace.md`,
+        extraLocalFiles: [
+          {
+            label: 'decision-trace.v1.schema.json',
+            path: 'docs/intelligence-architecture/schemas/decision-trace.v1.schema.json',
+          },
+        ],
         icon: ClipboardCheck,
-        status: 'Draft',
+        status: 'Approved',
       },
     ],
   },
@@ -223,11 +238,22 @@ const DOCUMENTS: Array<{
     items: [
       {
         title: 'Delegation Model',
-        description: 'Manager, Dispatcher и workers; handoff, изоляция контекста и приёмка результатов.',
+        description:
+          'Утверждённая модель делегирования v2: ациклический DAG-граф, сужение полномочий через пересечение, изоляция контекста и приёмка Manager (worker не самоутверждается).',
         localPath: 'docs/intelligence-architecture/delegation-model.md',
         githubUrl: `${GITHUB_DOC_BASE_URL}delegation-model.md`,
+        extraLocalFiles: [
+          {
+            label: 'delegation-handoff.v2.schema.json',
+            path: 'docs/intelligence-architecture/schemas/delegation-handoff.v2.schema.json',
+          },
+          {
+            label: 'delegation-result.v2.schema.json',
+            path: 'docs/intelligence-architecture/schemas/delegation-result.v2.schema.json',
+          },
+        ],
         icon: Network,
-        status: 'Draft',
+        status: 'Approved',
       },
     ],
   },
@@ -237,19 +263,33 @@ const DOCUMENTS: Array<{
     items: [
       {
         title: 'Skill Registry',
-        description: 'Происхождение, версии, доверие, проверка и безопасное подключение внешних SKILL.md.',
+        description:
+          'Утверждённый реестр навыков: происхождение и provenance, статический security-аудит SKILL.md, обязательный карантин импорта (untrusted) и отзыв без поломки запущенных Snapshot.',
         localPath: 'docs/intelligence-architecture/skill-registry.md',
         githubUrl: `${GITHUB_DOC_BASE_URL}skill-registry.md`,
+        extraLocalFiles: [
+          {
+            label: 'skill-registry.v1.schema.json',
+            path: 'docs/intelligence-architecture/schemas/skill-registry.v1.schema.json',
+          },
+        ],
         icon: BookOpen,
-        status: 'Draft',
+        status: 'Approved',
       },
       {
         title: 'Task Context Package',
-        description: 'Сборка минимального контекста задачи из Skills, инструкций, ограничений и evidence.',
+        description:
+          'Утверждённая сборка контекста: 9-слойный пакет с учётом токенов, разрешением конфликтов по 8 приоритетам, редакцией секретов, честным incomplete и изоляцией для worker.',
         localPath: 'docs/intelligence-architecture/task-context-package.md',
         githubUrl: `${GITHUB_DOC_BASE_URL}task-context-package.md`,
+        extraLocalFiles: [
+          {
+            label: 'task-context-package.v1.schema.json',
+            path: 'docs/intelligence-architecture/schemas/task-context-package.v1.schema.json',
+          },
+        ],
         icon: Layers3,
-        status: 'Draft',
+        status: 'Approved',
       },
     ],
   },
@@ -373,6 +413,94 @@ const DOCUMENTS: Array<{
 
 type PlaybookSubView = 'diagram' | 'runner' | 'markdown' | 'schema';
 
+interface CapabilityContractSummary {
+  tool_id: string;
+  version: string;
+  status: string;
+  operations: Array<{
+    operation_id: string;
+    effects: Array<{ type: string; scope: string; conditional?: boolean }>;
+    confirmation_policy: { mode: string; risk_threshold: string; bind_args_hash: boolean };
+    compensation: { supported: boolean; guarantee: string; compensating_operation?: string };
+  }>;
+}
+
+interface DecisionTraceAttemptSummary {
+  execution_attempt_id: string;
+  snapshot_id: string | null;
+  event_count: number;
+  status: string;
+  last_timestamp: string;
+  failure_codes: string[];
+  tool_operations_count: number;
+}
+
+interface DecisionTraceEventItem {
+  event_id: string;
+  seq: number;
+  timestamp: string;
+  event_type: string;
+  phase_id: string | null;
+  decision: string;
+  status: string;
+  failure_code?: string | null;
+  actor: { type: string; id: string };
+}
+
+interface SkillRegistryEntrySummary {
+  skill_id: string;
+  name: string;
+  version: string;
+  status: string;
+  trust_level: string;
+  content_hash: string;
+  compatible_roles: string[];
+  declared_tools: string[];
+  inspection_report?: { safe: boolean; risk_flags: string[] };
+}
+
+interface ContextPackageBuildPreview {
+  package: {
+    context_package_id: string;
+    context_hash: string;
+    incomplete: boolean;
+    secret_redacted_count: number;
+    token_budget: {
+      total_limit: number;
+      used: number;
+      remaining: number;
+      by_layer: Record<string, number>;
+    };
+    skill_refs: Array<{ skill_id: string; inclusion_mode: string }>;
+    conflicts: Array<{ higher_layer: string; lower_layer: string; description: string }>;
+    exclusions: Array<{ item: string; layer: string; reason: string }>;
+  };
+  workerSubset?: {
+    package: {
+      context_package_id: string;
+      role_ref: string;
+      skill_refs: Array<{ skill_id: string }>;
+      tool_capability_refs: Array<{ operation_id: string; allowed: boolean }>;
+      exclusions: Array<{ item: string; reason: string }>;
+    };
+  };
+}
+
+interface DelegationValidationPreview {
+  ok: boolean;
+  graphValidation?: {
+    ok: boolean;
+    topologicalOrder: string[];
+    depthById: Record<string, number>;
+    errors: string[];
+  };
+  permissionScope?: {
+    readOnly: boolean;
+    allowedCapabilities: string[];
+    effectiveOperations: string[];
+  };
+}
+
 export const IntelligenceLibraryPage = () => {
   const { intelligenceSection, setIntelligenceSection, setActiveNavSubItemId, activeProjectId } = useOneCoreStore();
   const [playbookSubView, setPlaybookSubView] = useState<PlaybookSubView>('diagram');
@@ -388,6 +516,27 @@ export const IntelligenceLibraryPage = () => {
     warnings: string[];
     phaseCount: number;
   } | null>(null);
+
+  // Runtime Explorer states for Execution, Delegation & Context tabs
+  const [capabilities, setCapabilities] = useState<CapabilityContractSummary[]>([]);
+  const [capabilityValidMap, setCapabilityValidMap] = useState<Record<string, { ok: boolean }>>({});
+  const [traceAttempts, setTraceAttempts] = useState<DecisionTraceAttemptSummary[]>([]);
+  const [selectedAttemptId, setSelectedAttemptId] = useState<string | null>(null);
+  const [traceEvents, setTraceEvents] = useState<DecisionTraceEventItem[]>([]);
+  const [executionLoading, setExecutionLoading] = useState(false);
+
+  const [skillsList, setSkillsList] = useState<SkillRegistryEntrySummary[]>([]);
+  const [skillFilter, setSkillFilter] = useState<'all' | 'approved' | 'quarantined' | 'disabled'>('all');
+  const [skillImportMarkdown, setSkillImportMarkdown] = useState(
+    '---\nid: skill.local_checklist\nname: Local Checklist Audit\ndescription: Read-only verification checklist\ncompatible_roles: [role.researcher, role.qa]\ndeclared_tools: [read_file]\ntags: [audit, checklist]\ntriggers: [audit, checklist]\n---\nПроверяй все ссылки локально без сетевых запросов.',
+  );
+  const [contextPreview, setContextPreview] = useState<ContextPackageBuildPreview | null>(null);
+  const [contextObjective, setContextObjective] = useState('Провести read-only аудит локального проекта и проверить контракты');
+  const [contextBusy, setContextBusy] = useState(false);
+  const [contextError, setContextError] = useState<string | null>(null);
+
+  const [delegationPreview, setDelegationPreview] = useState<DelegationValidationPreview | null>(null);
+  const [delegationBusy, setDelegationBusy] = useState(false);
 
   const openLocalDoc = useCallback((docPath: string) => {
     setViewerPath(docPath);
@@ -709,11 +858,205 @@ export const IntelligenceLibraryPage = () => {
     [],
   );
 
+  const loadExecutionExplorer = useCallback(async () => {
+    setExecutionLoading(true);
+    try {
+      const [capRes, traceRes] = await Promise.all([
+        apiFetch('/api/intelligence/capabilities'),
+        apiFetch('/api/intelligence/traces?limit=15'),
+      ]);
+      if (capRes.ok) {
+        const capData = (await capRes.json()) as {
+          ok?: boolean;
+          contracts?: CapabilityContractSummary[];
+          validationByToolId?: Record<string, { ok: boolean }>;
+        };
+        if (capData.ok && Array.isArray(capData.contracts)) {
+          setCapabilities(capData.contracts);
+          setCapabilityValidMap(capData.validationByToolId ?? {});
+        }
+      }
+      if (traceRes.ok) {
+        const trData = (await traceRes.json()) as { ok?: boolean; attempts?: DecisionTraceAttemptSummary[] };
+        if (trData.ok && Array.isArray(trData.attempts)) {
+          setTraceAttempts(trData.attempts);
+        }
+      }
+    } finally {
+      setExecutionLoading(false);
+    }
+  }, []);
+
+  const loadTraceEvents = useCallback(async (attemptId: string) => {
+    setSelectedAttemptId(attemptId);
+    const res = await apiFetch(`/api/intelligence/traces/${encodeURIComponent(attemptId)}`);
+    if (res.ok) {
+      const data = (await res.json()) as { ok?: boolean; events?: DecisionTraceEventItem[] };
+      setTraceEvents(Array.isArray(data.events) ? data.events : []);
+    }
+  }, []);
+
+  const loadSkillsRegistry = useCallback(async () => {
+    setContextBusy(true);
+    setContextError(null);
+    try {
+      const res = await apiFetch('/api/intelligence/skills');
+      const data = (await res.json()) as { ok?: boolean; entries?: SkillRegistryEntrySummary[]; error?: string };
+      if (res.ok && data.ok && Array.isArray(data.entries)) {
+        setSkillsList(data.entries);
+      } else {
+        throw new Error(data.error || `HTTP ${res.status}`);
+      }
+    } catch (cause) {
+      setContextError(cause instanceof Error ? cause.message : 'Не удалось загрузить Skill Registry.');
+    } finally {
+      setContextBusy(false);
+    }
+  }, []);
+
+  const handleImportSkill = useCallback(async () => {
+    setContextBusy(true);
+    setContextError(null);
+    try {
+      const res = await apiFetch('/api/intelligence/skills/import', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          sourceUri: 'local://manual-editor',
+          contentMarkdown: skillImportMarkdown,
+        }),
+      });
+      const data = (await res.json()) as { ok?: boolean; errors?: string[]; error?: string };
+      if (!res.ok || !data.ok) {
+        throw new Error(data.errors?.join('; ') || data.error || `HTTP ${res.status}`);
+      }
+      await loadSkillsRegistry();
+    } catch (cause) {
+      setContextError(cause instanceof Error ? cause.message : 'Ошибка импорта навыка.');
+    } finally {
+      setContextBusy(false);
+    }
+  }, [skillImportMarkdown, loadSkillsRegistry]);
+
+  const handleSkillStatusAction = useCallback(
+    async (skillId: string, action: 'approve' | 'revoke') => {
+      setContextBusy(true);
+      setContextError(null);
+      try {
+        const res = await apiFetch(`/api/intelligence/skills/${encodeURIComponent(skillId)}/${action}`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            reviewer: 'local.operator',
+            ...(action === 'revoke' ? { reason: 'Отозвано из локальной консоли Intelligence Library.' } : {}),
+          }),
+        });
+        const data = (await res.json()) as { ok?: boolean; error?: string };
+        if (!res.ok || !data.ok) {
+          throw new Error(data.error || `HTTP ${res.status}`);
+        }
+        await loadSkillsRegistry();
+      } catch (cause) {
+        setContextError(cause instanceof Error ? cause.message : 'Ошибка управления статусом навыка.');
+      } finally {
+        setContextBusy(false);
+      }
+    },
+    [loadSkillsRegistry],
+  );
+
+  const handleBuildContextPreview = useCallback(async () => {
+    setContextBusy(true);
+    setContextError(null);
+    try {
+      const res = await apiFetch('/api/intelligence/context-package/build', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          objective: contextObjective,
+          ...(activeProjectId ? { projectId: activeProjectId } : {}),
+          readOnly: true,
+          roleRef: 'role.architect',
+          workerRoleRef: 'role.researcher',
+          evidence: [
+            { source: 'project_fs', path: 'README.md', excerpt: 'Local repository overview api_key=sk-demo-secret-123456', required: true },
+            { source: 'project_fs', path: 'package.json', excerpt: '{"name":"onecoreai"}', required: false },
+          ],
+          focusFiles: ['README.md'],
+          tokenLimit: 2048,
+        }),
+      });
+      const data = (await res.json()) as ContextPackageBuildPreview & { ok?: boolean; error?: string };
+      if (!res.ok) {
+        throw new Error(data.error || `HTTP ${res.status}`);
+      }
+      setContextPreview(data);
+    } catch (cause) {
+      setContextError(cause instanceof Error ? cause.message : 'Ошибка сборки Task Context Package.');
+    } finally {
+      setContextBusy(false);
+    }
+  }, [contextObjective, activeProjectId]);
+
+  const handleRunDelegationCheck = useCallback(async (simulateCycle: boolean) => {
+    setDelegationBusy(true);
+    try {
+      const nodes = simulateCycle
+        ? [
+            { delegation_id: 'del-a', parent_delegation_id: 'root', dependency_ids: ['del-b'], depth: 1 },
+            { delegation_id: 'del-b', parent_delegation_id: 'root', dependency_ids: ['del-a'], depth: 1 },
+          ]
+        : [
+            { delegation_id: 'del-inspect', parent_delegation_id: 'root', dependency_ids: [], depth: 1 },
+            { delegation_id: 'del-verify', parent_delegation_id: 'root', dependency_ids: ['del-inspect'], depth: 1 },
+          ];
+      const res = await apiFetch('/api/intelligence/delegation/validate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          rootParentId: 'root',
+          maxDepth: 1,
+          nodes,
+          scopeInput: {
+            sessionAllowedTools: ['read_file', 'search_code', 'write_file', 'run_command'],
+            parentReadOnly: true,
+            phaseReadOnly: true,
+            workerRole: 'developer',
+          },
+        }),
+      });
+      const data = (await res.json()) as DelegationValidationPreview;
+      setDelegationPreview(data);
+    } finally {
+      setDelegationBusy(false);
+    }
+  }, []);
+
   useEffect(() => {
     if (intelligenceSection === 'playbook' && !playbookData && !playbookLoading) {
       void loadPlaybook();
+    } else if (intelligenceSection === 'execution' && capabilities.length === 0 && !executionLoading) {
+      void loadExecutionExplorer();
+    } else if (intelligenceSection === 'context' && skillsList.length === 0 && !contextBusy) {
+      void loadSkillsRegistry();
+    } else if (intelligenceSection === 'delegation' && !delegationPreview && !delegationBusy) {
+      void handleRunDelegationCheck(false);
     }
-  }, [intelligenceSection, playbookData, playbookLoading, loadPlaybook]);
+  }, [
+    intelligenceSection,
+    playbookData,
+    playbookLoading,
+    loadPlaybook,
+    capabilities.length,
+    executionLoading,
+    loadExecutionExplorer,
+    skillsList.length,
+    contextBusy,
+    loadSkillsRegistry,
+    delegationPreview,
+    delegationBusy,
+    handleRunDelegationCheck,
+  ]);
 
   const openPlaybookTab = () => {
     setIntelligenceSection('playbook');
@@ -1428,12 +1771,367 @@ export const IntelligenceLibraryPage = () => {
                   </section>
                 ))}
 
+                {intelligenceSection === 'execution' && (
+                  <section className="rounded-xl border border-zinc-200 bg-white p-4 dark:border-zinc-800 dark:bg-zinc-950/60 space-y-4">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <h3 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+                          Контракты инструментов (Capability Contracts) и Decision Trace
+                        </h3>
+                        <p className="mt-0.5 text-xs text-zinc-500 dark:text-zinc-400">
+                          Все вызовы проходят валидацию input/output схем, проверку наблюдаемых эффектов и локальную трассировку с редакцией секретов.
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => void loadExecutionExplorer()}
+                        disabled={executionLoading}
+                        className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-zinc-300 bg-white px-3 text-xs font-medium text-zinc-800 hover:bg-zinc-50 disabled:opacity-50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200"
+                      >
+                        <RefreshCw className={cn('h-3.5 w-3.5', executionLoading && 'animate-spin')} />
+                        Обновить runtime
+                      </button>
+                    </div>
+
+                    <div className="overflow-x-auto rounded-lg border border-zinc-200 dark:border-zinc-800">
+                      <table className="w-full text-left text-xs">
+                        <thead className="border-b border-zinc-200 bg-zinc-50/80 text-[11px] text-zinc-500 dark:border-zinc-800 dark:bg-zinc-900/50">
+                          <tr>
+                            <th className="px-3 py-2 font-medium">Tool ID</th>
+                            <th className="px-3 py-2 font-medium">Операции</th>
+                            <th className="px-3 py-2 font-medium">Политика подтверждения</th>
+                            <th className="px-3 py-2 font-medium text-right">Схема v1</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-zinc-200 dark:divide-zinc-800">
+                          {capabilities.map((cap) => {
+                            const valid = capabilityValidMap[cap.tool_id]?.ok !== false;
+                            return (
+                              <tr key={cap.tool_id} className="hover:bg-zinc-50/60 dark:hover:bg-zinc-900/30">
+                                <td className="px-3 py-2 font-mono text-[11px] text-zinc-900 dark:text-zinc-100">
+                                  {cap.tool_id} · v{cap.version}
+                                </td>
+                                <td className="px-3 py-2 font-mono text-[11px] text-zinc-600 dark:text-zinc-300">
+                                  {cap.operations.map((o) => o.operation_id).join(', ')}
+                                </td>
+                                <td className="px-3 py-2 text-[11px] text-zinc-500">
+                                  {cap.operations
+                                    .map((o) => `${o.operation_id}: ${o.confirmation_policy.mode}${o.compensation.supported ? ' (undo)' : ''}`)
+                                    .slice(0, 2)
+                                    .join(' / ')}
+                                </td>
+                                <td className="px-3 py-2 text-right font-mono text-[11px] tabular-nums">
+                                  <span className={valid ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}>
+                                    {valid ? 'valid' : 'invalid'}
+                                  </span>
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+
+                    <div className="space-y-2">
+                      <div className="flex items-center justify-between text-xs">
+                        <span className="font-semibold text-zinc-800 dark:text-zinc-200">
+                          Журнал попыток Decision Trace ({traceAttempts.length})
+                        </span>
+                        <span className="text-[11px] text-zinc-500">Выберите попытку для просмотра событий</span>
+                      </div>
+                      {traceAttempts.length === 0 ? (
+                        <div className="rounded-lg border border-dashed border-zinc-200 p-3 text-xs text-zinc-500 dark:border-zinc-800">
+                          Пока нет сохранённых попыток исполнения. Запустите Playbook во вкладке «Playbook Engine».
+                        </div>
+                      ) : (
+                        <div className="grid gap-3 lg:grid-cols-2">
+                          <div className="space-y-1.5">
+                            {traceAttempts.slice(0, 6).map((att) => (
+                              <button
+                                key={att.execution_attempt_id}
+                                type="button"
+                                onClick={() => void loadTraceEvents(att.execution_attempt_id)}
+                                className={cn(
+                                  'flex w-full items-center justify-between gap-2 rounded-lg border px-3 py-2 text-left text-xs transition-colors',
+                                  selectedAttemptId === att.execution_attempt_id
+                                    ? 'border-blue-500/60 bg-blue-50/60 dark:bg-blue-950/30'
+                                    : 'border-zinc-200 bg-zinc-50/50 hover:border-zinc-300 dark:border-zinc-800 dark:bg-zinc-900/30',
+                                )}
+                              >
+                                <span className="truncate font-mono text-[11px] text-zinc-800 dark:text-zinc-200">
+                                  {att.execution_attempt_id}
+                                </span>
+                                <span className="shrink-0 font-mono text-[10.5px] tabular-nums text-zinc-500">
+                                  {att.status} · seq:{att.event_count} · tools:{att.tool_operations_count}
+                                </span>
+                              </button>
+                            ))}
+                          </div>
+                          <div className="rounded-lg border border-zinc-200 bg-zinc-50/40 p-3 text-xs dark:border-zinc-800 dark:bg-zinc-900/20">
+                            {!selectedAttemptId ? (
+                              <span className="text-zinc-500">Выберите попытку слева, чтобы увидеть шаги Control Layer и проверки политик.</span>
+                            ) : (
+                              <div className="space-y-1.5 max-h-56 overflow-y-auto">
+                                <div className="font-mono text-[11px] font-semibold text-zinc-700 dark:text-zinc-300">
+                                  Attempt: {selectedAttemptId}
+                                </div>
+                                {traceEvents.map((ev) => (
+                                  <div
+                                    key={ev.event_id}
+                                    className="rounded border border-zinc-200/80 bg-white px-2.5 py-1.5 text-[11px] dark:border-zinc-800 dark:bg-zinc-950/70"
+                                  >
+                                    <div className="flex items-center justify-between gap-2 font-mono text-[10px] text-zinc-500 tabular-nums">
+                                      <span>#{ev.seq} · {ev.event_type} · {ev.actor.id}</span>
+                                      <span>{ev.status}{ev.failure_code ? ` (${ev.failure_code})` : ''}</span>
+                                    </div>
+                                    <div className="mt-0.5 text-zinc-800 dark:text-zinc-200">{ev.decision}</div>
+                                  </div>
+                                ))}
+                              </div>
+                            )}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  </section>
+                )}
+
+                {intelligenceSection === 'delegation' && (
+                  <section className="rounded-xl border border-zinc-200 bg-white p-4 dark:border-zinc-800 dark:bg-zinc-950/60 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <h3 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+                          Проверка графа Delegation v2 и пересечения прав
+                        </h3>
+                        <p className="mt-0.5 text-xs text-zinc-500 dark:text-zinc-400">
+                          Проверяет ацикличность DAG-зависимостей, ограничение глубины и правило, что readOnly-родитель запрещает запись даже роли developer.
+                        </p>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => void handleRunDelegationCheck(false)}
+                          disabled={delegationBusy}
+                          className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-zinc-300 bg-white px-3 text-xs font-medium text-zinc-800 hover:bg-zinc-50 disabled:opacity-50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200"
+                        >
+                          Проверить валидный DAG
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void handleRunDelegationCheck(true)}
+                          disabled={delegationBusy}
+                          className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-amber-400/60 bg-amber-500/10 px-3 text-xs font-medium text-amber-800 hover:bg-amber-500/20 disabled:opacity-50 dark:text-amber-300"
+                        >
+                          Тест цикла DAG
+                        </button>
+                      </div>
+                    </div>
+
+                    {delegationPreview && (
+                      <div className="grid gap-3 md:grid-cols-2 text-xs">
+                        <div className="rounded-lg border border-zinc-200 bg-zinc-50/60 p-3 dark:border-zinc-800 dark:bg-zinc-900/40 space-y-1.5">
+                          <div className="flex items-center justify-between font-mono text-[11px]">
+                            <span className="font-semibold">DAG Validation</span>
+                            <span className={delegationPreview.graphValidation?.ok ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}>
+                              {delegationPreview.graphValidation?.ok ? 'acyclic ok' : 'rejected'}
+                            </span>
+                          </div>
+                          {delegationPreview.graphValidation?.topologicalOrder && delegationPreview.graphValidation.topologicalOrder.length > 0 && (
+                            <div className="font-mono text-[11px] text-zinc-600 dark:text-zinc-300">
+                              Порядок: {delegationPreview.graphValidation.topologicalOrder.join(' -> ')}
+                            </div>
+                          )}
+                          {delegationPreview.graphValidation?.errors && delegationPreview.graphValidation.errors.length > 0 && (
+                            <div className="text-[11px] text-rose-600 dark:text-rose-400">
+                              {delegationPreview.graphValidation.errors.join('; ')}
+                            </div>
+                          )}
+                        </div>
+                        {delegationPreview.permissionScope && (
+                          <div className="rounded-lg border border-zinc-200 bg-zinc-50/60 p-3 dark:border-zinc-800 dark:bg-zinc-900/40 space-y-1.5">
+                            <div className="flex items-center justify-between font-mono text-[11px]">
+                              <span className="font-semibold">Пересечение прав (readOnly parent + developer)</span>
+                              <span className="text-emerald-600 dark:text-emerald-400">
+                                readOnly={String(delegationPreview.permissionScope.readOnly)}
+                              </span>
+                            </div>
+                            <div className="font-mono text-[11px] text-zinc-600 dark:text-zinc-300">
+                              Операции: {delegationPreview.permissionScope.effectiveOperations.join(', ') || 'none'}
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </section>
+                )}
+
+                {intelligenceSection === 'context' && (
+                  <div className="space-y-4">
+                    <section className="rounded-xl border border-zinc-200 bg-white p-4 dark:border-zinc-800 dark:bg-zinc-950/60 space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <h3 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+                            Skill Registry — локальный реестр и карантин SKILL.md ({skillsList.length})
+                          </h3>
+                          <p className="mt-0.5 text-xs text-zinc-500 dark:text-zinc-400">
+                            Внешние SKILL.md импортируются только в статус quarantined (untrusted) и проходят статический security-аудит до approve.
+                          </p>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-1 rounded-lg border border-zinc-200 bg-zinc-50 p-1 dark:border-zinc-800 dark:bg-zinc-900/50">
+                          {(['all', 'approved', 'quarantined', 'disabled'] as const).map((st) => (
+                            <button
+                              key={st}
+                              type="button"
+                              onClick={() => setSkillFilter(st)}
+                              className={cn(
+                                'rounded px-2.5 py-1 text-[11px] font-medium transition-colors',
+                                skillFilter === st
+                                  ? 'bg-white text-zinc-900 shadow-xs dark:bg-zinc-800 dark:text-zinc-100'
+                                  : 'text-zinc-500 hover:text-zinc-900 dark:text-zinc-400',
+                              )}
+                            >
+                              {st}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+
+                      {contextError && (
+                        <p role="alert" className="text-xs text-rose-500">
+                          {contextError}
+                        </p>
+                      )}
+
+                      <div className="grid gap-3 lg:grid-cols-2">
+                        <div className="space-y-2 max-h-64 overflow-y-auto pr-1">
+                          {skillsList
+                            .filter((s) => skillFilter === 'all' || s.status === skillFilter)
+                            .map((skill) => (
+                              <div
+                                key={skill.skill_id}
+                                className="flex items-start justify-between gap-2 rounded-lg border border-zinc-200 bg-zinc-50/50 p-2.5 text-xs dark:border-zinc-800 dark:bg-zinc-900/30"
+                              >
+                                <div className="min-w-0">
+                                  <div className="flex flex-wrap items-center gap-2">
+                                    <span className="font-mono text-[11px] font-semibold text-zinc-900 dark:text-zinc-100">
+                                      {skill.skill_id}
+                                    </span>
+                                    <span className="font-mono text-[10px] text-zinc-500">
+                                      {skill.status} · {skill.trust_level}
+                                    </span>
+                                  </div>
+                                  <div className="mt-0.5 text-[11px] text-zinc-600 dark:text-zinc-300 truncate">{skill.name}</div>
+                                </div>
+                                <div className="flex shrink-0 items-center gap-1.5">
+                                  {skill.status === 'quarantined' && (
+                                    <button
+                                      type="button"
+                                      disabled={contextBusy}
+                                      onClick={() => void handleSkillStatusAction(skill.skill_id, 'approve')}
+                                      className="rounded border border-emerald-500/40 bg-emerald-500/10 px-2 py-1 text-[10.5px] font-medium text-emerald-700 hover:bg-emerald-500/20 dark:text-emerald-300"
+                                    >
+                                      Approve
+                                    </button>
+                                  )}
+                                  {skill.status === 'approved' && skill.trust_level !== 'builtin' && (
+                                    <button
+                                      type="button"
+                                      disabled={contextBusy}
+                                      onClick={() => void handleSkillStatusAction(skill.skill_id, 'revoke')}
+                                      className="rounded border border-rose-500/40 bg-rose-500/10 px-2 py-1 text-[10.5px] font-medium text-rose-700 hover:bg-rose-500/20 dark:text-rose-300"
+                                    >
+                                      Revoke
+                                    </button>
+                                  )}
+                                </div>
+                              </div>
+                            ))}
+                        </div>
+
+                        <div className="space-y-2 rounded-lg border border-zinc-200 bg-zinc-50/40 p-3 dark:border-zinc-800 dark:bg-zinc-900/20">
+                          <div className="flex items-center justify-between text-xs">
+                            <span className="font-semibold text-zinc-800 dark:text-zinc-200">Импорт SKILL.md в карантин</span>
+                            <button
+                              type="button"
+                              disabled={contextBusy}
+                              onClick={() => void handleImportSkill()}
+                              className="inline-flex h-7 items-center rounded-md bg-blue-600 px-2.5 text-[11px] font-medium text-white hover:bg-blue-700 disabled:opacity-50"
+                            >
+                              Импортировать (Quarantine)
+                            </button>
+                          </div>
+                          <textarea
+                            value={skillImportMarkdown}
+                            onChange={(e) => setSkillImportMarkdown(e.target.value)}
+                            rows={6}
+                            className="w-full rounded-md border border-zinc-200 bg-white p-2 font-mono text-[11px] text-zinc-800 dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-200"
+                          />
+                        </div>
+                      </div>
+                    </section>
+
+                    <section className="rounded-xl border border-zinc-200 bg-white p-4 dark:border-zinc-800 dark:bg-zinc-950/60 space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <h3 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+                            Сборка Task Context Package и изоляция Worker
+                          </h3>
+                          <p className="mt-0.5 text-xs text-zinc-500 dark:text-zinc-400">
+                            Демонстрирует 9-слойный пакет с подсчётом токенов, редакцией секретов и сужением контекста для дочернего worker.
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={contextBusy}
+                          onClick={() => void handleBuildContextPreview()}
+                          className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-blue-500/40 bg-blue-500/10 px-3 text-xs font-medium text-blue-700 hover:bg-blue-500/20 disabled:opacity-50 dark:text-blue-300"
+                        >
+                          Собрать пакет контекста
+                        </button>
+                      </div>
+                      <input
+                        type="text"
+                        value={contextObjective}
+                        onChange={(e) => setContextObjective(e.target.value)}
+                        className="w-full rounded-lg border border-zinc-200 bg-zinc-50 px-3 py-1.5 text-xs text-zinc-900 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-100"
+                      />
+                      {contextPreview && (
+                        <div className="grid gap-3 md:grid-cols-2 text-xs">
+                          <div className="rounded-lg border border-zinc-200 bg-zinc-50/50 p-3 dark:border-zinc-800 dark:bg-zinc-900/30 space-y-1 font-mono text-[11px] tabular-nums">
+                            <div>id: {contextPreview.package.context_package_id}</div>
+                            <div>hash: {contextPreview.package.context_hash.slice(0, 16)}…</div>
+                            <div>tokens: {contextPreview.package.token_budget.used} / {contextPreview.package.token_budget.total_limit} (incomplete={String(contextPreview.package.incomplete)})</div>
+                            <div>secret_redacted_count: {contextPreview.package.secret_redacted_count}</div>
+                            <div>skills: {contextPreview.package.skill_refs.map((s) => s.skill_id).join(', ') || 'none'}</div>
+                          </div>
+                          {contextPreview.workerSubset && (
+                            <div className="rounded-lg border border-zinc-200 bg-zinc-50/50 p-3 dark:border-zinc-800 dark:bg-zinc-900/30 space-y-1 font-mono text-[11px]">
+                              <div>worker_pkg: {contextPreview.workerSubset.package.context_package_id}</div>
+                              <div>role: {contextPreview.workerSubset.package.role_ref}</div>
+                              <div>operations: {contextPreview.workerSubset.package.tool_capability_refs.filter((c) => c.allowed).map((c) => c.operation_id).join(', ')}</div>
+                              <div>exclusions: {contextPreview.workerSubset.package.exclusions.length} (изоляция контекста)</div>
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    </section>
+                  </div>
+                )}
+
                 <p className="text-[11px] leading-relaxed text-zinc-500 dark:text-zinc-400">
-                  Утверждённый фундамент (<code className="font-mono">Ontology: Approved</code> и{' '}
-                  <code className="font-mono">Playbook Schema: Approved</code>) вместе с контрактами из{' '}
-                  <code className="font-mono">docs/knowledge/</code> образуют рабочую базу General Agent и Playbook Engine.
-                  Последующие механизмы исполнения (<code className="font-mono">Draft</code>) проходят поэтапный аудит и проверку
-                  до перевода в <code className="font-mono">Approved</code>.
+                  Утверждённая архитектура (<code className="font-mono">Ontology</code>,{' '}
+                  <code className="font-mono">Playbook Schema</code>,{' '}
+                  <code className="font-mono">Execution Model</code>,{' '}
+                  <code className="font-mono">Capability Contract</code>,{' '}
+                  <code className="font-mono">Decision Trace</code>,{' '}
+                  <code className="font-mono">Delegation Model</code>,{' '}
+                  <code className="font-mono">Skill Registry</code> и{' '}
+                  <code className="font-mono">Task Context Package</code> в статусе{' '}
+                  <code className="font-mono">Approved</code>) работает локально вместе с контрактами из{' '}
+                  <code className="font-mono">docs/knowledge/</code>. Сценарии и дорожная карта (
+                  <code className="font-mono">Code Audit</code>,{' '}
+                  <code className="font-mono">Implementation Roadmap</code>) остаются в{' '}
+                  <code className="font-mono">Draft</code>.
                 </p>
               </>
             )}

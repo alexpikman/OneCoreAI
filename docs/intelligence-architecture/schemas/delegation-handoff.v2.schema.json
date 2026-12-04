@@ -1,0 +1,111 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://onecore.ai/schemas/delegation-handoff.v2.schema.json",
+  "title": "ONE CORE AI Delegation Handoff v2",
+  "type": "object",
+  "required": [
+    "schemaVersion",
+    "delegation_id",
+    "parent_delegation_id",
+    "execution_attempt_id",
+    "phase_id",
+    "taskId",
+    "operationId",
+    "fromRole",
+    "toRole",
+    "objective",
+    "acceptanceCriteria",
+    "task_context_package_ref",
+    "allowed_skill_refs",
+    "allowed_tool_operations",
+    "permission_scope_ref",
+    "dependency_ids",
+    "deadline_at",
+    "budget",
+    "output_schema_ref",
+    "cancellation_policy",
+    "status"
+  ],
+  "additionalProperties": true,
+  "properties": {
+    "schemaVersion": { "const": 2 },
+    "delegation_id": { "type": "string", "minLength": 1 },
+    "parent_delegation_id": { "type": ["string", "null"] },
+    "execution_attempt_id": { "type": "string", "minLength": 1 },
+    "phase_id": { "type": "string", "minLength": 1 },
+    "taskId": { "type": "string", "minLength": 1 },
+    "operationId": { "type": "string", "minLength": 1 },
+    "parentOperationId": { "type": "string" },
+    "fromRole": { "type": "string", "minLength": 1 },
+    "toRole": { "type": "string", "minLength": 1 },
+    "specialization_ref": { "type": "string" },
+    "playbook_ref": {
+      "type": "object",
+      "required": ["id", "version"],
+      "properties": { "id": { "type": "string" }, "version": { "type": "string" } }
+    },
+    "instruction_refs": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "version"],
+        "properties": { "id": { "type": "string" }, "version": { "type": "string" } }
+      }
+    },
+    "objective": { "type": "string", "minLength": 1 },
+    "acceptanceCriteria": { "type": "array", "items": { "type": "string" } },
+    "task_context_package_ref": {
+      "type": "object",
+      "required": ["context_package_id", "version", "context_hash"],
+      "additionalProperties": false,
+      "properties": {
+        "context_package_id": { "type": "string", "minLength": 1 },
+        "version": { "type": "integer", "minimum": 1 },
+        "context_hash": { "type": "string", "minLength": 16 }
+      }
+    },
+    "allowed_skill_refs": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["skill_id", "version", "content_hash"],
+        "properties": {
+          "skill_id": { "type": "string" },
+          "version": { "type": "string" },
+          "content_hash": { "type": "string" }
+        }
+      }
+    },
+    "allowed_tool_operations": { "type": "array", "items": { "type": "string" } },
+    "permission_scope_ref": {
+      "type": "object",
+      "required": ["readOnly", "allowedCapabilities", "projectAllowedTools"],
+      "additionalProperties": true,
+      "properties": {
+        "readOnly": { "type": "boolean" },
+        "allowedCapabilities": { "type": "array", "items": { "type": "string" } },
+        "projectAllowedTools": { "type": "array", "items": { "type": "string" } },
+        "effectiveOperations": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "dependency_ids": { "type": "array", "items": { "type": "string" } },
+    "deadline_at": { "type": "string", "minLength": 1 },
+    "budget": {
+      "type": "object",
+      "required": ["maxTokens", "maxToolCalls", "maxDurationMs"],
+      "properties": {
+        "maxTokens": { "type": "integer", "minimum": 1 },
+        "maxToolCalls": { "type": "integer", "minimum": 0 },
+        "maxDurationMs": { "type": "integer", "minimum": 1 }
+      }
+    },
+    "output_schema_ref": {
+      "type": "object",
+      "required": ["id", "version"],
+      "properties": { "id": { "type": "string" }, "version": { "type": "string" } }
+    },
+    "cancellation_policy": { "enum": ["cascade_children", "graceful_drain", "immediate_abort"] },
+    "depth": { "type": "integer", "minimum": 0, "maximum": 3 },
+    "status": { "enum": ["ready", "completed", "blocked", "needs_more_context", "failed", "cancelled"] }
+  }
+}

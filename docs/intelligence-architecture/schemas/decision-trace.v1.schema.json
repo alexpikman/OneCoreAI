@@ -1,0 +1,131 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://onecore.ai/schemas/decision-trace.v1.schema.json",
+  "title": "ONE CORE AI Decision Trace Event v1",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "event_id",
+    "execution_attempt_id",
+    "snapshot_id",
+    "seq",
+    "timestamp",
+    "event_type",
+    "actor",
+    "phase_id",
+    "decision",
+    "alternatives",
+    "evidence_refs",
+    "policy_checks",
+    "input_refs",
+    "output_refs",
+    "status",
+    "contract_versions"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": { "const": 1 },
+    "event_id": { "type": "string", "minLength": 1 },
+    "execution_attempt_id": { "type": "string", "minLength": 1 },
+    "snapshot_id": { "type": ["string", "null"] },
+    "seq": { "type": "integer", "minimum": 1 },
+    "timestamp": { "type": "string", "minLength": 1 },
+    "event_type": {
+      "enum": [
+        "preflight_refusal",
+        "intent_resolution",
+        "playbook_selection",
+        "specialization_selection",
+        "phase_transition",
+        "confirmation_request",
+        "confirmation_response",
+        "escalation",
+        "tool_operation",
+        "budget_event",
+        "artifact_validation",
+        "execution_completed",
+        "execution_failed",
+        "execution_cancelled"
+      ]
+    },
+    "actor": {
+      "type": "object",
+      "required": ["type", "id"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "enum": ["runtime", "general_agent", "specialization", "tool", "human"] },
+        "id": { "type": "string", "minLength": 1 }
+      }
+    },
+    "phase_id": { "type": ["string", "null"] },
+    "decision": { "type": "string", "minLength": 1 },
+    "alternatives": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "reason"],
+        "additionalProperties": true,
+        "properties": {
+          "id": { "type": "string", "minLength": 1 },
+          "selected": { "type": "boolean" },
+          "score": { "type": "number" },
+          "reason": { "type": "string" }
+        }
+      }
+    },
+    "evidence_refs": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 }
+    },
+    "policy_checks": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["gate", "outcome", "reason"],
+        "additionalProperties": true,
+        "properties": {
+          "gate": { "enum": ["authorization", "guardrail", "confirmation", "preflight", "schema", "effects", "budget"] },
+          "outcome": { "enum": ["allow", "deny", "pending", "approved", "denied", "timed_out", "revoked", "consumed", "pass", "fail"] },
+          "rule_id": { "type": "string" },
+          "policy_version": { "type": "string" },
+          "reason": { "type": "string" }
+        }
+      }
+    },
+    "input_refs": { "type": "array", "items": { "type": "string" } },
+    "output_refs": { "type": "array", "items": { "type": "string" } },
+    "status": { "enum": ["ok", "blocked", "failed", "cancelled", "waiting", "escalated", "partial"] },
+    "failure_code": { "type": ["string", "null"] },
+    "model_rationale": { "type": ["string", "null"] },
+    "contract_versions": {
+      "type": "object",
+      "additionalProperties": { "type": "string" }
+    },
+    "tool_operation": {
+      "type": "object",
+      "required": [
+        "tool_id",
+        "operation_id",
+        "version",
+        "args_hash",
+        "declared_effects",
+        "observed_effects",
+        "duration_ms",
+        "exit_status"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "tool_id": { "type": "string", "minLength": 1 },
+        "operation_id": { "type": "string", "minLength": 1 },
+        "version": { "type": "string", "minLength": 1 },
+        "args_hash": { "type": "string", "minLength": 16 },
+        "context_hash": { "type": "string" },
+        "idempotency_key": { "type": "string" },
+        "declared_effects": { "type": "array", "items": { "type": "string" } },
+        "observed_effects": { "type": "array", "items": { "type": "string" } },
+        "duration_ms": { "type": "number", "minimum": 0 },
+        "exit_status": { "type": ["string", "number"] }
+      }
+    }
+  }
+}

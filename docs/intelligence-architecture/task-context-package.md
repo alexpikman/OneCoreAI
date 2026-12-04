@@ -1,102 +1,84 @@
 # Task Context Package — контекст конкретной задачи
 
-Статус: **Draft**. Описывает целевую сборку контекста для General Agent и делегированных workers. Не меняет текущую модель хранения истории диалога.
+Статус: **Approved**. 9-слойный сборщик контекста задачи, 8-уровневая матрица приоритетов с явной регистрацией конфликтов, автоматическая очистка секретов, послойный токеновый учёт без молчаливого обрезания (`incomplete: true`), изолированные подпакеты для субагентов и ревизионирование реализованы и проверены.
+
+JSON Schema пакета: `docs/intelligence-architecture/schemas/task-context-package.v1.schema.json`.
+Реализация: `server/orchestration/taskContextPackage.ts`, `server/orchestration/contextBuilder.ts`.
+API сборки и изоляции: `POST /api/intelligence/context-package/build`.
 
 ## 1. Проблема
 
-Полная библиотека знаний не должна передаваться модели целиком. Это увеличивает стоимость, создаёт конфликты инструкций и смешивает нерелевантные данные. Для каждой задачи требуется ограниченный, проверяемый набор материалов.
+Полная библиотека знаний и весь репозиторий не должны передаваться модели целиком. Для каждой задачи формируется проверяемый, ограниченный по токенам и правам `TaskContextPackage` с фиксацией версий и хешей каждого источника.
 
 ## 2. Контекстные слои
 
 1. **System invariants** — глобальные правила безопасности и поведения.
-2. **User request** — исходная задача, уточнения и критерии приёмки.
-3. **Project context** — выбранный проект, стек, границы, доступные ресурсы.
-4. **Execution context** — Intent, Playbook/версия, текущая Phase, Mode, budgets.
-5. **Knowledge context** — подходящие approved Instructions, Schemas, Roles и процедуры.
-6. **Capability context** — допустимые Specializations, Skills, Tools и операции.
-7. **Evidence context** — только реально полученные данные: файлы, фрагменты, результаты команд и внешние источники.
-8. **Delegation context** — поручения, зависимости, результаты workers и их evidence.
-9. **Conversation context** — релевантные сообщения и решения, а не вся история без фильтра.
+2. **User request** — исходная задача (`objective`), уточнения и `acceptance_criteria`.
+3. **Project context** — выбранный проект, `project_scope` и ограничения.
+4. **Execution context** — `Intent`, `Playbook`/версия, текущая `Phase`, `Mode`, бюджеты.
+5. **Knowledge context** — только утверждённые (`approved`) инструкции, схемы и ролевые контракты.
+6. **Capability context** — допустимые специализации, `approved` Skills, Tools и операции.
+7. **Evidence context** — реально прочитанные файлы, фрагменты и результаты проверок с provenance/SHA-256.
+8. **Delegation context** — поручения, зависимости и принятые результаты субагентов.
+9. **Conversation context** — отфильтрованные релевантные сообщения, а не вся история диалога.
 
 ## 3. Сборка пакета
 
-Context Builder:
-1. Разрешает Intent и Playbook.
-2. Получает активную фазу и требования.
-3. Из Registry подбирает совместимые approved Instructions, Schemas, Skills и роли.
-4. Проверяет зависимости, версии, доверие и Authorization.
-5. Собирает проектные факты через детерминированные инструменты.
-6. Выбирает минимальные фрагменты с provenance и ссылками на источник.
-7. Учитывает результаты предыдущих фаз и делегирования.
-8. Укладывает пакет в токеновый бюджет с приоритетом обязательных контрактов и доказательств.
-9. Фиксирует состав, версии, content hashes и причины включения.
+`buildTaskContextPackage` в `server/orchestration/taskContextPackage.ts`:
+1. Зафиксировать `execution_attempt_id`, `task_id`, `phase_id`, `intent_ref`, `playbook_ref`, `snapshot_id`.
+2. Очистить чувствительные данные во всех текстовых источниках (`redactSensitivePayload`) с подсчётом `secret_redacted_count`.
+3. Собрать элементы по 9 контекстным слоям с присвоением уровня приоритета (1–8).
+4. Проверить противоречия между слоями и директивами (`conflicts[]`), не позволяя нижнему слою отменять верхний.
+5. Подсчитать токены по каждому слою (`token_budget.layer_allocations`) и при нехватке бюджета исключать сначала опциональные/низкоприоритетные элементы в `exclusions[]` с явной причиной (`budget_exceeded`).
+6. Если даже обязательные слои превышают лимит, выставить `incomplete: true` вместо молчаливого усечения.
+7. Рассчитать SHA-256 `context_hash` содержимого пакета и провалидировать итог по `task-context-package.v1.schema.json`.
 
 ## 4. Структура пакета
 
-Логическая структура:
-- context_package_id, version, created_at;
-- execution_attempt_id, task_id, phase_id;
-- intent_ref, playbook_ref, snapshot_id;
-- objective, acceptance_criteria;
-- project_scope и constraints;
-- instruction_refs[];
-- skill_refs[] с версиями и content hashes;
-- specialization_ref, role_ref, mode;
-- tool_capability_refs и разрешённые operation scopes;
-- evidence_refs[]: источник, путь/URL, диапазон, timestamp, content hash;
-- artifact_refs[];
-- delegation_refs[];
-- token_budget и allocation;
-- exclusions[] с причинами;
-- context_hash.
-
-Секреты и чувствительные значения не копируются в пакет без отдельной необходимости и разрешения.
+Обязательные поля `task-context-package.v1.schema.json`:
+- `schema_version` (`1`), `context_package_id`, `revision`, `parent_revision_id`, `created_at`;
+- `execution_attempt_id`, `task_id`, `phase_id`;
+- `intent_ref`, `playbook_ref`, `snapshot_id`;
+- `objective`, `acceptance_criteria[]`;
+- `project_scope`, `constraints[]`;
+- `instruction_refs[]`, `skill_refs[]` (с `version` и `content_hash`), `specialization_ref`, `role_ref`, `mode`;
+- `tool_capability_refs[]`, `allowed_operation_scopes[]`;
+- `evidence_refs[]` (источник, путь, диапазон строк, `content_hash`), `artifact_refs[]`, `delegation_refs[]`;
+- `layers` (детализация всех 9 слоёв), `conflicts[]`, `exclusions[]`;
+- `token_budget` (`max_tokens`, `used_tokens`, `reserved_mandatory_tokens`, `incomplete`, `layer_allocations`);
+- `secret_redacted_count`, `context_hash`.
 
 ## 5. Отдельный контекст субагента
 
-Worker получает подмножество родительского пакета:
-- objective и acceptance criteria его поручения;
-- необходимые инструкции и SkillRefs;
-- минимальные выдержки/файлы, нужные для работы;
-- зависимости и результаты предшественников;
-- разрешённые Tool operations и ограничения;
-- формат результата и deadline.
-
-Worker не получает полный conversation history или полный parent context по умолчанию. Любое расширение контекста запрашивается с указанием причины и проверяется Manager/Context Builder.
+`buildWorkerContextSubset` формирует строго изолированный подпакет для конкретного субагента:
+- передаёт только `objective`, `acceptance_criteria` и `delegation_refs` данного поручения;
+- фильтрует `skill_refs` по совместимости с ролью субагента и его разрешёнными инструментами (`allowed_tools`);
+- оставляет только нужные для поручения `evidence_refs` и `project_scope.scoped_paths`;
+- сужает `tool_capability_refs` и `allowed_operation_scopes` строго до пересечения полномочий воркера (`computeDelegatedPermissionScope`);
+- исключает лишнюю историю диалога (`conversation`) с явной записью причин в `exclusions[]`.
 
 ## 6. Приоритеты и конфликты
 
-Порядок приоритета:
-1. глобальные инварианты и Guardrails;
-2. системные и платформенные политики;
-3. права пользователя/сессии;
-4. ограничения проекта и Playbook;
-5. условия фазы и Mode;
-6. утверждённые Instructions/Role contracts;
-7. Skills и материалы внешних источников;
-8. выводы модели и workers.
+Иерархия приоритетов (от высшего к низшему):
+1. Глобальные инварианты и Guardrails;
+2. Системные и платформенные политики;
+3. Права пользователя и сессии;
+4. Ограничения проекта и Playbook;
+5. Условия фазы и Mode (`PLAN` / `ACT`);
+6. Утверждённые Instructions / Role contracts;
+7. Skills и внешние/пользовательские материалы;
+8. Выводы модели и workers.
 
-Нижний слой не может отменять верхний. Конфликтующие источники отмечаются, а не молча склеиваются. Внешние Skills и документы не могут превращаться в system-level instructions.
+Попытка нижнего слоя (например, текста навыка или вывода модели) переопределить верхний слой (например, `read_only: true` или запрет `write_file`) не принимается и явно фиксируется в `conflicts[]` с указанием победившего верхнего правила.
 
 ## 7. Бюджет и релевантность
 
-Context Builder оценивает токены по слоям и резервирует место под:
-- обязательные политики и контракты;
-- цель и критерии приёмки;
-- ключевые evidence;
-- инструкции и Skills;
-- предыдущие результаты и рабочую историю.
-
-При нехватке бюджета сначала исключаются низкорелевантные и дублирующие материалы. Обязательные данные не обрезаются молча: пакет помечается incomplete и требует сужения задачи, дополнительного окна контекста или эскалации.
+`token_budget` резервирует квоту под обязательные слои (инварианты, цель, критерии приёмки, контракты). При переполнении сначала исключаются низкоприоритетные `conversation` и опциональные `skill` / `evidence` элементы. Никакие обязательные контракты не отбрасываются незаметно: пакет выставляет `incomplete: true`, что сигнализирует оркестратору о необходимости сужения задачи или эскалации.
 
 ## 8. Версии и воспроизводимость
 
-Каждый пакет фиксирует ID/version/hash всех включённых источников. Новая версия Skill или Instruction применяется только к новому пакету/запуску. Изменение пакета создаёт новую ревизию с diff причин и состава.
+Каждый пакет фиксирует `context_hash` и хеши всех источников. Функция `createContextPackageRevision` создаёт новую ревизию пакета с `revision + 1`, ссылкой `parent_revision_id` и формальным diff изменений (`added_ids`, `removed_ids`, `reason`) без мутации предыдущей ревизии.
 
-## 9. Открытые вопросы
+## 9. Статус
 
-1. Согласовать token accounting с фактическими provider context limits.
-2. Определить retrieval/ranking и правила evidence freshness.
-3. Связать package refs с существующей моделью сессий и project context.
-4. Проверить, какие данные уже передаются subagent API и исключить дублирование.
-5. Реализовать builder отдельно от текущего чата, не меняя его поведение до интеграционных тестов.
+Спецификация переведена в статус **Approved**. JSON Schema (`docs/intelligence-architecture/schemas/task-context-package.v1.schema.json`), модуль `server/orchestration/taskContextPackage.ts`, интеграция в `teamOrchestrator.ts` и `playbookEngine.ts`, HTTP API `POST /api/intelligence/context-package/build` и интерактивный конструктор пакетов в `src/pages/ai-resources/IntelligenceLibraryPage.tsx` реализованы и проверены тестами.

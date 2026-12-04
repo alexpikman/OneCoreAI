@@ -99,7 +99,24 @@ import {
   submitPlaybookDecision,
 } from './orchestration/playbookEngine';
 import { listBuiltinPayloadSchemaIds } from './orchestration/playbookSchemaRegistry';
-import { getEffectiveRoleContracts, ROLE_CONTRACTS } from './orchestration/roleContracts';
+import { getEffectiveRoleContracts, resolveRoleContract, ROLE_CONTRACTS } from './orchestration/roleContracts';
+import { listCapabilityContracts } from './orchestration/capabilityContracts';
+import { getDecisionTraceByAttempt, listDecisionTraceAttempts } from './orchestration/decisionTrace';
+import {
+  approveSkillRegistryEntry,
+  importSkillToQuarantine,
+  listSkillRegistryEntries,
+  matchSkillsForTask,
+  revokeSkillRegistryEntry,
+  type SkillRegistryStatus,
+} from './orchestration/skillRegistry';
+import { buildTaskContextPackage, buildWorkerContextSubset } from './orchestration/taskContextPackage';
+import {
+  computeDelegatedPermissionScope,
+  reconcileDelegationResults,
+  validateDelegationGraph,
+  validateDelegationHandoffV2,
+} from './orchestration/delegationEngine';
 import { inspectMcpServer } from './orchestration/mcpInspector';
 import { runLifecycleHooks } from './orchestration/hookRunner';
 import { buildAgentToolsRegistry } from './orchestration/toolsRegistry';
@@ -583,6 +600,26 @@ export function createApiApp(
       return {
         title: 'Отменить выполнение Playbook',
         details: [`Запуск ID: ${normalizeApprovalResource(playbookCancelMatch[1])}`],
+      };
+    }
+    if (req.path === '/api/intelligence/skills/import') {
+      return {
+        title: 'Импортировать навык в карантин (Skill Registry)',
+        details: [
+          `Идентификатор: ${text('skillId', 'автоопределение из SKILL.md', 80)}`,
+          `Источник: ${text('sourceUri', 'local-markdown', 120)}`,
+          'Импортированный навык помещается строго в quarantined (untrusted)',
+        ],
+      };
+    }
+    const skillManageMatch = req.path.match(/^\/api\/intelligence\/skills\/([^/]+)\/(approve|revoke)$/);
+    if (skillManageMatch) {
+      return {
+        title: skillManageMatch[2] === 'approve' ? 'Утвердить навык в Skill Registry' : 'Отозвать навык в Skill Registry',
+        details: [
+          `Навык ID: ${normalizeApprovalResource(skillManageMatch[1])}`,
+          `Рецензент: ${text('reviewer', 'human.operator', 80)}`,
+        ],
       };
     }
     if (req.path === '/api/designer/pairing') {
@@ -1629,6 +1666,256 @@ export function createApiApp(
     }
     const cancelled = cancelPlaybookRun(runId, 'Отмена запрошена пользователем через API.');
     res.json({ ok: cancelled, run: getPlaybookRun(runId) });
+  });
+
+  app.get('/api/intelligence/capabilities', (_req, res) => {
+    try {
+      const data = listCapabilityContracts(rootDir);
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({ ok: true, ...data });
+    } catch (error) {
+      res.status(500).json({ ok: false, error: error instanceof Error ? error.message : 'Не удалось загрузить Capability Contracts.' });
+    }
+  });
+
+  app.get('/api/intelligence/traces', (req, res) => {
+    const rawLimit = Number(req.query.limit ?? 30);
+    const limit = Number.isFinite(rawLimit) ? Math.min(Math.max(1, Math.floor(rawLimit)), 200) : 30;
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ ok: true, attempts: listDecisionTraceAttempts(limit) });
+  });
+
+  app.get('/api/intelligence/traces/:attemptId', (req, res) => {
+    const attemptId = String(req.params.attemptId ?? '').trim();
+    if (!attemptId) {
+      res.status(400).json({ ok: false, error: 'Не указан attemptId.' });
+      return;
+    }
+    const events = getDecisionTraceByAttempt(attemptId);
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ ok: true, attemptId, events });
+  });
+
+  app.get('/api/intelligence/skills', (req, res) => {
+    const rawStatus = typeof req.query.status === 'string' ? req.query.status.trim() : '';
+    const allowedStatuses = new Set(['discovered', 'quarantined', 'review', 'approved', 'disabled', 'deprecated', 'rejected']);
+    const status = allowedStatuses.has(rawStatus) ? (rawStatus as SkillRegistryStatus) : undefined;
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ ok: true, entries: listSkillRegistryEntries({ status, rootDir }) });
+  });
+
+  app.post('/api/intelligence/skills/import', (req, res) => {
+    const rawSkillId = typeof req.body?.skillId === 'string' && req.body.skillId.trim()
+      ? req.body.skillId.trim()
+      : 'auto';
+    if (!requireSideEffectApproval(req, res, 'agent.skill-manage', `skill-import:${rawSkillId}`)) {
+      return;
+    }
+    const contentMarkdown = typeof req.body?.contentMarkdown === 'string' ? req.body.contentMarkdown : '';
+    if (!contentMarkdown.trim()) {
+      res.status(400).json({ ok: false, error: 'Требуется непустое содержимое contentMarkdown.' });
+      return;
+    }
+    const result = importSkillToQuarantine(
+      {
+        skillId: typeof req.body?.skillId === 'string' ? req.body.skillId : undefined,
+        name: typeof req.body?.name === 'string' ? req.body.name : undefined,
+        description: typeof req.body?.description === 'string' ? req.body.description : undefined,
+        version: typeof req.body?.version === 'string' ? req.body.version : undefined,
+        sourceUri: typeof req.body?.sourceUri === 'string' ? req.body.sourceUri : 'local-manual',
+        author: typeof req.body?.author === 'string' ? req.body.author : undefined,
+        license: typeof req.body?.license === 'string' ? req.body.license : undefined,
+        compatibleRoles: Array.isArray(req.body?.compatibleRoles) ? req.body.compatibleRoles.map(String) : undefined,
+        declaredTools: Array.isArray(req.body?.declaredTools) ? req.body.declaredTools.map(String) : undefined,
+        tags: Array.isArray(req.body?.tags) ? req.body.tags.map(String) : undefined,
+        triggers: Array.isArray(req.body?.triggers) ? req.body.triggers.map(String) : undefined,
+        contentMarkdown,
+      },
+      rootDir,
+    );
+    res.status(result.ok ? (result.deduplicated ? 200 : 201) : 400).json(result);
+  });
+
+  app.post('/api/intelligence/skills/:skillId/approve', (req, res) => {
+    const skillId = String(req.params.skillId ?? '').trim();
+    if (!requireSideEffectApproval(req, res, 'agent.skill-manage', `skill-approve:${skillId || 'unknown'}`)) {
+      return;
+    }
+    const reviewer = typeof req.body?.reviewer === 'string' && req.body.reviewer.trim()
+      ? req.body.reviewer.trim()
+      : 'human.operator';
+    const result = approveSkillRegistryEntry(
+      skillId,
+      {
+        reviewer,
+        notes: typeof req.body?.notes === 'string' ? req.body.notes : undefined,
+        trustLevel: req.body?.trustLevel === 'community_reviewed' ? 'community_reviewed' : 'verified_local',
+        allowUnsafeOverride: false,
+      },
+      rootDir,
+    );
+    if (!result.ok) {
+      res.status(result.error?.includes('не найден') ? 404 : 400).json(result);
+      return;
+    }
+    res.json(result);
+  });
+
+  app.post('/api/intelligence/skills/:skillId/revoke', (req, res) => {
+    const skillId = String(req.params.skillId ?? '').trim();
+    if (!requireSideEffectApproval(req, res, 'agent.skill-manage', `skill-revoke:${skillId || 'unknown'}`)) {
+      return;
+    }
+    const reviewer = typeof req.body?.reviewer === 'string' && req.body.reviewer.trim()
+      ? req.body.reviewer.trim()
+      : 'human.operator';
+    const reason = typeof req.body?.reason === 'string' && req.body.reason.trim()
+      ? req.body.reason.trim()
+      : 'Отозвано пользователем через Skill Registry API.';
+    const targetStatus =
+      req.body?.targetStatus === 'deprecated' || req.body?.targetStatus === 'rejected'
+        ? req.body.targetStatus
+        : 'disabled';
+    const result = revokeSkillRegistryEntry(skillId, { reviewer, reason, targetStatus }, rootDir);
+    if (!result.ok) {
+      res.status(result.error?.includes('не найден') ? 404 : 400).json(result);
+      return;
+    }
+    res.json(result);
+  });
+
+  app.post('/api/intelligence/skills/match', (req, res) => {
+    const objective = typeof req.body?.objective === 'string' ? req.body.objective.trim() : '';
+    if (!objective) {
+      res.status(400).json({ ok: false, error: 'Требуется непустой objective для сопоставления навыков.' });
+      return;
+    }
+    const projectId = typeof req.body?.projectId === 'string' ? req.body.projectId.trim() : '';
+    const project = projectId ? getProjectById(projectId) : undefined;
+    const allowedTools = Array.isArray(req.body?.allowedTools)
+      ? req.body.allowedTools.map(String)
+      : project?.allowedTools;
+    const matched = matchSkillsForTask({
+      objective,
+      roleId: typeof req.body?.roleId === 'string' ? req.body.roleId.trim() : undefined,
+      requestedSkillIds: Array.isArray(req.body?.requestedSkillIds) ? req.body.requestedSkillIds.map(String) : undefined,
+      allowedTools,
+      maxSkills: typeof req.body?.maxSkills === 'number' ? req.body.maxSkills : 6,
+      rootDir,
+    });
+    res.json({ ok: true, ...matched });
+  });
+
+  app.post('/api/intelligence/context-package/build', (req, res) => {
+    const objective = typeof req.body?.objective === 'string' ? req.body.objective.trim() : '';
+    if (!objective) {
+      res.status(400).json({ ok: false, error: 'Требуется objective для сборки TaskContextPackage.' });
+      return;
+    }
+    const projectId = typeof req.body?.projectId === 'string' && req.body.projectId.trim()
+      ? req.body.projectId.trim()
+      : null;
+    const project = projectId ? getProjectById(projectId) : undefined;
+    const built = buildTaskContextPackage({
+      executionAttemptId: typeof req.body?.executionAttemptId === 'string' && req.body.executionAttemptId.trim()
+        ? req.body.executionAttemptId.trim()
+        : `ctx-${Date.now().toString(36)}`,
+      taskId: typeof req.body?.taskId === 'string' && req.body.taskId.trim() ? req.body.taskId.trim() : 'preview-task',
+      phaseId: typeof req.body?.phaseId === 'string' ? req.body.phaseId : 'preview-phase',
+      objective,
+      acceptanceCriteria: Array.isArray(req.body?.acceptanceCriteria) ? req.body.acceptanceCriteria.map(String) : [],
+      projectId,
+      rootLabel: project?.name ?? (typeof req.body?.rootLabel === 'string' ? req.body.rootLabel : 'context-only'),
+      allowedTools: Array.isArray(req.body?.allowedTools)
+        ? req.body.allowedTools.map(String)
+        : project?.allowedTools ?? ['read_file', 'search_code'],
+      readOnly: typeof req.body?.readOnly === 'boolean' ? req.body.readOnly : true,
+      mode: typeof req.body?.mode === 'string' ? req.body.mode : undefined,
+      roleRef: typeof req.body?.roleRef === 'string' && req.body.roleRef.trim() ? req.body.roleRef.trim() : 'role.architect',
+      allowedCapabilities: Array.isArray(req.body?.allowedCapabilities)
+        ? req.body.allowedCapabilities.map(String)
+        : ['read_file', 'search_code', 'list_files', 'read_knowledge'],
+      requestedSkillIds: Array.isArray(req.body?.requestedSkillIds) ? req.body.requestedSkillIds.map(String) : undefined,
+      constraints: Array.isArray(req.body?.constraints) ? req.body.constraints.map(String) : undefined,
+      evidence: Array.isArray(req.body?.evidence) ? req.body.evidence : undefined,
+      artifacts: req.body?.artifacts && typeof req.body.artifacts === 'object' ? req.body.artifacts : undefined,
+      tokenLimit: typeof req.body?.tokenLimit === 'number' ? req.body.tokenLimit : 4000,
+      rootDir,
+    });
+
+    let workerSubset: ReturnType<typeof buildWorkerContextSubset> | null = null;
+    if (typeof req.body?.workerRoleRef === 'string' && req.body.workerRoleRef.trim()) {
+      workerSubset = buildWorkerContextSubset({
+        parentPackage: built.package,
+        workerTaskId: `${built.package.task_id}:worker`,
+        workerRoleRef: req.body.workerRoleRef.trim(),
+        workerObjective: typeof req.body?.workerObjective === 'string' && req.body.workerObjective.trim()
+          ? req.body.workerObjective.trim()
+          : objective,
+        workerAllowedCapabilities: Array.isArray(req.body?.workerAllowedCapabilities)
+          ? req.body.workerAllowedCapabilities.map(String)
+          : ['read_file', 'list_files'],
+        workerReadOnly: true,
+        focusFiles: Array.isArray(req.body?.focusFiles) ? req.body.focusFiles.map(String) : undefined,
+        rootDir,
+      });
+    }
+
+    res.json({
+      ok: built.validation.ok,
+      package: built.package,
+      validation: built.validation,
+      ...(workerSubset ? { workerSubset } : {}),
+    });
+  });
+
+  app.post('/api/intelligence/delegation/validate', (req, res) => {
+    const graphValidation = Array.isArray(req.body?.nodes)
+      ? validateDelegationGraph(req.body.nodes, {
+          maxDepth: typeof req.body?.maxDepth === 'number' ? req.body.maxDepth : undefined,
+          allowNested: req.body?.allowNested === true,
+          rootParentId: typeof req.body?.rootParentId === 'string' ? req.body.rootParentId : undefined,
+        })
+      : null;
+
+    const handoffValidation = req.body?.handoffV2
+      ? validateDelegationHandoffV2(req.body.handoffV2, rootDir)
+      : null;
+
+    const permissionScope = req.body?.scopeInput && typeof req.body.scopeInput === 'object'
+      ? computeDelegatedPermissionScope({
+          sessionAllowedTools: Array.isArray(req.body.scopeInput.sessionAllowedTools)
+            ? req.body.scopeInput.sessionAllowedTools.map(String)
+            : ['read_file', 'search_code'],
+          parentReadOnly: Boolean(req.body.scopeInput.parentReadOnly),
+          parentCapabilities: Array.isArray(req.body.scopeInput.parentCapabilities)
+            ? req.body.scopeInput.parentCapabilities.map(String)
+            : undefined,
+          phaseReadOnly: Boolean(req.body.scopeInput.phaseReadOnly),
+          workerContract: resolveRoleContract(String(req.body.scopeInput.workerRole ?? 'researcher')),
+        })
+      : null;
+
+    const reconciliation = req.body?.reconcile && Array.isArray(req.body.reconcile.handoffs) && Array.isArray(req.body.reconcile.results)
+      ? reconcileDelegationResults({
+          handoffs: req.body.reconcile.handoffs,
+          results: req.body.reconcile.results,
+          managerActorId: typeof req.body.reconcile.managerActorId === 'string' ? req.body.reconcile.managerActorId : 'role.manager',
+          rootDir,
+        })
+      : null;
+
+    const allOk =
+      (graphValidation ? graphValidation.ok : true) &&
+      (handoffValidation ? handoffValidation.ok : true);
+
+    res.status(allOk ? 200 : 400).json({
+      ok: allOk,
+      ...(graphValidation ? { graphValidation } : {}),
+      ...(handoffValidation ? { handoffValidation } : {}),
+      ...(permissionScope ? { permissionScope } : {}),
+      ...(reconciliation ? { reconciliation } : {}),
+    });
   });
 
   app.get('/api/external-references', (_req, res) => {

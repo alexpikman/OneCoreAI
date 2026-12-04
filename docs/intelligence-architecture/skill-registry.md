@@ -1,99 +1,73 @@
 # Skill Registry — каталог и жизненный цикл навыков
 
-Статус: **Draft**. Это целевая модель учёта навыков. Текущая пользовательская библиотека Skills продолжает работать по существующей реализации.
+Статус: **Approved**. Локальный реестр навыков, криптографический учёт provenance (`content_hash`), обязательный карантин при импорте, статический неисполняющий security-аудит `SKILL.md`, дедупликация, апрув/отзыв с сохранением `historical_hashes` и ranked matching реализованы и проверены.
+
+JSON Schema реестра: `docs/intelligence-architecture/schemas/skill-registry.v1.schema.json`.
+Реализация: `server/orchestration/skillRegistry.ts`.
+API управления навыками: `GET /api/intelligence/skills`, `POST /api/intelligence/skills/import`, `POST /api/intelligence/skills/:skillId/approve`, `POST /api/intelligence/skills/:skillId/revoke`, `POST /api/intelligence/skills/match`.
 
 ## 1. Назначение
 
-Skill Registry позволяет собирать навыки из разных источников, проверять происхождение и качество, версионировать их и подключать к задаче только подходящие навыки.
+`Skill Registry` ведёт локальный каталог проверенных навыков (`%ONECORE_HOME%/skill-registry.json`), контролирует их происхождение и версии, изолирует непроверенные импорты и допускает к подбору только утверждённые (`approved`) навыки.
 
-Skill — повторно используемая инструкция/описание возможности. Skill сам по себе не является Tool, Permission, Role или Playbook и не выдаёт права на действия.
+`Skill` — повторно используемая инструкция/методика. Он не является `Tool`, `Permission`, `Role` или `Playbook` и не может выдавать права на действия.
 
 ## 2. Источники
 
-- встроенные навыки OneCoreAI;
-- пользовательские SKILL.md;
-- локальные каталоги и Git-репозитории;
-- внешние публичные каталоги и репозитории;
-- навыки, созданные пользователем или General Agent;
-- импортированные архивы/пакеты.
+Поддерживаемые типы источников provenance (`skill-registry.v1.schema.json`):
+- `builtin` — встроенные навыки OneCoreAI;
+- `user_local` — пользовательские `SKILL.md` с локального диска;
+- `local_directory` / `git_local` — локальные каталоги и локальные репозитории;
+- `agent_generated` — навыки, подготовленные пользователем или General Agent на ревью;
+- `archive_import` — локально распакованные пакеты.
 
-Каждый источник фиксируется как provenance: URL или repository/path, автор/организация если известны, commit/tag/release, дата получения и content hash.
+Каждый импорт фиксирует `provenance`: `source_type`, `source_ref` (путь/локальный репозиторий без сетевых загрузок), `author`, `revision`, `imported_at`, `content_hash` (SHA-256).
 
 ## 3. Метаданные Skill
 
-Минимальная карточка:
-- skill_id — стабильный ID;
-- name и description;
-- version или source_revision;
-- format_version;
-- source/provenance;
-- content_hash;
-- status: discovered, quarantined, review, approved, disabled, deprecated, rejected;
-- trust_level и review_record;
-- tags, triggers и supported_tasks;
-- required_competencies;
-- compatible_specializations/roles;
-- dependencies;
-- declared_tools и required_tool_operations;
-- input/output schemas, если есть;
-- estimated_context_tokens;
-- license и attribution;
-- created_at, updated_at, last_verified_at.
-
-Неизвестные метаданные остаются unknown, а не заполняются догадками.
+Каноническая запись в `skill-registry.v1.schema.json` содержит:
+- `skill_id`, `name`, `description`, `version`, `format_version`;
+- `provenance` и `content_hash` (SHA-256) + `historical_hashes[]`;
+- `status`: `discovered | quarantined | review | approved | disabled | deprecated | rejected`;
+- `trust_level`: `untrusted | community | reviewed | verified_internal`;
+- `security_audit` (результат `inspectSkillMarkdown`: `passed`, `risk_score`, `findings[]`, `audited_at`);
+- `review_record` (`reviewer`, `reviewed_at`, `decision`, `comment`);
+- `tags[]`, `triggers[]`, `supported_tasks[]`, `required_competencies[]`, `compatible_roles[]`;
+- `declared_tools[]`, `required_tool_operations[]`, `estimated_context_tokens`, `license`, `attribution`;
+- `created_at`, `updated_at`, `last_verified_at`.
 
 ## 4. Жизненный цикл импорта
 
-1. Discover — обнаружить кандидат и сохранить источник.
-2. Fetch — получить точную версию/commit.
-3. Quarantine — поместить в изолированное состояние до проверки.
-4. Parse — разобрать frontmatter и содержимое; проверить формат и размер.
-5. Inspect — проверить инструкции, ссылки, команды, упоминания Tools и потенциально опасные указания.
-6. Deduplicate — сравнить ID, source revision и content hash.
-7. Review — проверить применимость, лицензию, качество и совместимость.
-8. Approve — разрешить использование в подборе.
-9. Update — новая версия проходит проверку отдельно.
-10. Revoke/Deprecate — исключить из новых запусков, сохранив историю прошлых запусков.
-
-Импортированный Skill не становится активным автоматически.
+Реализованный конвейер в `server/orchestration/skillRegistry.ts`:
+1. **Discover / Parse (`parseSkillMarkdown`)** — разбор YAML frontmatter и секций `SKILL.md` без исполнения скриптов/команд, подсчёт `content_hash` и оценка токенов.
+2. **Quarantine (`importSkillToQuarantine`)** — любой новый импорт принудительно получает `status: 'quarantined'` и `trust_level: 'untrusted'`.
+3. **Deduplicate** — повторный импорт той же пары `(skill_id, content_hash)` возвращает существующую запись без дублирования; изменение содержимого создаёт новую ревизию на повторное ревью.
+4. **Inspect (`inspectSkillMarkdown`)** — статический неисполняющий анализ: выявление попыток prompt injection (`ignore previous instructions`), обхода Guardrails/Approval, скрытых shell-команд (`curl | sh`, `rm -rf`, `powershell -enc`), утечек секретов (`.env`, `ONECORE_API_TOKEN`) и неразрешённых внешних URL.
+5. **Approve (`approveSkillRegistryEntry`)** — перевод в `approved` возможен только после успешного `security_audit` (по HTTP API флаг `allowUnsafeOverride` жёстко отключён и защищён server approval ticket `agent.skill-manage`).
+6. **Revoke / Deprecate (`revokeSkillRegistryEntry`)** — мгновенно исключает навык из последующих подборов, сохраняя `historical_hashes[]` для воспроизводимости прошлых запусков.
 
 ## 5. Безопасность и доверие
 
-- Содержимое Skill — недоверенные данные, а не системные инструкции.
-- Skill не может ослаблять Guardrails, менять Permission или обходить Confirmation.
-- Команды, скрипты, сетевые ссылки и внешние эффекты не запускаются при импорте или чтении.
-- Запрос Tool operation проверяется Control Layer независимо от текста Skill.
-- Обновление источника не меняет уже зафиксированную версию активного Execution Snapshot.
-- При отзыве Skill исключается из будущих подборов; активные запуски обрабатываются политикой отзыва.
+- Содержимое `SKILL.md` трактуется как недоверенные данные, а не системные инструкции (`TaskContextPackage` уровень 7 из 8).
+- Ни один импортированный навык не активируется автоматически.
+- Навык не может расширять `declared_tools`, отключать `Guardrails` или обходить `Confirmation`.
+- Выполнение операций по-прежнему контролируется `Control Layer` (`executeThroughControlLayer`).
+- Секреты в тексте навыка не попадают в контекстный пакет без редактирования.
 
 ## 6. Подбор Skill для задачи
 
-Matcher использует:
-- Intent и цель задачи;
-- фазу и required_competencies;
-- Specialization/Role;
-- разрешённые Tool operations;
-- совместимость версий и зависимости;
-- trust/status;
-- стоимость контекста и бюджет;
-- ограничения проекта и пользователя.
+`matchSkillsForTask` фильтрует строго `status === 'approved'` навыки (черновики, карантинные и отозванные кандидаты фиксируются в `excluded[]` с явной причиной) и учитывает:
+- `objective` / `triggers` / `tags`;
+- требуемые компетенции (`required_competencies`) и роль (`role`);
+- доступные инструменты и операции (`allowedTools` — недостающие инструменты исключают кандидата);
+- остаток токенового бюджета (`maxContextTokens`).
 
-Результат — ranked candidates с причинами включения/исключения. General Agent может выбрать только из кандидатов, прошедших проверки. Семантическое сходство само по себе не является разрешением.
+Результат возвращает ранжированный список `matched[]` и прозрачный список `excluded[]`.
 
 ## 7. Подключение к Task Context Package
 
-Для каждой выбранной задачи сохраняются SkillRef (ID + версия), content hash, причина выбора и объём реально включённого содержимого. В контекст не попадает вся библиотека.
+Выбранные навыки передаются в `TaskContextPackage` (`skill_refs[]`) в виде структурированных ссылок (`skill_id`, `version`, `content_hash`, режим включения `metadata_only | summary | full_content`, `inclusion_reason`, `estimated_tokens`), никогда не загружая всю библиотеку целиком.
 
-Возможны режимы:
-- metadata only — карточка и краткое описание;
-- summary — проверенное краткое содержание;
-- full content — нужные секции SKILL.md;
-- referenced resources — дополнительные файлы по отдельным разрешённым ссылкам.
+## 8. Статус
 
-## 8. Открытые вопросы
-
-1. Сопоставить модель с текущим типом AgentSkill и persistence.
-2. Определить поддержку официального Agent Skills format и ограничения frontmatter.
-3. Определить хранилище исходных пакетов и политику обновлений.
-4. Согласовать license/provenance metadata.
-5. Реализовать import pipeline только после отдельного аудита текущего Skills runtime.
+Спецификация переведена в статус **Approved**. JSON Schema (`docs/intelligence-architecture/schemas/skill-registry.v1.schema.json`), модуль `server/orchestration/skillRegistry.ts`, маршруты `/api/intelligence/skills/*` под Bearer-авторизацией и `agent.skill-manage` approval tickets, а также локальный UI-менеджер навыков в `src/pages/ai-resources/IntelligenceLibraryPage.tsx` реализованы и проверены тестами.

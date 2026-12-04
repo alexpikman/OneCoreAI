@@ -7,10 +7,20 @@ import { getProviderConnection, readAppSettings } from '../settingsManager';
 import { executeGeneralAgentTask } from '../agentOrchestrator';
 import { recordAgentEvent } from '../agentJournal';
 import { finishOperation, startOperation } from '../operationRegistry';
-import { validateAgentHandoff, validateWorkerResult } from './contractValidator';
-import { intersectCapabilities, resolveRoleContract } from './roleContracts';
+import { validateAgentHandoff, validateWorkerResult, type VerifiedWorkerEvidence } from './contractValidator';
+import { resolveRoleContract } from './roleContracts';
 import { runLifecycleHooks } from './hookRunner';
 import { buildProvisionedWorkerContext } from './contextBuilder';
+import { buildTaskContextPackage, buildWorkerContextSubset } from './taskContextPackage';
+import {
+  computeDelegatedPermissionScope,
+  createDelegationHandoffV2,
+  reconcileDelegationResults,
+  validateDelegationGraph,
+  type DelegationHandoffV2,
+  type DelegationResultV2,
+} from './delegationEngine';
+import { recordDecisionTraceEvent } from './decisionTrace';
 import { readOccConfig } from '../occ/occManager';
 import type {
   AgentHandoffContract,
@@ -289,11 +299,56 @@ export async function runTeamExecution(input: {
   ];
 
   const executedTasks: TeamTaskExecutionRecord[] = [];
+  const delegationHandoffsV2: DelegationHandoffV2[] = [];
+  const delegationResultsV2: DelegationResultV2[] = [];
+  const verifiedEvidenceByDelegationId: Record<string, VerifiedWorkerEvidence> = {};
   const globalLimitations = new Set<string>();
   const globalQuestions = new Set<string>();
   let cyclesExecuted = 0;
   const needsMoreContextRetries = new Map<string, number>();
   const pendingContextRetries = new Map<string, PlannedSubtask>();
+
+  const rootContextBuild = buildTaskContextPackage({
+    executionAttemptId: rootOpId,
+    taskId: 'team-root',
+    phaseId: 'team-intake',
+    objective,
+    acceptanceCriteria,
+    projectId: project.id,
+    rootLabel: project.name,
+    allowedTools: project.allowedTools,
+    mode: 'mode.act',
+    roleRef: 'role.manager',
+    allowedCapabilities: ['read_file', 'search_code', 'list_files', 'read_knowledge', 'approve_graph', 'decompose_tasks'],
+    instructions: [
+      ...(teamProcDoc ? [{ id: teamProcDoc.id, version: teamProcDoc.version, content: teamProcDoc.content.slice(0, 1200) }] : []),
+      ...(managerDoc ? [{ id: managerDoc.id, version: managerDoc.version, content: managerDoc.content.slice(0, 1200) }] : []),
+    ],
+    evidence: initialFilesManifest.map((f) => ({
+      source: 'project_fs',
+      path: f.path,
+      excerpt: f.excerpts?.map((ex) => ex.content).join('\n'),
+      required: false,
+    })),
+    tokenLimit: 16000,
+    rootDir: input.rootDir,
+  });
+
+  try {
+    recordDecisionTraceEvent({
+      execution_attempt_id: rootOpId,
+      snapshot_id: null,
+      event_type: 'intent_resolution',
+      actor: { type: 'general_agent', id: 'team-orchestrator.manager' },
+      phase_id: 'team-intake',
+      decision: `Командный запуск: ${objective.slice(0, 180)} (ctx_pkg=${rootContextBuild.package.context_package_id})`,
+      output_refs: [`context_package:${rootContextBuild.package.context_package_id}`],
+      status: rootContextBuild.validation.ok ? 'ok' : 'failed',
+      contract_versions: { task_context_package: '1.0.0' },
+    }, { rootDir: input.rootDir });
+  } catch {
+    // Non-fatal trace recording fallback
+  }
 
   for (let cycle = 1; cycle <= maxCycles; cycle += 1) {
     if (input.signal?.aborted) {
@@ -381,6 +436,19 @@ export async function runTeamExecution(input: {
 
     plannedSubtasks = prioritizePendingContextRetries(plannedSubtasks, pendingContextRetries, maxTasksPerCycleLimit);
 
+    const cycleGraphCheck = validateDelegationGraph(
+      plannedSubtasks.map((t) => ({
+        delegation_id: `del-${cycle}-${t.taskId}`,
+        parent_delegation_id: rootOpId,
+        dependency_ids: [],
+        depth: 1,
+      })),
+      { maxDepth: 1, allowNested: false, rootParentId: rootOpId },
+    );
+    if (!cycleGraphCheck.ok) {
+      globalLimitations.add(`Предупреждение графа делегирования (цикл ${cycle}): ${cycleGraphCheck.errors.join('; ')}`);
+    }
+
     recordAgentEvent({
       operationId: rootOpId,
       category: 'agent',
@@ -415,7 +483,13 @@ export async function runTeamExecution(input: {
       const taskStarted = Date.now();
       const contract = resolveRoleContract(task.roleKey);
       const roleKnowledge = safeReadApproved(knowledgeRoot, contract.knowledgeDocId);
-      const allowedCapabilities = intersectCapabilities(project.allowedTools, contract);
+      const delegatedScope = computeDelegatedPermissionScope({
+        sessionAllowedTools: project.allowedTools,
+        phaseReadOnly: contract.readOnly,
+        workerContract: contract,
+      });
+      const allowedCapabilities = delegatedScope.allowedCapabilities;
+      const delegationId = `del-${cycle}-${task.taskId}`;
 
       const childOpId = `team-worker-${task.taskId}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
       const childSignal = startOperation({
@@ -434,6 +508,47 @@ export async function runTeamExecution(input: {
         taskId: task.taskId,
         files: taskFilesManifest,
       });
+
+      const workerContextBuild = buildWorkerContextSubset({
+        parentPackage: rootContextBuild.package,
+        workerTaskId: task.taskId,
+        workerRoleRef: contract.knowledgeDocId,
+        workerObjective: task.objective,
+        workerAcceptanceCriteria: task.acceptanceCriteria,
+        workerAllowedCapabilities: allowedCapabilities,
+        workerReadOnly: delegatedScope.readOnly,
+        focusFiles: taskFilesManifest.map((f) => f.path),
+        rootDir: input.rootDir,
+      });
+
+      const handoffV2Build = createDelegationHandoffV2({
+        delegationId,
+        parentDelegationId: rootOpId,
+        executionAttemptId: rootOpId,
+        phaseId: `team-cycle-${cycle}`,
+        taskId: task.taskId,
+        operationId: childOpId,
+        parentOperationId: rootOpId,
+        fromRole: 'role.dispatcher',
+        toRole: contract.knowledgeDocId,
+        instructionRefs: procedureRefs,
+        objective: task.objective,
+        acceptanceCriteria: task.acceptanceCriteria,
+        taskContextPackage: workerContextBuild.package,
+        permissionScope: delegatedScope,
+        budget: {
+          maxTokens: workerContextBuild.package.token_budget.total_limit,
+          maxToolCalls: occLimits.playbookDefaultMaxToolCalls || 20,
+          maxDurationMs: occLimits.playbookDefaultMaxDurationMs || 60000,
+        },
+        cancellationPolicy: 'cascade_children',
+        depth: 1,
+        status: 'ready',
+        rootDir: input.rootDir,
+      });
+      if (handoffV2Build.validation.ok) {
+        delegationHandoffsV2.push(handoffV2Build.handoff);
+      }
 
       const handoff: AgentHandoffContract = {
         schemaVersion: 1,
@@ -723,6 +838,46 @@ export async function runTeamExecution(input: {
         },
       });
 
+      const v2ResultCandidate: DelegationResultV2 = {
+        schemaVersion: 2,
+        delegation_id: delegationId,
+        taskId: task.taskId,
+        operationId: childOpId,
+        status: finalWorkerResult.status,
+        acceptance_state: 'pending_manager_review',
+        summary: finalWorkerResult.summary,
+        findings: finalWorkerResult.findings,
+        filesInspected: finalWorkerResult.filesInspected,
+        checks: finalWorkerResult.checks,
+        evidence_refs: finalWorkerResult.filesInspected.map((p) => `file:${p}`),
+        unresolvedQuestions: finalWorkerResult.unresolvedQuestions,
+        limitations: finalWorkerResult.limitations,
+      };
+      if (handoffV2Build.validation.ok) {
+        delegationResultsV2.push(v2ResultCandidate);
+        verifiedEvidenceByDelegationId[delegationId] = {
+          confirmedReadFiles: [...confirmedReadForWorker],
+          confirmedChecks: [],
+        };
+      }
+
+      try {
+        recordDecisionTraceEvent({
+          execution_attempt_id: rootOpId,
+          snapshot_id: null,
+          event_type: 'artifact_validation',
+          actor: { type: 'verification', id: 'contractValidator' },
+          phase_id: `team-cycle-${cycle}`,
+          decision: `Worker ${contract.knowledgeDocId} (${task.taskId}): ${finalWorkerResult.status}, validation=${validation.ok}`,
+          output_refs: [`delegation:${delegationId}`],
+          status: validation.ok ? 'ok' : 'failed',
+          failure_code: validation.ok ? null : 'validation_failure',
+          contract_versions: { delegation: '2.0.0' },
+        }, { rootDir: input.rootDir });
+      } catch {
+        // Non-fatal trace recording fallback
+      }
+
       executedTasks.push({
         cycle,
         taskId: task.taskId,
@@ -748,7 +903,17 @@ export async function runTeamExecution(input: {
     if (cancelled || !anyNeedsMore) break;
   }
 
-  // Stage 4: Manager Reconciliation
+  // Stage 4: Manager Reconciliation (v2 contract & evidence gate)
+  const managerReconciliation = delegationHandoffsV2.length > 0
+    ? reconcileDelegationResults({
+        handoffs: delegationHandoffsV2,
+        results: delegationResultsV2,
+        verifiedEvidenceByDelegationId,
+        managerActorId: 'role.manager',
+        rootDir: input.rootDir,
+      })
+    : null;
+
   const latestTaskAttempts = getLatestTaskAttempts(executedTasks);
   const allBlocked = latestTaskAttempts.length > 0 && latestTaskAttempts.every((t) => t.result.status === 'blocked');
   const anyFailed = latestTaskAttempts.some((t) => t.result.status === 'failed');
@@ -766,6 +931,11 @@ export async function runTeamExecution(input: {
     `- Проект: **${project.name}** (\`${project.id}\`)`,
     `- Уровень риска: **${riskLevel}** · Циклов: **${cyclesExecuted}/${maxCycles}** · Задач выполнено: **${executedTasks.length}**`,
     `- Проверенных файлов (application-confirmed): **${verifiedReadPaths.size}**`,
+    ...(managerReconciliation
+      ? [
+          `- Приёмка Manager (Delegation v2): принято **${managerReconciliation.acceptedIds.length}**, отклонено **${managerReconciliation.rejectedIds.length}**, требует уточнения **${managerReconciliation.needsRevisionIds.length}**`,
+        ]
+      : []),
     '',
     '### Итоги специалистов:',
     ...executedTasks.map((t) =>
@@ -796,6 +966,22 @@ export async function runTeamExecution(input: {
       outputSummary: finalReport.slice(0, 260),
     },
   });
+
+  try {
+    recordDecisionTraceEvent({
+      execution_attempt_id: rootOpId,
+      snapshot_id: null,
+      event_type: finalStatus === 'cancelled' ? 'execution_cancelled' : finalStatus === 'failed' ? 'execution_failed' : 'execution_completed',
+      actor: { type: 'verification', id: 'role.manager' },
+      phase_id: 'team-reconcile',
+      decision: `Manager reconciliation: status=${finalStatus}, accepted=${managerReconciliation?.acceptedIds.length ?? 0}, rejected=${managerReconciliation?.rejectedIds.length ?? 0}`,
+      status: finalStatus === 'completed' ? 'ok' : finalStatus === 'cancelled' ? 'cancelled' : finalStatus === 'blocked' ? 'blocked' : 'failed',
+      failure_code: finalStatus === 'completed' ? null : finalStatus,
+      contract_versions: { delegation: '2.0.0', task_context_package: '1.0.0' },
+    }, { rootDir: input.rootDir });
+  } catch {
+    // Non-fatal trace recording fallback
+  }
 
   await runLifecycleHooks({ event: 'team_run_finish', projectId, signal: input.signal });
 
