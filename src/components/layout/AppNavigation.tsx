@@ -5,6 +5,7 @@ import {
   ChevronLeft,
   ChevronRight,
   FolderOpen,
+  MessageSquarePlus,
   ListTodo,
   Settings,
 } from 'lucide-react';
@@ -25,6 +26,7 @@ import { NavigationGroupPopup } from './NavigationGroupPopup';
 import { WorkspaceControlsModal, type WorkspaceModalSection } from './WorkspaceControlsModal';
 import { LlamaStartupControl } from './LlamaStartupControl';
 import { SystemTrayControl } from './SystemTrayControl';
+import { CheckpointHistoryControl } from './CheckpointHistoryControl';
 
 export const AppNavigation: React.FC = () => {
   const {
@@ -49,6 +51,7 @@ export const AppNavigation: React.FC = () => {
     enabledRoleIds,
     serverStatus,
     agentActivity,
+    createNewSession,
     projects,
     activeProjectId,
     files,
@@ -298,25 +301,8 @@ export const AppNavigation: React.FC = () => {
                 </span>
               )}
             </div>
-            <div className={cn('ml-auto shrink-0 items-center gap-1', mobileExpanded ? 'flex' : 'hidden lg:flex')}>
-              {showNav('nav.ai-settings') && showNav('nav.ai-settings.icon') && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setPopupGroupId(null);
-                    window.dispatchEvent(new CustomEvent('onecore:open-model-switcher'));
-                  }}
-                  title="Выбор модели ИИ"
-                  aria-label="Открыть выбор модели ИИ"
-                  className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-zinc-200 text-zinc-600 transition-colors hover:bg-zinc-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/70 dark:border-zinc-800 dark:text-zinc-300 dark:hover:bg-zinc-800/70"
-                >
-                  <Settings className="h-4 w-4" />
-                </button>
-              )}
-              <LlamaStartupControl />
-              {showNav('right.quick-actions.tray') && <SystemTrayControl />}
-            </div>
           </div>
+          <div className="mt-3 border-t border-zinc-200 dark:border-zinc-800" />
         </div>
 
         {/* Primary Sections (<=10 groups, <=5 subsections each in NavigationGroupPopup) + Compact Workspace Launcher */}
@@ -489,6 +475,38 @@ export const AppNavigation: React.FC = () => {
 
         {/* PLAN/ACT & DEBUG/PROD 50/50 Split Switches (pinned at bottom) */}
         <div className={cn('mt-auto shrink-0 border-t border-zinc-200 pt-2.5 px-2 pb-2 dark:border-zinc-800 space-y-2', !mobileExpanded && 'hidden lg:block')}>
+          <div className="flex items-center justify-center gap-1">
+            {showNav('nav.ai-settings') && showNav('nav.ai-settings.icon') && (
+              <button
+                type="button"
+                onClick={() => {
+                  setPopupGroupId(null);
+                  window.dispatchEvent(new CustomEvent('onecore:open-model-switcher'));
+                }}
+                title="Выбор модели ИИ"
+                aria-label="Открыть выбор модели ИИ"
+                className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-zinc-200 text-zinc-600 transition-colors hover:bg-zinc-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/70 dark:border-zinc-800 dark:text-zinc-300 dark:hover:bg-zinc-800/70"
+              >
+                <Settings className="h-4 w-4" />
+              </button>
+            )}
+            <LlamaStartupControl />
+            {showNav('right.quick-actions.tray') && <SystemTrayControl />}
+            <CheckpointHistoryControl className="h-8 w-8 border border-zinc-200 dark:border-zinc-800" />
+            <button
+              type="button"
+              onClick={() => {
+                setPopupGroupId(null);
+                createNewSession();
+                setActiveTab('workstation');
+              }}
+              title="Новый чат"
+              aria-label="Создать новый чат"
+              className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-zinc-200 text-zinc-600 transition-colors hover:bg-zinc-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/70 dark:border-zinc-800 dark:text-zinc-300 dark:hover:bg-zinc-800/70"
+            >
+              <MessageSquarePlus className="h-4 w-4" />
+            </button>
+          </div>
           <div className="grid grid-cols-2 gap-1.5">
             {/* PLAN / ACT Switch */}
             {showNav('nav.mode-switch') && (
