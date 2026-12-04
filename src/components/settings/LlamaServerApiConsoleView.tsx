@@ -18,6 +18,7 @@ export const LlamaServerApiConsoleView: React.FC<{ embedded?: boolean }> = ({ em
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [usage, setUsage] = useState<{ prompt_tokens?: number; completion_tokens?: number; total_tokens?: number } | null>(null);
+  const [gatewaySummary, setGatewaySummary] = useState<{ activeKeys: number; recentAuditCount: number } | null>(null);
   const loadModels = async () => {
     try {
       if (!providerId) throw new Error('Провайдер LlamaServer не настроен.');
@@ -29,7 +30,22 @@ export const LlamaServerApiConsoleView: React.FC<{ embedded?: boolean }> = ({ em
       setError(null);
     } catch (cause) { setError(cause instanceof Error ? cause.message : 'Не удалось получить модели API.'); }
   };
-  useEffect(() => { void loadModels(); }, [providerId]);
+  useEffect(() => {
+    void loadModels();
+    void (async () => {
+      try {
+        const [kRes, aRes] = await Promise.all([apiFetch('/api/gateway/keys'), apiFetch('/api/gateway/audit?limit=10')]);
+        const kData = kRes.ok ? await kRes.json() as { keys?: Array<{ enabled: boolean }> } : null;
+        const aData = aRes.ok ? await aRes.json() as { entries?: unknown[] } : null;
+        setGatewaySummary({
+          activeKeys: Array.isArray(kData?.keys) ? kData.keys.filter((k) => k.enabled).length : 0,
+          recentAuditCount: Array.isArray(aData?.entries) ? aData.entries.length : 0,
+        });
+      } catch {
+        // Ignore background summary failure when server is offline
+      }
+    })();
+  }, [providerId]);
   const execute = async (event: React.FormEvent) => {
     event.preventDefault();
     if (!prompt.trim() || busy) return;
@@ -72,6 +88,22 @@ export const LlamaServerApiConsoleView: React.FC<{ embedded?: boolean }> = ({ em
       <label className="block space-y-1 text-xs text-zinc-600 dark:text-zinc-400">User prompt<textarea value={prompt} onChange={(event) => setPrompt(event.target.value)} rows={5} required className="w-full rounded-lg border border-zinc-200 bg-white p-3 text-xs text-zinc-900 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100" /></label>
       <button type="submit" disabled={busy || !prompt.trim()} className="inline-flex h-9 items-center gap-2 rounded-lg bg-blue-600 px-4 text-xs font-semibold text-white hover:bg-blue-500 disabled:opacity-50"><Play className="h-3.5 w-3.5" />{busy ? 'Выполняется…' : 'Отправить запрос'}</button>
       {output && <section className="space-y-2 rounded-xl border border-zinc-200 bg-white p-4 dark:border-zinc-800 dark:bg-zinc-950/40"><div className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">Ответ модели</div><pre className="whitespace-pre-wrap break-words text-xs leading-relaxed text-zinc-800 dark:text-zinc-200">{output}</pre>{usage && <div className="border-t border-zinc-100 pt-2 text-[10px] text-zinc-500 dark:border-zinc-800 dark:text-zinc-400">Prompt: {usage.prompt_tokens ?? '—'} · Completion: {usage.completion_tokens ?? '—'} · Total: {usage.total_tokens ?? '—'}</div>}</section>}
+      <section className="rounded-xl border border-zinc-200 bg-zinc-50/70 p-3.5 text-xs dark:border-zinc-800 dark:bg-zinc-900/40 space-y-1">
+        <div className="flex flex-wrap items-center justify-between gap-2 font-semibold text-zinc-800 dark:text-zinc-200">
+          <span>Внешний OpenAI-compatible шлюз ONE CORE AI</span>
+          {gatewaySummary && (
+            <span className="font-mono text-[10.5px] text-zinc-500">
+              активных ключей: {gatewaySummary.activeKeys} · записей аудита: {gatewaySummary.recentAuditCount}
+            </span>
+          )}
+        </div>
+        <div className="font-mono text-[11px] text-zinc-600 dark:text-zinc-300">
+          GET /v1/models · POST /v1/chat/completions (Bearer oc_live_... через Model Router)
+        </div>
+        <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
+          Выпуск и отзыв API-ключей с scopes и модельными ограничениями доступны в Intelligence Library → Исполнение.
+        </p>
+      </section>
     </form>
   );
 

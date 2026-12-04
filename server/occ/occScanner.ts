@@ -378,7 +378,7 @@ export function analyzeOccFileImpact(
     contractsAtRisk.add('AgentHandoffContract / WorkerResultContract');
   }
   if (relPath.includes('roleContracts') || relPath.includes('roles/')) {
-    affectedRoles.add('coordinator, manager, dispatcher, researcher, analyst, architect, developer, coder, tester, qa');
+    affectedRoles.add('coordinator, manager, dispatcher, researcher, analyst, architect, developer, coder, tester, reviewer, qa');
     contractsAtRisk.add('ROLE_CONTRACTS & Admission Control');
   }
   if (relPath.includes('godModeGuard')) {

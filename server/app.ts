@@ -88,7 +88,11 @@ import { deleteExternalReference, listExternalReferences, saveExternalReference 
 import { listKnowledgeDocuments, readApprovedKnowledgeDocument } from './knowledgeManager';
 import { loadKnowledgeSchemas } from './orchestration/contractValidator';
 import { runTeamExecution } from './orchestration/teamOrchestrator';
-import { getBuiltinLinearAuditPlaybook, validatePlaybook } from './orchestration/playbookValidator';
+import {
+  getBuiltinCodeAuditPlaybook,
+  getBuiltinLinearAuditPlaybook,
+  validatePlaybook,
+} from './orchestration/playbookValidator';
 import {
   awaitPlaybookRun,
   cancelPlaybookRun,
@@ -101,7 +105,14 @@ import {
 import { listBuiltinPayloadSchemaIds } from './orchestration/playbookSchemaRegistry';
 import { getEffectiveRoleContracts, resolveRoleContract, ROLE_CONTRACTS } from './orchestration/roleContracts';
 import { listCapabilityContracts } from './orchestration/capabilityContracts';
-import { getDecisionTraceByAttempt, listDecisionTraceAttempts } from './orchestration/decisionTrace';
+import { resolveExecutionIntent } from './orchestration/controlLayer';
+import {
+  computeCanonicalHash,
+  getDecisionTraceByAttempt,
+  listDecisionTraceAttempts,
+  recordDecisionTraceEvent,
+  scrubTraceString,
+} from './orchestration/decisionTrace';
 import {
   approveSkillRegistryEntry,
   importSkillToQuarantine,
@@ -121,6 +132,22 @@ import { inspectMcpServer } from './orchestration/mcpInspector';
 import { runLifecycleHooks } from './orchestration/hookRunner';
 import { buildAgentToolsRegistry } from './orchestration/toolsRegistry';
 import { readSystemGraphDocument, scanSystemWorkflowGraph } from './orchestration/workflowGraphScanner';
+import {
+  getModelRouterOverview,
+  resolveModelRoute,
+  resolveModelRouteWithSecrets,
+  type ModelRouterTaskType,
+} from './orchestration/modelRouter';
+import {
+  appendGatewayAuditEntry,
+  createGatewayApiKey,
+  isModelAllowedForGatewayKey,
+  listGatewayApiKeys,
+  listGatewayAuditEntries,
+  revokeGatewayApiKey,
+  verifyGatewayBearerToken,
+  type GatewayKeyScope,
+} from './orchestration/openAiGateway';
 import {
   executeConfirmedCriticalAction,
   getPendingCriticalConfirmationsCount,
@@ -583,9 +610,11 @@ export function createApiApp(
         : {};
       const playbookId = typeof playbook.id === 'string'
         ? normalizeApprovalResource(playbook.id).slice(0, 100)
-        : body.useBuiltin === true || body.playbook === undefined
-          ? 'builtin-linear-audit'
-          : 'custom-playbook';
+        : body.playbookId === 'playbook.code_audit' || body.useBuiltinCodeAudit === true
+          ? 'playbook.code_audit'
+          : body.useBuiltin === true || body.playbook === undefined
+            ? 'builtin-linear-audit'
+            : 'custom-playbook';
       return {
         title: 'Запустить Playbook',
         details: [
@@ -620,6 +649,22 @@ export function createApiApp(
           `Навык ID: ${normalizeApprovalResource(skillManageMatch[1])}`,
           `Рецензент: ${text('reviewer', 'human.operator', 80)}`,
         ],
+      };
+    }
+    if (req.path === '/api/gateway/keys') {
+      return {
+        title: 'Создать API-ключ внешнего OpenAI-шлюза',
+        details: [
+          `Имя ключа: ${text('name', 'External Client', 80)}`,
+          'Секретный ключ будет показан один раз после создания',
+        ],
+      };
+    }
+    const gatewayRevokeMatch = req.path.match(/^\/api\/gateway\/keys\/([^/]+)\/revoke$/);
+    if (gatewayRevokeMatch) {
+      return {
+        title: 'Отозвать API-ключ внешнего OpenAI-шлюза',
+        details: [`Ключ ID: ${normalizeApprovalResource(gatewayRevokeMatch[1])}`],
       };
     }
     if (req.path === '/api/designer/pairing') {
@@ -1415,6 +1460,8 @@ export function createApiApp(
       const schema = fs.existsSync(schemaPath)
         ? (JSON.parse(fs.readFileSync(schemaPath, 'utf-8')) as Record<string, unknown>)
         : null;
+      const linearPlaybook = getBuiltinLinearAuditPlaybook();
+      const codeAuditPlaybook = getBuiltinCodeAuditPlaybook();
       res.setHeader('Cache-Control', 'no-store');
       res.json({
         ok: true,
@@ -1429,12 +1476,15 @@ export function createApiApp(
         schemaRefValidationImplemented: true,
         executionControlLayerImplemented: true,
         runtimeResolverImplemented: true,
+        codeAuditImplemented: true,
         builtinPayloadSchemas: listBuiltinPayloadSchemaIds(),
         markdownPath: markdownRel,
         schemaPath: schemaRel,
         markdown,
         schema,
-        builtinPlaybook: getBuiltinLinearAuditPlaybook(),
+        builtinPlaybook: linearPlaybook,
+        codeAuditPlaybook,
+        builtinPlaybooks: [codeAuditPlaybook, linearPlaybook],
         recentRunsCount: listPlaybookRuns().length,
       });
     } catch (error) {
@@ -1444,8 +1494,14 @@ export function createApiApp(
 
   app.post('/api/intelligence/playbook/validate', (req, res) => {
     try {
+      const requestedBuiltinId = typeof req.body?.playbookId === 'string' ? req.body.playbookId.trim() : '';
+      const useCodeAudit = requestedBuiltinId === 'playbook.code_audit' || req.body?.useBuiltinCodeAudit === true;
       const useBuiltin = req.body?.useBuiltin === true || req.body?.playbook === undefined;
-      const candidate = useBuiltin ? getBuiltinLinearAuditPlaybook() : req.body?.playbook;
+      const candidate = useCodeAudit
+        ? getBuiltinCodeAuditPlaybook()
+        : useBuiltin
+          ? getBuiltinLinearAuditPlaybook()
+          : req.body?.playbook;
       const projectId = typeof req.body?.projectId === 'string' && req.body.projectId.trim()
         ? req.body.projectId.trim()
         : undefined;
@@ -1482,8 +1538,14 @@ export function createApiApp(
     const projectId = typeof req.body?.projectId === 'string' && req.body.projectId.trim()
       ? req.body.projectId.trim()
       : undefined;
+    const requestedBuiltinId = typeof req.body?.playbookId === 'string' ? req.body.playbookId.trim() : '';
+    const useCodeAudit = requestedBuiltinId === 'playbook.code_audit' || req.body?.useBuiltinCodeAudit === true;
     const useBuiltin = req.body?.useBuiltin === true || req.body?.playbook === undefined;
-    const candidate = useBuiltin ? getBuiltinLinearAuditPlaybook() : req.body?.playbook;
+    const candidate = useCodeAudit
+      ? getBuiltinCodeAuditPlaybook()
+      : useBuiltin
+        ? getBuiltinLinearAuditPlaybook()
+        : req.body?.playbook;
     const rawPlaybookId =
       candidate && typeof candidate === 'object' && typeof (candidate as { id?: unknown }).id === 'string'
         ? (candidate as { id: string }).id
@@ -1916,6 +1978,50 @@ export function createApiApp(
       ...(permissionScope ? { permissionScope } : {}),
       ...(reconciliation ? { reconciliation } : {}),
     });
+  });
+
+  app.get('/api/intelligence/model-router', async (_req, res) => {
+    try {
+      const overview = await getModelRouterOverview();
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({ ok: true, ...overview });
+    } catch (error) {
+      res.status(500).json({
+        ok: false,
+        error: error instanceof Error ? error.message : 'Не удалось получить состояние Model Router.',
+      });
+    }
+  });
+
+  app.post('/api/intelligence/model-router/resolve', async (req, res) => {
+    try {
+      const allowedTasks = new Set<ModelRouterTaskType>(['analysis', 'coding', 'verification', 'chat', 'general']);
+      const taskType: ModelRouterTaskType =
+        typeof req.body?.taskType === 'string' && allowedTasks.has(req.body.taskType as ModelRouterTaskType)
+          ? (req.body.taskType as ModelRouterTaskType)
+          : 'general';
+      const resolution = await resolveModelRoute({
+        taskType,
+        roleId: typeof req.body?.roleId === 'string' ? req.body.roleId : undefined,
+        preferredProviderId: typeof req.body?.preferredProviderId === 'string' ? req.body.preferredProviderId : undefined,
+        preferredModel: typeof req.body?.preferredModel === 'string' ? req.body.preferredModel : undefined,
+        requiredContextTokens:
+          typeof req.body?.requiredContextTokens === 'number' && Number.isFinite(req.body.requiredContextTokens)
+            ? req.body.requiredContextTokens
+            : undefined,
+        requiredCapabilities: Array.isArray(req.body?.requiredCapabilities)
+          ? req.body.requiredCapabilities.filter((x: unknown): x is string => typeof x === 'string')
+          : undefined,
+        allowFallback: req.body?.allowFallback !== false,
+      });
+      res.setHeader('Cache-Control', 'no-store');
+      res.json(resolution);
+    } catch (error) {
+      res.status(400).json({
+        ok: false,
+        error: error instanceof Error ? error.message : 'Ошибка маршрутизации модели.',
+      });
+    }
   });
 
   app.get('/api/external-references', (_req, res) => {
@@ -3848,11 +3954,69 @@ export function createApiApp(
 
   app.get('/api/browser/search', async (req, res) => {
     if (!requireSideEffectApproval(req, res, 'browser.network', String(req.query.q || 'web-search'))) return;
+    const startedMs = Date.now();
+    const attemptId = String(res.locals.operationId || `browser-search-${startedMs}`);
+    const query = typeof req.query.q === 'string' ? req.query.q : '';
+    const argsHash = computeCanonicalHash({ action: 'browser.search', query: scrubTraceString(query) });
     try {
-      const query = typeof req.query.q === 'string' ? req.query.q : '';
       const results = await searchPublicWeb(query);
+      try {
+        recordDecisionTraceEvent({
+          execution_attempt_id: attemptId,
+          snapshot_id: null,
+          event_type: 'tool_operation',
+          actor: { type: 'tool', id: 'tool.browser.search' },
+          phase_id: null,
+          decision: `Public web search completed (results=${Array.isArray(results) ? results.length : 0})`,
+          policy_checks: [{ gate: 'confirmation', outcome: 'approved', rule_id: 'browser.network', reason: 'Approval verified for browser.network' }],
+          input_refs: [`args_hash:${argsHash}`],
+          output_refs: [`results:${Array.isArray(results) ? results.length : 0}`],
+          status: 'ok',
+          contract_versions: { decision_trace: '1.0.0' },
+          tool_operation: {
+            tool_id: 'tool.browser.search',
+            operation_id: 'net.browser.search',
+            version: '1.0.0',
+            args_hash: argsHash,
+            declared_effects: ['external.network:public_web'],
+            observed_effects: ['external.network:public_web'],
+            duration_ms: Math.max(0, Date.now() - startedMs),
+            exit_status: 0,
+          },
+        }, { rootDir });
+      } catch {
+        // Non-fatal trace recording fallback
+      }
       res.json({ ok: true, results });
     } catch (err) {
+      const errMsg = scrubTraceString(err instanceof Error ? err.message : 'Ошибка поиска в интернете');
+      try {
+        recordDecisionTraceEvent({
+          execution_attempt_id: attemptId,
+          snapshot_id: null,
+          event_type: 'tool_operation',
+          actor: { type: 'tool', id: 'tool.browser.search' },
+          phase_id: null,
+          decision: `Public web search failed: ${errMsg}`,
+          policy_checks: [{ gate: 'confirmation', outcome: 'approved', rule_id: 'browser.network', reason: 'Approval verified for browser.network' }],
+          input_refs: [`args_hash:${argsHash}`],
+          status: 'failed',
+          failure_code: 'tool_failure',
+          contract_versions: { decision_trace: '1.0.0' },
+          tool_operation: {
+            tool_id: 'tool.browser.search',
+            operation_id: 'net.browser.search',
+            version: '1.0.0',
+            args_hash: argsHash,
+            declared_effects: ['external.network:public_web'],
+            observed_effects: ['external.network:public_web'],
+            duration_ms: Math.max(0, Date.now() - startedMs),
+            exit_status: 'error',
+          },
+        }, { rootDir });
+      } catch {
+        // Non-fatal trace recording fallback
+      }
       res.status(400).json({
         ok: false,
         error: err instanceof Error ? err.message : 'Ошибка поиска в интернете',
@@ -3862,11 +4026,68 @@ export function createApiApp(
 
   app.get('/api/browser/read', async (req, res) => {
     if (!requireSideEffectApproval(req, res, 'browser.network', String(req.query.url || 'web-read'))) return;
+    const startedMs = Date.now();
+    const attemptId = String(res.locals.operationId || `browser-read-${startedMs}`);
+    const url = typeof req.query.url === 'string' ? req.query.url : '';
+    const argsHash = computeCanonicalHash({ action: 'browser.read', url: scrubTraceString(url) });
     try {
-      const url = typeof req.query.url === 'string' ? req.query.url : '';
       const page = await readPublicWebPage(url);
+      try {
+        recordDecisionTraceEvent({
+          execution_attempt_id: attemptId,
+          snapshot_id: null,
+          event_type: 'tool_operation',
+          actor: { type: 'tool', id: 'tool.browser.read' },
+          phase_id: null,
+          decision: `Public web page read completed (${scrubTraceString(url).slice(0, 120)})`,
+          policy_checks: [{ gate: 'confirmation', outcome: 'approved', rule_id: 'browser.network', reason: 'Approval verified for browser.network' }],
+          input_refs: [`args_hash:${argsHash}`],
+          status: 'ok',
+          contract_versions: { decision_trace: '1.0.0' },
+          tool_operation: {
+            tool_id: 'tool.browser.read',
+            operation_id: 'net.browser.read',
+            version: '1.0.0',
+            args_hash: argsHash,
+            declared_effects: ['external.network:public_web'],
+            observed_effects: ['external.network:public_web'],
+            duration_ms: Math.max(0, Date.now() - startedMs),
+            exit_status: 0,
+          },
+        }, { rootDir });
+      } catch {
+        // Non-fatal trace recording fallback
+      }
       res.json({ ok: true, page });
     } catch (err) {
+      const errMsg = scrubTraceString(err instanceof Error ? err.message : 'Ошибка чтения веб-страницы');
+      try {
+        recordDecisionTraceEvent({
+          execution_attempt_id: attemptId,
+          snapshot_id: null,
+          event_type: 'tool_operation',
+          actor: { type: 'tool', id: 'tool.browser.read' },
+          phase_id: null,
+          decision: `Public web page read failed: ${errMsg}`,
+          policy_checks: [{ gate: 'confirmation', outcome: 'approved', rule_id: 'browser.network', reason: 'Approval verified for browser.network' }],
+          input_refs: [`args_hash:${argsHash}`],
+          status: 'failed',
+          failure_code: 'tool_failure',
+          contract_versions: { decision_trace: '1.0.0' },
+          tool_operation: {
+            tool_id: 'tool.browser.read',
+            operation_id: 'net.browser.read',
+            version: '1.0.0',
+            args_hash: argsHash,
+            declared_effects: ['external.network:public_web'],
+            observed_effects: ['external.network:public_web'],
+            duration_ms: Math.max(0, Date.now() - startedMs),
+            exit_status: 'error',
+          },
+        }, { rootDir });
+      } catch {
+        // Non-fatal trace recording fallback
+      }
       res.status(400).json({
         ok: false,
         error: err instanceof Error ? err.message : 'Ошибка чтения веб-страницы',
@@ -4524,15 +4745,52 @@ export function createApiApp(
 
   app.post('/api/mcp/inspect', async (req, res) => {
     if (!requireSideEffectApproval(req, res, 'browser.network', String(req.body?.endpoint || req.body?.command || 'mcp-server'))) return;
+    const startedMs = Date.now();
+    const attemptId = String(res.locals.operationId || `mcp-inspect-${startedMs}`);
     const transport = req.body?.transport === 'stdio' ? 'stdio' : 'http';
     const endpoint = typeof req.body?.endpoint === 'string' ? req.body.endpoint : '';
     const command = typeof req.body?.command === 'string' ? req.body.command : '';
+    const argsHash = computeCanonicalHash({
+      transport,
+      endpoint: scrubTraceString(endpoint),
+      command: scrubTraceString(command),
+    });
+    const declaredEffect = transport === 'stdio' ? 'process.exec:mcp_stdio' : 'external.network:mcp_http';
     const result = await inspectMcpServer({
       transport,
       endpoint,
       command,
       signal: res.locals.operationSignal as AbortSignal | undefined,
     });
+    try {
+      recordDecisionTraceEvent({
+        execution_attempt_id: attemptId,
+        snapshot_id: null,
+        event_type: 'tool_operation',
+        actor: { type: 'tool', id: 'tool.mcp.inspect' },
+        phase_id: null,
+        decision: result.ok
+          ? `MCP inspect (${transport}) succeeded`
+          : `MCP inspect (${transport}) failed: ${scrubTraceString(String(result.message ?? 'error'))}`,
+        policy_checks: [{ gate: 'confirmation', outcome: 'approved', rule_id: 'browser.network', reason: 'Approval verified for MCP inspect' }],
+        input_refs: [`args_hash:${argsHash}`],
+        status: result.ok ? 'ok' : 'failed',
+        ...(result.ok ? {} : { failure_code: 'tool_failure' }),
+        contract_versions: { decision_trace: '1.0.0' },
+        tool_operation: {
+          tool_id: 'tool.mcp.inspect',
+          operation_id: 'mcp.server.inspect',
+          version: '1.0.0',
+          args_hash: argsHash,
+          declared_effects: [declaredEffect],
+          observed_effects: [declaredEffect],
+          duration_ms: Math.max(0, Date.now() - startedMs),
+          exit_status: result.ok ? 0 : 'error',
+        },
+      }, { rootDir });
+    } catch {
+      // Non-fatal trace recording fallback
+    }
     res.status(result.ok ? 200 : 400).json(result);
   });
 
@@ -4658,6 +4916,62 @@ export function createApiApp(
         controller.abort(new Error('Клиент закрыл соединение'));
       }
     });
+
+    const chatTraceAttemptId = String(res.locals.operationId || `provider-chat-${requestStartedAt}`);
+    const emitChatTrace = (
+      eventType: 'execution_completed' | 'execution_failed' | 'execution_cancelled',
+      summary: string,
+      status: 'ok' | 'failed' | 'cancelled',
+      failureCode?: string | null,
+      extraOutputRefs?: string[],
+    ) => {
+      try {
+        recordDecisionTraceEvent({
+          execution_attempt_id: chatTraceAttemptId,
+          snapshot_id: null,
+          event_type: eventType,
+          actor: { type: 'general_agent', id: providerId || 'provider-chat' },
+          phase_id: null,
+          decision: scrubTraceString(summary),
+          output_refs: extraOutputRefs ?? [],
+          status,
+          failure_code: failureCode ?? null,
+          contract_versions: { decision_trace: '1.0.0' },
+        }, { rootDir });
+      } catch {
+        // Non-fatal trace recording fallback
+      }
+    };
+
+    try {
+      const chatIntent = resolveExecutionIntent({
+        objective: roleId ? `chat ${roleId} ${model}` : `chat ${model}`,
+      });
+      recordDecisionTraceEvent({
+        execution_attempt_id: chatTraceAttemptId,
+        snapshot_id: null,
+        event_type: 'intent_resolution',
+        actor: { type: 'general_agent', id: 'providers.chat' },
+        phase_id: null,
+        decision: `Chat intent ${chatIntent.intent.id}@${chatIntent.intent.version} (messages=${messages.length}, stream=${String(stream)})`,
+        alternatives: chatIntent.candidates,
+        status: 'ok',
+        contract_versions: { decision_trace: '1.0.0' },
+      }, { rootDir });
+      recordDecisionTraceEvent({
+        execution_attempt_id: chatTraceAttemptId,
+        snapshot_id: null,
+        event_type: 'specialization_selection',
+        actor: { type: 'general_agent', id: 'model-selector' },
+        phase_id: null,
+        decision: `Selected provider=${providerId} model=${model} (${credentialScope}${roleId ? `:${roleId}` : ''})`,
+        alternatives: [{ id: `${providerId}:${model}`, selected: true, score: 1, reason: 'Caller-selected provider profile and model' }],
+        status: 'ok',
+        contract_versions: { decision_trace: '1.0.0' },
+      }, { rootDir });
+    } catch {
+      // Non-fatal trace recording fallback
+    }
 
     recordAgentEvent({
       category: 'model',
@@ -4791,6 +5105,13 @@ export function createApiApp(
           status: 'error', usedModel: activeModel, ttftMs: null,
           promptTokens: exceeded.nPromptTokens, completionTokens: null, error,
         });
+        emitChatTrace(
+          'execution_failed',
+          `Provider chat failed (${activeModel}): HTTP ${response.status} — ${error.slice(0, 220)}`,
+          'failed',
+          exceeded.isContextExceeded ? 'exceed_context_size_error' : response.status === 429 ? 'provider_rate_limit' : 'provider_error',
+          [`provider:${providerId}`, `model:${activeModel}`],
+        );
         if (!res.destroyed) {
           res.status(response.status).json({
             ok: false,
@@ -4913,6 +5234,15 @@ export function createApiApp(
           status: streamStatus === 'cancelled' ? 'cancelled' : 'success',
         });
         recordModelRequest({ success: !controller.signal.aborted, latencyMs: durationMs, fallback: activeModel !== model, promptTokens, completionTokens });
+        emitChatTrace(
+          streamStatus === 'cancelled' ? 'execution_cancelled' : 'execution_completed',
+          streamStatus === 'cancelled'
+            ? `Provider chat stream cancelled (${activeModel})`
+            : `Provider chat stream completed (${activeModel}, duration=${durationMs}ms)`,
+          streamStatus === 'cancelled' ? 'cancelled' : 'ok',
+          streamStatus === 'cancelled' ? 'cancellation' : null,
+          [`provider:${providerId}`, `model:${activeModel}`],
+        );
         refreshOllamaKeepAlive();
         return;
       }
@@ -4971,6 +5301,13 @@ export function createApiApp(
         completionTokens: completionTok,
         totalTokens: totalTok,
       });
+      emitChatTrace(
+        'execution_completed',
+        `Provider chat completed (${json.model ?? activeModel}, duration=${durationMs}ms)`,
+        'ok',
+        null,
+        [`provider:${providerId}`, `model:${json.model ?? activeModel}`],
+      );
       refreshOllamaKeepAlive();
     } catch (err) {
       clearRequestTimeout();
@@ -4980,6 +5317,13 @@ export function createApiApp(
           promptTokens: null, completionTokens: null,
           error: err instanceof Error ? err.message : 'Ошибка потокового ответа.',
         });
+        emitChatTrace(
+          requestSignal.aborted ? 'execution_cancelled' : 'execution_failed',
+          `Provider chat stream interrupted (${model})`,
+          requestSignal.aborted ? 'cancelled' : 'failed',
+          requestSignal.aborted ? 'cancellation' : 'stream_error',
+          [`provider:${providerId}`, `model:${model}`],
+        );
         if (!res.destroyed && !res.writableEnded) res.end();
         return;
       }
@@ -4994,10 +5338,545 @@ export function createApiApp(
         status: requestSignal.aborted ? 'cancelled' : 'error', usedModel: model, ttftMs: null,
         promptTokens: null, completionTokens: null, error: errorMessage,
       });
+      emitChatTrace(
+        requestSignal.aborted ? 'execution_cancelled' : 'execution_failed',
+        `Provider chat error (${model}): ${errorMessage}`,
+        requestSignal.aborted ? 'cancelled' : 'failed',
+        requestSignal.aborted ? 'cancellation' : 'network_error',
+        [`provider:${providerId}`, `model:${model}`],
+      );
       res.status(502).json({
         ok: false,
         localOffline: true,
         error: errorMessage,
+      });
+    }
+  });
+
+  app.get('/api/gateway/keys', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ ok: true, keys: listGatewayApiKeys() });
+  });
+
+  app.post('/api/gateway/keys', (req, res) => {
+    const keyName = typeof req.body?.name === 'string' && req.body.name.trim() ? req.body.name.trim() : 'External Client';
+    if (!requireSideEffectApproval(req, res, 'gateway.verify', `gateway-key:create:${keyName}`)) return;
+    const rawScopes = Array.isArray(req.body?.scopes) ? req.body.scopes : undefined;
+    const scopes = rawScopes
+      ? rawScopes.filter((s: unknown): s is GatewayKeyScope => s === 'models:read' || s === 'chat:completions')
+      : undefined;
+    const allowedModels = Array.isArray(req.body?.allowedModels)
+      ? req.body.allowedModels.filter((m: unknown): m is string => typeof m === 'string')
+      : undefined;
+    const created = createGatewayApiKey({ name: keyName, scopes, allowedModels });
+    res.status(201).json({ ok: true, key: created.key, apiKey: created.apiKey });
+  });
+
+  app.post('/api/gateway/keys/:keyId/revoke', (req, res) => {
+    const keyId = String(req.params.keyId ?? '').trim();
+    if (!requireSideEffectApproval(req, res, 'gateway.verify', `gateway-key:revoke:${keyId || 'unknown'}`)) return;
+    const revoked = revokeGatewayApiKey(keyId);
+    if (!revoked) {
+      res.status(404).json({ ok: false, error: 'API-ключ шлюза не найден.' });
+      return;
+    }
+    res.json({ ok: true, key: revoked });
+  });
+
+  app.get('/api/gateway/audit', (req, res) => {
+    const rawLimit = Number(req.query.limit ?? 50);
+    const limit = Number.isFinite(rawLimit) ? Math.min(Math.max(1, Math.floor(rawLimit)), 500) : 50;
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ ok: true, entries: listGatewayAuditEntries(limit) });
+  });
+
+  app.get('/v1/models', async (req, res) => {
+    const startedMs = Date.now();
+    const requestId = `gw-models-${Date.now().toString(36)}-${crypto.randomBytes(3).toString('hex')}`;
+    const auth = verifyGatewayBearerToken(req.header('Authorization'), 'models:read');
+    if (!auth.ok) {
+      appendGatewayAuditEntry({
+        requestId,
+        timestamp: new Date().toISOString(),
+        keyId: null,
+        keyPrefix: null,
+        endpoint: '/v1/models',
+        method: 'GET',
+        requestedModel: null,
+        resolvedProviderId: null,
+        resolvedModel: null,
+        stream: false,
+        statusCode: auth.statusCode,
+        durationMs: Math.max(0, Date.now() - startedMs),
+        promptTokens: null,
+        completionTokens: null,
+        error: auth.error,
+      });
+      res.status(auth.statusCode).json({
+        error: { message: auth.error, type: 'authentication_error', code: auth.statusCode === 401 ? 'invalid_api_key' : 'insufficient_scope' },
+      });
+      return;
+    }
+
+    const overview = await getModelRouterOverview();
+    const createdTs = Math.floor(Date.now() / 1000);
+    const seen = new Set<string>();
+    const modelsData: Array<{ id: string; object: 'model'; created: number; owned_by: string; permission: []; root: string }> = [];
+    for (const item of overview.availableModels) {
+      if (!item.ready) continue;
+      if (!isModelAllowedForGatewayKey(auth.key, item.model)) continue;
+      if (seen.has(item.model)) continue;
+      seen.add(item.model);
+      modelsData.push({
+        id: item.model,
+        object: 'model',
+        created: createdTs,
+        owned_by: item.providerId,
+        permission: [],
+        root: item.model,
+      });
+    }
+
+    const durationMs = Math.max(0, Date.now() - startedMs);
+    appendGatewayAuditEntry({
+      requestId,
+      timestamp: new Date().toISOString(),
+      keyId: auth.key.id,
+      keyPrefix: auth.key.keyPrefix,
+      endpoint: '/v1/models',
+      method: 'GET',
+      requestedModel: null,
+      resolvedProviderId: null,
+      resolvedModel: null,
+      stream: false,
+      statusCode: 200,
+      durationMs,
+      promptTokens: null,
+      completionTokens: null,
+    });
+    try {
+      recordDecisionTraceEvent({
+        execution_attempt_id: requestId,
+        snapshot_id: null,
+        event_type: 'tool_operation',
+        actor: { type: 'tool', id: 'gateway.openai.models' },
+        phase_id: null,
+        decision: `OpenAI Gateway /v1/models returned ${modelsData.length} model(s) for key ${auth.key.id}`,
+        input_refs: [`args_hash:${computeCanonicalHash({ endpoint: '/v1/models', keyId: auth.key.id })}`],
+        status: 'ok',
+        contract_versions: { decision_trace: '1.0.0' },
+        tool_operation: {
+          tool_id: 'gateway.openai.models',
+          operation_id: 'gateway.v1.models',
+          version: '1.0.0',
+          args_hash: computeCanonicalHash({ endpoint: '/v1/models', keyId: auth.key.id }),
+          declared_effects: ['external.gateway:read_models'],
+          observed_effects: ['external.gateway:read_models'],
+          duration_ms: durationMs,
+          exit_status: 200,
+        },
+      }, { rootDir });
+    } catch {
+      // Non-fatal trace recording fallback
+    }
+
+    res.json({ object: 'list', data: modelsData });
+  });
+
+  app.post('/v1/chat/completions', async (req, res) => {
+    const startedMs = Date.now();
+    const requestId = `gw-chatcmpl-${Date.now().toString(36)}-${crypto.randomBytes(3).toString('hex')}`;
+    const stream = req.body?.stream === true;
+    const requestedModel = typeof req.body?.model === 'string' ? req.body.model.trim() : '';
+
+    const auth = verifyGatewayBearerToken(req.header('Authorization'), 'chat:completions');
+    if (!auth.ok) {
+      appendGatewayAuditEntry({
+        requestId,
+        timestamp: new Date().toISOString(),
+        keyId: null,
+        keyPrefix: null,
+        endpoint: '/v1/chat/completions',
+        method: 'POST',
+        requestedModel: requestedModel || null,
+        resolvedProviderId: null,
+        resolvedModel: null,
+        stream,
+        statusCode: auth.statusCode,
+        durationMs: Math.max(0, Date.now() - startedMs),
+        promptTokens: null,
+        completionTokens: null,
+        error: auth.error,
+      });
+      res.status(auth.statusCode).json({
+        error: { message: auth.error, type: 'authentication_error', code: auth.statusCode === 401 ? 'invalid_api_key' : 'insufficient_scope' },
+      });
+      return;
+    }
+
+    const messages = Array.isArray(req.body?.messages) ? req.body.messages : [];
+    if (messages.length === 0) {
+      appendGatewayAuditEntry({
+        requestId,
+        timestamp: new Date().toISOString(),
+        keyId: auth.key.id,
+        keyPrefix: auth.key.keyPrefix,
+        endpoint: '/v1/chat/completions',
+        method: 'POST',
+        requestedModel: requestedModel || null,
+        resolvedProviderId: null,
+        resolvedModel: null,
+        stream,
+        statusCode: 400,
+        durationMs: Math.max(0, Date.now() - startedMs),
+        promptTokens: null,
+        completionTokens: null,
+        error: 'messages must be a non-empty array.',
+      });
+      res.status(400).json({
+        error: { message: 'messages must be a non-empty array.', type: 'invalid_request_error', code: 'invalid_messages' },
+      });
+      return;
+    }
+
+    if (requestedModel && !isModelAllowedForGatewayKey(auth.key, requestedModel)) {
+      const msg = `Model "${requestedModel}" is not allowed for this API gateway key.`;
+      appendGatewayAuditEntry({
+        requestId,
+        timestamp: new Date().toISOString(),
+        keyId: auth.key.id,
+        keyPrefix: auth.key.keyPrefix,
+        endpoint: '/v1/chat/completions',
+        method: 'POST',
+        requestedModel,
+        resolvedProviderId: null,
+        resolvedModel: null,
+        stream,
+        statusCode: 403,
+        durationMs: Math.max(0, Date.now() - startedMs),
+        promptTokens: null,
+        completionTokens: null,
+        error: msg,
+      });
+      res.status(403).json({
+        error: { message: msg, type: 'permission_error', code: 'model_not_allowed' },
+      });
+      return;
+    }
+
+    const allowedTaskTypes = new Set<ModelRouterTaskType>(['analysis', 'coding', 'verification', 'chat', 'general']);
+    const taskType: ModelRouterTaskType =
+      typeof req.body?.task_type === 'string' && allowedTaskTypes.has(req.body.task_type as ModelRouterTaskType)
+        ? (req.body.task_type as ModelRouterTaskType)
+        : 'chat';
+
+    const routeRes = await resolveModelRouteWithSecrets({
+      taskType,
+      roleId: typeof req.body?.role_id === 'string' ? req.body.role_id : undefined,
+      preferredModel: requestedModel || undefined,
+      preferredProviderId: typeof req.body?.provider_id === 'string' ? req.body.provider_id : undefined,
+      allowFallback: true,
+    });
+
+    const routeCandidates = [
+      ...(routeRes.selected ? [routeRes.selected] : []),
+      ...routeRes.fallbacks,
+    ].filter((c) => isModelAllowedForGatewayKey(auth.key, c.model));
+
+    if (routeCandidates.length === 0) {
+      const msg = 'No eligible model provider is available for this gateway request.';
+      appendGatewayAuditEntry({
+        requestId,
+        timestamp: new Date().toISOString(),
+        keyId: auth.key.id,
+        keyPrefix: auth.key.keyPrefix,
+        endpoint: '/v1/chat/completions',
+        method: 'POST',
+        requestedModel: requestedModel || null,
+        resolvedProviderId: null,
+        resolvedModel: null,
+        stream,
+        statusCode: 503,
+        durationMs: Math.max(0, Date.now() - startedMs),
+        promptTokens: null,
+        completionTokens: null,
+        error: msg,
+      });
+      res.status(503).json({
+        error: { message: msg, type: 'service_unavailable', code: 'no_eligible_provider' },
+      });
+      return;
+    }
+
+    const controller = new AbortController();
+    res.on('close', () => {
+      if (!res.writableEnded) {
+        controller.abort(new Error('Gateway client disconnected'));
+      }
+    });
+
+    try {
+      recordDecisionTraceEvent({
+        execution_attempt_id: requestId,
+        snapshot_id: null,
+        event_type: 'intent_resolution',
+        actor: { type: 'general_agent', id: 'gateway.openai.chat' },
+        phase_id: null,
+        decision: `Gateway chat request via key ${auth.key.id} (task=${taskType}, stream=${String(stream)})`,
+        alternatives: routeCandidates.map((c, idx) => ({
+          id: `${c.providerId}:${c.model}`,
+          selected: idx === 0,
+          score: c.score,
+          reason: c.reasons.join('; ') || 'Eligible route candidate',
+        })),
+        status: 'ok',
+        contract_versions: { decision_trace: '1.0.0' },
+      }, { rootDir });
+    } catch {
+      // Non-fatal trace recording fallback
+    }
+
+    const upstreamPayload: Record<string, unknown> = {
+      messages,
+      stream,
+      ...(typeof req.body?.temperature === 'number' ? { temperature: req.body.temperature } : {}),
+      ...(typeof req.body?.max_tokens === 'number' ? { max_tokens: req.body.max_tokens } : {}),
+      ...(typeof req.body?.top_p === 'number' ? { top_p: req.body.top_p } : {}),
+      ...(req.body?.stop !== undefined ? { stop: req.body.stop } : {}),
+    };
+
+    let lastStatus = 502;
+    let lastError = 'Upstream model provider error.';
+
+    for (let idx = 0; idx < routeCandidates.length; idx += 1) {
+      const candidate = routeCandidates[idx];
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/json',
+        Accept: stream ? 'text/event-stream' : 'application/json',
+      };
+      if (candidate.apiKey) {
+        headers.Authorization = `Bearer ${candidate.apiKey}`;
+      }
+
+      try {
+        const upstreamResp = await fetch(`${candidate.baseUrl}/chat/completions`, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({ ...upstreamPayload, model: candidate.model }),
+          signal: controller.signal,
+        });
+
+        if (!upstreamResp.ok) {
+          lastStatus = upstreamResp.status;
+          lastError = await upstreamResp.text().catch(() => `HTTP ${upstreamResp.status}`);
+          if ((upstreamResp.status === 429 || upstreamResp.status >= 500) && idx < routeCandidates.length - 1) {
+            continue;
+          }
+          const durationMs = Math.max(0, Date.now() - startedMs);
+          recordModelRequest({ success: false, latencyMs: durationMs, fallback: idx > 0, error: lastError });
+          appendGatewayAuditEntry({
+            requestId,
+            timestamp: new Date().toISOString(),
+            keyId: auth.key.id,
+            keyPrefix: auth.key.keyPrefix,
+            endpoint: '/v1/chat/completions',
+            method: 'POST',
+            requestedModel: requestedModel || null,
+            resolvedProviderId: candidate.providerId,
+            resolvedModel: candidate.model,
+            stream,
+            statusCode: upstreamResp.status,
+            durationMs,
+            promptTokens: null,
+            completionTokens: null,
+            error: lastError,
+          });
+          try {
+            recordDecisionTraceEvent({
+              execution_attempt_id: requestId,
+              snapshot_id: null,
+              event_type: 'execution_failed',
+              actor: { type: 'general_agent', id: candidate.providerId },
+              phase_id: null,
+              decision: scrubTraceString(`Gateway upstream HTTP ${upstreamResp.status}: ${lastError.slice(0, 200)}`),
+              status: 'failed',
+              failure_code: 'provider_error',
+              contract_versions: { decision_trace: '1.0.0' },
+            }, { rootDir });
+          } catch {
+            // Non-fatal trace recording fallback
+          }
+          res.status(upstreamResp.status).json({
+            error: { message: scrubTraceString(lastError).slice(0, 400), type: 'upstream_error', code: 'provider_error' },
+          });
+          return;
+        }
+
+        if (stream) {
+          res.status(200).set({
+            'Content-Type': 'text/event-stream; charset=utf-8',
+            'Cache-Control': 'no-cache, no-transform',
+            Connection: 'keep-alive',
+          });
+          const reader = upstreamResp.body?.getReader();
+          let promptTokens: number | null = null;
+          let completionTokens: number | null = null;
+          if (reader) {
+            const decoder = new TextDecoder('utf-8');
+            let buf = '';
+            try {
+              while (true) {
+                const { done, value } = await reader.read();
+                if (done) break;
+                if (res.destroyed) {
+                  controller.abort(new Error('Client disconnected'));
+                  break;
+                }
+                buf += decoder.decode(value, { stream: true });
+                const lines = buf.split(/\r?\n/);
+                buf = lines.pop() ?? '';
+                for (const rawLine of lines) {
+                  const trimmed = rawLine.trim();
+                  if (!trimmed.startsWith('data:')) continue;
+                  const payload = trimmed.slice(5).trim();
+                  if (!payload || payload === '[DONE]') continue;
+                  try {
+                    const parsed = JSON.parse(payload) as {
+                      usage?: { prompt_tokens?: unknown; completion_tokens?: unknown };
+                    };
+                    if (typeof parsed.usage?.prompt_tokens === 'number') promptTokens = parsed.usage.prompt_tokens;
+                    if (typeof parsed.usage?.completion_tokens === 'number') completionTokens = parsed.usage.completion_tokens;
+                  } catch {
+                    // Ignore partial or non-JSON SSE data chunks
+                  }
+                }
+                res.write(Buffer.from(value));
+              }
+            } finally {
+              reader.releaseLock();
+            }
+          }
+          if (!res.writableEnded && !res.destroyed) res.end();
+          const durationMs = Math.max(0, Date.now() - startedMs);
+          recordModelRequest({ success: !controller.signal.aborted, latencyMs: durationMs, fallback: idx > 0, promptTokens, completionTokens });
+          appendGatewayAuditEntry({
+            requestId,
+            timestamp: new Date().toISOString(),
+            keyId: auth.key.id,
+            keyPrefix: auth.key.keyPrefix,
+            endpoint: '/v1/chat/completions',
+            method: 'POST',
+            requestedModel: requestedModel || null,
+            resolvedProviderId: candidate.providerId,
+            resolvedModel: candidate.model,
+            stream: true,
+            statusCode: 200,
+            durationMs,
+            promptTokens,
+            completionTokens,
+          });
+          try {
+            recordDecisionTraceEvent({
+              execution_attempt_id: requestId,
+              snapshot_id: null,
+              event_type: controller.signal.aborted ? 'execution_cancelled' : 'execution_completed',
+              actor: { type: 'general_agent', id: candidate.providerId },
+              phase_id: null,
+              decision: `Gateway stream finished (${candidate.providerId}:${candidate.model}, fallback=${idx > 0})`,
+              output_refs: [`provider:${candidate.providerId}`, `model:${candidate.model}`],
+              status: controller.signal.aborted ? 'cancelled' : 'ok',
+              contract_versions: { decision_trace: '1.0.0' },
+            }, { rootDir });
+          } catch {
+            // Non-fatal trace recording fallback
+          }
+          return;
+        }
+
+        const json = (await upstreamResp.json()) as {
+          id?: string;
+          object?: string;
+          created?: number;
+          model?: string;
+          choices?: unknown[];
+          usage?: { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number };
+        };
+        const durationMs = Math.max(0, Date.now() - startedMs);
+        const promptTokens = typeof json.usage?.prompt_tokens === 'number' ? json.usage.prompt_tokens : null;
+        const completionTokens = typeof json.usage?.completion_tokens === 'number' ? json.usage.completion_tokens : null;
+        const usedModel = json.model || candidate.model;
+        recordModelRequest({ success: true, latencyMs: durationMs, fallback: idx > 0, promptTokens, completionTokens });
+        appendGatewayAuditEntry({
+          requestId,
+          timestamp: new Date().toISOString(),
+          keyId: auth.key.id,
+          keyPrefix: auth.key.keyPrefix,
+          endpoint: '/v1/chat/completions',
+          method: 'POST',
+          requestedModel: requestedModel || null,
+          resolvedProviderId: candidate.providerId,
+          resolvedModel: usedModel,
+          stream: false,
+          statusCode: 200,
+          durationMs,
+          promptTokens,
+          completionTokens,
+        });
+        try {
+          recordDecisionTraceEvent({
+            execution_attempt_id: requestId,
+            snapshot_id: null,
+            event_type: 'execution_completed',
+            actor: { type: 'general_agent', id: candidate.providerId },
+            phase_id: null,
+            decision: `Gateway completion succeeded (${candidate.providerId}:${usedModel}, fallback=${idx > 0})`,
+            output_refs: [`provider:${candidate.providerId}`, `model:${usedModel}`],
+            status: 'ok',
+            contract_versions: { decision_trace: '1.0.0' },
+          }, { rootDir });
+        } catch {
+          // Non-fatal trace recording fallback
+        }
+        res.json({
+          id: json.id || requestId,
+          object: json.object || 'chat.completion',
+          created: json.created || Math.floor(Date.now() / 1000),
+          model: usedModel,
+          choices: Array.isArray(json.choices) ? json.choices : [],
+          ...(json.usage ? { usage: json.usage } : {}),
+        });
+        return;
+      } catch (err) {
+        lastStatus = 502;
+        lastError = err instanceof Error ? err.message : 'Upstream connection failure';
+        if (idx < routeCandidates.length - 1 && !controller.signal.aborted) {
+          continue;
+        }
+      }
+    }
+
+    const durationMs = Math.max(0, Date.now() - startedMs);
+    recordModelRequest({ success: false, latencyMs: durationMs, fallback: routeCandidates.length > 1, error: lastError });
+    appendGatewayAuditEntry({
+      requestId,
+      timestamp: new Date().toISOString(),
+      keyId: auth.key.id,
+      keyPrefix: auth.key.keyPrefix,
+      endpoint: '/v1/chat/completions',
+      method: 'POST',
+      requestedModel: requestedModel || null,
+      resolvedProviderId: routeCandidates[0]?.providerId ?? null,
+      resolvedModel: routeCandidates[0]?.model ?? null,
+      stream,
+      statusCode: lastStatus,
+      durationMs,
+      promptTokens: null,
+      completionTokens: null,
+      error: lastError,
+    });
+    if (!res.headersSent) {
+      res.status(lastStatus).json({
+        error: { message: scrubTraceString(lastError).slice(0, 400), type: 'api_connection_error', code: 'upstream_unreachable' },
       });
     }
   });

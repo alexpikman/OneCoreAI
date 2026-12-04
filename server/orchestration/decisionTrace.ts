@@ -141,7 +141,7 @@ export function scrubTraceString(value: string): string {
   return value
     .replace(/\bBearer\s+[A-Za-z0-9._~+/=-]{4,}/gi, 'Bearer [REDACTED]')
     .replace(/(https?:\/\/)[^\s/@]+@/gi, '$1[REDACTED]@')
-    .replace(/\b(sk-[A-Za-z0-9_-]{8,}|ghp_[A-Za-z0-9]{10,}|AIza[0-9A-Za-z_-]{16,})\b/g, '[REDACTED]')
+    .replace(/\b(sk-[A-Za-z0-9_-]{8,}|ghp_[A-Za-z0-9]{10,}|oc_live_[A-Za-z0-9._-]{8,}|AIza[0-9A-Za-z_-]{16,})\b/g, '[REDACTED]')
     .replace(
       /((?:api[-_]?key|access[-_]?token|refresh[-_]?token|token|password|passwd|secret|authorization|credential|private[-_]?key)\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s&,;]+)/gi,
       '$1[REDACTED]',

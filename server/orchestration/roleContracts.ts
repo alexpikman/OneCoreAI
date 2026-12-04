@@ -103,6 +103,15 @@ export const ROLE_CONTRACTS: Record<string, RoleCapabilityContract> = {
     modelTier: 'strong',
     allowedCapabilities: ['read_file', 'search_code', 'list_files', 'read_knowledge', 'run_command_proposal'],
   },
+  reviewer: {
+    roleKey: 'reviewer',
+    knowledgeDocId: 'role.reviewer',
+    uiRoleId: 'role-reviewer',
+    title: 'Ревьюер',
+    readOnly: true,
+    modelTier: 'strong',
+    allowedCapabilities: ['read_file', 'search_code', 'list_files', 'read_knowledge'],
+  },
 };
 
 function mergeRoleOverride(base: RoleCapabilityContract): RoleCapabilityContract {
@@ -129,7 +138,6 @@ export function getEffectiveRoleContracts(): Record<string, RoleCapabilityContra
 
 export function resolveRoleContract(roleInput: string): RoleCapabilityContract {
   const normalized = roleInput.trim().toLowerCase().replace(/^role[.-]/, '');
-  if (normalized === 'reviewer') return mergeRoleOverride(ROLE_CONTRACTS.analyst);
   return mergeRoleOverride(ROLE_CONTRACTS[normalized] ?? ROLE_CONTRACTS.analyst);
 }
 

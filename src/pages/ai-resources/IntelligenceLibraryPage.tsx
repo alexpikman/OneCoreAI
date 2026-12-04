@@ -5,15 +5,18 @@ import {
   BookOpen,
   CheckCircle2,
   ClipboardCheck,
+  Copy,
   FileCode2,
   FileText,
   FolderGit2,
   FolderOpen,
   GitBranch,
+  Key,
   Layers3,
   Network,
   Play,
   RefreshCw,
+  Server,
   ShieldCheck,
   Workflow,
 } from 'lucide-react';
@@ -93,6 +96,7 @@ interface PlaybookRunSummary {
     durationMs: number;
     retriesUsed: number;
   };
+  artifacts?: Record<string, unknown>;
   phaseHistory: Array<{
     phaseId: string;
     phaseName: string;
@@ -111,6 +115,15 @@ interface PlaybookRunSummary {
   }>;
 }
 
+interface PlaybookDefinitionSummary {
+  id: string;
+  version: string;
+  name: string;
+  description: string;
+  entry_phase_id: string;
+  phases: Array<{ id: string; name: string; activity_type: string; role: string }>;
+}
+
 interface PlaybookResponse {
   ok: boolean;
   draftOnly: boolean;
@@ -124,19 +137,15 @@ interface PlaybookResponse {
   schemaRefValidationImplemented?: boolean;
   executionControlLayerImplemented?: boolean;
   runtimeResolverImplemented?: boolean;
+  codeAuditImplemented?: boolean;
   builtinPayloadSchemas?: Array<{ id: string; version: string; title: string }>;
   markdownPath: string;
   schemaPath: string;
   markdown: string;
   schema: Record<string, unknown>;
-  builtinPlaybook?: {
-    id: string;
-    version: string;
-    name: string;
-    description: string;
-    entry_phase_id: string;
-    phases: Array<{ id: string; name: string; activity_type: string; role: string }>;
-  };
+  builtinPlaybook?: PlaybookDefinitionSummary;
+  codeAuditPlaybook?: PlaybookDefinitionSummary;
+  builtinPlaybooks?: PlaybookDefinitionSummary[];
   recentRunsCount?: number;
 }
 
@@ -345,15 +354,18 @@ const DOCUMENTS: Array<{
     items: [
       {
         title: 'Code Audit',
-        description: 'Первый вертикальный сценарий: анализ, тестирование и ревью в режиме read-only.',
+        description:
+          'Утверждённый вертикальный сценарий (playbook.code_audit): статический анализ (role.analyst), read-only тестирование (role.tester) и независимое ревью (role.reviewer) через Control Layer.',
         localPath: 'docs/intelligence-architecture/code-audit.md',
         githubUrl: `${GITHUB_DOC_BASE_URL}code-audit.md`,
         icon: BookOpen,
-        status: 'Draft',
+        status: 'Approved',
+        opensPlaybookTab: true,
       },
       {
         title: 'Implementation Roadmap',
-        description: 'Аудит текущего кода, read-only прототип, Registry и контролируемое исполнение.',
+        description:
+          'Аудит этапов 0–7: базовые контракты, Code Audit v1, Model Router и внешний OpenAI-шлюз реализованы; изоляция песочницы ОС, блокировки ОС и релизные проверки Stage 4–7 в разработке.',
         localPath: 'docs/intelligence-architecture/implementation-roadmap.md',
         githubUrl: `${GITHUB_DOC_BASE_URL}implementation-roadmap.md`,
         icon: Workflow,
@@ -538,6 +550,54 @@ export const IntelligenceLibraryPage = () => {
   const [delegationPreview, setDelegationPreview] = useState<DelegationValidationPreview | null>(null);
   const [delegationBusy, setDelegationBusy] = useState(false);
 
+  const [selectedBuiltinMode, setSelectedBuiltinMode] = useState<'code_audit' | 'linear'>('code_audit');
+  const [auditTestCommand, setAuditTestCommand] = useState('');
+
+  // Model Router & OpenAI Gateway explorer state (Execution tab)
+  const [routerTaskType, setRouterTaskType] = useState<'analysis' | 'coding' | 'verification' | 'chat' | 'general'>('analysis');
+  const [routerResolution, setRouterResolution] = useState<{
+    selected: {
+      providerId: string;
+      providerName: string;
+      providerKind: string;
+      model: string;
+      vramFit: string;
+      maxContextTokens: number | null;
+      score: number;
+      warnings: string[];
+      reasons: string[];
+    } | null;
+    fallbacks: Array<{ providerId: string; providerName: string; model: string; vramFit: string; eligible: boolean }>;
+    hardwareSummary: { recommendedBackend: string; totalRamGb: number; freeRamGb: number; totalVramGb: number; gpuDetected: boolean };
+    configuredContextSize: number;
+    policyNotes: string[];
+  } | null>(null);
+  const [gatewayKeys, setGatewayKeys] = useState<Array<{
+    id: string;
+    name: string;
+    keyPrefix: string;
+    scopes: string[];
+    allowedModels: string[];
+    enabled: boolean;
+    createdAt: string;
+    revokedAt: string | null;
+    lastUsedAt: string | null;
+  }>>([]);
+  const [gatewayAudit, setGatewayAudit] = useState<Array<{
+    requestId: string;
+    timestamp: string;
+    endpoint: string;
+    requestedModel: string | null;
+    resolvedModel: string | null;
+    statusCode: number;
+    durationMs: number;
+    error?: string;
+  }>>([]);
+  const [newGatewayKeyName, setNewGatewayKeyName] = useState('Local OpenAI Client');
+  const [newlyCreatedKeySecret, setNewlyCreatedKeySecret] = useState<string | null>(null);
+  const [gatewayBusy, setGatewayBusy] = useState(false);
+  const [gatewayError, setGatewayError] = useState<string | null>(null);
+
   const openLocalDoc = useCallback((docPath: string) => {
     setViewerPath(docPath);
   }, []);
@@ -618,7 +678,9 @@ export const IntelligenceLibraryPage = () => {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          useBuiltin: true,
+          ...(selectedBuiltinMode === 'code_audit'
+            ? { playbookId: 'playbook.code_audit', strictSchemaRef: true }
+            : { useBuiltin: true }),
           ...(activeProjectId ? { projectId: activeProjectId } : {}),
         }),
       });
@@ -640,25 +702,33 @@ export const IntelligenceLibraryPage = () => {
     } finally {
       setRunnerActionBusy(false);
     }
-  }, [activeProjectId]);
+  }, [activeProjectId, selectedBuiltinMode]);
 
   const handleRunBuiltin = useCallback(async () => {
     setRunnerActionBusy(true);
     setPlaybookError(null);
     try {
+      const isCodeAudit = selectedBuiltinMode === 'code_audit';
       const response = await apiFetch('/api/intelligence/playbook/run', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
         },
         body: JSON.stringify({
-          useBuiltin: true,
+          ...(isCodeAudit ? { playbookId: 'playbook.code_audit' } : { useBuiltin: true }),
           ...(activeProjectId ? { projectId: activeProjectId } : {}),
           inputs: {
-            objective: activeProjectId
-              ? 'Линейный аудит подключённого проекта (экспериментальный прогон Playbook Engine)'
-              : 'Контекстный линейный прогон без привязки к проекту',
+            objective: isCodeAudit
+              ? activeProjectId
+                ? 'Сквозной read-only Code Audit подключённого проекта (анализ, тесты и независимое ревью)'
+                : 'Read-only Code Audit без привязки к проекту (context-only)'
+              : activeProjectId
+                ? 'Линейный аудит подключённого проекта (Playbook Engine v1)'
+                : 'Контекстный линейный прогон без привязки к проекту',
           },
+          ...(isCodeAudit && auditTestCommand.trim()
+            ? { context: { testCommand: auditTestCommand.trim() } }
+            : {}),
         }),
       });
       const data = (await response.json()) as { ok?: boolean; run?: PlaybookRunSummary; error?: string };
@@ -672,7 +742,7 @@ export const IntelligenceLibraryPage = () => {
     } finally {
       setRunnerActionBusy(false);
     }
-  }, [activeProjectId]);
+  }, [activeProjectId, selectedBuiltinMode, auditTestCommand]);
 
   const handleRunInteractiveDecisionDemo = useCallback(async () => {
     if (!playbookData?.builtinPlaybook) return;
@@ -858,6 +928,88 @@ export const IntelligenceLibraryPage = () => {
     [],
   );
 
+  const loadRouterAndGateway = useCallback(async (taskTypeArg?: 'analysis' | 'coding' | 'verification' | 'chat' | 'general') => {
+    const taskType = taskTypeArg ?? routerTaskType;
+    setGatewayError(null);
+    try {
+      const [routeRes, keysRes, auditRes] = await Promise.all([
+        apiFetch('/api/intelligence/model-router/resolve', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ taskType, allowFallback: true }),
+        }),
+        apiFetch('/api/gateway/keys'),
+        apiFetch('/api/gateway/audit?limit=10'),
+      ]);
+      if (routeRes.ok) {
+        const routeData = await routeRes.json() as typeof routerResolution & { ok?: boolean };
+        if (routeData && typeof routeData === 'object') {
+          setRouterResolution(routeData);
+        }
+      }
+      if (keysRes.ok) {
+        const keysData = await keysRes.json() as { ok?: boolean; keys?: typeof gatewayKeys };
+        if (keysData.ok && Array.isArray(keysData.keys)) {
+          setGatewayKeys(keysData.keys);
+        }
+      }
+      if (auditRes.ok) {
+        const auditData = await auditRes.json() as { ok?: boolean; entries?: typeof gatewayAudit };
+        if (auditData.ok && Array.isArray(auditData.entries)) {
+          setGatewayAudit(auditData.entries);
+        }
+      }
+    } catch (cause) {
+      setGatewayError(cause instanceof Error ? cause.message : 'Не удалось загрузить Model Router / Gateway.');
+    }
+  }, [routerTaskType]);
+
+  const handleCreateGatewayKey = useCallback(async () => {
+    setGatewayBusy(true);
+    setGatewayError(null);
+    try {
+      const res = await apiFetch('/api/gateway/keys', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: newGatewayKeyName.trim() || 'Local OpenAI Client',
+          scopes: ['models:read', 'chat:completions'],
+        }),
+      });
+      const data = await res.json() as { ok?: boolean; apiKey?: string; error?: string };
+      if (!res.ok || !data.ok) {
+        throw new Error(data.error || `HTTP ${res.status}`);
+      }
+      setNewlyCreatedKeySecret(data.apiKey ?? null);
+      await loadRouterAndGateway();
+    } catch (cause) {
+      setGatewayError(cause instanceof Error ? cause.message : 'Не удалось создать API-ключ шлюза.');
+    } finally {
+      setGatewayBusy(false);
+    }
+  }, [newGatewayKeyName, loadRouterAndGateway]);
+
+  const handleRevokeGatewayKey = useCallback(async (keyId: string) => {
+    setGatewayBusy(true);
+    setGatewayError(null);
+    try {
+      const res = await apiFetch(`/api/gateway/keys/${encodeURIComponent(keyId)}/revoke`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({}),
+      });
+      const data = await res.json() as { ok?: boolean; error?: string };
+      if (!res.ok || !data.ok) {
+        throw new Error(data.error || `HTTP ${res.status}`);
+      }
+      await loadRouterAndGateway();
+    } catch (cause) {
+      setGatewayError(cause instanceof Error ? cause.message : 'Не удалось отозвать API-ключ.');
+    } finally {
+      setGatewayBusy(false);
+    }
+  }, [loadRouterAndGateway]);
+
   const loadExecutionExplorer = useCallback(async () => {
     setExecutionLoading(true);
     try {
@@ -882,10 +1034,11 @@ export const IntelligenceLibraryPage = () => {
           setTraceAttempts(trData.attempts);
         }
       }
+      await loadRouterAndGateway();
     } finally {
       setExecutionLoading(false);
     }
-  }, []);
+  }, [loadRouterAndGateway]);
 
   const loadTraceEvents = useCallback(async (attemptId: string) => {
     setSelectedAttemptId(attemptId);
@@ -1343,25 +1496,68 @@ export const IntelligenceLibraryPage = () => {
                   </div>
                 )}
 
-                {playbookSubView === 'runner' && (
+                {playbookSubView === 'runner' && (() => {
+                  const activePlaybookSummary =
+                    selectedBuiltinMode === 'code_audit'
+                      ? (playbookData?.codeAuditPlaybook ?? playbookData?.builtinPlaybook)
+                      : playbookData?.builtinPlaybook;
+                  return (
                   <div className="space-y-4">
                     <section className="rounded-xl border border-zinc-200 bg-white p-4 dark:border-zinc-800 dark:bg-zinc-950/60 space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="inline-flex flex-wrap rounded-lg border border-zinc-200 bg-zinc-50 p-1 dark:border-zinc-800 dark:bg-zinc-900/60">
+                          <button
+                            type="button"
+                            onClick={() => { setSelectedBuiltinMode('code_audit'); setValidationReport(null); }}
+                            className={cn(
+                              'rounded-md px-2.5 py-1 text-xs font-medium transition-colors',
+                              selectedBuiltinMode === 'code_audit'
+                                ? 'bg-white text-zinc-900 shadow-xs dark:bg-zinc-800 dark:text-zinc-100'
+                                : 'text-zinc-500 hover:text-zinc-900 dark:text-zinc-400',
+                            )}
+                          >
+                            Code Audit (playbook.code_audit)
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => { setSelectedBuiltinMode('linear'); setValidationReport(null); }}
+                            className={cn(
+                              'rounded-md px-2.5 py-1 text-xs font-medium transition-colors',
+                              selectedBuiltinMode === 'linear'
+                                ? 'bg-white text-zinc-900 shadow-xs dark:bg-zinc-800 dark:text-zinc-100'
+                                : 'text-zinc-500 hover:text-zinc-900 dark:text-zinc-400',
+                            )}
+                          >
+                            Линейный аудит (project_audit_linear)
+                          </button>
+                        </div>
+                        {selectedBuiltinMode === 'code_audit' && (
+                          <input
+                            type="text"
+                            value={auditTestCommand}
+                            onChange={(e) => setAuditTestCommand(e.target.value)}
+                            placeholder="Необязательная read-only команда тестов (напр. npm test)"
+                            className="h-8 w-full max-w-xs rounded-lg border border-zinc-200 bg-zinc-50 px-2.5 font-mono text-[11px] text-zinc-800 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200"
+                          />
+                        )}
+                      </div>
+
                       <div className="flex flex-wrap items-start justify-between gap-3">
                         <div>
                           <div className="flex items-center gap-2">
                             <h2 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
-                              {playbookData?.builtinPlaybook?.name || 'Линейный аудит проекта (v1)'}
+                              {activePlaybookSummary?.name || 'Сценарий Playbook Engine (v1)'}
                             </h2>
                             <span className="font-mono text-[10px] text-emerald-600 dark:text-emerald-400">
-                              approved v1 · Resolver + Control Layer + DecisionPoint
+                              approved v1 · Resolver + Control Layer + Decision Trace
                             </span>
                           </div>
                           <p className="mt-1 text-xs text-zinc-500 dark:text-zinc-400">
-                            {playbookData?.builtinPlaybook?.description ||
-                              'Минимальный 3-фазный сценарий: сбор контекста -> аналитическая оценка -> верификация и отчёт.'}
+                            {activePlaybookSummary?.description ||
+                              '3-фазный сценарий: анализ -> проверка -> независимое ревью.'}
                           </p>
                           <div className="mt-2 flex flex-wrap gap-2 text-[11px] font-mono text-zinc-500">
-                            <span>id: {playbookData?.builtinPlaybook?.id || 'playbook.project_audit_linear'}</span>
+                            <span>id: {activePlaybookSummary?.id || 'playbook.code_audit'}</span>
                             <span>·</span>
                             <span>
                               проект: {activeProjectId ? activeProjectId : 'context-only (проект не выбран)'}
@@ -1391,7 +1587,7 @@ export const IntelligenceLibraryPage = () => {
                             className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-blue-600 px-3 text-xs font-medium text-white hover:bg-blue-700 disabled:opacity-50"
                           >
                             <Play className="h-3.5 w-3.5" />
-                            Запустить линейный прогон
+                            {selectedBuiltinMode === 'code_audit' ? 'Запустить Code Audit' : 'Запустить линейный прогон'}
                           </button>
                           <button
                             type="button"
@@ -1405,9 +1601,9 @@ export const IntelligenceLibraryPage = () => {
                         </div>
                       </div>
 
-                      {playbookData?.builtinPlaybook?.phases && (
+                      {activePlaybookSummary?.phases && (
                         <div className="grid gap-2 pt-1 md:grid-cols-3">
-                          {playbookData.builtinPlaybook.phases.map((phase, idx) => (
+                          {activePlaybookSummary.phases.map((phase, idx) => (
                             <div
                               key={phase.id}
                               className="rounded-lg border border-zinc-200/80 bg-zinc-50/70 p-3 text-xs dark:border-zinc-800 dark:bg-zinc-900/40"
@@ -1572,13 +1768,68 @@ export const IntelligenceLibraryPage = () => {
                                   ))}
                                 </div>
                               )}
+                              {run.artifacts && Boolean(run.artifacts.analysis_report || run.artifacts.test_report || run.artifacts.review_report) && (
+                                <div className="grid gap-2 pt-1 md:grid-cols-3">
+                                  {Boolean(run.artifacts.analysis_report) && (() => {
+                                    const rep = run.artifacts!.analysis_report as {
+                                      inspectedFilesCount?: number;
+                                      findings?: Array<{ severity?: string; title?: string; file?: string; line?: number | null }>;
+                                    };
+                                    return (
+                                      <div className="rounded border border-zinc-200/80 bg-white p-2 text-[11px] dark:border-zinc-800 dark:bg-zinc-950/70">
+                                        <div className="font-mono text-[10px] font-semibold text-zinc-600 dark:text-zinc-300">analysis_report</div>
+                                        <div className="mt-0.5 text-zinc-500">Файлов проверено: {rep.inspectedFilesCount ?? 0}</div>
+                                        <div className="text-zinc-700 dark:text-zinc-200">Находок: {rep.findings?.length ?? 0}</div>
+                                      </div>
+                                    );
+                                  })()}
+                                  {Boolean(run.artifacts.test_report) && (() => {
+                                    const rep = run.artifacts!.test_report as {
+                                      status?: string;
+                                      commands?: Array<{ command?: string; exitCode?: number | null }>;
+                                      limitations?: string[];
+                                    };
+                                    return (
+                                      <div className="rounded border border-zinc-200/80 bg-white p-2 text-[11px] dark:border-zinc-800 dark:bg-zinc-950/70">
+                                        <div className="font-mono text-[10px] font-semibold text-zinc-600 dark:text-zinc-300">test_report</div>
+                                        <div className="mt-0.5 text-zinc-700 dark:text-zinc-200">Статус: {rep.status ?? 'unknown'}</div>
+                                        <div className="truncate text-zinc-500">
+                                          {rep.commands?.[0]?.command
+                                            ? `${rep.commands[0].command} (exit=${rep.commands[0].exitCode ?? '—'})`
+                                            : rep.limitations?.[0] ?? 'Без команд'}
+                                        </div>
+                                      </div>
+                                    );
+                                  })()}
+                                  {Boolean(run.artifacts.review_report) && (() => {
+                                    const rep = run.artifacts!.review_report as {
+                                      completenessPassed?: boolean;
+                                      confirmedDefects?: unknown[];
+                                      falsePositivesFiltered?: unknown[];
+                                      residualRisks?: string[];
+                                    };
+                                    return (
+                                      <div className="rounded border border-zinc-200/80 bg-white p-2 text-[11px] dark:border-zinc-800 dark:bg-zinc-950/70">
+                                        <div className="font-mono text-[10px] font-semibold text-zinc-600 dark:text-zinc-300">review_report</div>
+                                        <div className="mt-0.5 text-zinc-700 dark:text-zinc-200">
+                                          Подтверждено: {rep.confirmedDefects?.length ?? 0} · Отфильтровано: {rep.falsePositivesFiltered?.length ?? 0}
+                                        </div>
+                                        <div className="text-zinc-500">
+                                          Полнота: {rep.completenessPassed ? 'ok' : 'gaps'} · Рисков: {rep.residualRisks?.length ?? 0}
+                                        </div>
+                                      </div>
+                                    );
+                                  })()}
+                                </div>
+                              )}
                             </div>
                           ))}
                         </div>
                       )}
                     </section>
                   </div>
-                )}
+                  );
+                })()}
 
                 {playbookSubView === 'markdown' && (
                   <section className="rounded-xl border border-zinc-200 bg-white p-4 dark:border-zinc-800 dark:bg-zinc-950/60 space-y-2">
@@ -1896,6 +2147,146 @@ export const IntelligenceLibraryPage = () => {
                   </section>
                 )}
 
+                {intelligenceSection === 'execution' && (
+                  <div className="grid gap-4 lg:grid-cols-2">
+                    <section className="rounded-xl border border-zinc-200 bg-white p-4 dark:border-zinc-800 dark:bg-zinc-950/60 space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2">
+                          <Server className="h-4 w-4 text-blue-600 dark:text-blue-400" />
+                          <h3 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">Model Router</h3>
+                        </div>
+                        <div className="flex items-center gap-1.5">
+                          {(['analysis', 'coding', 'verification', 'chat'] as const).map((t) => (
+                            <button
+                              key={t}
+                              type="button"
+                              onClick={() => {
+                                setRouterTaskType(t);
+                                void loadRouterAndGateway(t);
+                              }}
+                              className={cn(
+                                'rounded px-2 py-1 font-mono text-[10.5px] transition-colors',
+                                routerTaskType === t
+                                  ? 'bg-blue-600 text-white'
+                                  : 'border border-zinc-200 bg-zinc-50 text-zinc-600 hover:bg-zinc-100 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-300',
+                              )}
+                            >
+                              {t}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                      {routerResolution ? (
+                        <div className="space-y-2 text-xs">
+                          <div className="rounded-lg border border-zinc-200 bg-zinc-50/70 p-3 dark:border-zinc-800 dark:bg-zinc-900/40 space-y-1">
+                            <div className="flex items-center justify-between font-mono text-[11px]">
+                              <span className="font-semibold text-zinc-900 dark:text-zinc-100">
+                                {routerResolution.selected
+                                  ? `${routerResolution.selected.providerName} (${routerResolution.selected.model})`
+                                  : 'Нет подходящего провайдера'}
+                              </span>
+                              {routerResolution.selected && (
+                                <span className="text-emerald-600 dark:text-emerald-400">
+                                  score {routerResolution.selected.score} · {routerResolution.selected.vramFit}
+                                </span>
+                              )}
+                            </div>
+                            <div className="font-mono text-[10.5px] text-zinc-500">
+                              Backend: {routerResolution.hardwareSummary.recommendedBackend} · RAM {routerResolution.hardwareSummary.freeRamGb.toFixed(1)}/{routerResolution.hardwareSummary.totalRamGb.toFixed(1)} GiB · ctx {routerResolution.configuredContextSize}
+                            </div>
+                            {routerResolution.selected?.reasons && routerResolution.selected.reasons.length > 0 && (
+                              <div className="text-[11px] text-zinc-600 dark:text-zinc-300">
+                                {routerResolution.selected.reasons.join(' · ')}
+                              </div>
+                            )}
+                          </div>
+                          {routerResolution.fallbacks.length > 0 && (
+                            <div className="space-y-1">
+                              <div className="font-mono text-[10.5px] text-zinc-500">
+                                Fallback цепочка ({routerResolution.fallbacks.length}):
+                              </div>
+                              {routerResolution.fallbacks.slice(0, 3).map((fb, idx) => (
+                                <div key={`${fb.providerId}-${fb.model}-${idx}`} className="flex items-center justify-between rounded border border-zinc-200/70 px-2.5 py-1 font-mono text-[10.5px] dark:border-zinc-800">
+                                  <span>{fb.providerName} · {fb.model}</span>
+                                  <span className="text-zinc-500">{fb.vramFit}</span>
+                                </div>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      ) : (
+                        <p className="text-xs text-zinc-500">Загрузка маршрутизатора моделей…</p>
+                      )}
+                    </section>
+
+                    <section className="rounded-xl border border-zinc-200 bg-white p-4 dark:border-zinc-800 dark:bg-zinc-950/60 space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2">
+                          <Key className="h-4 w-4 text-blue-600 dark:text-blue-400" />
+                          <h3 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+                            OpenAI Gateway (/v1/models, /v1/chat/completions)
+                          </h3>
+                        </div>
+                        <span className="font-mono text-[10.5px] text-zinc-500">ключей: {gatewayKeys.length} · аудит: {gatewayAudit.length}</span>
+                      </div>
+                      {gatewayError && <p role="alert" className="text-xs text-rose-500">{gatewayError}</p>}
+                      <div className="flex items-center gap-2">
+                        <input
+                          type="text"
+                          value={newGatewayKeyName}
+                          onChange={(e) => setNewGatewayKeyName(e.target.value)}
+                          placeholder="Название API-ключа"
+                          className="h-8 flex-1 rounded-lg border border-zinc-200 bg-zinc-50 px-2.5 text-xs text-zinc-900 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
+                        />
+                        <button
+                          type="button"
+                          disabled={gatewayBusy}
+                          onClick={() => void handleCreateGatewayKey()}
+                          className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-blue-600 px-3 text-xs font-medium text-white hover:bg-blue-700 disabled:opacity-50"
+                        >
+                          Создать ключ
+                        </button>
+                      </div>
+                      {newlyCreatedKeySecret && (
+                        <div className="flex items-center justify-between gap-2 rounded-lg border border-amber-300 bg-amber-50/70 px-3 py-2 font-mono text-[11px] text-amber-900 dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-200">
+                          <span className="truncate">{newlyCreatedKeySecret}</span>
+                          <button
+                            type="button"
+                            onClick={() => void navigator.clipboard?.writeText(newlyCreatedKeySecret)}
+                            className="inline-flex shrink-0 items-center gap-1 rounded border border-amber-400/50 px-2 py-0.5 text-[10px]"
+                          >
+                            <Copy className="h-3 w-3" /> Копировать
+                          </button>
+                        </div>
+                      )}
+                      {gatewayKeys.length > 0 && (
+                        <div className="space-y-1 max-h-32 overflow-y-auto">
+                          {gatewayKeys.map((k) => (
+                            <div key={k.id} className="flex items-center justify-between gap-2 rounded border border-zinc-200/80 px-2.5 py-1.5 text-[11px] dark:border-zinc-800">
+                              <div className="min-w-0 font-mono">
+                                <span className="font-semibold text-zinc-800 dark:text-zinc-200">{k.name}</span>{' '}
+                                <span className="text-zinc-500">({k.keyPrefix})</span>
+                              </div>
+                              {k.enabled ? (
+                                <button
+                                  type="button"
+                                  disabled={gatewayBusy}
+                                  onClick={() => void handleRevokeGatewayKey(k.id)}
+                                  className="rounded border border-rose-400/50 px-2 py-0.5 text-[10px] text-rose-600 hover:bg-rose-50 dark:text-rose-400"
+                                >
+                                  Отозвать
+                                </button>
+                              ) : (
+                                <span className="font-mono text-[10px] text-zinc-400">revoked</span>
+                              )}
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </section>
+                  </div>
+                )}
+
                 {intelligenceSection === 'delegation' && (
                   <section className="rounded-xl border border-zinc-200 bg-white p-4 dark:border-zinc-800 dark:bg-zinc-950/60 space-y-3">
                     <div className="flex flex-wrap items-center justify-between gap-2">
@@ -2125,13 +2516,13 @@ export const IntelligenceLibraryPage = () => {
                   <code className="font-mono">Capability Contract</code>,{' '}
                   <code className="font-mono">Decision Trace</code>,{' '}
                   <code className="font-mono">Delegation Model</code>,{' '}
-                  <code className="font-mono">Skill Registry</code> и{' '}
-                  <code className="font-mono">Task Context Package</code> в статусе{' '}
+                  <code className="font-mono">Skill Registry</code>,{' '}
+                  <code className="font-mono">Task Context Package</code> и{' '}
+                  <code className="font-mono">Code Audit</code> в статусе{' '}
                   <code className="font-mono">Approved</code>) работает локально вместе с контрактами из{' '}
-                  <code className="font-mono">docs/knowledge/</code>. Сценарии и дорожная карта (
-                  <code className="font-mono">Code Audit</code>,{' '}
-                  <code className="font-mono">Implementation Roadmap</code>) остаются в{' '}
-                  <code className="font-mono">Draft</code>.
+                  <code className="font-mono">docs/knowledge/</code>. Дорожная карта (
+                  <code className="font-mono">Implementation Roadmap</code>) остаётся в статусе{' '}
+                  <code className="font-mono">Draft</code> до завершения всех этапов Stage 4–7.
                 </p>
               </>
             )}

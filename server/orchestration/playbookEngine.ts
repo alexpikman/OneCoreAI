@@ -3,7 +3,6 @@ import { recordAgentEvent, runWithAgentOperationContext } from '../agentJournal'
 import { readApprovedKnowledgeDocument } from '../knowledgeManager';
 import { cancelOperation, finishOperation, startOperation } from '../operationRegistry';
 import { isProjectToolAllowed } from '../permissionManager';
-import { listProjectFiles, readProjectFile } from '../projectAgent';
 import { getProjectById } from '../projectsManager';
 import { readOccConfig } from '../occ/occManager';
 import type { AgentHandoffContract, AgentHandoffFileEntry, WorkerResultContract } from '../../src/types/onecore';
@@ -19,6 +18,7 @@ import {
   executeThroughControlLayer,
   resolveExecutionIntent,
   selectPlaybookForIntent,
+  validateReadOnlyAuditCommand,
   type ExecutionFailureCategory,
   type ResolvedExecutionIntent,
 } from './controlLayer';
@@ -26,6 +26,7 @@ import {
   computeCanonicalHash,
   recordDecisionTraceEvent,
   recordPreflightRefusal,
+  scrubTraceString,
 } from './decisionTrace';
 import { buildTaskContextPackage, buildWorkerContextSubset } from './taskContextPackage';
 import {
@@ -632,6 +633,126 @@ function extractExecutionActions(ctx: PlaybookPhaseContext): PlaybookExecutionAc
     });
 }
 
+type StaticAuditSeverity = 'critical' | 'high' | 'medium' | 'low' | 'info';
+
+interface StaticAuditFinding {
+  id: string;
+  severity: StaticAuditSeverity;
+  title: string;
+  file: string;
+  line: number;
+  evidence: string;
+  impact: string;
+  recommendation: string;
+}
+
+const AUDIT_CODE_EXT_RE = /\.(?:ts|tsx|js|jsx|mjs|cjs|py|rs|go|java|kt|cs|json|yaml|yml|md)$/i;
+
+function prioritizeAuditFiles<T extends { path: string; sizeBytes: number }>(files: T[]): T[] {
+  const rank = (filePath: string): number => {
+    const lower = filePath.toLowerCase();
+    if (lower === 'package.json') return 0;
+    if (/^src\/|^server\//.test(lower) && /\.(?:ts|tsx|js|jsx|mjs|cjs)$/i.test(lower)) return 1;
+    if (AUDIT_CODE_EXT_RE.test(lower)) return 2;
+    return 3;
+  };
+  return [...files].sort((a, b) => rank(a.path) - rank(b.path) || a.path.localeCompare(b.path));
+}
+
+function inspectCodeContentForDefects(filePath: string, content: string): StaticAuditFinding[] {
+  const findings: StaticAuditFinding[] = [];
+  const lines = content.split(/\r?\n/);
+  const rules: Array<{
+    code: string;
+    severity: StaticAuditSeverity;
+    title: string;
+    pattern: RegExp;
+    impact: string;
+    recommendation: string;
+    skipFiles?: RegExp;
+  }> = [
+    {
+      code: 'TLS_DISABLED',
+      severity: 'critical',
+      title: 'Отключена проверка TLS-сертификатов',
+      pattern: /NODE_TLS_REJECT_UNAUTHORIZED\s*=\s*['"]?0/,
+      impact: 'Соединения HTTPS уязвимы к перехвату и подмене сертификатов (MITM).',
+      recommendation: 'Удалить отключение проверки TLS и использовать доверенный CA bundle.',
+    },
+    {
+      code: 'PRIVATE_KEY_EMBEDDED',
+      severity: 'critical',
+      title: 'Обнаружен встроенный приватный ключ в файле проекта',
+      pattern: /-----BEGIN [A-Z ]*PRIVATE KEY-----/,
+      impact: 'Компрометация приватного ключа при чтении репозитория или артефактов сборки.',
+      recommendation: 'Удалить ключ из репозитория, отозвать его и перенести в защищённое хранилище секретов.',
+    },
+    {
+      code: 'CREDENTIAL_EMBEDDED',
+      severity: 'critical',
+      title: 'Обнаружен возможный API-ключ или токен в исходном коде',
+      pattern: /\b(?:sk-[A-Za-z0-9_-]{20,}|ghp_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|oc_live_[A-Za-z0-9._-]{16,})\b/,
+      impact: 'Утечка учётных данных может привести к несанкционированному доступу.',
+      recommendation: 'Вынести секрет в переменные окружения или keyring и выполнить ротацию ключа.',
+    },
+    {
+      code: 'DYNAMIC_EVAL',
+      severity: 'high',
+      title: 'Динамическое выполнение кода (eval / new Function)',
+      pattern: /(?:^|[^.\w$])(?:eval|new\s+Function)\s*\(/,
+      impact: 'Потенциальная инъекция кода при попадании ненадёжных данных в аргумент.',
+      recommendation: 'Заменить на детерминированный парсер, маппинг или безопасный AST-интерпретатор.',
+    },
+    {
+      code: 'DOM_HTML_INJECTION',
+      severity: 'high',
+      title: 'Прямая вставка HTML в DOM (dangerouslySetInnerHTML / innerHTML)',
+      pattern: /dangerouslySetInnerHTML\s*=|\.innerHTML\s*=/,
+      impact: 'Риск XSS при отсутствии строгой санитизации входного HTML.',
+      recommendation: 'Использовать декларативный рендеринг текста или обязательную библиотеку санитизации.',
+    },
+    {
+      code: 'SHELL_TEMPLATE_INTERP',
+      severity: 'high',
+      title: 'Вызов shell-команды с шаблонной строкой',
+      pattern: /\bexec(?:Sync)?\s*\(\s*`[^`]*\$\{/,
+      impact: 'Риск command injection при подстановке неэкранированных переменных.',
+      recommendation: 'Перейти на execFile/spawn с массивом аргументов без shell: true.',
+    },
+    {
+      code: 'EMPTY_CATCH_BLOCK',
+      severity: 'low',
+      title: 'Пустой блок catch скрывает исключение',
+      pattern: /\bcatch\s*(?:\([^)]*\))?\s*\{\s*\}/,
+      impact: 'Ошибки выполнения могут оставаться незамеченными при диагностике.',
+      recommendation: 'Добавить обработку ошибки, явный fallback или структурированный комментарий о допустимости игнорирования.',
+    },
+  ];
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const rawLine = lines[i];
+    const trimmed = rawLine.trim();
+    if (!trimmed) continue;
+    for (const rule of rules) {
+      if (rule.skipFiles && rule.skipFiles.test(filePath)) continue;
+      if (rule.pattern.test(rawLine)) {
+        findings.push({
+          id: `${rule.code}:${filePath}:${i + 1}`,
+          severity: rule.severity,
+          title: rule.title,
+          file: filePath,
+          line: i + 1,
+          evidence: scrubTraceString(trimmed).slice(0, 220),
+          impact: rule.impact,
+          recommendation: rule.recommendation,
+        });
+      }
+    }
+    if (findings.length >= 25) break;
+  }
+  return findings;
+}
+
 function buildDefaultPhaseExecutors(
   rootDir: string,
   runtimeOptions?: { allowSideEffects?: boolean; allowCriticalActions?: boolean },
@@ -641,11 +762,10 @@ function buildDefaultPhaseExecutors(
       throwIfAborted(ctx.signal);
       const confirmedReadFiles: string[] = [];
       let toolCallsUsed = 0;
-
-      // Phase 1 / Discovery-style analysis or subsequent analysis over existing artifacts
+      const expectsAnalysisReport = ctx.phase.expected_outputs.some((out) => out.id === 'analysis_report');
       const hasExistingManifest = isPlainObject(ctx.artifacts.context_manifest);
 
-      if (!hasExistingManifest && ctx.projectId) {
+      if ((!hasExistingManifest || expectsAnalysisReport) && ctx.projectId) {
         const project = getProjectById(ctx.projectId);
         if (!project) {
           return {
@@ -655,30 +775,110 @@ function buildDefaultPhaseExecutors(
           };
         }
         const canRead = isProjectToolAllowed(ctx.projectId, 'read_file');
-        const files = canRead ? listProjectFiles(ctx.projectId, 40) : [];
-        if (canRead) toolCallsUsed += 1;
+        const limitations: string[] = [];
+        let files: Array<{ path: string; language: string; sizeBytes: number }> = [];
 
-        const maxReadCount = Math.min(5, Math.max(0, ctx.budgetsRemaining.toolCalls - toolCallsUsed));
+        if (canRead && ctx.budgetsRemaining.toolCalls > 0) {
+          const listRes = await executeThroughControlLayer({
+            executionAttemptId: ctx.executionAttemptId ?? ctx.runId,
+            snapshotId: ctx.snapshotId ?? null,
+            phaseId: ctx.phase.id,
+            operationId: 'fs.project.list_files',
+            projectId: ctx.projectId,
+            args: { projectId: ctx.projectId, limit: expectsAnalysisReport ? 80 : 40 },
+            authorizationContext: {
+              readOnlyPhase: ctx.phase.read_only,
+              mode: ctx.phase.mode,
+              allowSideEffects: false,
+              allowCriticalActions: false,
+              admission: ctx.admission,
+            },
+            budgetsRemaining: { toolCalls: Math.max(0, ctx.budgetsRemaining.toolCalls - toolCallsUsed) },
+            signal: ctx.signal,
+            rootDir,
+          });
+          if (!listRes.idempotentReplay) toolCallsUsed += 1;
+          if (listRes.status === 'cancelled') {
+            return {
+              status: 'cancelled',
+              summary: listRes.error || 'Инвентаризация файлов отменена.',
+              toolCallsUsed,
+              error: listRes.error,
+            };
+          }
+          if (listRes.ok && listRes.data && Array.isArray(listRes.data.files)) {
+            files = listRes.data.files as Array<{ path: string; language: string; sizeBytes: number }>;
+          } else {
+            limitations.push(listRes.error || 'Control Layer не выдал список файлов проекта.');
+          }
+        } else if (!canRead) {
+          limitations.push('Чтение файлов (read_file) отключено в настройках проекта.');
+        }
+
+        const prioritized = expectsAnalysisReport ? prioritizeAuditFiles(files) : files;
+        const maxReadCount = Math.min(expectsAnalysisReport ? 12 : 5, Math.max(0, ctx.budgetsRemaining.toolCalls - toolCallsUsed));
         const excerpts: Array<{ path: string; language: string; sizeBytes: number; preview: string }> = [];
+        const allFindings: StaticAuditFinding[] = [];
 
         if (canRead && maxReadCount > 0) {
-          for (const file of files.slice(0, maxReadCount)) {
+          for (const file of prioritized) {
+            if (confirmedReadFiles.length >= maxReadCount) break;
             throwIfAborted(ctx.signal);
-            if (file.sizeBytes > 256 * 1024) continue;
-            try {
-              const read = readProjectFile(ctx.projectId, file.path, ctx.signal);
-              confirmedReadFiles.push(read.path);
-              toolCallsUsed += 1;
-              excerpts.push({
-                path: read.path,
-                language: file.language,
-                sizeBytes: file.sizeBytes,
-                preview: read.content.slice(0, 600),
-              });
-            } catch {
-              throwIfAborted(ctx.signal);
+            if (file.sizeBytes > 256 * 1024) {
+              limitations.push(`Файл ${file.path} пропущен (размер > 256 KiB).`);
+              continue;
+            }
+            const readRes = await executeThroughControlLayer({
+              executionAttemptId: ctx.executionAttemptId ?? ctx.runId,
+              snapshotId: ctx.snapshotId ?? null,
+              phaseId: ctx.phase.id,
+              operationId: 'fs.project.read_file',
+              projectId: ctx.projectId,
+              args: { projectId: ctx.projectId, path: file.path },
+              authorizationContext: {
+                readOnlyPhase: ctx.phase.read_only,
+                mode: ctx.phase.mode,
+                allowSideEffects: false,
+                allowCriticalActions: false,
+                admission: ctx.admission,
+              },
+              budgetsRemaining: { toolCalls: Math.max(0, ctx.budgetsRemaining.toolCalls - toolCallsUsed) },
+              signal: ctx.signal,
+              rootDir,
+            });
+            if (!readRes.idempotentReplay) toolCallsUsed += 1;
+            if (readRes.status === 'cancelled') {
+              return {
+                status: 'cancelled',
+                summary: readRes.error || 'Чтение файла отменено.',
+                confirmedReadFiles,
+                toolCallsUsed,
+                error: readRes.error,
+              };
+            }
+            if (!readRes.ok || !readRes.data) {
+              if (readRes.error) limitations.push(`${file.path}: ${readRes.error}`);
+              continue;
+            }
+            const readPath = String(readRes.data.path ?? file.path);
+            const readContent = String(readRes.data.content ?? '');
+            confirmedReadFiles.push(readPath);
+            excerpts.push({
+              path: readPath,
+              language: file.language,
+              sizeBytes: file.sizeBytes,
+              preview: readContent.slice(0, 600),
+            });
+            if (expectsAnalysisReport) {
+              allFindings.push(...inspectCodeContentForDefects(readPath, readContent));
             }
           }
+        }
+
+        if (files.length > confirmedReadFiles.length) {
+          limitations.push(
+            `Прочитано ${confirmedReadFiles.length} из ${files.length} перечисленных файлов (в рамках бюджета tool_calls).`,
+          );
         }
 
         const contextManifest = {
@@ -691,17 +891,36 @@ function buildDefaultPhaseExecutors(
           objective: String(ctx.context.objective ?? ''),
         };
 
+        const analysisReport = expectsAnalysisReport
+          ? {
+              phaseId: ctx.phase.id,
+              roleId: ctx.admission.roleId,
+              objective: String(ctx.context.objective ?? ''),
+              totalListedFiles: files.length,
+              inspectedFilesCount: confirmedReadFiles.length,
+              inspectedFiles: confirmedReadFiles,
+              findings: allFindings.slice(0, 50),
+              limitations,
+              summary: canRead
+                ? `Статический read-only аудит «${project.name}»: перечислено ${files.length} файлов, прочитано ${confirmedReadFiles.length}, найдено замечаний: ${allFindings.length}.`
+                : `Инспекция проекта «${project.name}» ограничена: чтение файлов (read_file) отключено.`,
+            }
+          : undefined;
+
         return {
           status: 'completed',
-          summary: canRead
-            ? `Контекст проекта «${project.name}» собран: ${files.length} файлов в списке, прочитано ${confirmedReadFiles.length}.`
-            : `Инспекция проекта «${project.name}» ограничена: чтение файлов (read_file) отключено.`,
+          summary: analysisReport
+            ? analysisReport.summary
+            : canRead
+              ? `Контекст проекта «${project.name}» собран: ${files.length} файлов в списке, прочитано ${confirmedReadFiles.length}.`
+              : `Инспекция проекта «${project.name}» ограничена: чтение файлов (read_file) отключено.`,
           confirmedReadFiles,
           toolCallsUsed,
           artifactsPatch: {
             context_manifest: contextManifest,
             files_read: confirmedReadFiles,
-            [`phase_${ctx.phase.id}`]: contextManifest,
+            ...(analysisReport ? { analysis_report: analysisReport } : {}),
+            [`phase_${ctx.phase.id}`]: analysisReport ?? contextManifest,
           },
         };
       }
@@ -713,15 +932,31 @@ function buildDefaultPhaseExecutors(
           contextKeys: Object.keys(ctx.context),
           inspectedFiles: [],
         };
+        const analysisReport = expectsAnalysisReport
+          ? {
+              phaseId: ctx.phase.id,
+              roleId: ctx.admission.roleId,
+              objective: String(ctx.context.objective ?? ''),
+              totalListedFiles: 0,
+              inspectedFilesCount: 0,
+              inspectedFiles: [],
+              findings: [],
+              limitations: ['Проект не привязан (context-only режим): файлы на диске не инспектировались.'],
+              summary: `Анализ без привязки к проекту: файлов на диске не проверялось (ключей контекста: ${contextManifest.contextKeys.length}).`,
+            }
+          : undefined;
         return {
           status: 'completed',
-          summary: `Контекст Playbook собран без привязки к проекту (ключей: ${contextManifest.contextKeys.length}).`,
+          summary: analysisReport
+            ? analysisReport.summary
+            : `Контекст Playbook собран без привязки к проекту (ключей: ${contextManifest.contextKeys.length}).`,
           confirmedReadFiles: [],
           toolCallsUsed: 0,
           artifactsPatch: {
             context_manifest: contextManifest,
             files_read: [],
-            [`phase_${ctx.phase.id}`]: contextManifest,
+            ...(analysisReport ? { analysis_report: analysisReport } : {}),
+            [`phase_${ctx.phase.id}`]: analysisReport ?? contextManifest,
           },
         };
       }
@@ -1038,6 +1273,434 @@ function buildDefaultPhaseExecutors(
 
     verification: async (ctx) => {
       throwIfAborted(ctx.signal);
+      const expectsTestReport = ctx.phase.expected_outputs.some((out) => out.id === 'test_report');
+      const expectsReviewReport = ctx.phase.expected_outputs.some((out) => out.id === 'review_report');
+
+      if (expectsTestReport) {
+        const confirmedReadFiles: string[] = [];
+        const confirmedChecks: Array<{ command: string; exitCode: number }> = [];
+        const workerChecks: WorkerResultContract['checks'] = [];
+        const commands: Array<{
+          command: string;
+          status: 'passed' | 'failed' | 'skipped' | 'blocked';
+          exitCode: number | null;
+          durationMs: number | null;
+          output: string;
+          readOnlyVerified: boolean;
+          reason?: string;
+        }> = [];
+        const limitations: string[] = [];
+        let toolCallsUsed = 0;
+
+        let candidateCommand =
+          typeof ctx.context.testCommand === 'string' && ctx.context.testCommand.trim()
+            ? ctx.context.testCommand.trim()
+            : typeof ctx.context.command === 'string' && ctx.context.command.trim()
+              ? ctx.context.command.trim()
+              : '';
+        let discoveredTestScript = '';
+
+        if (ctx.projectId && isProjectToolAllowed(ctx.projectId, 'read_file') && ctx.budgetsRemaining.toolCalls > 0) {
+          const pkgRes = await executeThroughControlLayer({
+            executionAttemptId: ctx.executionAttemptId ?? ctx.runId,
+            snapshotId: ctx.snapshotId ?? null,
+            phaseId: ctx.phase.id,
+            operationId: 'fs.project.read_file',
+            projectId: ctx.projectId,
+            args: { projectId: ctx.projectId, path: 'package.json' },
+            authorizationContext: {
+              readOnlyPhase: ctx.phase.read_only,
+              mode: ctx.phase.mode,
+              allowSideEffects: false,
+              allowCriticalActions: false,
+              admission: ctx.admission,
+            },
+            budgetsRemaining: { toolCalls: Math.max(0, ctx.budgetsRemaining.toolCalls - toolCallsUsed) },
+            signal: ctx.signal,
+            rootDir,
+          });
+          if (!pkgRes.idempotentReplay) toolCallsUsed += 1;
+          if (pkgRes.ok && pkgRes.data && typeof pkgRes.data.content === 'string') {
+            confirmedReadFiles.push(String(pkgRes.data.path ?? 'package.json'));
+            try {
+              const pkgJson = JSON.parse(pkgRes.data.content) as { scripts?: Record<string, unknown> };
+              if (pkgJson.scripts && typeof pkgJson.scripts.test === 'string') {
+                discoveredTestScript = pkgJson.scripts.test.trim();
+              }
+            } catch {
+              limitations.push('Не удалось распарсить package.json для обнаружения тестового скрипта.');
+            }
+          }
+        }
+
+        if (!candidateCommand && ctx.context.runTests !== false && discoveredTestScript) {
+          if (/no test specified/i.test(discoveredTestScript)) {
+            limitations.push('В package.json отсутствует настроенный скрипт test (no test specified).');
+          } else {
+            candidateCommand = 'npm test';
+          }
+        }
+
+        if (!candidateCommand) {
+          if (limitations.length === 0) {
+            limitations.push(
+              ctx.projectId
+                ? 'Подтверждённая read-only тестовая команда не задана и не обнаружена в проекте.'
+                : 'Проект не подключён (context-only режим): запуск тестов пропущен.',
+            );
+          }
+          const testReport = {
+            phaseId: ctx.phase.id,
+            roleId: ctx.admission.roleId,
+            status: 'skipped' as const,
+            commands,
+            limitations,
+            summary: `Выполнение тестов пропущено: ${limitations[0]}`,
+          };
+          return {
+            status: 'completed',
+            summary: testReport.summary,
+            confirmedReadFiles,
+            confirmedChecks,
+            toolCallsUsed,
+            artifactsPatch: {
+              test_report: testReport,
+              [`phase_${ctx.phase.id}`]: testReport,
+            },
+          };
+        }
+
+        const cmdSafety = validateReadOnlyAuditCommand(candidateCommand);
+        const canExecProjectCommand = Boolean(ctx.projectId && isProjectToolAllowed(ctx.projectId, 'run_command'));
+        const canRunVerifiedSideEffect = runtimeOptions?.allowSideEffects === true;
+
+        if (!cmdSafety.safe) {
+          // Record the policy block through Control Layer in Decision Trace without executing
+          if (ctx.projectId) {
+            await executeThroughControlLayer({
+              executionAttemptId: ctx.executionAttemptId ?? ctx.runId,
+              snapshotId: ctx.snapshotId ?? null,
+              phaseId: ctx.phase.id,
+              operationId: 'process.project.exec',
+              projectId: ctx.projectId,
+              args: { projectId: ctx.projectId, command: candidateCommand },
+              authorizationContext: {
+                readOnlyPhase: ctx.phase.read_only,
+                readOnlyVerifiedCommand: false,
+                mode: ctx.phase.mode,
+                allowSideEffects: false,
+                allowCriticalActions: false,
+                admission: ctx.admission,
+              },
+              budgetsRemaining: { toolCalls: Math.max(0, ctx.budgetsRemaining.toolCalls - toolCallsUsed) },
+              signal: ctx.signal,
+              rootDir,
+            });
+          }
+          limitations.push(`Команда "${candidateCommand}" заблокирована: ${cmdSafety.reason}`);
+          commands.push({
+            command: candidateCommand,
+            status: 'blocked',
+            exitCode: null,
+            durationMs: null,
+            output: '',
+            readOnlyVerified: false,
+            reason: cmdSafety.reason,
+          });
+          const testReport = {
+            phaseId: ctx.phase.id,
+            roleId: ctx.admission.roleId,
+            status: 'blocked' as const,
+            commands,
+            limitations,
+            summary: `Команда проверки отклонена политикой read-only аудита: ${cmdSafety.reason}`,
+          };
+          return {
+            status: ctx.context.strictTestExecution === true ? 'blocked' : 'completed',
+            summary: testReport.summary,
+            confirmedReadFiles,
+            confirmedChecks,
+            toolCallsUsed,
+            artifactsPatch: {
+              test_report: testReport,
+              [`phase_${ctx.phase.id}`]: testReport,
+            },
+            ...(ctx.context.strictTestExecution === true ? { error: testReport.summary } : {}),
+          };
+        }
+
+        if (!canExecProjectCommand || !canRunVerifiedSideEffect) {
+          const blockReason = !canExecProjectCommand
+            ? 'Инструмент run_command отключён в настройках проекта.'
+            : 'Запуск проверочной команды требует разрешения allowSideEffects=true.';
+          limitations.push(blockReason);
+          commands.push({
+            command: cmdSafety.normalizedCommand,
+            status: 'blocked',
+            exitCode: null,
+            durationMs: null,
+            output: '',
+            readOnlyVerified: true,
+            reason: blockReason,
+          });
+          const testReport = {
+            phaseId: ctx.phase.id,
+            roleId: ctx.admission.roleId,
+            status: 'blocked' as const,
+            commands,
+            limitations,
+            summary: `Read-only проверка "${cmdSafety.normalizedCommand}" не запущена: ${blockReason}`,
+          };
+          return {
+            status: 'completed',
+            summary: testReport.summary,
+            confirmedReadFiles,
+            confirmedChecks,
+            toolCallsUsed,
+            artifactsPatch: {
+              test_report: testReport,
+              [`phase_${ctx.phase.id}`]: testReport,
+            },
+          };
+        }
+
+        const clTestRes = await executeThroughControlLayer({
+          executionAttemptId: ctx.executionAttemptId ?? ctx.runId,
+          snapshotId: ctx.snapshotId ?? null,
+          phaseId: ctx.phase.id,
+          operationId: 'process.project.exec',
+          projectId: ctx.projectId,
+          args: {
+            projectId: ctx.projectId ?? '',
+            command: cmdSafety.normalizedCommand,
+            timeoutMs: typeof ctx.context.testTimeoutMs === 'number' ? ctx.context.testTimeoutMs : 30_000,
+          },
+          authorizationContext: {
+            readOnlyPhase: ctx.phase.read_only,
+            readOnlyVerifiedCommand: true,
+            mode: ctx.phase.mode,
+            allowSideEffects: true,
+            allowCriticalActions: false,
+            admission: ctx.admission,
+          },
+          budgetsRemaining: { toolCalls: Math.max(0, ctx.budgetsRemaining.toolCalls - toolCallsUsed) },
+          signal: ctx.signal,
+          rootDir,
+          summary: `Code Audit read-only test verification (${ctx.phase.id})`,
+        });
+
+        if (clTestRes.status === 'cancelled') {
+          return {
+            status: 'cancelled',
+            summary: clTestRes.error || 'Выполнение проверочных тестов отменено.',
+            confirmedReadFiles,
+            confirmedChecks,
+            toolCallsUsed,
+            error: clTestRes.error,
+          };
+        }
+
+        if (clTestRes.data && typeof clTestRes.data.exitCode === 'number') {
+          if (!clTestRes.idempotentReplay) toolCallsUsed += 1;
+          const cmdStr = String(clTestRes.data.command ?? cmdSafety.normalizedCommand);
+          const exitCode = Number(clTestRes.data.exitCode);
+          const stdout = String(clTestRes.data.stdout ?? '');
+          const stderr = String(clTestRes.data.stderr ?? '');
+          const combinedOutput = [stdout, stderr].filter(Boolean).join('\n').slice(0, 2000);
+          const passed = clTestRes.ok && exitCode === 0;
+          confirmedChecks.push({ command: cmdStr, exitCode });
+          workerChecks.push({
+            command: cmdStr,
+            status: passed ? 'passed' : 'failed',
+            exitCode,
+            output: combinedOutput.slice(0, 500),
+          });
+          commands.push({
+            command: cmdStr,
+            status: passed ? 'passed' : 'failed',
+            exitCode,
+            durationMs: Number(clTestRes.data.durationMs ?? clTestRes.durationMs),
+            output: scrubTraceString(combinedOutput),
+            readOnlyVerified: true,
+          });
+          if (!passed) {
+            limitations.push(`Проверочная команда "${cmdStr}" завершилась с exitCode=${exitCode}.`);
+          }
+          const testReport = {
+            phaseId: ctx.phase.id,
+            roleId: ctx.admission.roleId,
+            status: passed ? ('passed' as const) : ('failed' as const),
+            commands,
+            limitations,
+            summary: passed
+              ? `Read-only проверка "${cmdStr}" успешно пройдена (exitCode=0).`
+              : `Read-only проверка "${cmdStr}" выявила падение (exitCode=${exitCode}).`,
+          };
+          return {
+            status: 'completed',
+            summary: testReport.summary,
+            confirmedReadFiles,
+            confirmedChecks,
+            toolCallsUsed,
+            workerResult: { checks: workerChecks },
+            artifactsPatch: {
+              test_report: testReport,
+              [`phase_${ctx.phase.id}`]: testReport,
+            },
+          };
+        }
+
+        const fallbackReason = clTestRes.error || 'Control Layer не допустил запуск проверочной команды.';
+        limitations.push(fallbackReason);
+        commands.push({
+          command: cmdSafety.normalizedCommand,
+          status: 'blocked',
+          exitCode: null,
+          durationMs: clTestRes.durationMs,
+          output: '',
+          readOnlyVerified: true,
+          reason: fallbackReason,
+        });
+        const blockedTestReport = {
+          phaseId: ctx.phase.id,
+          roleId: ctx.admission.roleId,
+          status: 'blocked' as const,
+          commands,
+          limitations,
+          summary: `Запуск проверки "${cmdSafety.normalizedCommand}" заблокирован: ${fallbackReason}`,
+        };
+        return {
+          status: 'completed',
+          summary: blockedTestReport.summary,
+          confirmedReadFiles,
+          confirmedChecks,
+          toolCallsUsed,
+          artifactsPatch: {
+            test_report: blockedTestReport,
+            [`phase_${ctx.phase.id}`]: blockedTestReport,
+          },
+        };
+      }
+
+      if (expectsReviewReport) {
+        const analysisReport = isPlainObject(ctx.artifacts.analysis_report) ? ctx.artifacts.analysis_report : null;
+        const testReport = isPlainObject(ctx.artifacts.test_report) ? ctx.artifacts.test_report : null;
+        const filesRead = Array.isArray(ctx.artifacts.files_read)
+          ? ctx.artifacts.files_read.filter((p): p is string => typeof p === 'string')
+          : [];
+        const verifiedFileSet = new Set(filesRead);
+
+        const rawFindings = analysisReport && Array.isArray(analysisReport.findings)
+          ? (analysisReport.findings as Array<Record<string, unknown>>)
+          : [];
+        const confirmedDefects: Array<Record<string, unknown>> = [];
+        const falsePositivesFiltered: Array<Record<string, unknown>> = [];
+        const severityWeight: Record<string, number> = {
+          critical: 5,
+          high: 4,
+          medium: 3,
+          low: 2,
+          info: 1,
+        };
+
+        for (const item of rawFindings) {
+          const fileRef = typeof item.file === 'string' ? item.file : '';
+          const evidence = typeof item.evidence === 'string' ? item.evidence.trim() : '';
+          if (!fileRef || !verifiedFileSet.has(fileRef) || !evidence) {
+            falsePositivesFiltered.push({
+              ...item,
+              filterReason: !fileRef || !verifiedFileSet.has(fileRef)
+                ? 'Файл не подтверждён в списке реально прочитанных файлов (files_read).'
+                : 'Отсутствует подтверждающий фрагмент evidence.',
+            });
+          } else {
+            confirmedDefects.push(item);
+          }
+        }
+
+        confirmedDefects.sort(
+          (a, b) =>
+            (severityWeight[String(b.severity ?? 'info')] ?? 0) -
+            (severityWeight[String(a.severity ?? 'info')] ?? 0),
+        );
+
+        const hypothesesAndRisks: string[] = [];
+        const residualRisks: string[] = [];
+        const priorities: string[] = [];
+
+        const analysisLimitations = analysisReport && Array.isArray(analysisReport.limitations)
+          ? analysisReport.limitations.filter((x): x is string => typeof x === 'string')
+          : [];
+        const testLimitations = testReport && Array.isArray(testReport.limitations)
+          ? testReport.limitations.filter((x): x is string => typeof x === 'string')
+          : [];
+        const testStatus = testReport && typeof testReport.status === 'string' ? testReport.status : 'missing';
+
+        for (const lim of analysisLimitations) {
+          residualRisks.push(lim);
+        }
+        if (testStatus === 'skipped' || testStatus === 'blocked') {
+          hypothesesAndRisks.push(`Тестовое покрытие не подтверждено выполнением (status=${testStatus}).`);
+          residualRisks.push(...testLimitations);
+        } else if (testStatus === 'failed') {
+          priorities.push('P0: Устранить падение автотестов, зафиксированное в test_report.');
+        }
+
+        for (const defect of confirmedDefects) {
+          const sev = String(defect.severity ?? 'medium');
+          const prefix = sev === 'critical' || sev === 'high' ? 'P0/P1' : 'P2';
+          priorities.push(`${prefix}: ${String(defect.title ?? 'Дефект')} (${String(defect.file)}:${String(defect.line ?? '?')})`);
+        }
+        if (priorities.length === 0) {
+          priorities.push('Критических подтверждённых дефектов по проверенным файлам не обнаружено.');
+        }
+        if (residualRisks.length === 0) {
+          residualRisks.push('В проверенном read-only контуре непокрытых ограничений не зафиксировано.');
+        }
+
+        const completenessPassed = Boolean(analysisReport && testReport);
+        const reportLines = [
+          `## Code Audit — Итоговый отчёт (\`${ctx.playbook.id}\` v${ctx.playbook.version})`,
+          `- Run ID: \`${ctx.runId}\``,
+          `- Цель: ${String(ctx.context.objective ?? 'не указана')}`,
+          `- Проверено файлов (read-only): **${filesRead.length}**`,
+          `- Подтверждённых дефектов: **${confirmedDefects.length}** (отфильтровано ложных/неподтверждённых: **${falsePositivesFiltered.length}**)`,
+          `- Статус тестов: **${testStatus}**`,
+          `- Приоритеты:`,
+          ...priorities.slice(0, 8).map((p) => `  - ${p}`),
+          `- Остаточные риски и ограничения:`,
+          ...residualRisks.slice(0, 8).map((r) => `  - ${r}`),
+        ];
+        const finalReport = reportLines.join('\n');
+
+        const reviewReport = {
+          phaseId: ctx.phase.id,
+          roleId: ctx.admission.roleId,
+          completenessPassed,
+          confirmedDefects,
+          hypothesesAndRisks,
+          falsePositivesFiltered,
+          priorities,
+          residualRisks,
+          summary: `Ревью аудита (${ctx.admission.roleId}): подтверждено дефектов ${confirmedDefects.length}, отфильтровано ${falsePositivesFiltered.length}, тест-статус ${testStatus}.`,
+          finalReport,
+        };
+
+        return {
+          status: completenessPassed ? 'completed' : 'failed',
+          summary: reviewReport.summary,
+          confirmedReadFiles: [],
+          toolCallsUsed: 0,
+          artifactsPatch: {
+            verification_passed: completenessPassed,
+            review_report: reviewReport,
+            final_report: finalReport,
+            [`phase_${ctx.phase.id}`]: reviewReport,
+          },
+          ...(completenessPassed ? {} : { error: 'Недостаточно обязательных артефактов Code Audit (analysis_report / test_report).' }),
+        };
+      }
+
       const manifest = isPlainObject(ctx.artifacts.context_manifest) ? ctx.artifacts.context_manifest : null;
       const analysis = isPlainObject(ctx.artifacts.analysis_summary) ? ctx.artifacts.analysis_summary : null;
       const filesRead = Array.isArray(ctx.artifacts.files_read)

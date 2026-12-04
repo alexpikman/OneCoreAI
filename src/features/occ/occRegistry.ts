@@ -1027,7 +1027,7 @@ export const OCC_SCENARIOS: OccScenarioDefinition[] = [
         plainExplanation: 'Dispatcher проверяет getEffectiveRoleContracts() и modelTier каждой роли перед передачей задачи.',
         inputs: 'subtask, roleContracts',
         outputs: 'Выбор модели и разрешение возможностей',
-        contractsAndRules: ['getEffectiveRoleContracts()', 'reviewer -> analyst alias'],
+        contractsAndRules: ['getEffectiveRoleContracts()', 'role.reviewer'],
         files: ['server/orchestration/roleContracts.ts', 'server/orchestration/playbookEngine.ts'],
         statusTag: 'gate',
       },

@@ -203,7 +203,7 @@ export function buildAgentToolsRegistry(rootDir: string): AgentToolsRegistryPayl
       },
       subagentCapability: 'list_files',
       subagentAccessMode: 'read-only',
-      subagentAccessNote: 'Доступно всем 10 встроенным ролям субагентов при активном разрешении проекта read_file.',
+      subagentAccessNote: 'Доступно всем 11 встроенным ролям субагентов при активном разрешении проекта read_file.',
       interactionSchema: {
         operationId: 'fs.project.list_files',
         protocol: 'OpenAI Function Calling (tools) / Deterministic Team Discovery',
@@ -269,7 +269,7 @@ export function buildAgentToolsRegistry(rootDir: string): AgentToolsRegistryPayl
       },
       subagentCapability: 'read_file',
       subagentAccessMode: 'read-only',
-      subagentAccessNote: 'Доступно всем 10 встроенным ролям при включённом read_file; только самостоятельный вызов попадает в filesInspected.',
+      subagentAccessNote: 'Доступно всем 11 встроенным ролям при включённом read_file; только самостоятельный вызов попадает в filesInspected.',
       interactionSchema: {
         operationId: 'fs.project.read_file',
         protocol: 'OpenAI Function Calling + Evidence Registry Provenance',
@@ -346,7 +346,7 @@ export function buildAgentToolsRegistry(rootDir: string): AgentToolsRegistryPayl
       },
       subagentCapability: 'search_code',
       subagentAccessMode: 'read-only',
-      subagentAccessNote: 'Доступно всем 10 встроенным ролям при одновременном разрешении search_code и read_file.',
+      subagentAccessNote: 'Доступно всем 11 встроенным ролям при одновременном разрешении search_code и read_file.',
       interactionSchema: {
         operationId: 'fs.project.search_code',
         protocol: 'OpenAI Function Calling / Slash command /search',
@@ -740,7 +740,7 @@ export function buildAgentToolsRegistry(rootDir: string): AgentToolsRegistryPayl
       },
       subagentCapability: 'read_knowledge',
       subagentAccessMode: 'read-only',
-      subagentAccessNote: 'Доступно всем 10 ролям через capability read_knowledge; черновики (draft/review) скрыты от runtime.',
+      subagentAccessNote: 'Доступно всем 11 ролям через capability read_knowledge; черновики (draft/review) скрыты от runtime.',
       interactionSchema: {
         operationId: 'knowledge.catalog.list',
         protocol: 'OpenAI Function Calling + GET /api/knowledge',
@@ -798,7 +798,7 @@ export function buildAgentToolsRegistry(rootDir: string): AgentToolsRegistryPayl
       },
       subagentCapability: 'read_knowledge',
       subagentAccessMode: 'read-only',
-      subagentAccessNote: 'Доступно всем 10 ролям для чтения своих ролевых контрактов, процедур и протоколов.',
+      subagentAccessNote: 'Доступно всем 11 ролям для чтения своих ролевых контрактов, процедур и протоколов.',
       interactionSchema: {
         operationId: 'knowledge.document.read',
         protocol: 'OpenAI Function Calling + GET /api/knowledge/documents/:id',

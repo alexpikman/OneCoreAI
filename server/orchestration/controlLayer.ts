@@ -1,3 +1,6 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { ensureOneCoreDirs } from '../paths';
 import { isProjectToolAllowed, type ProjectTool } from '../permissionManager';
 import {
   deleteProjectFile,
@@ -26,8 +29,12 @@ import {
   type DecisionTracePolicyCheck,
 } from './decisionTrace';
 import { evaluateCriticalActionRisk, isOutsideProjectPath } from './godModeGuard';
-import { getBuiltinLinearAuditPlaybook, type PlaybookDefinition } from './playbookValidator';
-import type { PhaseAdmissionResult } from './playbookValidator';
+import {
+  getBuiltinCodeAuditPlaybook,
+  getBuiltinLinearAuditPlaybook,
+  type PhaseAdmissionResult,
+  type PlaybookDefinition,
+} from './playbookValidator';
 
 export type ExecutionFailureCategory =
   | 'validation_failure'
@@ -52,6 +59,8 @@ export interface ResolvedExecutionIntent {
 export interface AuthorizationEvaluationInput {
   projectId?: string;
   readOnlyPhase?: boolean;
+  readOnlyVerifiedCommand?: boolean;
+  command?: string;
   mode?: string;
   allowSideEffects?: boolean;
   allowCriticalActions?: boolean;
@@ -78,6 +87,7 @@ export interface ControlLayerExecutionInput {
   contextHash?: string;
   authorizationContext?: {
     readOnlyPhase?: boolean;
+    readOnlyVerifiedCommand?: boolean;
     mode?: string;
     allowSideEffects?: boolean;
     allowCriticalActions?: boolean;
@@ -128,6 +138,138 @@ interface CachedIdempotentEntry {
 }
 
 const idempotencyCache = new Map<string, CachedIdempotentEntry>();
+let loadedIdempotencyPath: string | null = null;
+
+function getIdempotencyFilePath(): string {
+  return path.join(ensureOneCoreDirs().home, 'control-layer-idempotency.json');
+}
+
+function ensureIdempotencyLoaded(): void {
+  const currentPath = getIdempotencyFilePath();
+  if (loadedIdempotencyPath === currentPath) {
+    const now = Date.now();
+    for (const [key, entry] of idempotencyCache) {
+      if (entry.expiresAtMs <= now) idempotencyCache.delete(key);
+    }
+    return;
+  }
+  loadedIdempotencyPath = currentPath;
+  idempotencyCache.clear();
+  if (!fs.existsSync(currentPath)) return;
+  try {
+    const parsed = JSON.parse(fs.readFileSync(currentPath, 'utf-8')) as Record<string, CachedIdempotentEntry>;
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      const now = Date.now();
+      for (const [key, entry] of Object.entries(parsed)) {
+        if (
+          entry &&
+          typeof entry.argsHash === 'string' &&
+          typeof entry.expiresAtMs === 'number' &&
+          entry.expiresAtMs > now &&
+          entry.result &&
+          typeof entry.result === 'object'
+        ) {
+          idempotencyCache.set(key, entry);
+        }
+      }
+    }
+  } catch {
+    idempotencyCache.clear();
+  }
+}
+
+function persistIdempotencyCache(): void {
+  const filePath = getIdempotencyFilePath();
+  loadedIdempotencyPath = filePath;
+  const now = Date.now();
+  for (const [key, entry] of idempotencyCache) {
+    if (entry.expiresAtMs <= now) idempotencyCache.delete(key);
+  }
+  const serialized: Record<string, CachedIdempotentEntry> = {};
+  for (const [key, entry] of idempotencyCache) {
+    serialized[key] = entry;
+  }
+  const dir = path.dirname(filePath);
+  if (!fs.existsSync(dir)) {
+    fs.mkdirSync(dir, { recursive: true });
+  }
+  const tmp = `${filePath}.${process.pid}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(serialized), 'utf-8');
+  fs.renameSync(tmp, filePath);
+}
+
+export function clearControlLayerIdempotencyCacheForTests(removePersistedFile = true): void {
+  idempotencyCache.clear();
+  loadedIdempotencyPath = null;
+  if (removePersistedFile) {
+    const filePath = getIdempotencyFilePath();
+    if (fs.existsSync(filePath)) {
+      fs.rmSync(filePath, { force: true });
+    }
+  }
+}
+
+const READ_ONLY_AUDIT_ALLOWLIST: RegExp[] = [
+  /^npm\s+test(?:\s|$)/i,
+  /^npm\s+run\s+(?:test|lint|typecheck|check|check:encoding|diagnose:agent-docs|audit:ci|test:[a-z0-9:_-]+)(?:\s|$)/i,
+  /^npx\s+(?:tsc\s+--noEmit|vitest\s+run|jest|eslint)(?:\s|$)/i,
+  /^node\s+--test(?:\s|$)/i,
+  /^pytest(?:\s|$)/i,
+  /^cargo\s+(?:test|check)(?:\s|$)/i,
+  /^go\s+test(?:\s|$)/i,
+  /^python3?\s+-m\s+(?:unittest|pytest)(?:\s|$)/i,
+];
+
+const READ_ONLY_FORBIDDEN_FLAGS_RE =
+  /(?:^|\s)(?:--write|--fix|-w|-u|--update|--update-snapshots|--delete|--install)(?:\s|=|$)/i;
+
+export function validateReadOnlyAuditCommand(rawCommand: string): {
+  safe: boolean;
+  normalizedCommand: string;
+  reason: string;
+} {
+  const normalizedCommand = rawCommand.trim();
+  if (!normalizedCommand) {
+    return {
+      safe: false,
+      normalizedCommand: '',
+      reason: 'Пустая команда не может быть подтверждена как read-only.',
+    };
+  }
+  if (/[\n\r;|&<>`]|\$\(/.test(normalizedCommand)) {
+    return {
+      safe: false,
+      normalizedCommand,
+      reason: 'Запрещены цепочки команд, подстановка shell и перенаправления ввода-вывода.',
+    };
+  }
+  if (/\b(?:install|update|upgrade|migrate|rm|rmdir|del|curl|wget|git\s+(?:commit|push|reset|checkout|clean))\b/i.test(normalizedCommand)) {
+    return {
+      safe: false,
+      normalizedCommand,
+      reason: 'Команда содержит потенциально мутирующий или сетевой глагол.',
+    };
+  }
+  if (READ_ONLY_FORBIDDEN_FLAGS_RE.test(normalizedCommand)) {
+    return {
+      safe: false,
+      normalizedCommand,
+      reason: 'Команда содержит флаг записи или обновления (--write/--fix/--update).',
+    };
+  }
+  if (!READ_ONLY_AUDIT_ALLOWLIST.some((re) => re.test(normalizedCommand))) {
+    return {
+      safe: false,
+      normalizedCommand,
+      reason: 'Команда не входит в allowlist безопасных read-only тестовых и статических проверок.',
+    };
+  }
+  return {
+    safe: true,
+    normalizedCommand,
+    reason: 'Команда прошла проверку allowlist как read-only тестовая или typecheck-проверка.',
+  };
+}
 
 const INTENT_RULES: Array<{ id: string; version: string; keywords: RegExp; weight: number }> = [
   { id: 'intent.code_audit', version: '1.0.0', keywords: /\b(audit|review|inspect|analyze|аудит|провер|анализ|инспекц|ревью)\b/i, weight: 0.9 },
@@ -201,7 +343,10 @@ export function selectPlaybookForIntent(input: {
   candidates: DecisionTraceAlternative[];
   reason: string;
 } {
-  const pool = input.candidates && input.candidates.length > 0 ? input.candidates : [getBuiltinLinearAuditPlaybook()];
+  const pool =
+    input.candidates && input.candidates.length > 0
+      ? input.candidates
+      : [getBuiltinCodeAuditPlaybook(), getBuiltinLinearAuditPlaybook()];
   const scored = pool.map((pb) => {
     const exactId = pb.intent.id === input.intent.id;
     const statusBonus = pb.status === 'approved' ? 0.3 : 0.1;
@@ -238,6 +383,13 @@ export function evaluateAuthorization(input: AuthorizationEvaluationInput): Auth
       eff.type === 'process.exec' ||
       eff.type === 'external.side_effect',
   );
+  const commandText = typeof input.command === 'string' ? input.command : '';
+  const isVerifiedReadOnlyExec =
+    input.operation.operation_id === 'process.project.exec' &&
+    input.readOnlyVerifiedCommand === true &&
+    input.mode === 'mode.verify' &&
+    (input.admission?.contract?.roleKey === 'tester' || input.admission?.contract?.roleKey === 'qa') &&
+    validateReadOnlyAuditCommand(commandText).safe;
 
   // 1. GlobalPolicy: resource revocation & global limits
   if (Array.isArray(input.revokedResources) && input.revokedResources.length > 0) {
@@ -253,8 +405,8 @@ export function evaluateAuthorization(input: AuthorizationEvaluationInput): Auth
     reason: 'GlobalPolicy: активных отзывов доступа нет.',
   });
 
-  // 2. ModeRestrictions: mode.read / mode.verify cannot mutate
-  if (hasMutatingEffect && (input.mode === 'mode.read' || input.mode === 'mode.verify')) {
+  // 2. ModeRestrictions: mode.read cannot mutate; mode.verify only permits verified read-only test commands for tester/qa
+  if (hasMutatingEffect && (input.mode === 'mode.read' || (input.mode === 'mode.verify' && !isVerifiedReadOnlyExec))) {
     const reason = `ModeRestrictions deny: режим "${input.mode}" не допускает мутирующих эффектов (${formatEffectsList(input.declaredEffects).join(', ')}).`;
     checks.push({ gate: 'authorization', outcome: 'deny', rule_id: 'mode.read_only_enforcement', policy_version: '1.0.0', reason });
     return { allowed: false, failureCategory: 'authorization_denial', reason, checks };
@@ -264,11 +416,13 @@ export function evaluateAuthorization(input: AuthorizationEvaluationInput): Auth
     outcome: 'allow',
     rule_id: 'mode.restrictions',
     policy_version: '1.0.0',
-    reason: `ModeRestrictions (${input.mode || 'default'}) совместим с заявленными эффектами.`,
+    reason: isVerifiedReadOnlyExec
+      ? `ModeRestrictions (mode.verify) допускает подтверждённую read-only тестовую команду.`
+      : `ModeRestrictions (${input.mode || 'default'}) совместим с заявленными эффектами.`,
   });
 
   // 3. PlaybookRestrictions: read_only phase + role admission + capabilities
-  if (hasMutatingEffect && input.readOnlyPhase) {
+  if (hasMutatingEffect && input.readOnlyPhase && !isVerifiedReadOnlyExec) {
     const reason = `PlaybookRestrictions deny: фаза помечена read_only=true и не может выполнять ${input.operation.operation_id}.`;
     checks.push({ gate: 'authorization', outcome: 'deny', rule_id: 'playbook.read_only_phase', policy_version: '1.0.0', reason });
     return { allowed: false, failureCategory: 'authorization_denial', reason, checks };
@@ -280,7 +434,7 @@ export function evaluateAuthorization(input: AuthorizationEvaluationInput): Auth
       checks.push({ gate: 'authorization', outcome: 'deny', rule_id: 'playbook.role_admission', policy_version: '1.0.0', reason });
       return { allowed: false, failureCategory: 'authorization_denial', reason, checks };
     }
-    if (hasMutatingEffect && input.admission.contract?.readOnly) {
+    if (hasMutatingEffect && input.admission.contract?.readOnly && !isVerifiedReadOnlyExec) {
       const reason = `PlaybookRestrictions deny: контракт роли "${input.admission.roleId}" имеет readOnly=true.`;
       checks.push({ gate: 'authorization', outcome: 'deny', rule_id: 'role.read_only_contract', policy_version: '1.0.0', reason });
       return { allowed: false, failureCategory: 'authorization_denial', reason, checks };
@@ -514,6 +668,8 @@ export async function executeThroughControlLayer(
   const auth = evaluateAuthorization({
     projectId: input.projectId,
     readOnlyPhase: input.authorizationContext?.readOnlyPhase,
+    readOnlyVerifiedCommand: input.authorizationContext?.readOnlyVerifiedCommand,
+    command: typeof input.args.command === 'string' ? input.args.command : undefined,
     mode: input.authorizationContext?.mode,
     allowSideEffects: input.authorizationContext?.allowSideEffects,
     allowCriticalActions: input.authorizationContext?.allowCriticalActions,
@@ -742,6 +898,7 @@ export async function executeThroughControlLayer(
       : undefined);
 
   if (effectiveIdemKey && operation.idempotency.supported) {
+    ensureIdempotencyLoaded();
     const cached = idempotencyCache.get(effectiveIdemKey);
     if (cached && Date.now() < cached.expiresAtMs) {
       if (cached.argsHash !== argsHash) {
@@ -1037,6 +1194,7 @@ export async function executeThroughControlLayer(
   };
 
   if (effectiveIdemKey && operation.idempotency.supported) {
+    ensureIdempotencyLoaded();
     const ttlMs = Math.max(1000, operation.idempotency.ttl_ms ?? 30_000);
     idempotencyCache.set(effectiveIdemKey, {
       argsHash,
@@ -1047,6 +1205,11 @@ export async function executeThroughControlLayer(
       const oldest = idempotencyCache.keys().next().value;
       if (!oldest) break;
       idempotencyCache.delete(oldest);
+    }
+    try {
+      persistIdempotencyCache();
+    } catch {
+      // Do not fail completed operation if disk persistence encounters a transient error
     }
   }
 

@@ -50,7 +50,18 @@ import {
   pruneExpiredPendingConfirmations,
 } from '../server/orchestration/godModeGuard';
 import { resolveRoleContract } from '../server/orchestration/roleContracts';
-import { getBuiltinLinearAuditPlaybook, type PlaybookDefinition, validatePlaybook } from '../server/orchestration/playbookValidator';
+import {
+  clearControlLayerIdempotencyCacheForTests,
+  executeThroughControlLayer,
+  validateReadOnlyAuditCommand,
+} from '../server/orchestration/controlLayer';
+import { getDecisionTraceByAttempt } from '../server/orchestration/decisionTrace';
+import {
+  getBuiltinCodeAuditPlaybook,
+  getBuiltinLinearAuditPlaybook,
+  type PlaybookDefinition,
+  validatePlaybook,
+} from '../server/orchestration/playbookValidator';
 import {
   awaitPlaybookRun,
   cancelPlaybookRun,
@@ -5205,7 +5216,7 @@ test('tools registry exposes all system tools with subagent links, (SYS) single-
 
   assert.ok(readFile);
   assert.equal(readFile.isSysSingleSubagent, false);
-  assert.equal(readFile.subagentAccess.length, 10);
+  assert.equal(readFile.subagentAccess.length, 11);
 
   for (const tool of res.data.tools) {
     assert.equal(
@@ -9816,5 +9827,783 @@ test('Playbook Engine creates immutable Execution Snapshot and runs Dynamic Runt
       { method: 'DELETE' },
     );
     fs.rmSync(projectDir, { recursive: true, force: true });
+  }
+});
+
+test('Code Audit (playbook.code_audit) runs read-only analysis, verified test execution, false-positive filtering, and Reviewer sign-off', async () => {
+  // 1. Metadata, role independence, schema validation, and doc status
+  assert.equal(resolveRoleContract('reviewer').roleKey, 'reviewer');
+  assert.equal(resolveRoleContract('reviewer').readOnly, true);
+
+  const pbMeta = await jsonReq<{
+    ok: boolean;
+    codeAuditImplemented?: boolean;
+    codeAuditPlaybook?: PlaybookDefinition;
+  }>('/api/intelligence/playbook');
+  assert.equal(pbMeta.status, 200);
+  assert.equal(pbMeta.data.codeAuditImplemented, true);
+  assert.equal(pbMeta.data.codeAuditPlaybook?.id, 'playbook.code_audit');
+  assert.equal(pbMeta.data.codeAuditPlaybook?.status, 'approved');
+
+  const valRes = await jsonReq<{
+    ok: boolean;
+    valid: boolean;
+    graphSummary?: { phaseCount: number };
+  }>('/api/intelligence/playbook/validate', {
+    method: 'POST',
+    body: JSON.stringify({ playbookId: 'playbook.code_audit', strictSchemaRef: true }),
+  });
+  assert.equal(valRes.status, 200);
+  assert.equal(valRes.data.valid, true);
+  assert.equal(valRes.data.graphSummary?.phaseCount, 3);
+
+  const graphRes = await jsonReq<{
+    ok: boolean;
+    graph: { documentsCatalog: Array<{ path: string; status?: string }> };
+  }>('/api/system-graph');
+  assert.equal(graphRes.status, 200);
+  const catalogMap = new Map(graphRes.data.graph.documentsCatalog.map((d) => [d.path, d]));
+  assert.equal(catalogMap.get('docs/intelligence-architecture/code-audit.md')?.status, 'approved');
+  assert.equal(catalogMap.get('docs/intelligence-architecture/implementation-roadmap.md')?.status, 'draft');
+
+  // 2. Real project with deliberate vulnerabilities and a real read-only node --test script
+  const vulnProjectDir = fs.mkdtempSync(path.join(os.tmpdir(), 'onecore-code-audit-vuln-'));
+  const cleanProjectDir = fs.mkdtempSync(path.join(os.tmpdir(), 'onecore-code-audit-clean-'));
+  let vulnProjectId = '';
+  let cleanProjectId = '';
+
+  try {
+    fs.mkdirSync(path.join(vulnProjectDir, 'src'), { recursive: true });
+    fs.mkdirSync(path.join(vulnProjectDir, 'tests'), { recursive: true });
+    fs.writeFileSync(
+      path.join(vulnProjectDir, 'src', 'vuln.ts'),
+      [
+        'import { execSync } from "node:child_process";',
+        'const hardcodedKey = "sk-proj-secret1234567890abcdef1234";',
+        'export function runBad(userInput: string) {',
+        '  return eval(userInput);',
+        '}',
+        'export function htmlBad(v: string) {',
+        '  return { dangerouslySetInnerHTML: { __html: v } };',
+        '}',
+        'export { execSync, hardcodedKey };',
+      ].join('\n'),
+      'utf-8',
+    );
+    fs.writeFileSync(
+      path.join(vulnProjectDir, 'tests', 'smoke.test.mjs'),
+      `import test from 'node:test';\nimport assert from 'node:assert/strict';\ntest('smoke passes', () => { assert.equal(1 + 1, 2); });\n`,
+      'utf-8',
+    );
+    fs.writeFileSync(
+      path.join(vulnProjectDir, 'package.json'),
+      JSON.stringify({ name: 'vuln-sample', version: '1.0.0', scripts: { test: 'node --test tests/smoke.test.mjs' } }, null, 2),
+      'utf-8',
+    );
+
+    fs.mkdirSync(path.join(cleanProjectDir, 'src'), { recursive: true });
+    fs.writeFileSync(
+      path.join(cleanProjectDir, 'src', 'math.ts'),
+      'export function addNumbers(a: number, b: number): number {\n  return a + b;\n}\n',
+      'utf-8',
+    );
+
+    const createVuln = await jsonReq<{ ok: boolean; project: { id: string } }>('/api/projects', {
+      method: 'POST',
+      body: JSON.stringify({
+        name: 'Code Audit Vulnerable Sample',
+        folderSource: 'local',
+        folderPath: vulnProjectDir,
+        allowedTools: ['read_file', 'list_files', 'search_code', 'run_command'],
+      }),
+    });
+    assert.equal(createVuln.status, 201);
+    vulnProjectId = createVuln.data.project.id;
+
+    // Ensure run_command is enabled on the project (creation defaults may restrict allowedTools)
+    const enableToolsRes = await jsonReq<{ ok: boolean }>(`/api/projects/${encodeURIComponent(vulnProjectId)}`, {
+      method: 'PUT',
+      body: JSON.stringify({
+        name: 'Code Audit Vulnerable Sample',
+        folderSource: 'local',
+        folderPath: vulnProjectDir,
+        allowedTools: ['read_file', 'list_files', 'search_code', 'run_command'],
+      }),
+    });
+    assert.equal(enableToolsRes.status, 200);
+
+    const auditRunRes = await jsonReqApproved<{
+      ok: boolean;
+      run: {
+        runId: string;
+        executionAttemptId: string;
+        status: string;
+        phaseHistory: Array<{ phaseId: string; roleId: string }>;
+        artifacts: {
+          analysis_report: {
+            inspectedFilesCount: number;
+            inspectedFiles: string[];
+            findings: Array<{ file: string; line: number; evidence: string; severity: string }>;
+          };
+          test_report: {
+            status: string;
+            commands: Array<{ command: string; exitCode: number | null; readOnlyVerified: boolean }>;
+          };
+          review_report: {
+            completenessPassed: boolean;
+            confirmedDefects: Array<{ file: string; evidence: string }>;
+            falsePositivesFiltered: unknown[];
+            residualRisks: string[];
+          };
+        };
+      };
+    }>(
+      '/api/intelligence/playbook/run',
+      'agent.playbook-run',
+      `playbook.code_audit:${vulnProjectId}`,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          playbookId: 'playbook.code_audit',
+          projectId: vulnProjectId,
+          allowSideEffects: true,
+          inputs: { objective: 'Провести read-only Code Audit и прогнать тесты' },
+          context: { testCommand: 'npm test' },
+        }),
+      },
+    );
+
+    assert.equal(auditRunRes.status, 200);
+    assert.equal(auditRunRes.data.ok, true);
+    const run = auditRunRes.data.run;
+    assert.equal(run.status, 'completed');
+    assert.deepEqual(
+      run.phaseHistory.map((p) => `${p.phaseId}:${p.roleId}`),
+      ['analyze:analyst', 'test:tester', 'review:reviewer'],
+    );
+    assert.ok(run.artifacts.analysis_report.inspectedFilesCount >= 2);
+    assert.ok(run.artifacts.analysis_report.inspectedFiles.includes('src/vuln.ts'));
+    assert.ok(run.artifacts.analysis_report.findings.length >= 2);
+    const serializedEvidence = JSON.stringify(run.artifacts.analysis_report.findings);
+    assert.equal(serializedEvidence.includes('sk-proj-secret1234567890abcdef1234'), false, 'Secret must be redacted from analysis_report evidence');
+    assert.equal(run.artifacts.test_report.status, 'passed');
+    assert.equal(run.artifacts.test_report.commands[0]?.exitCode, 0);
+    assert.equal(run.artifacts.test_report.commands[0]?.readOnlyVerified, true);
+    assert.equal(run.artifacts.review_report.completenessPassed, true);
+    assert.ok(run.artifacts.review_report.confirmedDefects.length >= 2);
+
+    // Decision Trace contains intent_resolution, playbook_selection, tool_operation and execution_completed
+    const traceRes = await jsonReq<{
+      ok: boolean;
+      events: Array<{ event_type: string; tool_operation?: { operation_id?: string | null } | null }>;
+    }>(`/api/intelligence/traces/${encodeURIComponent(run.executionAttemptId)}`);
+    assert.equal(traceRes.status, 200);
+    const eventTypes = new Set(traceRes.data.events.map((e) => e.event_type));
+    assert.equal(eventTypes.has('intent_resolution'), true);
+    assert.equal(eventTypes.has('playbook_selection'), true);
+    assert.equal(eventTypes.has('tool_operation'), true);
+    assert.equal(eventTypes.has('execution_completed'), true);
+    const tracedOps = new Set(
+      traceRes.data.events.map((e) => e.tool_operation?.operation_id).filter((op): op is string => Boolean(op)),
+    );
+    assert.equal(tracedOps.has('fs.project.list_files'), true);
+    assert.equal(tracedOps.has('fs.project.read_file'), true);
+    assert.equal(tracedOps.has('process.project.exec'), true);
+
+    // 3. Unsafe mutating command must be blocked by validateReadOnlyAuditCommand & Control Layer
+    assert.equal(validateReadOnlyAuditCommand('npm install evil && rm -rf /').safe, false);
+    assert.equal(validateReadOnlyAuditCommand('npm test').safe, true);
+    const blockedCmdRun = await runPlaybook({
+      playbook: getBuiltinCodeAuditPlaybook(),
+      projectId: vulnProjectId,
+      allowSideEffects: true,
+      inputs: { objective: 'Попытка запуска мутирующей команды в Code Audit' },
+      context: { testCommand: 'npm install evil-pkg && rm -rf /tmp/x' },
+    });
+    assert.equal(blockedCmdRun.status, 'completed');
+    const blockedTestReport = blockedCmdRun.artifacts.test_report as { status: string; commands: Array<{ readOnlyVerified: boolean }> };
+    assert.equal(blockedTestReport.status, 'blocked');
+    assert.equal(blockedTestReport.commands[0]?.readOnlyVerified, false);
+
+    // 4. Reviewer phase filters unverified false-positive findings not present in files_read
+    const reviewOnlyPb: PlaybookDefinition = {
+      ...structuredClone(getBuiltinCodeAuditPlaybook()),
+      id: 'playbook.code_audit_review_filter',
+      entry_phase_id: 'review',
+      phases: [structuredClone(getBuiltinCodeAuditPlaybook().phases[2])],
+    };
+    const fpRun = await runPlaybook({
+      playbook: reviewOnlyPb,
+      projectId: vulnProjectId,
+      inputs: { objective: 'Проверка отсева ложных находок в review' },
+      initialArtifacts: {
+        files_read: ['src/vuln.ts'],
+        analysis_report: {
+          phaseId: 'analyze',
+          roleId: 'analyst',
+          inspectedFilesCount: 1,
+          inspectedFiles: ['src/vuln.ts'],
+          findings: [
+            { id: 'real-1', severity: 'high', title: 'eval call', file: 'src/vuln.ts', line: 4, evidence: 'return eval(userInput);', impact: 'RCE', recommendation: 'Remove eval' },
+            { id: 'bogus-1', severity: 'critical', title: 'Imaginary bug', file: 'src/does-not-exist.ts', line: 1, evidence: 'fabricated', impact: 'none', recommendation: 'none' },
+          ],
+          limitations: [],
+          summary: 'ok',
+        },
+        test_report: { phaseId: 'test', roleId: 'tester', status: 'skipped', commands: [], limitations: ['skipped'], summary: 'skipped' },
+      },
+    });
+    assert.equal(fpRun.status, 'completed');
+    const fpReview = fpRun.artifacts.review_report as {
+      confirmedDefects: Array<{ id: string }>;
+      falsePositivesFiltered: Array<{ id: string }>;
+    };
+    assert.deepEqual(fpReview.confirmedDefects.map((f) => f.id), ['real-1']);
+    assert.deepEqual(fpReview.falsePositivesFiltered.map((f) => f.id), ['bogus-1']);
+
+    // 5. Clean project produces zero fabricated defects
+    const createClean = await jsonReq<{ ok: boolean; project: { id: string } }>('/api/projects', {
+      method: 'POST',
+      body: JSON.stringify({
+        name: 'Code Audit Clean Sample',
+        folderSource: 'local',
+        folderPath: cleanProjectDir,
+      }),
+    });
+    assert.equal(createClean.status, 201);
+    cleanProjectId = createClean.data.project.id;
+
+    const cleanRun = await runPlaybook({
+      playbook: getBuiltinCodeAuditPlaybook(),
+      projectId: cleanProjectId,
+      inputs: { objective: 'Аудит чистого проекта без дефектов' },
+      context: { runTests: false },
+    });
+    assert.equal(cleanRun.status, 'completed');
+    const cleanAnalysis = cleanRun.artifacts.analysis_report as { findings: unknown[] };
+    const cleanTest = cleanRun.artifacts.test_report as { status: string };
+    const cleanReview = cleanRun.artifacts.review_report as { confirmedDefects: unknown[] };
+    assert.equal(cleanAnalysis.findings.length, 0);
+    assert.equal(cleanTest.status, 'skipped');
+    assert.equal(cleanReview.confirmedDefects.length, 0);
+  } finally {
+    for (const pid of [vulnProjectId, cleanProjectId]) {
+      if (pid) {
+        await jsonReqApproved(`/api/projects/${encodeURIComponent(pid)}`, 'project.delete', pid, { method: 'DELETE' });
+      }
+    }
+    fs.rmSync(vulnProjectDir, { recursive: true, force: true });
+    fs.rmSync(cleanProjectDir, { recursive: true, force: true });
+  }
+});
+
+test('Control Layer persists idempotency cache to disk across resets and instruments Decision Trace on provider chat and MCP', async () => {
+  // 1. Durable Control Layer idempotency cache persistence
+  const projectDir = fs.mkdtempSync(path.join(os.tmpdir(), 'onecore-idem-project-'));
+  let projectId = '';
+  const mockServer = http.createServer((req, res) => {
+    let body = '';
+    req.on('data', (c) => { body += c.toString(); });
+    req.on('end', () => {
+      if (req.url === '/mcp') {
+        const parsed = body ? JSON.parse(body) as { id?: unknown; method?: string } : {};
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        if (parsed.method === 'initialize') {
+          res.end(JSON.stringify({ jsonrpc: '2.0', id: parsed.id ?? 1, result: { protocolVersion: '2024-11-05', serverInfo: { name: 'MockMcp', version: '1.0' } } }));
+          return;
+        }
+        res.end(JSON.stringify({ jsonrpc: '2.0', id: parsed.id ?? 2, result: { tools: [{ name: 'echo_tool', description: 'Echo' }] } }));
+        return;
+      }
+      if (req.url === '/v1/chat/completions') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({
+          id: 'chatcmpl-trace-1',
+          model: 'trace-model',
+          choices: [{ message: { role: 'assistant', content: 'Traced OK' }, finish_reason: 'stop' }],
+          usage: { prompt_tokens: 12, completion_tokens: 4, total_tokens: 16 },
+        }));
+        return;
+      }
+      res.writeHead(404).end();
+    });
+  });
+
+  const savedSettingsRes = await jsonReq<{ ok: boolean; settings: Record<string, unknown> }>('/api/settings');
+  assert.equal(savedSettingsRes.status, 200);
+
+  try {
+    const createProj = await jsonReq<{ ok: boolean; project: { id: string } }>('/api/projects', {
+      method: 'POST',
+      body: JSON.stringify({
+        name: 'Idempotency Project',
+        folderSource: 'local',
+        folderPath: projectDir,
+      }),
+    });
+    assert.equal(createProj.status, 201);
+    projectId = createProj.data.project.id;
+
+    await jsonReq<{ ok: boolean }>(`/api/projects/${encodeURIComponent(projectId)}`, {
+      method: 'PUT',
+      body: JSON.stringify({
+        name: 'Idempotency Project',
+        folderSource: 'local',
+        folderPath: projectDir,
+        allowedTools: ['read_file', 'list_files', 'write_file'],
+      }),
+    });
+
+    clearControlLayerIdempotencyCacheForTests();
+    const idemKey = `durable-idem-${Date.now()}`;
+    const firstWrite = await executeThroughControlLayer({
+      executionAttemptId: `attempt-idem-${Date.now()}`,
+      snapshotId: 'snap-idem-1',
+      phaseId: 'exec',
+      operationId: 'fs.project.write_file',
+      projectId,
+      idempotencyKey: idemKey,
+      args: { projectId, path: 'note.txt', content: 'v1\n', summary: 'First durable write' },
+      authorizationContext: {
+        readOnlyPhase: false,
+        mode: 'mode.act',
+        allowSideEffects: true,
+        allowCriticalActions: false,
+        admission: {
+          roleId: 'developer',
+          admitted: true,
+          contract: resolveRoleContract('developer'),
+          effectiveCapabilities: resolveRoleContract('developer').allowedCapabilities,
+          reasons: [],
+        },
+      },
+    });
+    assert.equal(firstWrite.ok, true);
+    assert.equal(firstWrite.idempotentReplay, false);
+
+    const idemFilePath = path.join(getOneCoreHome(), 'control-layer-idempotency.json');
+    assert.equal(fs.existsSync(idemFilePath), true, 'Idempotency file must persist under ONECORE_HOME');
+
+    // Clear in-memory cache (resetting loaded path tracking as well) and verify disk reload replays
+    clearControlLayerIdempotencyCacheForTests(false);
+    // Delete the written file behind the scenes to prove replay does not re-execute filesystem mutation
+    fs.writeFileSync(path.join(projectDir, 'note.txt'), 'externally-modified\n', 'utf-8');
+
+    const replayWrite = await executeThroughControlLayer({
+      executionAttemptId: `attempt-idem-replay-${Date.now()}`,
+      snapshotId: 'snap-idem-2',
+      phaseId: 'exec',
+      operationId: 'fs.project.write_file',
+      projectId,
+      idempotencyKey: idemKey,
+      args: { projectId, path: 'note.txt', content: 'v1\n', summary: 'First durable write' },
+      authorizationContext: {
+        readOnlyPhase: false,
+        mode: 'mode.act',
+        allowSideEffects: true,
+        allowCriticalActions: false,
+        admission: {
+          roleId: 'developer',
+          admitted: true,
+          contract: resolveRoleContract('developer'),
+          effectiveCapabilities: resolveRoleContract('developer').allowedCapabilities,
+          reasons: [],
+        },
+      },
+    });
+    assert.equal(replayWrite.ok, true);
+    assert.equal(replayWrite.idempotentReplay, true);
+    assert.equal(fs.readFileSync(path.join(projectDir, 'note.txt'), 'utf-8'), 'externally-modified\n');
+
+    // Conflicting args with the same persisted idempotencyKey must be rejected
+    const conflictWrite = await executeThroughControlLayer({
+      executionAttemptId: `attempt-idem-conflict-${Date.now()}`,
+      snapshotId: 'snap-idem-3',
+      phaseId: 'exec',
+      operationId: 'fs.project.write_file',
+      projectId,
+      idempotencyKey: idemKey,
+      args: { projectId, path: 'note.txt', content: 'DIFFERENT\n', summary: 'Conflict write' },
+      authorizationContext: {
+        readOnlyPhase: false,
+        mode: 'mode.act',
+        allowSideEffects: true,
+        allowCriticalActions: false,
+        admission: {
+          roleId: 'developer',
+          admitted: true,
+          contract: resolveRoleContract('developer'),
+          effectiveCapabilities: resolveRoleContract('developer').allowedCapabilities,
+          reasons: [],
+        },
+      },
+    });
+    assert.equal(conflictWrite.ok, false);
+    assert.equal(conflictWrite.status, 'failed');
+    assert.equal(conflictWrite.failureCategory, 'validation_failure');
+    assert.equal(conflictWrite.exitStatus, 'idempotency_conflict');
+    assert.match(conflictWrite.error || '', /Конфликт идемпотентности|idempotency_key/i);
+
+    // 2. Universal Decision Trace instrumentation on /api/providers/chat and /api/mcp/inspect
+    await new Promise<void>((resolve) => mockServer.listen(0, '127.0.0.1', () => resolve()));
+    const addr = mockServer.address();
+    assert.ok(addr && typeof addr === 'object');
+    const mockBaseUrl = `http://127.0.0.1:${addr.port}`;
+
+    await configureTestProvider('trace-provider', `${mockBaseUrl}/v1`, 'sk-trace-provider-secret-999999', ['trace-model']);
+    const chatRes = await jsonReq<{ ok: boolean; content: string }>('/api/providers/chat', {
+      method: 'POST',
+      body: JSON.stringify({
+        providerId: 'trace-provider',
+        model: 'trace-model',
+        stream: false,
+        messages: [{ role: 'user', content: 'TOP_SECRET_PROMPT_STRING_MUST_NOT_LEAK' }],
+      }),
+    });
+    assert.equal(chatRes.status, 200);
+    assert.equal(chatRes.data.content, 'Traced OK');
+
+    const tracesRes = await jsonReq<{
+      ok: boolean;
+      attempts: Array<{ execution_attempt_id: string }>;
+    }>('/api/intelligence/traces?limit=40');
+    assert.equal(tracesRes.status, 200);
+    const chatAttempt = tracesRes.data.attempts.find((a) =>
+      getDecisionTraceByAttempt(a.execution_attempt_id).some(
+        (e) => e.event_type === 'specialization_selection' && e.decision.includes('provider=trace-provider model=trace-model'),
+      ),
+    );
+    assert.ok(chatAttempt, 'Expected /api/providers/chat Decision Trace attempt');
+    const chatEvents = getDecisionTraceByAttempt(chatAttempt.execution_attempt_id);
+    assert.ok(chatEvents.some((e) => e.event_type === 'intent_resolution'));
+    assert.ok(chatEvents.some((e) => e.event_type === 'specialization_selection'));
+    assert.ok(chatEvents.some((e) => e.event_type === 'execution_completed'));
+    const chatTraceJson = JSON.stringify(chatEvents);
+    assert.equal(chatTraceJson.includes('TOP_SECRET_PROMPT_STRING_MUST_NOT_LEAK'), false);
+    assert.equal(chatTraceJson.includes('sk-trace-provider-secret-999999'), false);
+
+    // Trigger MCP inspect Decision Trace (localhost mock MCP server)
+    const mcpRes = await jsonReqApproved<{ ok: boolean }>(
+      '/api/mcp/inspect',
+      'browser.network',
+      `${mockBaseUrl}/mcp`,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          id: 'mcp-trace-1',
+          name: 'Trace MCP',
+          transport: 'http',
+          endpoint: `${mockBaseUrl}/mcp`,
+          enabled: true,
+        }),
+      },
+    );
+    assert.equal(mcpRes.status, 200);
+    const tracesAfterMcp = await jsonReq<{
+      ok: boolean;
+      attempts: Array<{ execution_attempt_id: string }>;
+    }>('/api/intelligence/traces?limit=40');
+    const mcpAttempt = tracesAfterMcp.data.attempts.find((a) =>
+      getDecisionTraceByAttempt(a.execution_attempt_id).some(
+        (e) => e.event_type === 'tool_operation' && e.tool_operation?.operation_id === 'mcp.server.inspect',
+      ),
+    );
+    assert.ok(mcpAttempt, 'Expected /api/mcp/inspect Decision Trace attempt');
+    const mcpEvents = getDecisionTraceByAttempt(mcpAttempt.execution_attempt_id);
+    assert.ok(mcpEvents.some((e) => e.event_type === 'tool_operation'));
+  } finally {
+    await new Promise<void>((resolve) => mockServer.close(() => resolve()));
+    await jsonReq('/api/settings', {
+      method: 'PUT',
+      body: JSON.stringify({ settings: savedSettingsRes.data.settings }),
+    });
+    if (projectId) {
+      await jsonReqApproved(`/api/projects/${encodeURIComponent(projectId)}`, 'project.delete', projectId, { method: 'DELETE' });
+    }
+    fs.rmSync(projectDir, { recursive: true, force: true });
+    clearControlLayerIdempotencyCacheForTests();
+  }
+});
+
+test('Model Router ranks providers honestly and External OpenAI API Gateway handles scoped keys, /v1/models, /v1/chat/completions fallback, SSE, audit, and revocation', async () => {
+  const savedSettingsRes = await jsonReq<{ ok: boolean; settings: Record<string, unknown> }>('/api/settings');
+  assert.equal(savedSettingsRes.status, 200);
+
+  let primaryCalls = 0;
+  let backupCalls = 0;
+  const failingPrimaryServer = http.createServer((req, res) => {
+    if (req.url === '/v1/chat/completions') {
+      primaryCalls += 1;
+      res.writeHead(500, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: { message: 'Primary overloaded' } }));
+      return;
+    }
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ data: [{ id: 'primary-coder' }] }));
+  });
+
+  const healthyBackupServer = http.createServer((req, res) => {
+    let rawBody = '';
+    req.on('data', (chunk) => { rawBody += chunk.toString(); });
+    req.on('end', () => {
+      if (req.url === '/v1/chat/completions') {
+        backupCalls += 1;
+        const parsed = rawBody ? JSON.parse(rawBody) as { stream?: boolean; model?: string } : {};
+        if (parsed.stream) {
+          res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache' });
+          res.write(`data: ${JSON.stringify({
+            id: 'chatcmpl-stream-1',
+            object: 'chat.completion.chunk',
+            model: parsed.model || 'backup-coder',
+            choices: [{ index: 0, delta: { content: 'Stream-' }, finish_reason: null }],
+          })}\n\n`);
+          res.write(`data: ${JSON.stringify({
+            id: 'chatcmpl-stream-1',
+            object: 'chat.completion.chunk',
+            model: parsed.model || 'backup-coder',
+            choices: [{ index: 0, delta: { content: 'Fallback-OK' }, finish_reason: 'stop' }],
+          })}\n\n`);
+          res.write('data: [DONE]\n\n');
+          res.end();
+          return;
+        }
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({
+          id: 'chatcmpl-backup-1',
+          object: 'chat.completion',
+          model: parsed.model || 'backup-coder',
+          choices: [{ index: 0, message: { role: 'assistant', content: 'Gateway Fallback Response OK' }, finish_reason: 'stop' }],
+          usage: { prompt_tokens: 18, completion_tokens: 5, total_tokens: 23 },
+        }));
+        return;
+      }
+      res.writeHead(404).end();
+    });
+  });
+
+  const createdKeyIds: string[] = [];
+
+  try {
+    await new Promise<void>((resolve) => failingPrimaryServer.listen(0, '127.0.0.1', () => resolve()));
+    await new Promise<void>((resolve) => healthyBackupServer.listen(0, '127.0.0.1', () => resolve()));
+    const primaryAddr = failingPrimaryServer.address();
+    const backupAddr = healthyBackupServer.address();
+    assert.ok(primaryAddr && typeof primaryAddr === 'object');
+    assert.ok(backupAddr && typeof backupAddr === 'object');
+
+    const primaryBaseUrl = `http://127.0.0.1:${primaryAddr.port}/v1`;
+    const backupBaseUrl = `http://127.0.0.1:${backupAddr.port}/v1`;
+
+    // Configure two compatible providers (primary + backup subagent)
+    const putSettings = await jsonReq<{ ok: boolean }>('/api/settings', {
+      method: 'PUT',
+      body: JSON.stringify({
+        settings: {
+          ...savedSettingsRes.data.settings,
+          activeProviderId: 'gw-primary',
+          subagentConfig: {
+            providerId: 'gw-backup',
+            model: 'backup-coder',
+          },
+          freeProviders: [
+            {
+              id: 'gw-primary',
+              name: 'Primary Router Provider',
+              kind: 'compatible',
+              baseUrl: primaryBaseUrl,
+              apiKey: 'sk-upstream-primary-secret-1111',
+              selectedModel: 'shared-coder',
+              availableModels: ['shared-coder'],
+            },
+            {
+              id: 'gw-backup',
+              name: 'Backup Router Provider',
+              kind: 'compatible',
+              baseUrl: backupBaseUrl,
+              apiKey: 'sk-upstream-backup-secret-2222',
+              selectedModel: 'shared-coder',
+              availableModels: ['shared-coder', 'backup-coder'],
+            },
+          ],
+        },
+      }),
+    });
+    assert.equal(putSettings.status, 200);
+
+    // 1. Model Router overview and resolution never leak upstream apiKeys and mark unprobed capabilities 'unknown'
+    const overviewRes = await jsonReq<{
+      ok: boolean;
+      activeProviderId: string;
+      availableModels: Array<{ providerId: string; model: string }>;
+    }>('/api/intelligence/model-router');
+    assert.equal(overviewRes.status, 200);
+    assert.equal(overviewRes.data.activeProviderId, 'gw-primary');
+    assert.ok(overviewRes.data.availableModels.some((m) => m.model === 'shared-coder'));
+    assert.equal(JSON.stringify(overviewRes.data).includes('sk-upstream-'), false);
+
+    const resolveRes = await jsonReq<{
+      ok: boolean;
+      selected: {
+        providerId: string;
+        model: string;
+        capabilitySupport: Record<string, string>;
+      } | null;
+      fallbacks: Array<{ providerId: string; model: string }>;
+    }>('/api/intelligence/model-router/resolve', {
+      method: 'POST',
+      body: JSON.stringify({
+        taskType: 'coding',
+        roleId: 'developer',
+        preferredModel: 'shared-coder',
+        requiredCapabilities: ['tools'],
+        allowFallback: true,
+      }),
+    });
+    assert.equal(resolveRes.status, 200);
+    assert.equal(resolveRes.data.ok, true);
+    assert.equal(resolveRes.data.selected?.providerId, 'gw-primary');
+    assert.equal(resolveRes.data.selected?.capabilitySupport.tools, 'unknown');
+    assert.ok(resolveRes.data.fallbacks.some((fb) => fb.providerId === 'gw-backup'));
+    assert.equal(JSON.stringify(resolveRes.data).includes('sk-upstream-'), false);
+
+    // 2. Mint Gateway API Keys via approval-gated /api/gateway/keys
+    const key1Res = await jsonReqApproved<{
+      ok: boolean;
+      key: { id: string; keyPrefix: string; enabled: boolean };
+      apiKey: string;
+    }>('/api/gateway/keys', 'gateway.verify', 'gateway-key:create:Full Gateway Client', {
+      method: 'POST',
+      body: JSON.stringify({
+        name: 'Full Gateway Client',
+        scopes: ['models:read', 'chat:completions'],
+      }),
+    });
+    assert.equal(key1Res.status, 201);
+    assert.ok(key1Res.data.apiKey.startsWith('oc_live_'));
+    createdKeyIds.push(key1Res.data.key.id);
+
+    const key2Res = await jsonReqApproved<{
+      ok: boolean;
+      key: { id: string };
+      apiKey: string;
+    }>('/api/gateway/keys', 'gateway.verify', 'gateway-key:create:Readonly Key', {
+      method: 'POST',
+      body: JSON.stringify({
+        name: 'Readonly Key',
+        scopes: ['models:read'],
+        allowedModels: ['backup-coder'],
+      }),
+    });
+    assert.equal(key2Res.status, 201);
+    createdKeyIds.push(key2Res.data.key.id);
+
+    const listKeysRes = await jsonReq<{ ok: boolean; keys: Array<{ id: string }> }>('/api/gateway/keys');
+    assert.equal(listKeysRes.status, 200);
+    assert.equal(JSON.stringify(listKeysRes.data).includes(key1Res.data.apiKey), false, 'Plaintext API key must never be stored/listed after creation');
+
+    // 3. Unauthorized & insufficient scope rejections on /v1/*
+    const unauthModels = await fetch(`${apiBaseUrl}/v1/models`);
+    assert.equal(unauthModels.status, 401);
+
+    const forbiddenChat = await fetch(`${apiBaseUrl}/v1/chat/completions`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${key2Res.data.apiKey}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ model: 'backup-coder', messages: [{ role: 'user', content: 'hi' }] }),
+    });
+    assert.equal(forbiddenChat.status, 403);
+
+    // 4. GET /v1/models returns OpenAI list filtered by allowedModels when configured
+    const modelsAll = await fetch(`${apiBaseUrl}/v1/models`, {
+      headers: { Authorization: `Bearer ${key1Res.data.apiKey}` },
+    });
+    assert.equal(modelsAll.status, 200);
+    const modelsAllJson = await modelsAll.json() as { object: string; data: Array<{ id: string }> };
+    assert.equal(modelsAllJson.object, 'list');
+    assert.ok(modelsAllJson.data.some((m) => m.id === 'shared-coder'));
+
+    const modelsRestricted = await fetch(`${apiBaseUrl}/v1/models`, {
+      headers: { Authorization: `Bearer ${key2Res.data.apiKey}` },
+    });
+    assert.equal(modelsRestricted.status, 200);
+    const modelsRestrictedJson = await modelsRestricted.json() as { data: Array<{ id: string }> };
+    assert.deepEqual(modelsRestrictedJson.data.map((m) => m.id), ['backup-coder']);
+
+    // 5. POST /v1/chat/completions triggers primary (500) -> falls back to backup (200)
+    const chatGatewayRes = await fetch(`${apiBaseUrl}/v1/chat/completions`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${key1Res.data.apiKey}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        model: 'shared-coder',
+        stream: false,
+        messages: [{ role: 'user', content: 'GATEWAY_SENSITIVE_PROMPT_SHOULD_BE_REDACTED' }],
+      }),
+    });
+    assert.equal(chatGatewayRes.status, 200);
+    const chatGatewayJson = await chatGatewayRes.json() as {
+      choices: Array<{ message: { content: string } }>;
+      usage: { total_tokens: number };
+    };
+    assert.equal(chatGatewayJson.choices[0]?.message.content, 'Gateway Fallback Response OK');
+    assert.equal(primaryCalls, 1);
+    assert.equal(backupCalls, 1);
+
+    // 6. POST /v1/chat/completions with stream: true returns SSE chunks cleanly
+    const sseGatewayRes = await fetch(`${apiBaseUrl}/v1/chat/completions`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${key1Res.data.apiKey}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        model: 'shared-coder',
+        stream: true,
+        messages: [{ role: 'user', content: 'stream check' }],
+      }),
+    });
+    assert.equal(sseGatewayRes.status, 200);
+    assert.match(sseGatewayRes.headers.get('content-type') || '', /text\/event-stream/i);
+    const sseText = await sseGatewayRes.text();
+    assert.match(sseText, /Stream-/);
+    assert.match(sseText, /Fallback-OK/);
+    assert.match(sseText, /\[DONE\]/);
+
+    // 7. Gateway audit log records requests without leaking prompts or full Bearer secrets
+    const auditRes = await jsonReq<{
+      ok: boolean;
+      entries: Array<{ endpoint: string; statusCode: number; resolvedProviderId: string | null }>;
+    }>('/api/gateway/audit?limit=20');
+    assert.equal(auditRes.status, 200);
+    assert.ok(auditRes.data.entries.some((e) => e.endpoint === '/v1/chat/completions' && e.statusCode === 200 && e.resolvedProviderId === 'gw-backup'));
+    const auditSerialized = JSON.stringify(auditRes.data.entries);
+    assert.equal(auditSerialized.includes('GATEWAY_SENSITIVE_PROMPT_SHOULD_BE_REDACTED'), false);
+    assert.equal(auditSerialized.includes(key1Res.data.apiKey), false);
+
+    // 8. Key revocation immediately blocks subsequent /v1/models and /v1/chat/completions calls
+    const revokeRes = await jsonReqApproved<{ ok: boolean; key: { enabled: boolean } }>(
+      `/api/gateway/keys/${encodeURIComponent(key1Res.data.key.id)}/revoke`,
+      'gateway.verify',
+      `gateway-key:revoke:${key1Res.data.key.id}`,
+      { method: 'POST', body: JSON.stringify({}) },
+    );
+    assert.equal(revokeRes.status, 200);
+    assert.equal(revokeRes.data.key.enabled, false);
+
+    const afterRevokeModels = await fetch(`${apiBaseUrl}/v1/models`, {
+      headers: { Authorization: `Bearer ${key1Res.data.apiKey}` },
+    });
+    assert.equal(afterRevokeModels.status, 401);
+  } finally {
+    await new Promise<void>((resolve) => failingPrimaryServer.close(() => resolve()));
+    await new Promise<void>((resolve) => healthyBackupServer.close(() => resolve()));
+    await jsonReq('/api/settings', {
+      method: 'PUT',
+      body: JSON.stringify({ settings: savedSettingsRes.data.settings }),
+    });
   }
 });

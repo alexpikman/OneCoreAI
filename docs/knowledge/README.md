@@ -25,7 +25,8 @@ docs/knowledge/
 │   ├── developer.md
 │   ├── coder.md
 │   ├── tester.md
-│   └── qa.md
+│   ├── qa.md
+│   └── reviewer.md
 ├── procedures/
 │   ├── project-discovery.md
 │   ├── lightweight-discovery.md
@@ -48,7 +49,7 @@ docs/knowledge/
 - **Coordinator** is the application-level primary-agent entry point; **Manager** owns decisions inside a bounded multi-specialist team run.
 - **Dispatcher** decomposes a Manager-approved objective; **Researcher** prepares repository context; **Analyst** answers a bounded technical question.
 - **Architect** designs system boundaries and procedures; **Developer** implements feature-level or cross-module work; **Coder** handles a narrowly bounded code change.
-- **QA** owns the quality assessment and acceptance evidence; **Tester** executes a defined test set and returns reproducible results.
+- **QA** owns the quality assessment and acceptance evidence; **Tester** executes a defined test set and returns reproducible results; **Reviewer** independently verifies findings and evidence in read-only mode.
 
 ## Document contract
 

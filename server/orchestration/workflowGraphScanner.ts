@@ -456,7 +456,7 @@ const LAYERS: WorkflowLayerMeta[] = [
     index: 3,
     title: 'L3 · Рой ролей, Контракты и Циклы',
     shortTitle: 'Роли и Handoffs',
-    description: '10 ролей субагентов, agent-handoff.v1 / worker-result.v1, изоляция evidence, цикл needs_more_context (max 2) и тупики.',
+    description: '11 ролей субагентов, agent-handoff.v1 / worker-result.v1, изоляция evidence, цикл needs_more_context (max 2) и тупики.',
     x: 1060,
   },
   {
@@ -1703,7 +1703,7 @@ export async function scanSystemWorkflowGraph(rootDir: string): Promise<SystemWo
       emittedEvents: ['terminal:BLOCKED_UNAPPROVED_DOC'],
       microFeatures: [
         'Файлы недоверенного проекта с похожим YAML frontmatter никогда не считаются системными знаниями',
-        'В Intelligence Library утверждены 8 базовых спецификаций (Approved); Code Audit и Implementation Roadmap остаются Draft',
+        'В Intelligence Library утверждены 8 базовых спецификаций и сценарий Code Audit (Approved); Implementation Roadmap остаётся Draft',
       ],
       sourceFiles: ['server/knowledgeManager.ts', 'server/externalReferences.ts'],
       apiRoutes: [],
@@ -1881,7 +1881,7 @@ export async function scanSystemWorkflowGraph(rootDir: string): Promise<SystemWo
         {
           layer: 'Layer 3 · Изоляция контекста и Воркеры',
           stateName: 'EXECUTING_WORKERS (Sequential)',
-          actor: 'contextBuilder + 10 ROLE_CONTRACTS',
+          actor: 'contextBuilder + 11 ROLE_CONTRACTS',
           summary: 'Формирование Task Context (max 8 файлов, 16k начальных / 6k на файл / 40k общий бюджет + SHA-256 кэш 5 мин) и последовательный запуск воркеров с дочерним childOpId.',
           nodeIds: ['orch-context-builder', 'role-discovery-readonly', 'role-impl-coders', 'role-qa-review'],
           deadEnds: [],

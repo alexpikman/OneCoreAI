@@ -280,8 +280,8 @@ export const DEFAULT_ROLE_ADMISSION_PROFILES: Record<string, RoleAdmissionProfil
   },
   analyst: {
     roleKey: 'analyst',
-    competencies: ['analysis', 'architecture_review', 'synthesis'],
-    skills: ['skill.reasoning', 'skill.analysis'],
+    competencies: ['analysis', 'code_analysis', 'architecture_analysis', 'architecture_review', 'synthesis'],
+    skills: ['skill.reasoning', 'skill.analysis', 'skill.code_analysis'],
     specializations: ['specialist.analysis', 'specialist.review'],
   },
   architect: {
@@ -304,7 +304,7 @@ export const DEFAULT_ROLE_ADMISSION_PROFILES: Record<string, RoleAdmissionProfil
   },
   tester: {
     roleKey: 'tester',
-    competencies: ['testing', 'verification', 'analysis'],
+    competencies: ['testing', 'test_execution', 'regression_testing', 'verification', 'analysis'],
     skills: ['skill.verification', 'skill.testing'],
     specializations: ['specialist.testing', 'specialist.verification'],
   },
@@ -313,6 +313,12 @@ export const DEFAULT_ROLE_ADMISSION_PROFILES: Record<string, RoleAdmissionProfil
     competencies: ['verification', 'qa', 'reporting', 'analysis'],
     skills: ['skill.verification', 'skill.reporting', 'skill.reasoning'],
     specializations: ['specialist.qa', 'specialist.verification'],
+  },
+  reviewer: {
+    roleKey: 'reviewer',
+    competencies: ['code_review', 'quality_assessment', 'verification', 'analysis'],
+    skills: ['skill.reasoning', 'skill.verification', 'skill.reporting'],
+    specializations: ['specialist.review', 'specialist.verification'],
   },
 };
 
@@ -350,7 +356,6 @@ export function resolveStrictRoleContract(roleInput: string): RoleCapabilityCont
   const normalized = roleInput.trim().toLowerCase().replace(/^role[.-]/, '');
   if (!normalized) return null;
   const effectiveContracts = getEffectiveRoleContracts();
-  if (normalized === 'reviewer') return effectiveContracts.analyst ?? null;
   return effectiveContracts[normalized] ?? null;
 }
 
@@ -1223,3 +1228,189 @@ export function getBuiltinLinearAuditPlaybook(): PlaybookDefinition {
     },
   };
 }
+
+export function getBuiltinCodeAuditPlaybook(): PlaybookDefinition {
+  return {
+    schema_version: 1,
+    id: 'playbook.code_audit',
+    version: '1.0.0',
+    name: 'Code Audit — read-only вертикальный аудит (v1)',
+    description:
+      'Утверждённый сквозной сценарий read-only аудита кода: 1) analyze (Analyst, Control Layer + статический анализ), 2) test (Tester, проверка read-only тестов), 3) review (Reviewer, проверка полноты, фильтрация ложных срабатываний и итоговый отчёт).',
+    status: 'approved',
+    intent: {
+      id: 'intent.code_audit',
+      version: '1.0.0',
+    },
+    entry_phase_id: 'analyze',
+    inputs: [
+      {
+        id: 'objective',
+        type: 'string',
+        required: true,
+        description: 'Цель read-only аудита кода.',
+        schema_ref: { id: 'schema.objective', version: '1.0.0' },
+        default_value: 'Провести read-only аудит кода проекта: найти подтверждённые дефекты, проверить тесты и оценить остаточные риски.',
+      },
+    ],
+    context_requirements: [
+      {
+        source: 'context',
+        path: 'context.objective',
+        required: true,
+        description: 'Постановка задачи аудита кода.',
+        on_missing: 'block',
+      },
+    ],
+    phases: [
+      {
+        id: 'analyze',
+        name: 'Анализ кода и архитектуры (Analyst)',
+        activity_type: 'analysis',
+        required_competencies: ['code_analysis', 'architecture_analysis'],
+        selection: 'system_choice',
+        allowed_specializations: ['specialist.analysis'],
+        role: 'role.analyst',
+        mode: 'mode.read',
+        skills: ['skill.code_analysis', 'skill.analysis'],
+        required_tools: ['list_files', 'read_file'],
+        required_capabilities: ['list_files', 'read_file'],
+        read_only: true,
+        next: 'test',
+        on_failure: {
+          target: 'failed',
+          reason: 'Фаза анализа кода не смогла собрать подтверждённые данные.',
+        },
+        expected_outputs: [
+          {
+            id: 'analysis_report',
+            schema_ref: { id: 'schema.analysis_report', version: '1.0.0' },
+            required: true,
+            description: 'Отчёт о найденных дефектах с severity, evidence, файлами/строками, impact и рекомендациями.',
+          },
+        ],
+      },
+      {
+        id: 'test',
+        name: 'Проверка read-only тестов (Tester)',
+        activity_type: 'verification',
+        required_competencies: ['test_execution', 'regression_testing'],
+        selection: 'system_choice',
+        allowed_specializations: ['specialist.testing'],
+        role: 'role.tester',
+        mode: 'mode.verify',
+        skills: ['skill.verification', 'skill.testing'],
+        required_tools: ['read_file'],
+        required_capabilities: ['read_file'],
+        read_only: true,
+        entry_condition: {
+          op: 'exists',
+          path: 'artifacts.analysis_report',
+        },
+        next: 'review',
+        on_failure: {
+          target: 'escalated',
+          reason: 'Фаза проверки тестов завершилась с критическим сбоем.',
+        },
+        expected_outputs: [
+          {
+            id: 'test_report',
+            schema_ref: { id: 'schema.test_report', version: '1.0.0' },
+            required: true,
+            description: 'Отчёт о проверке/выполнении read-only тестов, exit code и ограничениях.',
+          },
+        ],
+      },
+      {
+        id: 'review',
+        name: 'Независимое ревью и приёмка (Reviewer)',
+        activity_type: 'verification',
+        required_competencies: ['code_review', 'quality_assessment'],
+        selection: 'system_choice',
+        allowed_specializations: ['specialist.review'],
+        role: 'role.reviewer',
+        mode: 'mode.verify',
+        skills: ['skill.verification', 'skill.reporting'],
+        required_tools: ['read_file'],
+        required_capabilities: ['read_file', 'read_knowledge'],
+        read_only: true,
+        entry_condition: {
+          op: 'and',
+          args: [
+            { op: 'exists', path: 'artifacts.analysis_report' },
+            { op: 'exists', path: 'artifacts.test_report' },
+          ],
+        },
+        transitions: [
+          {
+            when: {
+              op: 'eq',
+              left: { path: 'artifacts.verification_passed' },
+              right: { value: true },
+            },
+            target: 'completed',
+          },
+          {
+            when: 'always',
+            target: 'failed',
+          },
+        ],
+        on_failure: {
+          target: 'failed',
+          reason: 'Финальное ревью аудита не подтвердило полноту артефактов.',
+        },
+        expected_outputs: [
+          {
+            id: 'review_report',
+            schema_ref: { id: 'schema.review_report', version: '1.0.0' },
+            required: true,
+            description: 'Отчёт ревьюера с проверкой полноты, фильтрацией ложных срабатываний и остаточными рисками.',
+          },
+          {
+            id: 'final_report',
+            schema_ref: { id: 'schema.final_report', version: '1.0.0' },
+            required: true,
+            description: 'Итоговый markdown-отчёт Code Audit.',
+          },
+        ],
+      },
+    ],
+    decision_points: [],
+    escalation: {
+      enabled: true,
+      triggers: ['phase_failure', 'admission_denied'],
+      target: 'human.operator',
+      channel: 'operations-log',
+      timeout_ms: 60000,
+      on_no_response: 'blocked',
+      resume_options: ['resume', 'restart', 'terminate'],
+    },
+    observability: {
+      level: 'standard',
+      events: [
+        'playbook.started',
+        'phase.entered',
+        'transition.evaluated',
+        'phase.completed',
+        'playbook.finished',
+        'playbook.aborted',
+      ],
+      include_artifact_refs: true,
+      include_expression_results: true,
+      retention_days: 30,
+    },
+    budgets: {
+      max_phases: 8,
+      max_tool_calls: 30,
+      max_tokens: 24000,
+      max_duration_ms: 90000,
+      max_retries: 2,
+    },
+    metadata: {
+      author: 'ONE CORE AI',
+      tags: ['code-audit', 'readonly', 'control-layer', 'approved'],
+      compatibility: ['playbook.v1'],
+    },
+  };
+}
+

@@ -1,6 +1,6 @@
 # Intelligence Library — архитектура General Agent
 
-Статус: **Approved (Базовые контракты и runtime-ядро: Ontology, Playbook Schema, Execution Model, Capability Contract, Decision Trace, Delegation Model, Skill Registry, Task Context Package — Approved; сценарий и дорожная карта Code Audit и Implementation Roadmap — Draft)**.
+Статус: **Approved (Базовые контракты, runtime-ядро и вертикальный сценарий Code Audit: Ontology, Playbook Schema, Execution Model, Capability Contract, Decision Trace, Delegation Model, Skill Registry, Task Context Package, Code Audit — Approved; дорожная карта Implementation Roadmap — Draft)**.
 
 ## Назначение
 
@@ -18,7 +18,7 @@ Intelligence Library — локальный каталог каноническ�
 | [Delegation Model](delegation-model.md) | Субагенты v2, ацикличный граф, пересечение полномочий, приёмка Manager и совместимость с v1 | Approved |
 | [Skill Registry](skill-registry.md) | Карантинный импорт SKILL.md, статический security-аудит, версии, отзыв и подбор | Approved |
 | [Task Context Package](task-context-package.md) | 9-слойный пакет контекста, 8-уровневые приоритеты, бюджет токенов и изоляция субагентов | Approved |
-| [Code Audit](code-audit.md) | Первый сквозной сценарий проверки кода | Draft |
+| [Code Audit](code-audit.md) | Первый сквозной сценарий проверки кода (`playbook.code_audit`) | Approved |
 | [Implementation Roadmap](implementation-roadmap.md) | Этапы проектирования, реализации и проверки | Draft |
 
 ## JSON Schemas (Draft 2020-12)
@@ -37,7 +37,7 @@ Intelligence Library — локальный каталог каноническ�
 - `docs/intelligence-architecture` — утверждённые канонические контракты и схемы General Agent и Intelligence Library.
 - `docs/knowledge` — утверждённые runtime-роли, процедуры и протоколы в рамках Knowledge Manager (`status: approved`).
 - `docs/knowledge/schemas` — действующие JSON-схемы `docs/knowledge/schemas/agent-handoff.v1.schema.json` и `docs/knowledge/schemas/worker-result.v1.schema.json`.
-- Исходный код (`server/orchestration/*.ts`), API-эндпоинты (`/api/intelligence/*`) и тесты (`tests/integration.test.ts`) подтверждают фактическую реализацию каждого утверждённого контракта.
+- Исходный код (`server/orchestration/*.ts`), API-эндпоинты (`/api/intelligence/*`, `/v1/*`) и тесты (`tests/integration.test.ts`) подтверждают фактическую реализацию каждого утверждённого контракта.
 - UI Intelligence Library (`src/pages/ai-resources/IntelligenceLibraryPage.tsx`) отображает локальные документы, схемы и живые инспекторы runtime без сетевых зависимостей.
 
 ## Публикация
