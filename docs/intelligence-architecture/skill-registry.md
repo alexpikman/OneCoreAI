@@ -14,7 +14,7 @@ API управления навыками: `GET /api/intelligence/skills`, `POST
 
 ## 2. Источники
 
-Поддерживаемые типы источников provenance (`skill-registry.v1.schema.json`):
+Поддерживаемые типы источников provenance (`docs/intelligence-architecture/schemas/skill-registry.v1.schema.json`):
 - `builtin` — встроенные навыки OneCoreAI;
 - `user_local` — пользовательские `SKILL.md` с локального диска;
 - `local_directory` / `git_local` — локальные каталоги и локальные репозитории;
@@ -25,7 +25,7 @@ API управления навыками: `GET /api/intelligence/skills`, `POST
 
 ## 3. Метаданные Skill
 
-Каноническая запись в `skill-registry.v1.schema.json` содержит:
+Каноническая запись в `docs/intelligence-architecture/schemas/skill-registry.v1.schema.json` содержит:
 - `skill_id`, `name`, `description`, `version`, `format_version`;
 - `provenance` и `content_hash` (SHA-256) + `historical_hashes[]`;
 - `status`: `discovered | quarantined | review | approved | disabled | deprecated | rejected`;

@@ -12,7 +12,7 @@ API-инспекция контрактов: `GET /api/intelligence/capabilities
 
 ## 2. Структура Tool
 
-Каждая запись `capability-contract.v1.schema.json` включает:
+Каждая запись `docs/intelligence-architecture/schemas/capability-contract.v1.schema.json` включает:
 - `schema_version` (`1`), `tool_id`, `version` (semver), `status` (`draft | approved | deprecated`);
 - `operations[]` — перечень операций инструмента;
 - `runtime_requirements` — требуемые права проекта, режим выполнения и изоляция среды;
@@ -37,7 +37,7 @@ API-инспекция контрактов: `GET /api/intelligence/capabilities
 
 ## 4. Типы эффектов
 
-Канонический словарь `capability-contract.v1.schema.json`:
+Канонический словарь `docs/intelligence-architecture/schemas/capability-contract.v1.schema.json`:
 - `filesystem.read`
 - `filesystem.write`
 - `filesystem.delete`

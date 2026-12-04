@@ -31,11 +31,11 @@ API сборки и изоляции: `POST /api/intelligence/context-package/bu
 4. Проверить противоречия между слоями и директивами (`conflicts[]`), не позволяя нижнему слою отменять верхний.
 5. Подсчитать токены по каждому слою (`token_budget.layer_allocations`) и при нехватке бюджета исключать сначала опциональные/низкоприоритетные элементы в `exclusions[]` с явной причиной (`budget_exceeded`).
 6. Если даже обязательные слои превышают лимит, выставить `incomplete: true` вместо молчаливого усечения.
-7. Рассчитать SHA-256 `context_hash` содержимого пакета и провалидировать итог по `task-context-package.v1.schema.json`.
+7. Рассчитать SHA-256 `context_hash` содержимого пакета и провалидировать итог по `docs/intelligence-architecture/schemas/task-context-package.v1.schema.json`.
 
 ## 4. Структура пакета
 
-Обязательные поля `task-context-package.v1.schema.json`:
+Обязательные поля `docs/intelligence-architecture/schemas/task-context-package.v1.schema.json`:
 - `schema_version` (`1`), `context_package_id`, `revision`, `parent_revision_id`, `created_at`;
 - `execution_attempt_id`, `task_id`, `phase_id`;
 - `intent_ref`, `playbook_ref`, `snapshot_id`;

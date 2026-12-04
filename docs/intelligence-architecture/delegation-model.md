@@ -41,7 +41,7 @@ API-валидация графа и пересечения прав: `POST /api
 
 ## 4. Контракт поручения (v1 и v2)
 
-Действующие контракты `agent-handoff.v1.schema.json` и `worker-result.v1.schema.json` полностью сохранены для текущего runtime (`GET /api/knowledge/schemas`). Расширение v2 описано в `delegation-handoff.v2.schema.json` и `delegation-result.v2.schema.json` и включает:
+Действующие контракты `docs/knowledge/schemas/agent-handoff.v1.schema.json` и `docs/knowledge/schemas/worker-result.v1.schema.json` полностью сохранены для текущего runtime (`GET /api/knowledge/schemas`). Расширение v2 описано в `docs/intelligence-architecture/schemas/delegation-handoff.v2.schema.json` и `docs/intelligence-architecture/schemas/delegation-result.v2.schema.json` и включает:
 - `delegation_id` и `parent_delegation_id`;
 - `execution_attempt_id` и `phase_id`;
 - `objective` и `acceptance_criteria[]`;
@@ -75,7 +75,7 @@ Worker получает минимальный изолированный под
 
 `validateDelegationResultV2` и `reconcileDelegationResults` проверяют:
 - соответствие `task_id` / `delegation_id` / `operation_id`;
-- валидность по `delegation-result.v2.schema.json` и `worker-result.v1.schema.json`;
+- валидность по `docs/intelligence-architecture/schemas/delegation-result.v2.schema.json` и `docs/knowledge/schemas/worker-result.v1.schema.json`;
 - фактически прочитанные файлы (`confirmedReadFiles`) и реально выполненные проверки (`confirmedChecks`);
 - `evidence_refs[]` и отсутствие самоприёмки воркером;
 - критерии приёмки и конфликты между результатами нескольких веток.

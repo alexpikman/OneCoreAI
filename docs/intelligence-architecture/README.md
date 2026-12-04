@@ -36,7 +36,7 @@ Intelligence Library — локальный каталог каноническ�
 
 - `docs/intelligence-architecture` — утверждённые канонические контракты и схемы General Agent и Intelligence Library.
 - `docs/knowledge` — утверждённые runtime-роли, процедуры и протоколы в рамках Knowledge Manager (`status: approved`).
-- `docs/knowledge/schemas` — действующие JSON-схемы `agent-handoff.v1.schema.json` и `worker-result.v1.schema.json`.
+- `docs/knowledge/schemas` — действующие JSON-схемы `docs/knowledge/schemas/agent-handoff.v1.schema.json` и `docs/knowledge/schemas/worker-result.v1.schema.json`.
 - Исходный код (`server/orchestration/*.ts`), API-эндпоинты (`/api/intelligence/*`) и тесты (`tests/integration.test.ts`) подтверждают фактическую реализацию каждого утверждённого контракта.
 - UI Intelligence Library (`src/pages/ai-resources/IntelligenceLibraryPage.tsx`) отображает локальные документы, схемы и живые инспекторы runtime без сетевых зависимостей.
 

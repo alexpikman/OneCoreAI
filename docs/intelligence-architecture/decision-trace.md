@@ -14,7 +14,7 @@ Trace не является `chain-of-thought` и не требует раскр
 
 ## 2. Обязательные поля события
 
-Каждое событие валидируется по `decision-trace.v1.schema.json`:
+Каждое событие валидируется по `docs/intelligence-architecture/schemas/decision-trace.v1.schema.json`:
 - `event_id` — уникальный идентификатор события;
 - `execution_attempt_id` — обязателен всегда, включая отказ до Snapshot;
 - `seq` — монотонно возрастающий порядковый номер внутри `execution_attempt_id`;
@@ -34,7 +34,7 @@ Trace не является `chain-of-thought` и не требует раскр
 
 ## 3. Типы событий
 
-Канонический список `event_type` в `decision-trace.v1.schema.json`:
+Канонический список `event_type` в `docs/intelligence-architecture/schemas/decision-trace.v1.schema.json`:
 - `preflight_refusal`
 - `intent_resolution`
 - `playbook_selection`

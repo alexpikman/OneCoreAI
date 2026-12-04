@@ -15,7 +15,7 @@
 
 - [x] Проверить фактические модели ролей, Skills, Tools и permissions в `server/` и `src/`.
 - [x] Зафиксировать актуальное разделение **Реализовано / В развитии / Запланировано** в `docs/architecture/IMPLEMENTATION_STATUS.md` и `docs/architecture/ARCHITECTURE_AUDIT_AND_ROADMAP.md`.
-- [x] Опубликовать действующие v1-схемы `agent-handoff.v1.schema.json` и `worker-result.v1.schema.json` в `docs/knowledge/schemas/`.
+- [x] Опубликовать действующие v1-схемы `docs/knowledge/schemas/agent-handoff.v1.schema.json` и `docs/knowledge/schemas/worker-result.v1.schema.json`.
 
 ## Этап 2. Ограниченный срез командной оркестрации — [Частично реализовано]
 

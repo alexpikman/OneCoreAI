@@ -13,11 +13,11 @@ The integrated application must have exactly one owner for managed `llama-server
 
 | Area | Decision | Integration boundary |
 |---|---|---|
-| `server/ggufRunner.ts` (LLMS) | Adapt and reuse | Extract process lifecycle, readiness checks, streaming, slot inspection, process output and crash handling. Adapt to ONE CORE AI's single managed-runtime contract rather than importing LLMS deployment ownership unchanged. |
-| `server/downloader.ts` (LLMS) | Adapt capabilities | Reuse Hub discovery, GGUF file listing, safe direct URL probing, resumable downloads, integrity verification, and runtime archive handling where useful. Persist model records and files through ONE CORE AI's existing model manager and configured models directory. |
-| `server/hardware.ts` (LLMS) | Merge selectively | Reuse hardware and llama-server capability detection after reconciling it with `server/hardware.ts` and shared ONE CORE AI hardware types. Do not maintain two hardware profiles. |
-| `server/engine.ts` (LLMS) | Do not transplant wholesale | It owns LLMS deployments, routing, Gemini integration, and deployment-specific state. Those responsibilities conflict with ONE CORE AI's provider registry and Model Router. Extract only independently useful GGUF runtime behavior. |
-| `server.ts` (LLMS) | Do not transplant | Its Express application, auth/config, API routes, port management, and frontend shell would duplicate ONE CORE AI. Integrate required endpoints into `server/app.ts`. |
+| `LLMS: server/ggufRunner.ts` | Adapt and reuse | Extract process lifecycle, readiness checks, streaming, slot inspection, process output and crash handling. Adapt to ONE CORE AI's single managed-runtime contract rather than importing LLMS deployment ownership unchanged. |
+| `LLMS: server/downloader.ts` | Adapt capabilities | Reuse Hub discovery, GGUF file listing, safe direct URL probing, resumable downloads, integrity verification, and runtime archive handling where useful. Persist model records and files through ONE CORE AI's existing model manager and configured models directory. |
+| `LLMS: server/hardware.ts` | Merge selectively | Reuse hardware and llama-server capability detection after reconciling it with `server/hardware.ts` and shared ONE CORE AI hardware types. Do not maintain two hardware profiles. |
+| `LLMS: server/engine.ts` | Do not transplant wholesale | It owns LLMS deployments, routing, Gemini integration, and deployment-specific state. Those responsibilities conflict with ONE CORE AI's provider registry and Model Router. Extract only independently useful GGUF runtime behavior. |
+| `LLMS: server.ts` | Do not transplant | Its Express application, auth/config, API routes, port management, and frontend shell would duplicate ONE CORE AI. Integrate required endpoints into `server/app.ts`. |
 | LLMS React application shell | Do not transplant | Rebuild the useful GGUF controls inside existing ONE CORE AI workspaces and design tokens. |
 | ONE CORE AI `server/llamaCppRuntime.ts` | Retire after migration | Replace its process-management implementation and remove it only after all callers, routes, tests, and UI use the integrated runtime. |
 | ONE CORE AI `server/modelsManager.ts` | Keep as the canonical catalog/storage owner | Extend through adapters or service boundaries; do not create a second manifest or model directory. |
