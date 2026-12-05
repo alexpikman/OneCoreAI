@@ -19,6 +19,7 @@ import { listKnowledgeDocuments, readApprovedKnowledgeDocument } from './knowled
 import { readAppSettings } from './settingsManager';
 import { normalizeSystemConfig } from '../src/data/systemConfig';
 import { recordAgentEvent, type AgentTraceMetadata } from './agentJournal';
+import { createDiagnosticError } from './errorDiagnostics';
 import {
   extractLineFragment,
   MAX_TOOL_READ_CHARS,
@@ -1130,20 +1131,20 @@ async function runScopedSubagentTurn(input: {
       status: 'completed',
     };
   } catch (err) {
-    const errMsg = err instanceof Error ? err.message : 'Ошибка субагента';
+    const diagnostic = createDiagnosticError(err, {
+      category: 'SUBAGENT_ERROR', component: 'Subagent', agentName: blueprint.name,
+      subagentId: subOpId, operationId: subOpId, parentOperationId: operationId,
+      correlationId: operationId, executionStage: 'subagent-execution',
+    });
     recordAgentEvent({
-      category: 'subagent',
-      level: 'error',
-      status: 'failed',
-      title: `Ошибка субагента: ${blueprint.name}`,
-      summary: errMsg.slice(0, 200),
-      source: 'general-agent-orchestrator',
-      projectId: projectId || undefined,
-      operationId: subOpId,
-      parentOperationId: operationId,
+      category: 'subagent', level: 'error', status: 'failed',
+      title: `Ошибка субагента: ${blueprint.name}`, summary: diagnostic.userMessage,
+      source: 'general-agent-orchestrator', projectId: projectId || undefined,
+      operationId: subOpId, parentOperationId: operationId, diagnostic,
+      details: { errorId: diagnostic.errorId, category: diagnostic.category },
     });
     return {
-      summary: `Ошибка субагента «${blueprint.name}»: ${errMsg}`,
+      summary: `Ошибка субагента «${blueprint.name}»: ${diagnostic.technicalMessage}`,
       readFiles: [],
       writtenFiles: [],
       searchedFiles: [],
@@ -2285,8 +2286,18 @@ export async function executeGeneralAgentTask(input: {
         signal: input.signal,
       });
     } catch (error) {
-      const message = error instanceof Error ? error.message.slice(0, 200) : 'Ошибка соединения с провайдером';
-      input.onTrace?.({ ...providerTrace, outputSummary: message }, input.signal?.aborted ? 'cancelled' : 'failed', input.signal?.aborted ? 'Запрос к модели отменён' : 'Запрос к модели завершился ошибкой');
+      const diagnostic = createDiagnosticError(error, {
+        component: 'Model Provider', model, provider: input.providerId ?? null,
+        operationId: input.operationId ?? null, executionStage: 'provider-request',
+        durationMs: Math.max(0, Date.now() - roundStartedAt),
+      });
+      recordAgentEvent({
+        category: 'model', level: 'error', status: input.signal?.aborted ? 'cancelled' : 'failed',
+        title: 'Ошибка запроса к провайдеру модели', summary: diagnostic.userMessage,
+        source: 'general-agent-orchestrator', diagnostic,
+        details: { errorId: diagnostic.errorId, provider: input.providerId ?? 'unknown', model },
+      });
+      input.onTrace?.({ ...providerTrace, outputSummary: diagnostic.technicalMessage.slice(0, 200) }, input.signal?.aborted ? 'cancelled' : 'failed', input.signal?.aborted ? 'Запрос к модели отменён' : 'Запрос к модели завершился ошибкой');
       throw error;
     }
 
@@ -2559,7 +2570,17 @@ export async function executeGeneralAgentTask(input: {
         }
         input.onToolCall?.(toolName, 'completed', `Инструмент ${toolName} выполнен`, completedTrace);
       } catch (error) {
-        const errorMessage = error instanceof Error ? error.message : 'Ошибка инструмента';
+        const diagnostic = createDiagnosticError(error, {
+          component: 'Tool Execution', agentName: 'General Agent',
+          operationId: input.operationId ?? null, executionStage: 'tool:' + toolName,
+        });
+        recordAgentEvent({
+          category: 'tool', level: 'error', status: input.signal?.aborted ? 'cancelled' : 'failed',
+          title: 'Ошибка инструмента: ' + toolName, summary: diagnostic.userMessage,
+          source: 'general-agent-orchestrator', diagnostic,
+          details: { errorId: diagnostic.errorId, tool: toolName },
+        });
+        const errorMessage = diagnostic.technicalMessage;
         if (toolName === 'write_project_file') fileWriteFailures.push(errorMessage);
         if (input.signal?.aborted) {
           input.onToolCall?.(toolName, 'cancelled', `Инструмент ${toolName}: ${errorMessage}`, { ...toolTrace, outputSummary: errorMessage.slice(0, 240) });

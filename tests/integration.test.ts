@@ -17,6 +17,7 @@ process.env.USERPROFILE = tempOneCoreHome;
 process.env.ONECORE_TEST_DISABLE_OS_KEYCHAIN = '1';
 
 import { createApiApp } from '../server/app';
+import { classifyDiagnosticError, createDiagnosticError } from '../server/errorDiagnostics';
 import { execSystemCommandDirect } from '../server/agentOrchestrator';
 import { warmOllamaModel } from '../server/ollamaRuntime';
 import { buildLlamaCppArgs } from '../server/llamaCppRuntime';
@@ -119,6 +120,47 @@ import { INITIAL_FREE_PROVIDERS, INITIAL_SUBAGENT_CONFIG } from '../src/data/one
 import { resolvePipelineStageProvider } from '../src/store/useOneCoreStore';
 
 const execFileAsync = promisify(execFile);
+
+test('diagnostic errors classify supported categories and preserve safe causal details', () => {
+  const cases: Array<[string, string, string]> = [
+    ['TIMEOUT', 'ETIMEDOUT: request timed out', 'TIMEOUT'],
+    ['MODEL_ERROR', 'Model inference failed', 'MODEL_ERROR'],
+    ['PROVIDER_ERROR', 'Provider upstream unavailable', 'PROVIDER_ERROR'],
+    ['API_ERROR', 'HTTP 502 API request failed', 'API_ERROR'],
+    ['NETWORK_ERROR', 'ECONNREFUSED connection refused', 'NETWORK_ERROR'],
+    ['TOKEN_LIMIT', 'maximum output tokens exceeded', 'TOKEN_LIMIT'],
+    ['CONTEXT_OVERFLOW', 'exceed_context_size_error: context window exceeded', 'CONTEXT_OVERFLOW'],
+    ['RATE_LIMIT', 'HTTP 429 rate limit exceeded', 'RATE_LIMIT'],
+    ['MEMORY_ERROR', 'JavaScript heap out of memory', 'MEMORY_ERROR'],
+    ['AGENT_ERROR', 'General agent execution failed', 'AGENT_ERROR'],
+    ['SUBAGENT_ERROR', 'Subagent task failed', 'SUBAGENT_ERROR'],
+    ['DISPATCHER_ERROR', 'Dispatcher planning failed', 'DISPATCHER_ERROR'],
+    ['PERMISSION_ERROR', 'HTTP 403 forbidden', 'PERMISSION_ERROR'],
+    ['CONFIGURATION_ERROR', 'Invalid configuration value', 'CONFIGURATION_ERROR'],
+    ['FILE_ERROR', 'ENOENT file not found', 'FILE_ERROR'],
+    ['TOOL_EXECUTION_ERROR', 'Tool command failed', 'TOOL_EXECUTION_ERROR'],
+    ['UNKNOWN_ERROR', 'Unexpected condition', 'UNKNOWN_ERROR'],
+  ];
+  for (const [name, message, expected] of cases) assert.equal(classifyDiagnosticError(new Error(message)), expected, name);
+
+  const cause = new Error('ECONNREFUSED upstream');
+  const root = new Error('Provider request failed', { cause });
+  const diagnostic = createDiagnosticError(root, {
+    component: 'Model Provider', model: 'example-model', provider: 'example-provider',
+    operationId: 'operation-1', parentOperationId: 'operation-0', correlationId: 'correlation-1',
+    executionStage: 'model-request', configuredLimits: { timeoutMs: 120000 }, actualValues: { durationMs: 120001 },
+  });
+  assert.equal(diagnostic.category, 'NETWORK_ERROR');
+  assert.equal(diagnostic.nestedExceptions[0]?.message, 'ECONNREFUSED upstream');
+  assert.equal(diagnostic.operationId, 'operation-1');
+  assert.equal(diagnostic.correlationId, 'correlation-1');
+  assert.equal(diagnostic.configuredLimits.timeoutMs, 120000);
+  assert.match(diagnostic.errorId, /^[0-9a-f-]{36}$/i);
+
+  const secretDiagnostic = createDiagnosticError(new Error('Request failed with api_key=super-secret-value and Bearer abcdefghijklmnop'));
+  assert.doesNotMatch(secretDiagnostic.technicalMessage, /super-secret-value|abcdefghijklmnop/);
+  assert.doesNotMatch(secretDiagnostic.stackTrace ?? '', /super-secret-value|abcdefghijklmnop/);
+});
 
 test('agent journal marks stale running events interrupted during recovery', async () => {
   recordAgentEvent({

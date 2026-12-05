@@ -3,6 +3,7 @@ import fs from 'fs';
 import path from 'path';
 import type { ServerResponse } from 'http';
 import { ensureOneCoreDirs } from './paths';
+import type { DiagnosticError } from '../src/types/onecore';
 
 export type AgentJournalCategory =
   | 'agent'
@@ -21,6 +22,7 @@ export interface AgentOperationContext {
   operationId: string;
   sessionId?: string;
   messageId?: string;
+  correlationId?: string;
 }
 
 const operationContextStorage = new AsyncLocalStorage<AgentOperationContext>();
@@ -65,6 +67,8 @@ export interface AgentJournalEvent {
   durationMs?: number;
   details?: Record<string, string | number | boolean | null>;
   trace?: AgentTraceMetadata;
+  diagnostic?: DiagnosticError;
+  correlationId?: string;
 }
 
 const MAX_EVENTS = 5000;
@@ -182,6 +186,7 @@ export function recordAgentEvent(
     operationId: event.operationId || context?.operationId || event.id || generatedId,
     sessionId: event.sessionId ?? context?.sessionId,
     messageId: event.messageId ?? context?.messageId,
+    correlationId: event.correlationId ?? context?.correlationId ?? context?.operationId,
     timestamp: event.timestamp || new Date().toISOString(),
   };
   const events = getEventsCache();

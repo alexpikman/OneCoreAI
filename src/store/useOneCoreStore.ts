@@ -109,6 +109,7 @@ import type {
   TrayNotification,
   UiStylePreset,
   DebugStepRecord,
+  DiagnosticError,
   LocalVoiceModel,
   VoiceEngineAdapterId,
   VoiceEngineInstallStatus,
@@ -2625,6 +2626,7 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
         criticalConfirmations?: CriticalActionConfirmationRequest[];
         taskProposal?: ChatSession['messages'][number]['taskProposal'];
         webSources?: ChatSession['messages'][number]['webSources'];
+        diagnostic?: DiagnosticError;
         diff?: ChatSession['messages'][number]['diff'];
         command?: ChatSession['messages'][number]['command'];
       } = {},
@@ -2650,6 +2652,7 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
             criticalConfirmations: opts.criticalConfirmations,
             taskProposal: opts.taskProposal,
             webSources: opts.webSources,
+            diagnostic: opts.diagnostic,
             diff: opts.diff,
             command: opts.command,
             isStreaming: false,
@@ -3101,6 +3104,7 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
     const agentStartedAt = Date.now();
     let agentFailed = false;
     let agentCancelled = false;
+    let responseDiagnostic: DiagnosticError | undefined;
     let chatAbortController: AbortController | null = null;
     const publishAgentJournalEvent = (status: 'running' | 'completed' | 'failed' | 'cancelled') => {
       void fetch('/api/agent-journal/events', {
@@ -3332,8 +3336,10 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
             code?: string;
             nPromptTokens?: number | null;
             nCtx?: number | null;
+            diagnostic?: DiagnosticError;
           } | null;
           const errMessage = errorPayload?.error || `HTTP ${resp.status}`;
+          responseDiagnostic = errorPayload?.diagnostic;
           const parsedCtxErr = parseContextExceededError(errMessage);
           if (errorPayload?.code === 'exceed_context_size_error' || parsedCtxErr.isContextExceeded) {
             const actualPrompt = errorPayload?.nPromptTokens ?? parsedCtxErr.nPromptTokens ?? estimatedContextTokens;
@@ -3582,6 +3588,7 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
           roleName: route.kind === 'chat' ? 'Основной агент' : activeRole.name,
           roleId: activeRole.id,
           modelName: providerModel,
+          diagnostic: responseDiagnostic,
         });
       } else {
         agentFailed = true;
@@ -3591,6 +3598,7 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
             roleName: route.kind === 'chat' ? 'Основной агент' : activeRole.name,
             roleId: activeRole.id,
             modelName: providerModel,
+            diagnostic: responseDiagnostic,
           },
         );
       }

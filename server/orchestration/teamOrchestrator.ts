@@ -6,6 +6,7 @@ import { readApprovedKnowledgeDocument, type KnowledgeDocument } from '../knowle
 import { getProviderConnection, readAppSettings } from '../settingsManager';
 import { executeGeneralAgentTask } from '../agentOrchestrator';
 import { recordAgentEvent } from '../agentJournal';
+import { createDiagnosticError } from '../errorDiagnostics';
 import { finishOperation, startOperation } from '../operationRegistry';
 import { validateAgentHandoff, validateWorkerResult, type VerifiedWorkerEvidence } from './contractValidator';
 import { resolveRoleContract } from './roleContracts';
@@ -420,7 +421,16 @@ export async function runTeamExecution(input: {
           cancelled = true;
           break;
         }
-        globalLimitations.add(`Диспетчер не смог получить план от модели (${err instanceof Error ? err.message : 'ошибка сети'}), использована детерминированная декомпозиция.`);
+        const diagnostic = createDiagnosticError(err, {
+          category: 'DISPATCHER_ERROR', component: 'Dispatcher', agentName: 'Dispatcher',
+          operationId: rootOpId, correlationId: rootOpId, executionStage: 'dispatcher-planning',
+        });
+        recordAgentEvent({
+          category: 'agent', level: 'warning', status: 'failed', title: 'Ошибка планирования Dispatcher',
+          summary: diagnostic.userMessage, source: 'team-orchestrator', operationId: rootOpId,
+          diagnostic, details: { errorId: diagnostic.errorId, fallback: 'deterministic-decomposition' },
+        });
+        globalLimitations.add(`Диспетчер не смог получить план от модели (${diagnostic.technicalMessage}), использована детерминированная декомпозиция.`);
       }
     }
 
@@ -764,17 +774,30 @@ export async function runTeamExecution(input: {
           }
         } catch (err) {
           const isAbort = childSignal.aborted || Boolean(input.signal?.aborted);
+          const diagnostic = isAbort ? null : createDiagnosticError(err, {
+            category: 'SUBAGENT_ERROR', component: 'Subagent Worker', agentName: handoff.roleKey,
+            subagentId: handoff.taskId, operationId: handoff.operationId,
+            parentOperationId: rootOpId, correlationId: rootOpId, executionStage: 'worker-execution',
+          });
+          if (diagnostic) recordAgentEvent({
+            category: 'subagent', level: 'error', status: 'failed',
+            title: `Ошибка специалиста: ${handoff.roleKey}`, summary: diagnostic.userMessage,
+            source: 'team-orchestrator', operationId: handoff.operationId,
+            parentOperationId: rootOpId, diagnostic,
+            details: { errorId: diagnostic.errorId, taskId: handoff.taskId },
+          });
+          const safeErrorMessage = diagnostic?.technicalMessage ?? (err instanceof Error ? err.message : 'Ошибка выполнения специалиста');
           workerResultRaw = {
             schemaVersion: 1,
             taskId: handoff.taskId,
             operationId: handoff.operationId,
             status: isAbort ? 'cancelled' : 'failed',
-            summary: err instanceof Error ? err.message : 'Ошибка выполнения специалиста',
+            summary: safeErrorMessage,
             findings: [],
             filesInspected: [...confirmedReadForWorker],
             checks: [],
             unresolvedQuestions: [],
-            limitations: [err instanceof Error ? err.message : 'Ошибка специалиста'],
+            limitations: [safeErrorMessage],
           };
         }
       }

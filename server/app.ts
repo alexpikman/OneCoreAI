@@ -73,6 +73,7 @@ import {
 import { beginAgentEvent, deleteAgentJournalEventsForProject, finishAgentEvent, flushAgentJournal, readAgentJournal, recordAgentEvent, runWithAgentOperationContext, subscribeAgentJournal } from './agentJournal';
 import { cancelOperation, finishOperation, getOperation, getOperationSignal, listOperations, startOperation } from './operationRegistry';
 import { ContextSizeExceededError, executeGeneralAgentTask } from './agentOrchestrator';
+import { createDiagnosticError } from './errorDiagnostics';
 import { readChatHistory, saveChatHistory } from './chatHistoryManager';
 import { createNote, deleteNote, listNotes, updateNote } from './notesManager';
 import { normalizeSystemConfig } from '../src/data/systemConfig';
@@ -1217,6 +1218,9 @@ export function createApiApp(
       },
     });
 
+    res.locals.operationId = operationId;
+    res.locals.parentOperationId = parentOperationId ?? null;
+    res.locals.correlationId = parentOperationId ?? operationId;
     startOperation({
       id: operationId,
       parentOperationId,
@@ -1269,6 +1273,7 @@ export function createApiApp(
       operationId: parentOperationId ?? operationId,
       sessionId,
       messageId,
+      correlationId: parentOperationId ?? operationId,
     }, next);
   });
 
@@ -4617,6 +4622,7 @@ export function createApiApp(
         : undefined;
 
     const systemConfig = normalizeSystemConfig(settingsManifest?.settings.systemConfig);
+    const operationStartedAt = Date.now();
     const controller = new AbortController();
     const operationSignal = res.locals.operationSignal as AbortSignal | undefined;
     const requestSignal = operationSignal ? AbortSignal.any([controller.signal, operationSignal]) : controller.signal;
@@ -4676,22 +4682,37 @@ export function createApiApp(
       if (!res.destroyed) res.json({ ok: true, authorityMode, ...result });
     } catch (err) {
       if (res.destroyed) return;
-      if (err instanceof ContextSizeExceededError) {
-        res.status(400).json({
-          ok: false,
-          code: err.code,
-          nPromptTokens: err.nPromptTokens,
-          nCtx: err.nCtx,
-          error: err.message,
-        });
-        return;
-      }
-      const message = requestSignal.aborted && requestSignal.reason instanceof Error
-        ? requestSignal.reason.message
-        : err instanceof Error
-          ? err.message
-          : 'Ошибка выполнения агентской задачи';
-      res.status(timedOut ? 504 : 502).json({ ok: false, error: message });
+      const durationMs = Math.max(0, Date.now() - operationStartedAt);
+      const effectiveError = timedOut && requestSignal.reason instanceof Error ? requestSignal.reason : err;
+      const contextError = err instanceof ContextSizeExceededError ? err : null;
+      const diagnostic = createDiagnosticError(effectiveError, {
+        category: timedOut ? 'TIMEOUT' : contextError ? 'CONTEXT_OVERFLOW' : undefined,
+        component: 'General Agent', agentName: 'General Agent',
+        model: typeof provider.model === 'string' ? provider.model : null,
+        provider: typeof provider.providerId === 'string' ? provider.providerId : null,
+        operationId: String(res.locals.operationId ?? '') || null,
+        parentOperationId: String(res.locals.parentOperationId ?? '') || null,
+        correlationId: String(res.locals.correlationId ?? '') || null,
+        executionStage: timedOut ? 'agent-operation-timeout' : contextError ? 'model-context-validation' : 'agent-execution',
+        durationMs,
+        rootCause: timedOut ? 'Сработал общий timeout агентской операции, значение которого взято из systemConfig.agentOperationTimeoutMs.' : undefined,
+        configuredLimits: { agentOperationTimeoutMs: systemConfig.agentOperationTimeoutMs, contextSize: requestedContextSize ?? null },
+        actualValues: { durationMs, ...(contextError?.nPromptTokens !== null && contextError?.nPromptTokens !== undefined ? { promptTokens: contextError.nPromptTokens } : {}) },
+        expectedValues: timedOut ? { timeoutMs: systemConfig.agentOperationTimeoutMs } : contextError?.nCtx !== null && contextError?.nCtx !== undefined ? { contextSize: contextError.nCtx } : {},
+      });
+      recordAgentEvent({
+        category: contextError ? 'model' : 'agent', level: 'error', status: 'failed',
+        title: diagnostic.category === 'TIMEOUT' ? 'Превышено время выполнения General Agent' : 'Ошибка выполнения General Agent',
+        summary: diagnostic.userMessage, source: 'general-agent-api',
+        operationId: String(res.locals.operationId ?? '') || undefined,
+        diagnostic, details: { errorId: diagnostic.errorId, category: diagnostic.category, durationMs },
+      });
+      res.status(contextError ? 400 : timedOut ? 504 : 502).json({
+        ok: false,
+        ...(contextError ? { code: contextError.code, nPromptTokens: contextError.nPromptTokens, nCtx: contextError.nCtx } : {}),
+        error: diagnostic.technicalMessage,
+        diagnostic,
+      });
     } finally {
       clearTimeout(timeout);
     }
@@ -4711,6 +4732,7 @@ export function createApiApp(
     }
 
     const systemConfig = normalizeSystemConfig((await readAppSettings())?.settings.systemConfig);
+    const operationStartedAt = Date.now();
     const controller = new AbortController();
     const operationSignal = res.locals.operationSignal as AbortSignal | undefined;
     const requestSignal = operationSignal ? AbortSignal.any([controller.signal, operationSignal]) : controller.signal;
@@ -4736,8 +4758,24 @@ export function createApiApp(
       if (!res.destroyed) res.json(result);
     } catch (err) {
       if (res.destroyed) return;
-      const message = err instanceof Error ? err.message : 'Ошибка командного оркестратора';
-      res.status(timedOut ? 504 : 400).json({ ok: false, error: message });
+      const durationMs = Math.max(0, Date.now() - operationStartedAt);
+      const diagnostic = createDiagnosticError(err, {
+        category: timedOut ? 'TIMEOUT' : 'AGENT_ERROR', component: 'Team Orchestrator', agentName: 'Team Orchestrator',
+        operationId: String(res.locals.operationId ?? '') || null,
+        parentOperationId: String(res.locals.parentOperationId ?? '') || null,
+        correlationId: String(res.locals.correlationId ?? '') || null,
+        executionStage: timedOut ? 'team-operation-timeout' : 'team-execution', durationMs,
+        rootCause: timedOut ? 'Сработал общий timeout командной операции, значение которого взято из systemConfig.agentOperationTimeoutMs.' : undefined,
+        configuredLimits: { agentOperationTimeoutMs: systemConfig.agentOperationTimeoutMs },
+        actualValues: { durationMs }, expectedValues: timedOut ? { timeoutMs: systemConfig.agentOperationTimeoutMs } : {},
+      });
+      recordAgentEvent({
+        category: 'agent', level: 'error', status: 'failed', title: 'Ошибка командного оркестратора',
+        summary: diagnostic.userMessage, source: 'team-orchestrator-api',
+        operationId: String(res.locals.operationId ?? '') || undefined,
+        diagnostic, details: { errorId: diagnostic.errorId, category: diagnostic.category },
+      });
+      res.status(timedOut ? 504 : 400).json({ ok: false, error: diagnostic.technicalMessage, diagnostic });
     } finally {
       clearTimeout(timeout);
     }

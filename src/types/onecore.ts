@@ -53,6 +53,49 @@ export type AgentJournalCategory =
 
 export type AgentJournalStatus = 'running' | 'completed' | 'failed' | 'cancelled' | 'interrupted' | 'info';
 
+export type DiagnosticCategory =
+  | 'TIMEOUT' | 'MODEL_ERROR' | 'PROVIDER_ERROR' | 'API_ERROR' | 'NETWORK_ERROR'
+  | 'TOKEN_LIMIT' | 'CONTEXT_OVERFLOW' | 'RATE_LIMIT' | 'MEMORY_ERROR' | 'AGENT_ERROR'
+  | 'SUBAGENT_ERROR' | 'DISPATCHER_ERROR' | 'PERMISSION_ERROR' | 'CONFIGURATION_ERROR'
+  | 'FILE_ERROR' | 'TOOL_EXECUTION_ERROR' | 'UNKNOWN_ERROR';
+
+export interface DiagnosticNestedException {
+  name: string;
+  message: string;
+  stackTrace: string | null;
+  nestedExceptions: DiagnosticNestedException[];
+}
+
+export interface DiagnosticError {
+  errorId: string;
+  timestamp: string;
+  category: DiagnosticCategory;
+  errorCode: string | null;
+  severity: 'info' | 'warning' | 'error' | 'critical';
+  userMessage: string;
+  technicalMessage: string;
+  rootCause: string | null;
+  component: string | null;
+  agentId: string | null;
+  agentName: string | null;
+  subagentId: string | null;
+  model: string | null;
+  provider: string | null;
+  operationId: string | null;
+  parentOperationId: string | null;
+  executionStage: string | null;
+  durationMs: number | null;
+  configuredLimits: Record<string, string | number | null>;
+  actualValues: Record<string, string | number | null>;
+  expectedValues: Record<string, string | number | null>;
+  stackTrace: string | null;
+  originalException: { name: string; message: string; stackTrace: string | null } | null;
+  nestedExceptions: DiagnosticNestedException[];
+  retryCount: number | null;
+  recoverySuggestions: string[];
+  correlationId: string | null;
+}
+
 export interface AgentTraceMetadata {
   stageId: string;
   stageLabel: string;
@@ -86,6 +129,8 @@ export interface AgentJournalEvent {
   durationMs?: number;
   details?: Record<string, string | number | boolean | null>;
   trace?: AgentTraceMetadata;
+  diagnostic?: DiagnosticError;
+  correlationId?: string;
 }
 export type AiProviderCategory = 'local' | 'cloud' | 'compatible' | 'llama-server';
 export type UiStylePreset = 'cline-vscode' | 'mica-windows' | 'cyber-terminal' | 'lavender' | 'sage' | 'warm-sand';
@@ -767,6 +812,7 @@ export interface AgentMessage {
   criticalConfirmations?: CriticalActionConfirmationRequest[];
   skillLearned?: boolean;
   tokenUsage?: ModelTokenUsage;
+  diagnostic?: DiagnosticError;
   isStreaming?: boolean;
 }
 

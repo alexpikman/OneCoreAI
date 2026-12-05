@@ -1126,6 +1126,20 @@ export const OperationsLogPage: FC<{ initialView?: OperationsLogViewId }> = ({ i
                                     )}
                                   </>
                                 )}
+                                {event.correlationId && (
+                                  <>
+                                    <span className="text-zinc-400">Correlation ID</span>
+                                    <code className="text-zinc-600 dark:text-zinc-300 break-all">{event.correlationId}</code>
+                                  </>
+                                )}
+                                {event.diagnostic && (
+                                  <>
+                                    <span className="text-zinc-400">Диагностика</span>
+                                    <code className="text-zinc-600 dark:text-zinc-300 break-all">{event.diagnostic.errorId} · {event.diagnostic.category}</code>
+                                    <span className="text-zinc-400">Первопричина</span>
+                                    <span className="text-zinc-600 dark:text-zinc-300 break-all">{event.diagnostic.rootCause || 'Не установлена'}</span>
+                                  </>
+                                )}
                                 {Object.entries(event.details || {}).map(([key, value]) => (
                                   <Fragment key={key}>
                                     <span className="text-zinc-400">{key}</span>
@@ -1135,6 +1149,23 @@ export const OperationsLogPage: FC<{ initialView?: OperationsLogViewId }> = ({ i
                                   </Fragment>
                                 ))}
                               </div>
+                              {event.diagnostic && (
+                                <details className="rounded-md border border-zinc-200 p-2 text-[11px] dark:border-zinc-800">
+                                  <summary className="cursor-pointer font-medium text-zinc-600 dark:text-zinc-300">Техническая диагностика и цепочка исключений</summary>
+                                  <div className="mt-2 space-y-2">
+                                    <div className="text-zinc-600 dark:text-zinc-300">{event.diagnostic.technicalMessage}</div>
+                                    {Object.keys(event.diagnostic.configuredLimits).length > 0 && <div><span className="text-zinc-400">Установленные лимиты: </span>{Object.entries(event.diagnostic.configuredLimits).map(([key, value]) => `${key}=${value ?? 'unknown'}`).join('; ')}</div>}
+                                    {Object.keys(event.diagnostic.actualValues).length > 0 && <div><span className="text-zinc-400">Фактические значения: </span>{Object.entries(event.diagnostic.actualValues).map(([key, value]) => `${key}=${value ?? 'unknown'}`).join('; ')}</div>}
+                                    {event.diagnostic.stackTrace && <pre className="max-h-64 overflow-auto whitespace-pre-wrap break-all rounded bg-zinc-100 p-2 font-mono text-[10px] text-zinc-600 dark:bg-zinc-950 dark:text-zinc-400">{event.diagnostic.stackTrace}</pre>}
+                                    {event.diagnostic.nestedExceptions.map((nested, index) => (
+                                      <div key={index} className="border-l-2 border-zinc-300 pl-2 dark:border-zinc-700">
+                                        <div className="font-medium">{nested.name}: {nested.message}</div>
+                                        {nested.stackTrace && <pre className="max-h-32 overflow-auto whitespace-pre-wrap break-all text-[10px]">{nested.stackTrace}</pre>}
+                                      </div>
+                                    ))}
+                                  </div>
+                                </details>
+                              )}
                             </div>
                           )}
                         </article>

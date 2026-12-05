@@ -1053,6 +1053,39 @@ export const CenterAgentPane: React.FC<CenterAgentPaneProps> = ({ onToggleInspec
 
                 <MarkdownLite content={msg.content} />
 
+                {msg.diagnostic && (
+                  <div className="mt-3 rounded-lg border border-rose-200/80 bg-rose-50/60 p-3 text-xs dark:border-rose-900/60 dark:bg-rose-950/20">
+                    <div className="font-semibold text-rose-800 dark:text-rose-300">
+                      {msg.diagnostic.category.replace(/_/g, ' ')} · {msg.diagnostic.userMessage}
+                    </div>
+                    {msg.diagnostic.rootCause && <p className="mt-1.5 text-zinc-700 dark:text-zinc-300">{msg.diagnostic.rootCause}</p>}
+                    {msg.diagnostic.recoverySuggestions.length > 0 && (
+                      <ul className="mt-2 list-disc space-y-1 pl-4 text-zinc-700 dark:text-zinc-300">
+                        {msg.diagnostic.recoverySuggestions.map((suggestion) => <li key={suggestion}>{suggestion}</li>)}
+                      </ul>
+                    )}
+                    <details className="mt-2 border-t border-rose-200/70 pt-2 dark:border-rose-900/50">
+                      <summary className="cursor-pointer font-medium text-zinc-700 dark:text-zinc-300">Подробности диагностики</summary>
+                      <dl className="mt-2 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1.5">
+                        <dt className="text-zinc-500">Компонент / этап</dt>
+                        <dd className="break-all text-zinc-700 dark:text-zinc-300">{msg.diagnostic.component || 'unknown'} / {msg.diagnostic.executionStage || 'unknown'}</dd>
+                        <dt className="text-zinc-500">Модель / провайдер</dt>
+                        <dd className="break-all text-zinc-700 dark:text-zinc-300">{msg.diagnostic.model || 'unknown'} / {msg.diagnostic.provider || 'unknown'}</dd>
+                        <dt className="text-zinc-500">Лимиты</dt>
+                        <dd className="break-all text-zinc-700 dark:text-zinc-300">{Object.keys(msg.diagnostic.configuredLimits).length ? Object.entries(msg.diagnostic.configuredLimits).map(([key, value]) => `${key}: ${value ?? 'unknown'}`).join('; ') : 'Не определены'}</dd>
+                        <dt className="text-zinc-500">Фактические значения</dt>
+                        <dd className="break-all text-zinc-700 dark:text-zinc-300">{Object.keys(msg.diagnostic.actualValues).length ? Object.entries(msg.diagnostic.actualValues).map(([key, value]) => `${key}: ${value ?? 'unknown'}`).join('; ') : 'Не определены'}</dd>
+                        <dt className="text-zinc-500">Ожидалось</dt>
+                        <dd className="break-all text-zinc-700 dark:text-zinc-300">{Object.keys(msg.diagnostic.expectedValues).length ? Object.entries(msg.diagnostic.expectedValues).map(([key, value]) => `${key}: ${value ?? 'unknown'}`).join('; ') : 'Не определено'}</dd>
+                        <dt className="text-zinc-500">ID ошибки</dt>
+                        <dd className="break-all font-mono text-zinc-700 dark:text-zinc-300">{msg.diagnostic.errorId}</dd>
+                        <dt className="text-zinc-500">Correlation ID</dt>
+                        <dd className="break-all font-mono text-zinc-700 dark:text-zinc-300">{msg.diagnostic.correlationId || 'unknown'}</dd>
+                      </dl>
+                    </details>
+                  </div>
+                )}
+
                 {msg.webSources && msg.webSources.length > 0 && (
                   <div className="mt-3 pt-2 border-t border-zinc-200/70 dark:border-zinc-800/70">
                     <div className="mb-1.5 text-[11px] font-semibold text-zinc-500 dark:text-zinc-400">
