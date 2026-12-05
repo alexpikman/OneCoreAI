@@ -1941,6 +1941,9 @@ export async function executeGeneralAgentTask(input: {
   provisionedContext?: ProvisionedWorkerContext;
   signal?: AbortSignal;
   operationId?: string;
+  diagnosticOperationId?: string;
+  parentOperationId?: string;
+  correlationId?: string;
   onToolCall?: (name: string, status: 'running' | 'completed' | 'failed' | 'cancelled', summary: string, trace: AgentTraceMetadata) => void;
   onTrace?: (trace: AgentTraceMetadata, status: 'running' | 'completed' | 'failed' | 'cancelled', summary: string) => void;
 }): Promise<{
@@ -2288,7 +2291,10 @@ export async function executeGeneralAgentTask(input: {
     } catch (error) {
       const diagnostic = createDiagnosticError(error, {
         component: 'Model Provider', model, provider: input.providerId ?? null,
-        operationId: input.operationId ?? null, executionStage: 'provider-request',
+        operationId: input.diagnosticOperationId ?? null,
+        parentOperationId: input.parentOperationId ?? null,
+        correlationId: input.correlationId ?? null,
+        executionStage: 'provider-request',
         durationMs: Math.max(0, Date.now() - roundStartedAt),
       });
       recordAgentEvent({
@@ -2572,7 +2578,10 @@ export async function executeGeneralAgentTask(input: {
       } catch (error) {
         const diagnostic = createDiagnosticError(error, {
           component: 'Tool Execution', agentName: 'General Agent',
-          operationId: input.operationId ?? null, executionStage: 'tool:' + toolName,
+          operationId: input.diagnosticOperationId ?? null,
+          parentOperationId: input.parentOperationId ?? null,
+          correlationId: input.correlationId ?? null,
+          executionStage: 'tool:' + toolName,
         });
         recordAgentEvent({
           category: 'tool', level: 'error', status: input.signal?.aborted ? 'cancelled' : 'failed',
