@@ -4645,6 +4645,7 @@ export function createApiApp(
         providerId: typeof provider.providerId === 'string' ? provider.providerId : undefined,
         contextSize: requestedContextSize,
         tokenBudget: requestedTokenBudget,
+        operationId: String(res.locals.operationId ?? '') || undefined,
         provider: {
           baseUrl: providerConnection.baseUrl,
           apiKey: providerConnection.apiKey ?? undefined,
