@@ -5121,7 +5121,42 @@ export function createApiApp(
           : response.status === 429
             ? `Провайдер ограничил запросы для доступных моделей. ${upstreamMessage || 'Попробуйте позже или выберите другую модель.'}`
             : upstreamMessage || `HTTP ${response.status}`;
-        recordModelRequest({ success: false, latencyMs: Date.now() - requestStartedAt, fallback: attemptedModels.size > 1, error });
+        const durationMs = Math.max(0, Date.now() - requestStartedAt);
+        const diagnostic = createDiagnosticError(new Error(`HTTP ${response.status}: ${error}`), {
+          category: exceeded.isContextExceeded ? 'CONTEXT_OVERFLOW' : response.status === 429 ? 'RATE_LIMIT' : undefined,
+          component: 'Model Provider',
+          model: activeModel,
+          provider: providerId,
+          operationId: String(res.locals.operationId ?? '') || null,
+          parentOperationId: String(res.locals.parentOperationId ?? '') || null,
+          correlationId: String(res.locals.correlationId ?? '') || null,
+          executionStage: 'provider-response',
+          durationMs,
+          rootCause: isOpenRouterDailyLimit ? 'Провайдер сообщил об исчерпании дневной квоты бесплатных моделей.' : undefined,
+          configuredLimits: {
+            providerRequestTimeoutMs: systemConfig.providerRequestTimeoutMs,
+            modelFallbackAttempts: systemConfig.modelFallbackAttempts,
+            contextSize: configuredCtx,
+          },
+          actualValues: {
+            httpStatus: response.status,
+            fallbackAttempts: attemptedModels.size,
+            ...(exceeded.nPromptTokens !== null ? { promptTokens: exceeded.nPromptTokens } : {}),
+          },
+          expectedValues: exceeded.nCtx !== null ? { contextSize: exceeded.nCtx } : {},
+        });
+        recordAgentEvent({
+          category: 'model',
+          level: 'error',
+          status: 'failed',
+          title: 'Провайдер вернул ошибку',
+          summary: diagnostic.userMessage,
+          source: 'provider-chat',
+          operationId: String(res.locals.operationId ?? '') || undefined,
+          diagnostic,
+          details: { errorId: diagnostic.errorId, httpStatus: response.status, providerId, model: activeModel },
+        });
+        recordModelRequest({ success: false, latencyMs: durationMs, fallback: attemptedModels.size > 1, error: diagnostic.technicalMessage });
         recordTokenUsage({
           source: 'provider-chat',
           providerId,
@@ -5137,15 +5172,15 @@ export function createApiApp(
           tokensPerSecond: null,
           durationMs: Math.max(0, Date.now() - requestStartedAt),
           status: exceeded.isContextExceeded ? 'exceeded' : 'error',
-          error: error.slice(0, 300),
+          error: diagnostic.technicalMessage.slice(0, 300),
         });
         await recordLlamaHistory({
           status: 'error', usedModel: activeModel, ttftMs: null,
-          promptTokens: exceeded.nPromptTokens, completionTokens: null, error,
+          promptTokens: exceeded.nPromptTokens, completionTokens: null, error: diagnostic.technicalMessage,
         });
         emitChatTrace(
           'execution_failed',
-          `Provider chat failed (${activeModel}): HTTP ${response.status} — ${error.slice(0, 220)}`,
+          `Provider chat failed (${activeModel}): HTTP ${response.status} — ${diagnostic.technicalMessage.slice(0, 220)}`,
           'failed',
           exceeded.isContextExceeded ? 'exceed_context_size_error' : response.status === 429 ? 'provider_rate_limit' : 'provider_error',
           [`provider:${providerId}`, `model:${activeModel}`],
@@ -5153,7 +5188,8 @@ export function createApiApp(
         if (!res.destroyed) {
           res.status(response.status).json({
             ok: false,
-            error: error.slice(0, 500),
+            error: diagnostic.technicalMessage.slice(0, 500),
+            diagnostic,
             code: exceeded.isContextExceeded
               ? 'exceed_context_size_error'
               : isOpenRouterDailyLimit
@@ -5349,15 +5385,46 @@ export function createApiApp(
       refreshOllamaKeepAlive();
     } catch (err) {
       clearRequestTimeout();
+      const abortReason = requestSignal.reason instanceof Error ? requestSignal.reason : null;
+      const timedOut = Boolean(requestSignal.aborted && abortReason && abortReason.message === timeoutMessage);
+      const shouldDiagnose = !requestSignal.aborted || timedOut;
+      const durationMs = Math.max(0, Date.now() - requestStartedAt);
+      const diagnostic = shouldDiagnose ? createDiagnosticError(timedOut && abortReason ? abortReason : err, {
+        category: timedOut ? 'TIMEOUT' : undefined,
+        component: 'Model Provider',
+        model,
+        provider: providerId,
+        operationId: String(res.locals.operationId ?? '') || null,
+        parentOperationId: String(res.locals.parentOperationId ?? '') || null,
+        correlationId: String(res.locals.correlationId ?? '') || null,
+        executionStage: stream ? 'provider-stream' : 'provider-request',
+        durationMs,
+        rootCause: timedOut ? 'Провайдер не ответил в пределах systemConfig.providerRequestTimeoutMs.' : undefined,
+        configuredLimits: { providerRequestTimeoutMs: systemConfig.providerRequestTimeoutMs },
+        actualValues: { durationMs },
+        expectedValues: timedOut ? { timeoutMs: systemConfig.providerRequestTimeoutMs } : {},
+      }) : null;
+      const errorMessage = diagnostic?.technicalMessage ?? (abortReason?.message || (err instanceof Error ? err.message : 'Ошибка потокового ответа.'));
+      if (diagnostic) recordAgentEvent({
+        category: 'model',
+        level: 'error',
+        status: 'failed',
+        title: timedOut ? 'Превышено время ожидания провайдера' : 'Ошибка запроса к провайдеру',
+        summary: diagnostic.userMessage,
+        source: 'provider-chat',
+        operationId: String(res.locals.operationId ?? '') || undefined,
+        diagnostic,
+        details: { errorId: diagnostic.errorId, providerId, model, durationMs },
+      });
       if (res.headersSent) {
         await recordLlamaHistory({
           status: requestSignal.aborted ? 'cancelled' : 'error', usedModel: model, ttftMs: null,
           promptTokens: null, completionTokens: null,
-          error: err instanceof Error ? err.message : 'Ошибка потокового ответа.',
+          error: errorMessage,
         });
         emitChatTrace(
           requestSignal.aborted ? 'execution_cancelled' : 'execution_failed',
-          `Provider chat stream interrupted (${model})`,
+          `Provider chat stream interrupted (${model}): ${errorMessage}`,
           requestSignal.aborted ? 'cancelled' : 'failed',
           requestSignal.aborted ? 'cancellation' : 'stream_error',
           [`provider:${providerId}`, `model:${model}`],
@@ -5366,12 +5433,7 @@ export function createApiApp(
         return;
       }
       if (res.destroyed || res.writableEnded) return;
-      const errorMessage = requestSignal.aborted
-        ? (requestSignal.reason instanceof Error ? requestSignal.reason.message : timeoutMessage)
-        : err instanceof Error
-          ? err.message
-          : 'Network error';
-      recordModelRequest({ success: false, latencyMs: Date.now() - requestStartedAt, error: errorMessage });
+      recordModelRequest({ success: false, latencyMs: durationMs, error: errorMessage });
       await recordLlamaHistory({
         status: requestSignal.aborted ? 'cancelled' : 'error', usedModel: model, ttftMs: null,
         promptTokens: null, completionTokens: null, error: errorMessage,
@@ -5383,10 +5445,11 @@ export function createApiApp(
         requestSignal.aborted ? 'cancellation' : 'network_error',
         [`provider:${providerId}`, `model:${model}`],
       );
-      res.status(502).json({
+      res.status(timedOut ? 504 : 502).json({
         ok: false,
         localOffline: true,
         error: errorMessage,
+        ...(diagnostic ? { diagnostic } : {}),
       });
     }
   });
