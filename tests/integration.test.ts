@@ -5630,6 +5630,18 @@ test('General Agent GOD mode opens normalized ./ files, creates & delegates to c
     assert.equal(rejectRes.data.status, 'rejected');
     assert.equal(fs.readFileSync(path.join(projectDir, '.env'), 'utf-8'), 'SECRET_KEY=initial\n');
 
+    // Reject the remaining command confirmation so it cannot leak into later integration tests.
+    const commandConfirm = result.data.pendingConfirmations.find((c) => c.toolName === 'run_project_command')!;
+    const commandRejectRes = await jsonReq<{ ok: boolean; status: string }>('/api/agents/god-confirm', {
+      method: 'POST',
+      body: JSON.stringify({
+        confirmationId: commandConfirm.id,
+        decision: 'reject',
+      }),
+    });
+    assert.equal(commandRejectRes.status, 200);
+    assert.equal(commandRejectRes.data.status, 'rejected');
+
     const subagentEvents = readAgentJournal(5000).filter(
       (ev) => ev.category === 'subagent' && ev.projectId === projectId,
     );
