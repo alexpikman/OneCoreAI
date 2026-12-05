@@ -775,13 +775,13 @@ export async function runTeamExecution(input: {
         } catch (err) {
           const isAbort = childSignal.aborted || Boolean(input.signal?.aborted);
           const diagnostic = isAbort ? null : createDiagnosticError(err, {
-            category: 'SUBAGENT_ERROR', component: 'Subagent Worker', agentName: handoff.roleKey,
+            category: 'SUBAGENT_ERROR', component: 'Subagent Worker', agentName: contract.roleKey,
             subagentId: handoff.taskId, operationId: handoff.operationId,
             parentOperationId: rootOpId, correlationId: rootOpId, executionStage: 'worker-execution',
           });
           if (diagnostic) recordAgentEvent({
             category: 'subagent', level: 'error', status: 'failed',
-            title: `Ошибка специалиста: ${handoff.roleKey}`, summary: diagnostic.userMessage,
+            title: `Ошибка специалиста: ${contract.roleKey}`, summary: diagnostic.userMessage,
             source: 'team-orchestrator', operationId: handoff.operationId,
             parentOperationId: rootOpId, diagnostic,
             details: { errorId: diagnostic.errorId, taskId: handoff.taskId },
