@@ -118,6 +118,7 @@ import { INITIAL_PERMISSIONS } from '../src/data/rolesAndRules';
 import { OCC_SCENARIOS } from '../src/features/occ/occRegistry';
 import { INITIAL_FREE_PROVIDERS, INITIAL_SUBAGENT_CONFIG } from '../src/data/oneCoreSeed';
 import { resolvePipelineStageProvider } from '../src/store/useOneCoreStore';
+import { buildSafeHeaders } from '../src/utils/apiFetch';
 
 const execFileAsync = promisify(execFile);
 
@@ -11133,3 +11134,41 @@ test('Error Registry: navigation migration, chat error capture, schema bindings,
     fs.rmSync(projectDir, { recursive: true, force: true });
   }
 });
+
+test('apiFetch buildSafeHeaders encodes non-ISO-8859-1 header values and server decodes them for diagnostics', async () => {
+  const safeHeaders = buildSafeHeaders({
+    'Content-Type': 'application/json',
+    'X-OneCore-Agent-Name': 'Основной агент',
+    'X-Archive-Name': 'архив-100%.zip',
+  });
+  assert.equal(safeHeaders.get('Content-Type'), 'application/json');
+  assert.equal(decodeURIComponent(safeHeaders.get('X-OneCore-Agent-Name') || ''), 'Основной агент');
+  assert.equal(decodeURIComponent(safeHeaders.get('X-Archive-Name') || ''), 'архив-100%.zip');
+
+  const safeArrayHeaders = buildSafeHeaders([['X-OneCore-Agent-Name', 'Терминал']]);
+  assert.equal(decodeURIComponent(safeArrayHeaders.get('X-OneCore-Agent-Name') || ''), 'Терминал');
+
+  await configureTestProvider('header-decode-test', 'http://127.0.0.1:1/v1');
+  const chatRes = await jsonReq<{
+    ok: boolean;
+    error: string;
+    diagnostic?: { agentName: string | null };
+  }>('/api/providers/chat', {
+    method: 'POST',
+    headers: {
+      'X-OneCore-Agent-Name': encodeURIComponent('Основной агент'),
+      'X-OneCore-Project-Id': encodeURIComponent('proj-cyrillic-check'),
+    },
+    body: JSON.stringify({
+      providerId: 'header-decode-test',
+      model: 'mock-model',
+      baseUrl: 'http://127.0.0.1:1/v1',
+      stream: false,
+      messages: [{ role: 'user', content: 'Тест заголовков' }],
+    }),
+  });
+  assert.equal(chatRes.status, 502);
+  assert.equal(chatRes.data.ok, false);
+  assert.equal(chatRes.data.diagnostic?.agentName, 'Основной агент');
+});
+

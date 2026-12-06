@@ -3173,8 +3173,8 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
       'X-OneCore-Operation-Id': agentOperationId,
       'X-OneCore-Message-Id': agentMessageId ?? '',
       'X-OneCore-Session-Id': sessionId,
-      'X-OneCore-Project-Id': activeProj?.id ?? '',
-      'X-OneCore-Agent-Name': effectiveAgentName,
+      'X-OneCore-Project-Id': activeProj?.id ? encodeURIComponent(activeProj.id) : '',
+      'X-OneCore-Agent-Name': encodeURIComponent(effectiveAgentName),
     };
     publishAgentJournalEvent('running');
 
@@ -3186,6 +3186,7 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
           body: JSON.stringify({
             prompt: promptWithAttachments,
             mode,
+            agentName: effectiveAgentName,
             provider: {
               baseUrl: activeProvider.baseUrl,
               providerId: activeProvider.id,
@@ -3363,6 +3364,7 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
           body: JSON.stringify(useProjectTools
             ? {
                 projectId: activeProj?.id ?? '',
+                agentName: effectiveAgentName,
                 mode,
                 authorityMode,
                 customSubagents: state.generalAgentConfig.customSubagents ?? [],
@@ -3377,6 +3379,8 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
                 messages: requestMessages,
               }
             : {
+                projectId: activeProj?.id ?? '',
+                agentName: effectiveAgentName,
                 baseUrl: activeProvider.baseUrl,
                 providerId: activeProvider.id,
                 model: providerModel,
@@ -5246,9 +5250,12 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
           'X-OneCore-Operation-Id': runId,
           'X-OneCore-Message-Id': msgId,
           'X-OneCore-Session-Id': state.activeSessionId,
+          ...(activeProject?.id ? { 'X-OneCore-Project-Id': encodeURIComponent(activeProject.id) } : {}),
+          'X-OneCore-Agent-Name': encodeURIComponent(taskTitle),
         },
         body: JSON.stringify(activeProject ? {
           projectId: activeProject.id,
+          agentName: taskTitle,
           authorityMode: state.generalAgentConfig.authorityMode,
           mode: state.agentMode,
           customSubagents: state.generalAgentConfig.customSubagents ?? [],
@@ -5265,6 +5272,7 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
             { role: 'user', content: normalizedPrompt },
           ],
         } : {
+          agentName: taskTitle,
           baseUrl: provider.baseUrl,
           providerId: provider.id,
           credentialScope: resolution.credentialScope,

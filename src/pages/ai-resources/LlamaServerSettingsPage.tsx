@@ -303,7 +303,7 @@ export const LlamaServerSettingsPage: React.FC = () => {
         method: 'POST',
         headers: {
           'Content-Type': 'application/octet-stream',
-          'X-Archive-Name': file.name,
+          'X-Archive-Name': encodeURIComponent(file.name),
         },
         body: file,
       });

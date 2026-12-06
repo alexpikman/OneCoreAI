@@ -234,6 +234,17 @@ import {
   stopVoiceServer,
 } from './voiceServerRuntime';
 
+function decodeHeaderValue(raw: string | undefined): string {
+  const trimmed = (raw ?? '').trim();
+  if (!trimmed) return '';
+  if (!/%[0-9A-Fa-f]{2}/.test(trimmed)) return trimmed;
+  try {
+    return decodeURIComponent(trimmed);
+  } catch {
+    return trimmed;
+  }
+}
+
 interface HFModelRaw {
   id: string;
   author?: string;
@@ -419,7 +430,7 @@ export function createApiApp(
       },
     };
     if (req.path === '/api/models/llama-cpp/archive') {
-      const archiveName = req.header('X-Archive-Name')?.slice(0, 180) || 'имя не указано';
+      const archiveName = decodeHeaderValue(req.header('X-Archive-Name')).slice(0, 180) || 'имя не указано';
       return {
         title: 'Установить загруженный архив llama.cpp',
         details: [
@@ -2924,7 +2935,7 @@ export function createApiApp(
       return;
     }
 
-    const rawName = req.header('X-Archive-Name') || '';
+    const rawName = decodeHeaderValue(req.header('X-Archive-Name'));
     const fileName = path.basename(rawName);
     if (!/\.(zip|tar\.gz)$/i.test(fileName) || fileName !== rawName) {
       res.status(400).json({ ok: false, error: 'Передайте имя архива с расширением .zip или .tar.gz в заголовке X-Archive-Name.' });
@@ -3945,7 +3956,10 @@ export function createApiApp(
             : err instanceof Error
               ? err.message
               : 'Ошибка анализа проекта';
-          const agentNameHeader = (req.header('X-OneCore-Agent-Name') ?? '').trim() || 'Агент проекта';
+          const agentNameHeader =
+            (typeof req.body?.agentName === 'string' ? req.body.agentName.trim() : '') ||
+            decodeHeaderValue(req.header('X-OneCore-Agent-Name')) ||
+            'Агент проекта';
           const diagnostic = createDiagnosticError(err instanceof Error ? err : new Error(errorMessage), {
             category: requestSignal.aborted ? 'TIMEOUT' : undefined,
             component: 'Project Agent',
@@ -3988,7 +4002,10 @@ export function createApiApp(
     } catch (err) {
       const conflict = err instanceof ProjectFileConflictError || err instanceof ProjectFileLockError;
       const errorMessage = err instanceof Error ? err.message : 'Ошибка выполнения задачи';
-      const agentNameHeader = (req.header('X-OneCore-Agent-Name') ?? '').trim() || 'Агент проекта';
+      const agentNameHeader =
+        (typeof req.body?.agentName === 'string' ? req.body.agentName.trim() : '') ||
+        decodeHeaderValue(req.header('X-OneCore-Agent-Name')) ||
+        'Агент проекта';
       const diagnostic = createDiagnosticError(err instanceof Error ? err : new Error(errorMessage), {
         component: 'Project Agent',
         agentName: agentNameHeader,
@@ -4753,9 +4770,13 @@ export function createApiApp(
       const effectiveError = timedOut && requestSignal.reason instanceof Error ? requestSignal.reason : err;
       const contextError = err instanceof ContextSizeExceededError ? err : null;
       const loopError = err instanceof ToolLoopLimitError ? err : null;
+      const agentChatName =
+        (typeof req.body?.agentName === 'string' ? req.body.agentName.trim() : '') ||
+        decodeHeaderValue(req.header('X-OneCore-Agent-Name')) ||
+        'General Agent';
       const diagnostic = createDiagnosticError(effectiveError, {
         category: timedOut ? 'TIMEOUT' : contextError ? 'CONTEXT_OVERFLOW' : loopError ? 'AGENT_ERROR' : undefined,
-        component: 'General Agent', agentName: 'General Agent',
+        component: 'General Agent', agentName: agentChatName,
         model: typeof provider.model === 'string' ? provider.model : null,
         provider: typeof provider.providerId === 'string' ? provider.providerId : null,
         operationId: String(res.locals.operationId ?? '') || null,
@@ -4799,7 +4820,7 @@ export function createApiApp(
         projectId: projectId || undefined,
         operationId: String(res.locals.operationId ?? '') || undefined,
         correlationId: diagnostic.correlationId ?? undefined,
-        diagnostic, details: { errorId: diagnostic.errorId, category: diagnostic.category, durationMs, role: 'General Agent' },
+        diagnostic, details: { errorId: diagnostic.errorId, category: diagnostic.category, durationMs, role: agentChatName },
       });
       res.status(contextError ? 400 : timedOut ? 504 : 502).json({
         ok: false,
@@ -4932,10 +4953,10 @@ export function createApiApp(
     const roleId = typeof req.body?.roleId === 'string' ? req.body.roleId : undefined;
     const chatProjectId =
       (typeof req.body?.projectId === 'string' ? req.body.projectId.trim() : '') ||
-      (req.header('X-OneCore-Project-Id') ?? '').trim();
+      decodeHeaderValue(req.header('X-OneCore-Project-Id'));
     const chatAgentName =
       (typeof req.body?.agentName === 'string' ? req.body.agentName.trim() : '') ||
-      (req.header('X-OneCore-Agent-Name') ?? '').trim() ||
+      decodeHeaderValue(req.header('X-OneCore-Agent-Name')) ||
       'Основной агент';
     const providerConnection = await getProviderConnection(providerId, credentialScope, roleId);
     const settingsManifest = await readAppSettings();

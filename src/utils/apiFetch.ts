@@ -89,6 +89,30 @@ async function requestOneTimeApprovalTicket(
   return payload?.ok && typeof payload.ticket === 'string' && payload.ticket ? payload.ticket : null;
 }
 
+function encodeNonLatin1HeaderValue(value: string): string {
+  return /[^\u0000-\u00ff]/.test(value) ? encodeURIComponent(value) : value;
+}
+
+export function buildSafeHeaders(initHeaders?: HeadersInit): Headers {
+  if (!initHeaders) return new Headers();
+  if (initHeaders instanceof Headers) {
+    return new Headers(initHeaders);
+  }
+  const headers = new Headers();
+  if (Array.isArray(initHeaders)) {
+    for (const [key, value] of initHeaders) {
+      headers.append(key, encodeNonLatin1HeaderValue(String(value)));
+    }
+    return headers;
+  }
+  for (const [key, value] of Object.entries(initHeaders)) {
+    if (value !== undefined) {
+      headers.set(key, encodeNonLatin1HeaderValue(String(value)));
+    }
+  }
+  return headers;
+}
+
 export async function apiFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
   const isApiPath = typeof input === 'string' && input.startsWith('/api/');
   if (!isApiPath) return fetch(input, init);
@@ -99,7 +123,7 @@ export async function apiFetch(input: RequestInfo | URL, init?: RequestInit): Pr
 
   const send = async (approvalTicket?: string): Promise<Response> => {
     const token = await getSessionToken(apiBaseUrl);
-    const headers = new Headers(init?.headers);
+    const headers = buildSafeHeaders(init?.headers);
     headers.set('Authorization', `Bearer ${token}`);
     headers.delete('X-OneCore-Approval');
     if (approvalTicket) {
