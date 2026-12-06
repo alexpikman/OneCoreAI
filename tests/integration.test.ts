@@ -10975,6 +10975,7 @@ test('Error Registry: navigation migration, chat error capture, schema bindings,
         agentName: string;
         recommendations: string[];
         status: string;
+        occurrenceCount: number;
         linkedTaskIds: string[];
         diagnostic: { component: string; executionStage: string | null; errorId: string; correlationId: string | null };
       }>;
@@ -10992,6 +10993,29 @@ test('Error Registry: navigation migration, chat error capture, schema bindings,
     assert.equal(targetError.agentName, 'Основной агент');
     assert.ok(targetError.recommendations.length >= 1);
     assert.equal(targetError.status, 'open');
+    assert.equal(targetError.occurrenceCount, 1);
+
+    const duplicateReportRes = await jsonReq<{ ok: boolean; diagnostic: { errorId: string } }>('/api/error-registry/report', {
+      method: 'POST',
+      body: JSON.stringify({
+        message: 'TOOL EXECUTION ERROR · Инструмент завершился с ошибкой при чтении конфигурации.',
+        title: 'Ошибка инструмента агента',
+        projectId,
+        agentName: 'Основной агент',
+        model: 'mock-qwen-9b.gguf',
+        provider: 'err-reg-mock-provider',
+        operationId: 'op-err-reg-duplicate',
+        executionStage: 'agent-execution',
+      }),
+    });
+    assert.equal(duplicateReportRes.status, 201);
+    const duplicateOverview = await jsonReq<{
+      errors: Array<{ errorId: string; occurrenceCount: number; status: string }>;
+    }>('/api/error-registry');
+    const groupedError = duplicateOverview.data.errors.find((entry) => entry.errorId === errorId);
+    assert.ok(groupedError);
+    assert.equal(groupedError.occurrenceCount, 2);
+    assert.equal(duplicateOverview.data.errors.filter((entry) => entry.errorId === errorId).length, 1);
 
     // 5. Create remediation task from first recommendation and assign analyst subagent
     const createTaskRes = await jsonReq<{
@@ -11085,6 +11109,27 @@ test('Error Registry: navigation migration, chat error capture, schema bindings,
     assert.equal(completeTaskRes.data.task.status, 'completed');
     const resolvedErr = completeTaskRes.data.overview.errors.find((e) => e.errorId === errorId);
     assert.equal(resolvedErr?.status, 'resolved');
+
+    const recurrenceRes = await jsonReq<{ ok: boolean }>('/api/error-registry/report', {
+      method: 'POST',
+      body: JSON.stringify({
+        message: 'TOOL EXECUTION ERROR · Инструмент завершился с ошибкой при чтении конфигурации.',
+        title: 'Ошибка инструмента агента',
+        projectId,
+        agentName: 'Основной агент',
+        model: 'mock-qwen-9b.gguf',
+        provider: 'err-reg-mock-provider',
+        operationId: 'op-err-reg-recurrence',
+        executionStage: 'agent-execution',
+      }),
+    });
+    assert.equal(recurrenceRes.status, 201);
+    const reopenedOverview = await jsonReq<{
+      errors: Array<{ errorId: string; occurrenceCount: number; status: string }>;
+    }>('/api/error-registry');
+    const reopenedError = reopenedOverview.data.errors.find((entry) => entry.errorId === errorId);
+    assert.equal(reopenedError?.occurrenceCount, 3);
+    assert.equal(reopenedError?.status, 'open');
 
     // 8. Report second error & test system management auto-assign-open + update-settings
     const reportRes2 = await jsonReq<{ ok: boolean; diagnostic: { errorId: string } }>('/api/error-registry/report', {
@@ -11439,6 +11484,9 @@ test('CenterAgentPane collapses agent actions by default and implements wheel-aw
   );
   assert.doesNotMatch(paneSource, /<details\s+open=\{msg\.isStreaming\}/);
   assert.match(paneSource, /open=\{Boolean\(expandedActivityIds\[msg\.id\]\)\}/);
+  assert.match(paneSource, /export function groupAgentJournalEvents/);
+  assert.match(paneSource, /Изучение проекта/);
+  assert.match(paneSource, /Технические события/);
   assert.match(paneSource, /data-active-activity-indicator=\{msg\.id\}/);
   assert.match(paneSource, /scrollToMessageIndicator/);
   assert.match(paneSource, /userScrolledUpRef/);
