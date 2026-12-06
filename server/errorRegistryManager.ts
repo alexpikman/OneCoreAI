@@ -304,7 +304,6 @@ function normalizeErrorFingerprintText(value: string | null | undefined): string
   return (value ?? '')
     .toLowerCase()
     .replace(/\b[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\b/gi, '<id>')
-    .replace(/\b\d+\b/g, '#')
     .replace(/\s+/g, ' ')
     .trim()
     .slice(0, 2000);
@@ -409,13 +408,6 @@ function collectNormalizedErrors(manifest: ErrorRegistryManifest): ErrorRegistry
     seenErrorIds.add(synth.errorId);
     for (const k of opKeys) coveredCorrelationKeys.add(k);
     rawPairs.push({ event, diagnostic: synth });
-  }
-
-  const tasksByErrorId = new Map<string, ErrorRemediationTask[]>();
-  for (const task of manifest.tasks) {
-    const list = tasksByErrorId.get(task.errorId) ?? [];
-    list.push(task);
-    tasksByErrorId.set(task.errorId, list);
   }
 
   const normalizedEntries: ErrorRegistryEntry[] = rawPairs.map(({ event, diagnostic }) => {

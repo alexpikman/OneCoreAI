@@ -106,8 +106,10 @@ export function groupAgentJournalEvents(events: AgentJournalEvent[]): AgentJourn
 
   const operations = [...operationMap.values()].sort((a, b) => a.timestamp.localeCompare(b.timestamp));
   const hasModelRequests = operations.some((operation) => operation.category === 'model');
-  const readTools = new Set(['read_project_file', 'list_project_files', 'search_project_code', 'read_knowledge_document', 'list_knowledge_documents']);
-  const hasProjectReads = operations.some((operation) => operation.category === 'tool' && readTools.has(operation.toolName));
+  const projectReadTools = new Set(['read_project_file', 'list_project_files', 'search_project_code']);
+  const knowledgeReadTools = new Set(['read_knowledge_document', 'list_knowledge_documents']);
+  const hasProjectReads = operations.some((operation) => operation.category === 'tool' && projectReadTools.has(operation.toolName));
+  const hasKnowledgeReads = operations.some((operation) => operation.category === 'tool' && knowledgeReadTools.has(operation.toolName));
   const groups = new Map<string, AgentJournalActivityOperation[]>();
 
   for (const operation of operations) {
@@ -115,9 +117,14 @@ export function groupAgentJournalEvents(events: AgentJournalEvent[]): AgentJourn
     let groupId: string;
     if (hasModelRequests && hasProjectReads && (
       operation.category === 'model' ||
-      (operation.category === 'tool' && readTools.has(toolName))
+      (operation.category === 'tool' && projectReadTools.has(toolName))
     )) {
       groupId = 'project-analysis';
+    } else if (hasModelRequests && hasKnowledgeReads && (
+      operation.category === 'model' ||
+      (operation.category === 'tool' && knowledgeReadTools.has(toolName))
+    )) {
+      groupId = 'knowledge-analysis';
     } else if (operation.category === 'model') {
       groupId = 'model-requests';
     } else if (operation.category === 'tool' && ['write_project_file', 'edit_project_file', 'delete_project_file'].includes(toolName)) {
@@ -170,6 +177,13 @@ export function groupAgentJournalEvents(events: AgentJournalEvent[]): AgentJourn
       if (listCount) parts.push(formatActivityCount(listCount, 'просмотр структуры', 'просмотра структуры', 'просмотров структуры'));
       const searchCount = toolCounts.get('search_project_code') ?? 0;
       if (searchCount) parts.push(formatActivityCount(searchCount, 'поиск', 'поиска', 'поисков'));
+      summary = parts.join(' · ');
+    } else if (id === 'knowledge-analysis') {
+      title = 'Изучение базы знаний';
+      const knowledgeCount = (toolCounts.get('read_knowledge_document') ?? 0) + (toolCounts.get('list_knowledge_documents') ?? 0);
+      const parts: string[] = [];
+      if (modelCount) parts.push(formatActivityCount(modelCount, 'запрос модели', 'запроса модели', 'запросов модели'));
+      if (knowledgeCount) parts.push(formatActivityCount(knowledgeCount, 'обращение к базе знаний', 'обращения к базе знаний', 'обращений к базе знаний'));
       summary = parts.join(' · ');
     } else if (id === 'model-requests') {
       title = 'Обращения к модели';
@@ -1248,8 +1262,8 @@ export const CenterAgentPane: React.FC<CenterAgentPaneProps> = ({ onToggleInspec
                       <span className="font-semibold">Действия агента</span>
                       <span className="text-zinc-500">{messageActivityGroups.length}</span>
                       {isMessageActive &&
-                        !messageActivityEvents.some((event) => event.status === 'failed' || event.status === 'cancelled') &&
-                        messageActivityEvents.some((event) => event.status === 'running') && (
+                        !messageActivityGroups.some((group) => group.status === 'failed' || group.status === 'cancelled') &&
+                        messageActivityGroups.some((group) => group.status === 'running') && (
                         <span className="ml-auto inline-flex items-center gap-1 text-blue-600 dark:text-blue-400">
                           <Radio className="h-3 w-3 animate-pulse" />
                           Выполняется
