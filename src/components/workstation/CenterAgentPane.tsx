@@ -951,7 +951,9 @@ export const CenterAgentPane: React.FC<CenterAgentPaneProps> = ({ onToggleInspec
                       <Activity className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400" />
                       <span className="font-semibold">Действия агента</span>
                       <span className="text-zinc-500">{messageActivityEvents.length}</span>
-                      {messageActivityEvents.some((event) => event.status === 'running') && (
+                      {isMessageActive &&
+                        !messageActivityEvents.some((event) => event.status === 'failed' || event.status === 'cancelled') &&
+                        messageActivityEvents.some((event) => event.status === 'running') && (
                         <span className="ml-auto inline-flex items-center gap-1 text-blue-600 dark:text-blue-400">
                           <Radio className="h-3 w-3 animate-pulse" />
                           Выполняется

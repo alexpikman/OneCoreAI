@@ -618,6 +618,25 @@ export function undoLastProjectAction(projectId: string): {
   });
 }
 
+function readProjectFileTextForSearch(
+  projectId: string,
+  relPath: string,
+  signal?: AbortSignal,
+): string {
+  assertReadNotAborted(signal);
+  const project = requireLocalProject(projectId);
+  const full = safeResolveInside(project.folderPath, relPath);
+  const stat = fs.statSync(full);
+  if (!stat.isFile()) {
+    throw new Error(`Указанный путь не является файлом проекта: ${relPath}`);
+  }
+  if (stat.size > 512 * 1024) {
+    throw new Error(`Файл слишком большой для поиска (${stat.size} байт)`);
+  }
+  assertReadNotAborted(signal);
+  return fs.readFileSync(full, 'utf-8');
+}
+
 export function searchProjectCode(
   projectId: string,
   query: string,
@@ -627,7 +646,7 @@ export function searchProjectCode(
   if (!q) return [];
   if (signal?.aborted) throw new Error('Поиск файлов отменён.');
   assertProjectToolAllowed(projectId, 'search_code');
-  const files = listProjectFiles(projectId, 250);
+  const files = listProjectFiles(projectId, 1000);
   const matches: Array<{ path: string; line: number; text: string }> = [];
   const qLower = q.toLowerCase();
 
@@ -635,7 +654,7 @@ export function searchProjectCode(
     if (signal?.aborted) throw new Error('Поиск файлов отменён.');
     if (file.sizeBytes > 512 * 1024) continue;
     try {
-      const { content } = readProjectFile(projectId, file.path, signal);
+      const content = readProjectFileTextForSearch(projectId, file.path, signal);
       if (signal?.aborted) throw new Error('Поиск файлов отменён.');
       const lines = content.split(/\r?\n/);
       for (let i = 0; i < lines.length; i++) {

@@ -79,6 +79,7 @@ export function classifyDiagnosticError(error: unknown, context: Pick<Diagnostic
   if (/enoent|eacces|eisdir|file not found|файл не найден|ошибка файла/.test(text)) return 'FILE_ERROR';
   if (/memory|out of memory|heap out of memory|памят/.test(text)) return 'MEMORY_ERROR';
   if (/configuration|invalid config|missing config|неверн.*настрой|конфигурац/.test(text)) return 'CONFIGURATION_ERROR';
+  if (/лимит циклов|лимит итераций|лимит инструментальных вызовов|превысила лимит.*инструмент|maxtoolrounds|maxtoolcalls|tool.?loop|iteration limit/.test(text)) return 'AGENT_ERROR';
   if (/subagent|субагент/.test(text)) return 'SUBAGENT_ERROR';
   if (/dispatcher|диспетчер|planning stage/.test(text)) return 'DISPATCHER_ERROR';
   if (/tool|инструмент|command failed/.test(text)) return 'TOOL_EXECUTION_ERROR';
@@ -120,6 +121,9 @@ function knownRootCause(category: DiagnosticCategory, text: string): string | nu
   if (category === 'NETWORK_ERROR' && /enotfound|eai_again/i.test(text)) return 'Не удалось разрешить DNS-имя удалённого сервиса.';
   if (category === 'PERMISSION_ERROR' && /401|unauthorized/i.test(text)) return 'Сервис отклонил аутентификацию.';
   if (category === 'PERMISSION_ERROR' && /403|forbidden/i.test(text)) return 'Сервис запретил операцию для текущих учётных данных или разрешений.';
+  if (category === 'AGENT_ERROR' && /лимит циклов|лимит итераций|лимит инструментальных вызовов|превысила лимит.*инструмент|maxtoolrounds|maxtoolcalls/i.test(text)) {
+    return 'Агент исчерпал лимит циклов/вызовов инструментов (maxToolRounds / maxToolCalls) до того, как модель сформировала итоговый ответ.';
+  }
   return null;
 }
 

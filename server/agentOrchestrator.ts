@@ -64,6 +64,36 @@ export class ContextSizeExceededError extends Error {
   }
 }
 
+export class ToolLoopLimitError extends Error {
+  readonly maxToolRounds: number;
+  readonly maxToolCalls: number;
+  readonly toolRoundsUsed: number;
+  readonly toolCallsUsed: number;
+  readonly readFilesCount: number;
+  readonly writtenFilesCount: number;
+
+  constructor(
+    message: string,
+    details: {
+      maxToolRounds: number;
+      maxToolCalls: number;
+      toolRoundsUsed: number;
+      toolCallsUsed: number;
+      readFilesCount: number;
+      writtenFilesCount: number;
+    },
+  ) {
+    super(message);
+    this.name = 'ToolLoopLimitError';
+    this.maxToolRounds = details.maxToolRounds;
+    this.maxToolCalls = details.maxToolCalls;
+    this.toolRoundsUsed = details.toolRoundsUsed;
+    this.toolCallsUsed = details.toolCallsUsed;
+    this.readFilesCount = details.readFilesCount;
+    this.writtenFilesCount = details.writtenFilesCount;
+  }
+}
+
 type ChatMessage = {
   role: 'system' | 'user' | 'assistant' | 'tool';
   content: string | null;
@@ -272,24 +302,46 @@ function buildTools(options: {
       (permissions.fsWrite !== 'deny' && (isGodOrPro || isProjectToolAllowed(projectId, 'write_file'))));
 
   if (canWriteProject) {
-    tools.push({
-      type: 'function',
-      function: {
-        name: 'write_project_file',
-        description:
-          'Create or overwrite a file inside the connected project on disk with automatic /undo checkpoint. Never ask the user to create files manually when this tool is available.',
-        parameters: {
-          type: 'object',
-          properties: {
-            path: { type: 'string', description: 'Project-relative file path' },
-            content: { type: 'string', description: 'Full new file content' },
-            summary: { type: 'string', description: 'Short change summary' },
+    tools.push(
+      {
+        type: 'function',
+        function: {
+          name: 'write_project_file',
+          description:
+            'Create a new file or overwrite an entire file inside the connected project on disk with automatic /undo checkpoint. For targeted replacements in existing or large files, prefer edit_project_file.',
+          parameters: {
+            type: 'object',
+            properties: {
+              path: { type: 'string', description: 'Project-relative file path' },
+              content: { type: 'string', description: 'Full new file content' },
+              summary: { type: 'string', description: 'Short change summary' },
+            },
+            required: ['path', 'content'],
+            additionalProperties: false,
           },
-          required: ['path', 'content'],
-          additionalProperties: false,
         },
       },
-    });
+      {
+        type: 'function',
+        function: {
+          name: 'edit_project_file',
+          description:
+            'Apply a targeted exact text replacement (oldText -> newText) inside an existing project file without rewriting the whole file. Preserves SHA-256 verification and /undo checkpoint.',
+          parameters: {
+            type: 'object',
+            properties: {
+              path: { type: 'string', description: 'Project-relative file path' },
+              oldText: { type: 'string', description: 'Exact existing text fragment to replace' },
+              newText: { type: 'string', description: 'Replacement text' },
+              replaceAll: { type: 'boolean', description: 'Replace all occurrences instead of requiring a unique match' },
+              summary: { type: 'string', description: 'Short change summary' },
+            },
+            required: ['path', 'oldText', 'newText'],
+            additionalProperties: false,
+          },
+        },
+      },
+    );
   }
 
   if (isGodOrPro && mode === 'act' && hasProject) {
@@ -511,7 +563,7 @@ function normalizeProjectRelPathCandidate(projectId: string, rawPath: string): s
   }
 
   // If the model passed only a filename (e.g. "App.tsx") or slight path mismatch, resolve unique basename match inside the project.
-  const files = listProjectFiles(projectId, 250);
+  const files = listProjectFiles(projectId, 1000);
   const lower = trimmed.toLowerCase();
   const exactInsensitive = files.find((f) => f.path.toLowerCase() === lower);
   if (exactInsensitive) return exactInsensitive.path;
@@ -1227,7 +1279,7 @@ async function executeTool(options: {
       if (permissions.fsRead === 'deny') throw new Error('Чтение файлов запрещено Библиотекой разрешений.');
       assertProjectToolAllowed(projectId, 'read_file');
     }
-    const files = listProjectFiles(projectId, 250);
+    const files = listProjectFiles(projectId, 1000);
     return {
       content: JSON.stringify(files.map(({ path: p, language, sizeBytes }) => ({ path: p, language, sizeBytes }))),
       readFiles: [],
@@ -1496,6 +1548,165 @@ async function executeTool(options: {
     );
     return {
       content: JSON.stringify({ ok: true, path: res.path, existedBefore: res.existedBefore, verified: res.verification.verified }),
+      readFiles: [res.path],
+      openedFiles: [res.path],
+      writtenFiles: [res.path],
+      searchedFiles: [],
+    };
+  }
+
+  if (name === 'edit_project_file') {
+    if (!projectId) throw new Error('Проект не подключён.');
+    if (mode !== 'act') {
+      throw new Error('Редактирование файлов доступно только в режиме ACT.');
+    }
+    if (authorityMode !== 'god-pro' && permissions.fsWrite === 'deny') {
+      throw new Error('Запись файлов запрещена Библиотекой разрешений (perm-fs-write = deny).');
+    }
+    if (authorityMode === 'standard') {
+      assertProjectToolAllowed(projectId, 'write_file');
+    }
+    const rawPath = typeof args.path === 'string' ? args.path.trim() : '';
+    const oldText = typeof args.oldText === 'string' ? args.oldText : '';
+    const newText = typeof args.newText === 'string' ? args.newText : '';
+    const replaceAll = args.replaceAll === true;
+    const summary = typeof args.summary === 'string' && args.summary.trim() ? args.summary.trim() : 'Точечное редактирование файла агентом';
+    if (!rawPath) throw new Error('Не задан путь файла для edit_project_file.');
+    if (!oldText) throw new Error('Параметр oldText не должен быть пустым.');
+
+    const normPath = normalizeProjectRelPathCandidate(projectId, rawPath);
+    if (authorityMode === 'standard' && isOutsideProjectPath(normPath)) {
+      throw new Error('Выход за пределы корня проекта запрещён Библиотекой разрешений (perm-sec-outside).');
+    }
+
+    const currentFile = bypassProjectGate
+      ? readProjectFileWithoutGate(projectId, normPath, signal)
+      : readProjectFile(projectId, normPath, signal);
+    const occurrences = currentFile.content.split(oldText).length - 1;
+    if (occurrences === 0) {
+      throw new Error(`Фрагмент oldText не найден в файле «${currentFile.path}». Проверьте точный текст с помощью read_project_file.`);
+    }
+    if (!replaceAll && occurrences > 1) {
+      throw new Error(`В файле «${currentFile.path}» найдено несколько совпадений (${occurrences}). Уточните oldText или передайте replaceAll: true.`);
+    }
+    const updatedContent = replaceAll
+      ? currentFile.content.split(oldText).join(newText)
+      : currentFile.content.replace(oldText, () => newText);
+    const expectedSha256 = getProjectFileSha256(projectId, currentFile.path);
+
+    if (authorityMode === 'god') {
+      const risk = evaluateCriticalActionRisk({
+        toolName: 'write_project_file',
+        args: { path: currentFile.path, content: updatedContent, summary },
+        authorityMode,
+      });
+      if (risk.critical && risk.rule) {
+        const req = createPendingCriticalConfirmation({
+          projectId,
+          toolName: 'write_project_file',
+          toolArgs: { path: currentFile.path, content: updatedContent, summary, expectedSha256 },
+          rule: risk.rule,
+          targetSummary: risk.targetSummary,
+          operationId,
+        });
+        pendingConfirmations.push(req);
+        return {
+          content: JSON.stringify({
+            ok: false,
+            requiresConfirmation: true,
+            confirmationId: req.id,
+            ruleId: req.ruleId,
+            message: `Режим GOD: изменение критического файла «${currentFile.path}» (${risk.rule.titleRu}) поставлено на паузу до подтверждения пользователем.`,
+          }),
+          readFiles: [currentFile.path],
+          openedFiles: [],
+          searchedFiles: [],
+        };
+      }
+    } else if (authorityMode === 'standard') {
+      if (ENV_SECRET_PATH_RE.test(currentFile.path)) {
+        if (permissions.secEnv === 'deny') {
+          throw new Error(`Запись файла секретов «${currentFile.path}» запрещена Библиотекой разрешений (perm-sec-env = deny).`);
+        }
+        if (permissions.secEnv === 'ask') {
+          const risk = evaluateCriticalActionRisk({
+            toolName: 'write_project_file',
+            args: { path: currentFile.path, content: updatedContent, summary },
+            authorityMode: 'god',
+          });
+          const req = createPendingCriticalConfirmation({
+            projectId,
+            toolName: 'write_project_file',
+            toolArgs: { path: currentFile.path, content: updatedContent, summary, expectedSha256 },
+            rule: risk.rule!,
+            targetSummary: currentFile.path,
+            operationId,
+          });
+          pendingConfirmations.push(req);
+          return {
+            content: JSON.stringify({
+              ok: false,
+              requiresConfirmation: true,
+              confirmationId: req.id,
+              ruleId: req.ruleId,
+              message: `Изменение секретного файла «${currentFile.path}» ожидает подтверждения пользователя.`,
+            }),
+            readFiles: [currentFile.path],
+            openedFiles: [],
+            searchedFiles: [],
+          };
+        }
+      }
+      if (permissions.fsWrite === 'ask') {
+        const req = createPendingCriticalConfirmation({
+          projectId,
+          toolName: 'write_project_file',
+          toolArgs: { path: currentFile.path, content: updatedContent, summary, expectedSha256 },
+          rule: {
+            id: 'perm-fs-write',
+            actionType: 'file_write',
+            riskLevel: 'high',
+            titleRu: 'Библиотека разрешений: запрос на запись файла',
+            titleEn: 'Permissions Library: confirm file write',
+            descriptionRu: `Правило записи файлов установлено в «Запрос». Подтвердите сохранение ${currentFile.path}.`,
+            descriptionEn: `Permissions policy requires confirmation before writing ${currentFile.path}.`,
+            examples: [currentFile.path],
+          },
+          targetSummary: currentFile.path,
+          operationId,
+        });
+        pendingConfirmations.push(req);
+        return {
+          content: JSON.stringify({
+            ok: false,
+            requiresConfirmation: true,
+            confirmationId: req.id,
+            ruleId: req.ruleId,
+            message: `Изменение файла «${currentFile.path}» поставлено на паузу по Библиотеке разрешений (Запрос).`,
+          }),
+          readFiles: [currentFile.path],
+          openedFiles: [],
+          searchedFiles: [],
+        };
+      }
+    }
+
+    const res = writeProjectFile(
+      projectId,
+      currentFile.path,
+      updatedContent,
+      summary,
+      expectedSha256,
+    );
+    return {
+      content: JSON.stringify({
+        ok: true,
+        path: res.path,
+        edited: true,
+        replacements: replaceAll ? occurrences : 1,
+        existedBefore: res.existedBefore,
+        verified: res.verification.verified,
+      }),
       readFiles: [res.path],
       openedFiles: [res.path],
       writtenFiles: [res.path],
@@ -2076,7 +2287,7 @@ export async function executeGeneralAgentTask(input: {
     const writtenPaths = new Set(written.map(normalizeForCompare));
     const missingRequestedPaths = requestedFilePaths.filter((filePath) => !writtenPaths.has(normalizeForCompare(filePath)));
     const pendingWritePaths = pendingConfirmations
-      .filter((confirmation) => confirmation.toolName === 'write_project_file')
+      .filter((confirmation) => confirmation.toolName === 'write_project_file' || confirmation.toolName === 'edit_project_file')
       .map((confirmation) => confirmation.targetSummary);
     const pendingPaths = new Set(pendingWritePaths.map(normalizeForCompare));
     const unfulfilledPaths = missingRequestedPaths.filter((filePath) => !pendingPaths.has(normalizeForCompare(filePath)));
@@ -2132,7 +2343,7 @@ export async function executeGeneralAgentTask(input: {
 
   const subagentExecutionGuidance =
     mode === 'act' && (authorityMode === 'god-pro' || permissions.subagentExec !== 'deny')
-      ? '\n\n## Автоматическое выполнение и создание файлов\nНикогда не выводи код в ответ с просьбой к пользователю создать файл вручную. Когда требуется создать или сохранить файл с кодом либо выполнить промежуточную подзадачу, используй write_project_file напрямую или создай файлового субагента через create_custom_subagent (allowedCapabilities: ["list_files", "read_file", "write_file"], readOnly: false), поручи ему задачу через delegate_subagent_task и дождись фактического сохранения файла на диске в реальном времени. Не утверждай, что файл создан или изменён, пока инструмент не подтвердил запись через Verification Gate. Ошибку записи называй ошибкой; если операция ожидает подтверждения, сообщай об ожидании, а не об успехе.'
+      ? '\n\n## Автоматическое выполнение и создание файлов\nНикогда не выводи код в ответ с просьбой к пользователю создать файл вручную. Для точечного изменения существующих или больших файлов предпочитай edit_project_file (oldText -> newText) вместо полной перезаписи. Когда требуется создать или полностью перезаписать файл с кодом либо выполнить промежуточную подзадачу, используй write_project_file напрямую или создай файлового субагента через create_custom_subagent (allowedCapabilities: ["list_files", "read_file", "write_file"], readOnly: false), поручи ему задачу через delegate_subagent_task и дождись фактического сохранения файла на диске в реальном времени. Не утверждай, что файл создан или изменён, пока инструмент не подтвердил запись через Verification Gate. Ошибку записи называй ошибкой; если операция ожидает подтверждения, сообщай об ожидании, а не об успехе.'
       : '';
 
   const authorityInstructions =
@@ -2185,12 +2396,27 @@ export async function executeGeneralAgentTask(input: {
   }
 
   const systemConfig = normalizeSystemConfig(settingsManifest?.settings.systemConfig);
-  const maxToolRounds = bypassProjectGate ? Math.max(systemConfig.maxToolRounds, 10) : systemConfig.maxToolRounds;
-  const maxToolCalls = bypassProjectGate ? Math.max(systemConfig.maxToolCalls, 24) : systemConfig.maxToolCalls;
+  const maxToolRounds = bypassProjectGate ? Math.max(systemConfig.maxToolRounds, 12) : systemConfig.maxToolRounds;
+  const maxToolCalls = bypassProjectGate ? Math.max(systemConfig.maxToolCalls, 30) : systemConfig.maxToolCalls;
   const toolSchemaTokens = estimateTextTokens(JSON.stringify(tools));
   const promptBudgetTokens = Math.max(1536, configuredContextSize - tokenBudget.responseReserveTokens);
   let totalToolCalls = 0;
   let forceFinalOnly = false;
+  let finalNoticeInjected = false;
+  let pseudoToolRecoveryUsed = false;
+  let finalSynthesisRecoveryUsed = false;
+  let maxLoopIterations = maxToolRounds;
+  let roundsExecuted = 0;
+  let consecutiveDuplicateRounds = 0;
+  const readOnlyToolNames = new Set([
+    'list_project_files',
+    'read_project_file',
+    'open_project_file',
+    'search_project_code',
+    'list_knowledge_documents',
+    'read_knowledge_document',
+  ]);
+  const seenReadCalls = new Map<string, { content: string; readFiles: string[]; openedFiles: string[]; searchedFiles: string[] }>();
   let lastPromptTokens: number | null = null;
   let totalCompletionTokens = 0;
   let lastReportedSpeed: number | null = null;
@@ -2237,9 +2463,18 @@ export async function executeGeneralAgentTask(input: {
     };
   };
 
-  for (let round = 0; round <= maxToolRounds; round += 1) {
+  for (let round = 0; round <= maxLoopIterations; round += 1) {
     if (input.signal?.aborted) throw new Error('Запрос отменён.');
+    roundsExecuted = round + 1;
     const allowToolsThisRound = !forceFinalOnly && round < maxToolRounds;
+    if (!allowToolsThisRound && !finalNoticeInjected && totalToolCalls > 0) {
+      finalNoticeInjected = true;
+      forceFinalOnly = true;
+      messages.push({
+        role: 'user',
+        content: `Достигнут лимит циклов инструментов (${maxToolRounds}). Вызов инструментов на этом шаге отключён — не выводи <tool_call> или текстовые псевдовызовы. Сформируй итоговый отчёт строго по уже прочитанным файлам и выполненным изменениям.`,
+      });
+    }
     const activeToolTokens = allowToolsThisRound ? toolSchemaTokens : 0;
     if (
       tokenBudget.autoCompactOnOverflow &&
@@ -2366,6 +2601,8 @@ export async function executeGeneralAgentTask(input: {
           content: 'Провайдер не поддерживает переданный формат function tools. Не пытайся вызывать инструменты. Используй только фактические файлы, прочитанные приложением и приложенные в системном контексте. Подготовь отчёт и укажи ограничения охвата.',
         });
         forceFinalOnly = true;
+        finalNoticeInjected = true;
+        maxLoopIterations = Math.max(maxLoopIterations, round + 1);
         continue;
       }
       throw new Error(errorText || `Провайдер вернул HTTP ${response.status}`);
@@ -2408,10 +2645,40 @@ export async function executeGeneralAgentTask(input: {
     if (!message) throw new Error('Провайдер вернул ответ без сообщения.');
 
     const toolCalls = Array.isArray(message.tool_calls) ? message.tool_calls : [];
-    if (round === maxToolRounds && toolCalls.length > 0) {
+    if (round >= maxToolRounds && toolCalls.length > 0) {
+      const rawContent = typeof message.content === 'string' ? message.content.trim() : '';
+      const hasPseudoToolInContent = /<<<?TOOLCALL|<tool_call>|"name"\s*:\s*"read_file"/i.test(rawContent);
+      if (rawContent && !hasPseudoToolInContent) {
+        const unsupportedClaims = getUnsupportedClaims(rawContent);
+        if (unsupportedClaims.length > 0) {
+          throw new Error(`Verification Gate: ответ содержит неподтверждённые заявления (${unsupportedClaims.join('; ')}).`);
+        }
+        return {
+          content: verifyFileMutationCompletion(rawContent),
+          readFiles: [...readFiles],
+          openedFiles: [...openedFiles],
+          writtenFiles: [...writtenFiles],
+          searchedFiles: [...searchedFiles],
+          toolCalls: totalToolCalls,
+          pendingConfirmations,
+          createdSubagents,
+          usage: finalizeUsage(),
+        };
+      }
+      if (!finalSynthesisRecoveryUsed) {
+        finalSynthesisRecoveryUsed = true;
+        forceFinalOnly = true;
+        finalNoticeInjected = true;
+        messages.push({
+          role: 'user',
+          content: 'Лимит циклов инструментов достигнут, вызов инструментов полностью отключён. Не передавай tool_calls и не выводи <tool_call>. Сформируй итоговый текстовый отчёт строго по уже выполненным действиям.',
+        });
+        maxLoopIterations = Math.max(maxLoopIterations, round + 1);
+        continue;
+      }
       if (pendingConfirmations.length > 0 || readFiles.size > 0 || writtenFiles.size > 0 || createdSubagents.length > 0) {
         const content =
-          (typeof message.content === 'string' && message.content.trim()) ||
+          (!hasPseudoToolInContent && rawContent) ||
           `Выполнены доступные шаги (вызовов инструментов: ${totalToolCalls}). Проверьте прочитанные файлы и запросы на подтверждение ниже.`;
         const unsupportedClaims = getUnsupportedClaims(content);
         if (unsupportedClaims.length > 0) {
@@ -2429,7 +2696,17 @@ export async function executeGeneralAgentTask(input: {
           usage: finalizeUsage(),
         };
       }
-      throw new Error('Модель запросила дополнительные инструменты после достижения лимита итераций. Итоговый отчёт не сформирован.');
+      throw new ToolLoopLimitError(
+        'Модель запросила дополнительные инструменты после достижения лимита итераций. Итоговый отчёт не сформирован.',
+        {
+          maxToolRounds,
+          maxToolCalls,
+          toolRoundsUsed: roundsExecuted,
+          toolCallsUsed: totalToolCalls,
+          readFilesCount: readFiles.size,
+          writtenFilesCount: writtenFiles.size,
+        },
+      );
     }
     if (toolCalls.length === 0) {
       const content = typeof message.content === 'string' ? message.content.trim() : '';
@@ -2449,10 +2726,24 @@ export async function executeGeneralAgentTask(input: {
             usage: finalizeUsage(),
           };
         }
+        if (!finalSynthesisRecoveryUsed && totalToolCalls > 0) {
+          finalSynthesisRecoveryUsed = true;
+          forceFinalOnly = true;
+          finalNoticeInjected = true;
+          messages.push({
+            role: 'user',
+            content: 'Предыдущий ответ оказался пустым. Сформируй краткий и точный итоговый отчёт на русском языке по результатам уже выполненных инструментов.',
+          });
+          maxLoopIterations = Math.max(maxLoopIterations, round + 1);
+          continue;
+        }
         throw new Error('Модель завершила обработку без итогового отчёта.');
       }
       if (/<<<?TOOLCALL|<tool_call>|"name"\s*:\s*"read_file"/i.test(content)) {
-        if (!forceFinalOnly) {
+        if (!pseudoToolRecoveryUsed) {
+          pseudoToolRecoveryUsed = true;
+          forceFinalOnly = true;
+          finalNoticeInjected = true;
           messages.push(
             { role: 'assistant', content },
             {
@@ -2460,14 +2751,14 @@ export async function executeGeneralAgentTask(input: {
               content: 'Предыдущий ответ содержал текстовую имитацию вызова инструмента. Такой вызов не исполняется. Файлы, реально прочитанные приложением, уже приложены в системном контексте. Не выводи псевдовызовы и не заявляй о чтении других файлов. Сформируй итоговый отчёт только по подтверждённым материалам и перечисли ограничения проверки.',
             },
           );
-          forceFinalOnly = true;
+          maxLoopIterations = Math.max(maxLoopIterations, round + 1);
           continue;
         }
         throw new Error('Модель продолжает выводить текстовые псевдовызовы инструментов. Итоговый отчёт не сформирован.');
       }
       const unsupportedClaims = getUnsupportedClaims(content);
       if (unsupportedClaims.length > 0) {
-        if (round === maxToolRounds) {
+        if (round >= maxToolRounds) {
           throw new Error(`Verification Gate: ответ содержит неподтверждённые заявления (${unsupportedClaims.join('; ')}).`);
         }
         messages.push(
@@ -2507,12 +2798,14 @@ export async function executeGeneralAgentTask(input: {
       tool_calls: normalizedCalls,
     });
 
+    let duplicateCallsInRound = 0;
     for (const call of normalizedCalls) {
       totalToolCalls += 1;
       if (input.signal?.aborted) throw new Error('Запрос отменён до вызова инструмента.');
       if (totalToolCalls > maxToolCalls) {
         if (bypassProjectGate) {
           forceFinalOnly = true;
+          finalNoticeInjected = true;
           messages.push({
             role: 'tool',
             tool_call_id: call.id,
@@ -2520,7 +2813,17 @@ export async function executeGeneralAgentTask(input: {
           });
           continue;
         }
-        throw new Error(`Достигнут лимит инструментальных вызовов (${maxToolCalls}). Сузьте область анализа.`);
+        throw new ToolLoopLimitError(
+          `Достигнут лимит инструментальных вызовов (${maxToolCalls}). Сузьте область анализа.`,
+          {
+            maxToolRounds,
+            maxToolCalls,
+            toolRoundsUsed: roundsExecuted,
+            toolCallsUsed: totalToolCalls,
+            readFilesCount: readFiles.size,
+            writtenFilesCount: writtenFiles.size,
+          },
+        );
       }
 
       const toolName = call.function.name;
@@ -2534,6 +2837,39 @@ export async function executeGeneralAgentTask(input: {
         inputSummary: `Вызов инструмента ${toolName}`,
       };
       input.onToolCall?.(toolName, 'running', `Выполняется инструмент ${toolName}`, toolTrace);
+
+      let dedupeKey: string | null = null;
+      if (readOnlyToolNames.has(toolName)) {
+        try {
+          const parsed = parseArguments(call.function.arguments);
+          const sortedEntries = Object.entries(parsed).sort(([a], [b]) => a.localeCompare(b));
+          dedupeKey = `${toolName}:${JSON.stringify(sortedEntries)}`;
+        } catch {
+          dedupeKey = `${toolName}:${call.function.arguments.trim()}`;
+        }
+      }
+
+      const cachedResult = dedupeKey ? seenReadCalls.get(dedupeKey) : undefined;
+      if (cachedResult) {
+        duplicateCallsInRound += 1;
+        cachedResult.readFiles.forEach((file) => readFiles.add(file));
+        cachedResult.openedFiles.forEach((file) => openedFiles.add(file));
+        cachedResult.searchedFiles.forEach((file) => searchedFiles.add(file));
+        messages.push({
+          role: 'tool',
+          tool_call_id: toolCallId,
+          content: JSON.stringify({
+            duplicateCall: true,
+            note: 'Этот вызов с теми же аргументами уже выполнялся ранее в этой задаче. Используй уже полученные данные и перейди к следующему действию или итоговому отчёту.',
+            previousResultPreview: cachedResult.content.slice(0, 1200),
+          }),
+        });
+        input.onToolCall?.(toolName, 'completed', `Инструмент ${toolName} (повторный вызов пропущен)`, {
+          ...toolTrace,
+          outputSummary: 'Использован кэш предыдущего вызова',
+        });
+        continue;
+      }
 
       try {
         const result = await executeTool({
@@ -2557,6 +2893,14 @@ export async function executeGeneralAgentTask(input: {
         result.openedFiles.forEach((file) => openedFiles.add(file));
         result.searchedFiles.forEach((file) => searchedFiles.add(file));
         result.writtenFiles?.forEach((file) => writtenFiles.add(file));
+        if (dedupeKey) {
+          seenReadCalls.set(dedupeKey, {
+            content: result.content,
+            readFiles: result.readFiles,
+            openedFiles: result.openedFiles,
+            searchedFiles: result.searchedFiles,
+          });
+        }
         messages.push({ role: 'tool', tool_call_id: toolCallId, content: result.content });
         let completedTrace = {
           ...toolTrace,
@@ -2590,7 +2934,7 @@ export async function executeGeneralAgentTask(input: {
           details: { errorId: diagnostic.errorId, tool: toolName },
         });
         const errorMessage = diagnostic.technicalMessage;
-        if (toolName === 'write_project_file') fileWriteFailures.push(errorMessage);
+        if (toolName === 'write_project_file' || toolName === 'edit_project_file') fileWriteFailures.push(errorMessage);
         if (input.signal?.aborted) {
           input.onToolCall?.(toolName, 'cancelled', `Инструмент ${toolName}: ${errorMessage}`, { ...toolTrace, outputSummary: errorMessage.slice(0, 240) });
           throw error;
@@ -2603,7 +2947,31 @@ export async function executeGeneralAgentTask(input: {
         input.onToolCall?.(toolName, 'failed', `Инструмент ${toolName}: ${errorMessage}`, { ...toolTrace, outputSummary: errorMessage.slice(0, 240) });
       }
     }
+
+    if (duplicateCallsInRound === normalizedCalls.length) {
+      consecutiveDuplicateRounds += 1;
+      if (consecutiveDuplicateRounds >= 2) {
+        forceFinalOnly = true;
+        finalNoticeInjected = true;
+        messages.push({
+          role: 'user',
+          content: 'Модель несколько раз подряд повторила одинаковые вызовы чтения. Повторное чтение остановлено. Переходи сразу к итоговому отчёту на основе уже полученных результатов.',
+        });
+      }
+    } else {
+      consecutiveDuplicateRounds = 0;
+    }
   }
 
-  throw new Error(`Модель превысила лимит циклов работы с инструментами (${maxToolRounds}). Итоговый отчёт не сформирован.`);
+  throw new ToolLoopLimitError(
+    `Модель превысила лимит циклов работы с инструментами (${maxToolRounds}). Итоговый отчёт не сформирован.`,
+    {
+      maxToolRounds,
+      maxToolCalls,
+      toolRoundsUsed: roundsExecuted,
+      toolCallsUsed: totalToolCalls,
+      readFilesCount: readFiles.size,
+      writtenFilesCount: writtenFiles.size,
+    },
+  );
 }

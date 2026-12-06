@@ -160,6 +160,12 @@ test('diagnostic errors classify supported categories and preserve safe causal d
   const secretDiagnostic = createDiagnosticError(new Error('Request failed with api_key=super-secret-value and Bearer abcdefghijklmnop'));
   assert.doesNotMatch(secretDiagnostic.technicalMessage, /super-secret-value|abcdefghijklmnop/);
   assert.doesNotMatch(secretDiagnostic.stackTrace ?? '', /super-secret-value|abcdefghijklmnop/);
+
+  const toolLoopDiagnostic = createDiagnosticError(
+    new Error('Модель превысила лимит циклов работы с инструментами (10). Итоговый отчёт не сформирован.'),
+  );
+  assert.equal(toolLoopDiagnostic.category, 'AGENT_ERROR');
+  assert.ok(toolLoopDiagnostic.rootCause && toolLoopDiagnostic.rootCause.includes('maxToolRounds'));
 });
 
 test('agent journal marks stale running events interrupted during recovery', async () => {
@@ -10659,5 +10665,216 @@ test('Model Router ranks providers honestly and External OpenAI API Gateway hand
       method: 'PUT',
       body: JSON.stringify({ settings: savedSettingsRes.data.settings }),
     });
+  }
+});
+
+test('General Agent edit_project_file applies targeted replacement and search_project_code avoids per-file read event spam', async () => {
+  const projectDir = fs.mkdtempSync(path.join(os.tmpdir(), 'onecore-edit-search-'));
+  fs.writeFileSync(path.join(projectDir, 'alpha.ts'), 'export const title = "Субагенты и делегирование";\nexport const keep = 42;\n', 'utf-8');
+  for (let i = 1; i <= 7; i += 1) {
+    fs.writeFileSync(path.join(projectDir, `file0${i}.ts`), `export const n${i} = ${i};\n`, 'utf-8');
+  }
+
+  const projectResponse = await jsonReq<{ ok: boolean; project: { id: string } }>('/api/projects', {
+    method: 'POST',
+    body: JSON.stringify({
+      name: 'Edit & Search Test',
+      folderSource: 'local',
+      folderPath: projectDir,
+    }),
+  });
+  assert.equal(projectResponse.status, 201);
+  const projectId = projectResponse.data.project.id;
+
+  let step = 0;
+  const providerServer = http.createServer((_req, res) => {
+    step += 1;
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    if (step === 1) {
+      res.end(JSON.stringify({
+        choices: [{
+          message: {
+            content: null,
+            tool_calls: [{
+              id: 'search-1',
+              type: 'function',
+              function: { name: 'search_project_code', arguments: JSON.stringify({ query: 'Субагенты и делегирование' }) },
+            }],
+          },
+        }],
+      }));
+    } else if (step === 2) {
+      res.end(JSON.stringify({
+        choices: [{
+          message: {
+            content: null,
+            tool_calls: [{
+              id: 'edit-1',
+              type: 'function',
+              function: {
+                name: 'edit_project_file',
+                arguments: JSON.stringify({
+                  path: 'alpha.ts',
+                  oldText: 'Субагенты и делегирование',
+                  newText: 'Настраиваемая логика',
+                  summary: 'Переименование раздела',
+                }),
+              },
+            }],
+          },
+        }],
+      }));
+    } else {
+      res.end(JSON.stringify({
+        choices: [{ message: { content: 'Файл alpha.ts обновлён через edit_project_file.' } }],
+      }));
+    }
+  });
+  await new Promise<void>((resolve) => providerServer.listen(0, '127.0.0.1', resolve));
+  const address = providerServer.address();
+  if (!address || typeof address === 'string') throw new Error('Mock provider failed to bind');
+
+  try {
+    await configureTestProvider('edit-search-test', `http://127.0.0.1:${address.port}/v1`);
+    const result = await jsonReq<{
+      ok: boolean;
+      content: string;
+      writtenFiles: string[];
+    }>('/api/agents/chat', {
+      method: 'POST',
+      headers: { 'X-OneCore-Operation-Id': 'edit-search-op-1' },
+      body: JSON.stringify({
+        projectId,
+        mode: 'act',
+        authorityMode: 'standard',
+        provider: { providerId: 'edit-search-test', model: 'mock-edit-model' },
+        messages: [{ role: 'user', content: 'Переименуй в alpha.ts строку на Настраиваемая логика.' }],
+      }),
+    });
+
+    assert.equal(result.status, 200);
+    assert.equal(result.data.ok, true);
+    assert.ok(result.data.writtenFiles.includes('alpha.ts'));
+    assert.equal(
+      fs.readFileSync(path.join(projectDir, 'alpha.ts'), 'utf-8'),
+      'export const title = "Настраиваемая логика";\nexport const keep = 42;\n',
+    );
+
+    const readEvents = readAgentJournal(5000).filter(
+      (ev) => ev.operationId === 'edit-search-op-1' && ev.title === 'Файл прочитан',
+    );
+    // file07.ts is beyond the initial 6-file context window and scanned only by search_project_code; it must not emit 'Файл прочитан'.
+    assert.equal(readEvents.some((ev) => ev.details?.filePath === 'file07.ts'), false);
+  } finally {
+    await new Promise<void>((resolve, reject) => providerServer.close((e) => (e ? reject(e) : resolve())));
+    await jsonReqApproved(`/api/projects/${encodeURIComponent(projectId)}`, 'project.delete', projectId, { method: 'DELETE' });
+    fs.rmSync(projectDir, { recursive: true, force: true });
+  }
+});
+
+test('General Agent recovers final report when model emits pseudo tool call on maxToolRounds boundary', async () => {
+  const initialSettingsRes = await jsonReq<{ ok: boolean; settings: Record<string, unknown> }>('/api/settings');
+  assert.equal(initialSettingsRes.status, 200);
+  const originalSettings = initialSettingsRes.data.settings;
+
+  const projectDir = fs.mkdtempSync(path.join(os.tmpdir(), 'onecore-maxrounds-'));
+  fs.writeFileSync(path.join(projectDir, 'a.txt'), 'alpha\n', 'utf-8');
+  fs.writeFileSync(path.join(projectDir, 'b.txt'), 'beta\n', 'utf-8');
+
+  const projectResponse = await jsonReq<{ ok: boolean; project: { id: string } }>('/api/projects', {
+    method: 'POST',
+    body: JSON.stringify({
+      name: 'Max Rounds Recovery Test',
+      folderSource: 'local',
+      folderPath: projectDir,
+    }),
+  });
+  assert.equal(projectResponse.status, 201);
+  const projectId = projectResponse.data.project.id;
+
+  let callStep = 0;
+  const providerServer = http.createServer((_req, res) => {
+    callStep += 1;
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    if (callStep === 1) {
+      res.end(JSON.stringify({
+        choices: [{
+          message: {
+            content: null,
+            tool_calls: [{
+              id: 'read-a',
+              type: 'function',
+              function: { name: 'read_project_file', arguments: JSON.stringify({ path: 'a.txt' }) },
+            }],
+          },
+        }],
+      }));
+    } else if (callStep === 2) {
+      // On round === maxToolRounds (1), llama.cpp without tools can return <tool_call> as plain text.
+      res.end(JSON.stringify({
+        choices: [{
+          message: {
+            content: '<tool_call>{"name":"read_project_file","arguments":{"path":"b.txt"}}</tool_call>',
+          },
+        }],
+      }));
+    } else {
+      res.end(JSON.stringify({
+        choices: [{
+          message: {
+            content: 'Итоговый отчёт: файл a.txt прочитан; файл b.txt не прочитан из-за лимита шагов.',
+          },
+        }],
+      }));
+    }
+  });
+  await new Promise<void>((resolve) => providerServer.listen(0, '127.0.0.1', resolve));
+  const address = providerServer.address();
+  if (!address || typeof address === 'string') throw new Error('Mock provider failed to bind');
+
+  try {
+    await jsonReq('/api/settings', {
+      method: 'PUT',
+      body: JSON.stringify({
+        settings: {
+          ...originalSettings,
+          freeProviders: [{
+            id: 'maxrounds-test-provider',
+            name: 'maxrounds-test-provider',
+            baseUrl: `http://127.0.0.1:${address.port}/v1`,
+            apiKey: '',
+          }],
+          systemConfig: {
+            ...(typeof originalSettings.systemConfig === 'object' && originalSettings.systemConfig ? originalSettings.systemConfig : {}),
+            maxToolRounds: 1,
+            maxToolCalls: 12,
+          },
+        },
+      }),
+    });
+
+    const result = await jsonReq<{ ok: boolean; content: string; readFiles: string[] }>('/api/agents/chat', {
+      method: 'POST',
+      body: JSON.stringify({
+        projectId,
+        mode: 'plan',
+        authorityMode: 'standard',
+        provider: { providerId: 'maxrounds-test-provider', model: 'mock-maxrounds-model' },
+        messages: [{ role: 'user', content: 'Проверь a.txt и b.txt.' }],
+      }),
+    });
+
+    assert.equal(result.status, 200);
+    assert.equal(result.data.ok, true);
+    assert.match(result.data.content, /Итоговый отчёт/);
+    assert.equal(callStep, 3);
+  } finally {
+    await jsonReq('/api/settings', {
+      method: 'PUT',
+      body: JSON.stringify({ settings: originalSettings }),
+    });
+    await new Promise<void>((resolve, reject) => providerServer.close((e) => (e ? reject(e) : resolve())));
+    await jsonReqApproved(`/api/projects/${encodeURIComponent(projectId)}`, 'project.delete', projectId, { method: 'DELETE' });
+    fs.rmSync(projectDir, { recursive: true, force: true });
   }
 });
