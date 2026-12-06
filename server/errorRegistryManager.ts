@@ -300,20 +300,54 @@ function computeLinkedTasksSummary(tasks: ErrorRemediationTask[]): ErrorRegistry
   return { ...counts, dominantStatus };
 }
 
+function normalizeErrorFingerprintText(value: string | null | undefined): string {
+  return (value ?? '')
+    .toLowerCase()
+    .replace(/\b[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\b/gi, '<id>')
+    .replace(/\b\d+\b/g, '#')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 2000);
+}
+
+function createErrorFingerprint(diagnostic: DiagnosticError, projectId: string | null): string {
+  const identity = {
+    category: diagnostic.category,
+    errorCode: diagnostic.errorCode,
+    component: normalizeErrorFingerprintText(diagnostic.component),
+    provider: normalizeErrorFingerprintText(diagnostic.provider),
+    rootCause: normalizeErrorFingerprintText(diagnostic.rootCause),
+    message: normalizeErrorFingerprintText(diagnostic.technicalMessage || diagnostic.userMessage),
+    projectId,
+  };
+  return crypto.createHash('sha256').update(JSON.stringify(identity)).digest('hex');
+}
+
 function deriveErrorStatus(
   triage: ErrorTriageRecord | undefined,
   tasks: ErrorRemediationTask[],
+  lastOccurrenceAt: string,
 ): ErrorRecordStatus {
-  if (triage?.status === 'dismissed') return 'dismissed';
+  const completedTaskTimes = tasks
+    .filter((task) => task.status === 'completed')
+    .map((task) => task.executedAt || task.updatedAt)
+    .filter((value): value is string => Boolean(value));
+  const resolutionTimes = [
+    ...(triage?.status === 'resolved' || triage?.status === 'dismissed' ? [triage.updatedAt] : []),
+    ...completedTaskTimes,
+  ];
+  const latestResolutionAt = resolutionTimes.sort().at(-1);
+  const reopenedAfterResolution = Boolean(latestResolutionAt && lastOccurrenceAt > latestResolutionAt);
+
+  if (triage?.status === 'dismissed' && !reopenedAfterResolution) return 'dismissed';
+
   if (tasks.length > 0) {
-    const activeTasks = tasks.filter((t) => t.status !== 'cancelled');
-    if (activeTasks.length > 0 && activeTasks.every((t) => t.status === 'completed')) {
-      return 'resolved';
-    }
-    if (activeTasks.some((t) => t.status === 'in_progress' || t.status === 'planned' || t.status === 'pending' || t.status === 'failed')) {
-      return 'in_progress';
-    }
+    const activeTasks = tasks.filter((task) => task.status !== 'cancelled' && task.status !== 'completed');
+    if (activeTasks.length > 0) return 'in_progress';
+    if (!reopenedAfterResolution && tasks.some((task) => task.status === 'completed')) return 'resolved';
   }
+
+  if (reopenedAfterResolution) return 'open';
   return triage?.status ?? 'open';
 }
 
@@ -384,7 +418,7 @@ function collectNormalizedErrors(manifest: ErrorRegistryManifest): ErrorRegistry
     tasksByErrorId.set(task.errorId, list);
   }
 
-  const entries: ErrorRegistryEntry[] = rawPairs.map(({ event, diagnostic }) => {
+  const normalizedEntries: ErrorRegistryEntry[] = rawPairs.map(({ event, diagnostic }) => {
     const corrKeys = [
       event.projectId,
       event.correlationId ? projectByCorrelation.get(event.correlationId) : undefined,
@@ -405,10 +439,6 @@ function collectNormalizedErrors(manifest: ErrorRegistryManifest): ErrorRegistry
       diagnostic.component ||
       'Основной агент';
 
-    const linkedTasks = (tasksByErrorId.get(diagnostic.errorId) ?? []).sort((a, b) =>
-      b.updatedAt.localeCompare(a.updatedAt),
-    );
-
     const recommendations =
       diagnostic.recoverySuggestions.length > 0
         ? [...diagnostic.recoverySuggestions]
@@ -416,29 +446,120 @@ function collectNormalizedErrors(manifest: ErrorRegistryManifest): ErrorRegistry
 
     const descriptionParts = [
       diagnostic.userMessage || event.summary || event.title,
-      diagnostic.rootCause ? `Первопричина: ${diagnostic.rootCause}` : '',
+      diagnostic.rootCause ? 'Первопричина: ' + diagnostic.rootCause : '',
       diagnostic.technicalMessage && diagnostic.technicalMessage !== diagnostic.userMessage
-        ? `Техническое сообщение: ${diagnostic.technicalMessage}`
+        ? 'Техническое сообщение: ' + diagnostic.technicalMessage
         : '',
     ].filter(Boolean);
 
+    const fingerprint = createErrorFingerprint(diagnostic, resolvedProjectId);
     return {
       errorId: diagnostic.errorId,
+      fingerprint,
       journalEventId: event.id,
       timestamp: diagnostic.timestamp || event.timestamp,
+      firstOccurrenceAt: diagnostic.timestamp || event.timestamp,
+      lastOccurrenceAt: diagnostic.timestamp || event.timestamp,
+      occurrenceCount: 1,
+      occurrences: [{
+        journalEventId: event.id,
+        timestamp: diagnostic.timestamp || event.timestamp,
+        diagnosticErrorId: diagnostic.errorId,
+      }],
       projectId: resolvedProjectId,
       projectName: resolvedProjectName,
       agentId: diagnostic.agentId,
       agentName: resolvedAgentName,
-      title: `${diagnostic.category.replace(/_/g, ' ')} · ${diagnostic.userMessage}`,
+      title: diagnostic.category.replace(/_/g, ' ') + ' · ' + diagnostic.userMessage,
       description: descriptionParts.join('\n'),
       recommendations,
       diagnostic,
-      status: deriveErrorStatus(manifest.triageByErrorId[diagnostic.errorId], linkedTasks),
-      linkedTaskIds: linkedTasks.map((t) => t.id),
-      linkedTasksSummary: computeLinkedTasksSummary(linkedTasks),
+      status: 'open',
+      linkedTaskIds: [],
+      linkedTasksSummary: computeLinkedTasksSummary([]),
     };
   });
+
+  const groupedEntries = new Map<string, ErrorRegistryEntry[]>();
+  for (const entry of normalizedEntries) {
+    const group = groupedEntries.get(entry.fingerprint) ?? [];
+    group.push(entry);
+    groupedEntries.set(entry.fingerprint, group);
+  }
+
+  const entries: ErrorRegistryEntry[] = [];
+  for (const [fingerprint, group] of groupedEntries) {
+    group.sort((a, b) => a.timestamp.localeCompare(b.timestamp));
+    const first = group[0];
+    const latest = group[group.length - 1];
+    const canonicalErrorId = first.errorId;
+    const groupedErrorIds = new Set(group.map((entry) => entry.errorId));
+
+    for (const task of manifest.tasks) {
+      if (groupedErrorIds.has(task.errorId) && task.errorId !== canonicalErrorId) {
+        task.errorId = canonicalErrorId;
+      }
+    }
+
+    let triage = manifest.triageByErrorId[canonicalErrorId];
+    if (triage?.fingerprint !== fingerprint) {
+      const legacyTriage = group
+        .map((entry) => manifest.triageByErrorId[entry.errorId])
+        .filter((item): item is ErrorTriageRecord => Boolean(item));
+      if (legacyTriage.length > 0) {
+        const allResolved = legacyTriage.length === group.length && legacyTriage.every((item) => item.status === 'resolved');
+        const allDismissed = legacyTriage.length === group.length && legacyTriage.every((item) => item.status === 'dismissed');
+        const hasInProgress = legacyTriage.some((item) => item.status === 'in_progress');
+        const status: ErrorRecordStatus = allResolved
+          ? 'resolved'
+          : allDismissed
+            ? 'dismissed'
+            : hasInProgress
+              ? 'in_progress'
+              : 'open';
+        const updatedAt = legacyTriage.map((item) => item.updatedAt).sort().at(-1) || first.timestamp;
+        const notes = legacyTriage.find((item) => item.notes)?.notes;
+        triage = {
+          errorId: canonicalErrorId,
+          status,
+          updatedAt,
+          fingerprint,
+          ...(notes ? { notes } : {}),
+          ...(legacyTriage.every((item) => item.autoManaged) ? { autoManaged: true } : {}),
+        };
+        manifest.triageByErrorId[canonicalErrorId] = triage;
+      } else if (triage) {
+        triage = { ...triage, fingerprint };
+        manifest.triageByErrorId[canonicalErrorId] = triage;
+      }
+    }
+
+    const linkedTasks = manifest.tasks
+      .filter((task) => task.errorId === canonicalErrorId)
+      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+    const occurrences = group.map((entry) => ({
+      journalEventId: entry.journalEventId,
+      timestamp: entry.timestamp,
+      diagnosticErrorId: entry.diagnostic.errorId,
+    }));
+    const recommendations = [...new Set(group.flatMap((entry) => entry.recommendations))];
+
+    entries.push({
+      ...latest,
+      errorId: canonicalErrorId,
+      fingerprint,
+      journalEventId: first.journalEventId,
+      timestamp: first.timestamp,
+      firstOccurrenceAt: first.timestamp,
+      lastOccurrenceAt: latest.timestamp,
+      occurrenceCount: group.length,
+      occurrences,
+      recommendations,
+      status: deriveErrorStatus(triage, linkedTasks, latest.timestamp),
+      linkedTaskIds: linkedTasks.map((task) => task.id),
+      linkedTasksSummary: computeLinkedTasksSummary(linkedTasks),
+    });
+  }
 
   return entries.sort((a, b) => b.timestamp.localeCompare(a.timestamp));
 }
@@ -665,7 +786,11 @@ function createTaskFromAllOpenErrorsInternal(
 export async function getErrorRegistryOverview(): Promise<ErrorRegistryOverviewResponse> {
   const manifest = readManifest();
   const subagents = await listAvailableErrorSubagents();
+  const manifestBeforeNormalization = JSON.stringify(manifest);
   let errors = collectNormalizedErrors(manifest);
+  if (JSON.stringify(manifest) !== manifestBeforeNormalization) {
+    writeManifest(manifest);
+  }
 
   if (manifest.settings.autoCreateTasks) {
     const openWithoutTasks = errors.filter(
@@ -1219,13 +1344,14 @@ export async function updateErrorTriage(
   }
   const manifest = readManifest();
   const errors = collectNormalizedErrors(manifest);
-  const exists = errors.some((e) => e.errorId === errorId);
-  if (!exists) throw new Error(`Ошибка с ID "${errorId}" не найдена.`);
+  const errorEntry = errors.find((entry) => entry.errorId === errorId);
+  if (!errorEntry) throw new Error(`Ошибка с ID "${errorId}" не найдена.`);
 
   const now = new Date().toISOString();
   manifest.triageByErrorId[errorId] = {
     errorId,
     status: input.status,
+    fingerprint: errorEntry.fingerprint,
     ...(typeof input.notes === 'string' ? { notes: input.notes.trim().slice(0, 1000) } : {}),
     updatedAt: now,
   };

@@ -1497,6 +1497,13 @@ export interface ErrorTriageRecord {
   notes?: string;
   updatedAt: string;
   autoManaged?: boolean;
+  fingerprint?: string;
+}
+
+export interface ErrorOccurrence {
+  journalEventId: string;
+  timestamp: string;
+  diagnosticErrorId: string;
 }
 
 export interface ErrorRegistryBindingSchema {
@@ -1515,8 +1522,13 @@ export interface ErrorRegistryBindingSchema {
 
 export interface ErrorRegistryEntry {
   errorId: string;
+  fingerprint: string;
   journalEventId: string;
   timestamp: string;
+  firstOccurrenceAt: string;
+  lastOccurrenceAt: string;
+  occurrenceCount: number;
+  occurrences: ErrorOccurrence[];
   projectId: string | null;
   projectName: string;
   agentId: string | null;

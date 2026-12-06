@@ -102,6 +102,13 @@ function formatRecordPairs(record: Record<string, string | number | boolean | nu
   return entries.map(([key, value]) => `${key}: ${String(value)}`).join('; ');
 }
 
+function formatActivityCount(count: number, one: string, few: string, many: string): string {
+  const mod10 = count % 10;
+  const mod100 = count % 100;
+  const word = mod10 === 1 && mod100 !== 11 ? one : mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14) ? few : many;
+  return String(count) + ' ' + word;
+}
+
 function encodeModelChoice(providerId: string, modelName: string): string {
   return JSON.stringify([providerId, modelName]);
 }
@@ -1014,6 +1021,10 @@ export const ErrorRegistryPage: FC = () => {
                                 <span className="font-medium text-zinc-800 dark:text-zinc-200">
                                   {entry.agentName}
                                 </span>
+                                <span aria-hidden="true">/</span>
+                                <span className="font-medium text-blue-600 dark:text-blue-400">
+                                  {formatActivityCount(entry.occurrenceCount, 'обнаружение', 'обнаружения', 'обнаружений')}
+                                </span>
                               </div>
 
                               <div className="flex items-center gap-2">
@@ -1036,6 +1047,27 @@ export const ErrorRegistryPage: FC = () => {
                                 </select>
                               </div>
                             </div>
+
+                            {entry.occurrenceCount > 1 && (
+                              <details className="rounded-lg border border-zinc-200/80 dark:border-zinc-800">
+                                <summary className="cursor-pointer px-3 py-2 text-xs font-medium text-zinc-700 hover:bg-zinc-50 dark:text-zinc-300 dark:hover:bg-zinc-900/50">
+                                  История обнаружений ({entry.occurrenceCount})
+                                  <span className="ml-2 font-normal text-zinc-500">
+                                    {formatTimecode(entry.firstOccurrenceAt)} – {formatTimecode(entry.lastOccurrenceAt)}
+                                  </span>
+                                </summary>
+                                <div className="space-y-1 border-t border-zinc-200/80 px-3 py-2 dark:border-zinc-800">
+                                  {entry.occurrences.map((occurrence, index) => (
+                                    <div key={occurrence.journalEventId} className="flex items-center justify-between gap-3 text-[11px]">
+                                      <span className="text-zinc-500">Обнаружение #{index + 1}</span>
+                                      <span className="font-mono tabular-nums text-zinc-700 dark:text-zinc-300">
+                                        {formatTimecode(occurrence.timestamp)}
+                                      </span>
+                                    </div>
+                                  ))}
+                                </div>
+                              </details>
+                            )}
 
                             {/* Описание ошибки */}
                             <div className="space-y-1">
@@ -1217,10 +1249,10 @@ export const ErrorRegistryPage: FC = () => {
                                   <div>
                                     <dt className="text-[11px] text-zinc-500">ID ошибки</dt>
                                     <dd className="mt-0.5 flex items-center gap-1.5 font-mono text-[11px] text-zinc-800 dark:text-zinc-200 tabular-nums break-all">
-                                      <span>{entry.diagnostic.errorId}</span>
+                                      <span>{entry.errorId}</span>
                                       <button
                                         type="button"
-                                        onClick={() => void handleCopyText(`eid:${entry.errorId}`, entry.diagnostic.errorId)}
+                                        onClick={() => void handleCopyText(`eid:${entry.errorId}`, entry.errorId)}
                                         title="Копировать ID ошибки"
                                         className="shrink-0 text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200"
                                       >

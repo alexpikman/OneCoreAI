@@ -52,6 +52,153 @@ const QUICK_PROMPTS = [
   '/undo',
 ];
 
+interface AgentJournalActivityOperation {
+  id: string;
+  category: AgentJournalEvent['category'];
+  title: string;
+  toolName: string;
+  status: AgentJournalEvent['status'];
+  timestamp: string;
+  events: AgentJournalEvent[];
+}
+
+interface AgentJournalActivityGroup {
+  id: string;
+  title: string;
+  summary: string;
+  status: AgentJournalEvent['status'];
+  timestamp: string;
+  operationCount: number;
+  events: AgentJournalEvent[];
+}
+
+function formatActivityCount(count: number, one: string, few: string, many: string): string {
+  const mod10 = count % 10;
+  const mod100 = count % 100;
+  const word = mod10 === 1 && mod100 !== 11 ? one : mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14) ? few : many;
+  return String(count) + ' ' + word;
+}
+
+export function groupAgentJournalEvents(events: AgentJournalEvent[]): AgentJournalActivityGroup[] {
+  const operationMap = new Map<string, AgentJournalActivityOperation>();
+  for (const event of events) {
+    const stageKey = event.trace?.stageId ? event.category + ':' + event.trace.stageId : event.id;
+    const existing = operationMap.get(stageKey);
+    if (existing) {
+      existing.events.push(event);
+      if (event.timestamp >= existing.timestamp) {
+        existing.status = event.status;
+        existing.title = event.title || existing.title;
+        existing.timestamp = event.timestamp;
+      }
+    } else {
+      operationMap.set(stageKey, {
+        id: stageKey,
+        category: event.category,
+        title: event.title,
+        toolName: event.trace?.toolName || (typeof event.details?.tool === 'string' ? event.details.tool : event.title),
+        status: event.status,
+        timestamp: event.timestamp,
+        events: [event],
+      });
+    }
+  }
+
+  const operations = [...operationMap.values()].sort((a, b) => a.timestamp.localeCompare(b.timestamp));
+  const hasModelRequests = operations.some((operation) => operation.category === 'model');
+  const readTools = new Set(['read_project_file', 'list_project_files', 'search_project_code', 'read_knowledge_document', 'list_knowledge_documents']);
+  const hasProjectReads = operations.some((operation) => operation.category === 'tool' && readTools.has(operation.toolName));
+  const groups = new Map<string, AgentJournalActivityOperation[]>();
+
+  for (const operation of operations) {
+    const toolName = operation.toolName;
+    let groupId: string;
+    if (hasModelRequests && hasProjectReads && (
+      operation.category === 'model' ||
+      (operation.category === 'tool' && readTools.has(toolName))
+    )) {
+      groupId = 'project-analysis';
+    } else if (operation.category === 'model') {
+      groupId = 'model-requests';
+    } else if (operation.category === 'tool' && ['write_project_file', 'edit_project_file', 'delete_project_file'].includes(toolName)) {
+      groupId = 'project-changes';
+    } else if (operation.category === 'tool' && ['run_project_command', 'run_command'].includes(toolName)) {
+      groupId = 'project-commands';
+    } else if (operation.category === 'tool') {
+      groupId = 'tool:' + toolName;
+    } else {
+      groupId = operation.category + ':' + operation.title;
+    }
+    const group = groups.get(groupId) ?? [];
+    group.push(operation);
+    groups.set(groupId, group);
+  }
+
+  const toolLabels: Record<string, string> = {
+    read_project_file: 'Чтение файлов проекта',
+    list_project_files: 'Изучение структуры проекта',
+    search_project_code: 'Поиск по коду проекта',
+    read_knowledge_document: 'Чтение регламентов и знаний',
+    list_knowledge_documents: 'Поиск документов знаний',
+    write_project_file: 'Запись файлов проекта',
+    edit_project_file: 'Изменение файлов проекта',
+    delete_project_file: 'Удаление файлов проекта',
+    run_project_command: 'Выполнение команд проекта',
+    run_command: 'Выполнение команд',
+  };
+
+  return [...groups.entries()].map(([id, items]) => {
+    const rawEvents = items.flatMap((item) => item.events).sort((a, b) => a.timestamp.localeCompare(b.timestamp));
+    const failed = items.some((item) => item.status === 'failed' || item.status === 'interrupted');
+    const cancelled = !failed && items.some((item) => item.status === 'cancelled');
+    const running = !failed && !cancelled && items.some((item) => item.status === 'running');
+    const status: AgentJournalEvent['status'] = failed ? 'failed' : cancelled ? 'cancelled' : running ? 'running' : 'completed';
+    const modelCount = items.filter((item) => item.category === 'model').length;
+    const toolCounts = new Map<string, number>();
+    for (const item of items) {
+      if (item.category === 'tool') toolCounts.set(item.toolName, (toolCounts.get(item.toolName) ?? 0) + 1);
+    }
+    let title = items[0]?.title || 'Действие агента';
+    let summary = '';
+    if (id === 'project-analysis') {
+      title = 'Изучение проекта';
+      const parts: string[] = [];
+      if (modelCount) parts.push(formatActivityCount(modelCount, 'запрос модели', 'запроса модели', 'запросов модели'));
+      const readCount = toolCounts.get('read_project_file') ?? 0;
+      if (readCount) parts.push(formatActivityCount(readCount, 'обращение к чтению файлов', 'обращения к чтению файлов', 'обращений к чтению файлов'));
+      const listCount = toolCounts.get('list_project_files') ?? 0;
+      if (listCount) parts.push(formatActivityCount(listCount, 'просмотр структуры', 'просмотра структуры', 'просмотров структуры'));
+      const searchCount = toolCounts.get('search_project_code') ?? 0;
+      if (searchCount) parts.push(formatActivityCount(searchCount, 'поиск', 'поиска', 'поисков'));
+      summary = parts.join(' · ');
+    } else if (id === 'model-requests') {
+      title = 'Обращения к модели';
+      summary = formatActivityCount(modelCount, 'запрос', 'запроса', 'запросов');
+    } else if (id === 'project-changes') {
+      title = 'Изменение файлов проекта';
+      summary = formatActivityCount(items.length, 'операция', 'операции', 'операций');
+    } else if (id === 'project-commands') {
+      title = 'Выполнение команд';
+      summary = formatActivityCount(items.length, 'команда', 'команды', 'команд');
+    } else if (id.startsWith('tool:')) {
+      const toolName = id.slice(5);
+      title = toolLabels[toolName] || toolName || title;
+      summary = formatActivityCount(items.length, 'вызов', 'вызова', 'вызовов');
+    } else {
+      summary = items.length > 1 ? formatActivityCount(items.length, 'операция', 'операции', 'операций') : items[0]?.events.at(-1)?.summary || '';
+    }
+    return {
+      id,
+      title,
+      summary,
+      status,
+      timestamp: rawEvents[0]?.timestamp ?? items[0]?.timestamp ?? '',
+      operationCount: items.length,
+      events: rawEvents,
+    };
+  }).sort((a, b) => a.timestamp.localeCompare(b.timestamp));
+}
+
 interface CenterAgentPaneProps {
   onToggleInspector?: () => void;
   mobileInspectorOpen?: boolean;
@@ -971,6 +1118,7 @@ export const CenterAgentPane: React.FC<CenterAgentPaneProps> = ({ onToggleInspec
                     (event.operationId === msg.operationId || event.parentOperationId === msg.operationId)),
                 )
               : [];
+            const messageActivityGroups = groupAgentJournalEvents(messageActivityEvents);
             const activeOperationEvent = [...messageActivityEvents].reverse().find((event) =>
               event.status === 'running' &&
               ['tool', 'terminal', 'git', 'project', 'subagent'].includes(event.category),
@@ -1098,7 +1246,7 @@ export const CenterAgentPane: React.FC<CenterAgentPaneProps> = ({ onToggleInspec
                     >
                       <Activity className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400" />
                       <span className="font-semibold">Действия агента</span>
-                      <span className="text-zinc-500">{messageActivityEvents.length}</span>
+                      <span className="text-zinc-500">{messageActivityGroups.length}</span>
                       {isMessageActive &&
                         !messageActivityEvents.some((event) => event.status === 'failed' || event.status === 'cancelled') &&
                         messageActivityEvents.some((event) => event.status === 'running') && (
@@ -1121,24 +1269,53 @@ export const CenterAgentPane: React.FC<CenterAgentPaneProps> = ({ onToggleInspec
                       )}
                     </summary>
                     <div className="space-y-2 border-t border-blue-100/80 px-3 py-2 dark:border-blue-900/30">
-                      {messageActivityEvents.map((event) => (
-                        <div key={event.id} className="flex min-w-0 items-start gap-2 text-[11px]">
-                          <span className="mt-0.5 shrink-0">
-                            {event.status === 'running'
-                              ? <Radio className="h-3 w-3 animate-pulse text-blue-500" />
-                              : event.status === 'failed'
-                                ? <AlertCircle className="h-3 w-3 text-red-500" />
-                                : event.status === 'cancelled'
-                                  ? <Square className="h-3 w-3 text-zinc-500" />
-                                  : <CheckCircle2 className="h-3 w-3 text-emerald-600 dark:text-emerald-400" />}
-                          </span>
-                          <span className="min-w-0 flex-1">
-                            <span className="font-medium text-zinc-800 dark:text-zinc-200">{event.title}</span>
-                            <span className="ml-2 text-zinc-500">{event.summary}</span>
-                          </span>
-                          <span className="shrink-0 font-mono text-[10px] text-zinc-400">
-                            {new Date(event.timestamp).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
-                          </span>
+                      {messageActivityGroups.map((group) => (
+                        <div key={group.id} className="min-w-0 rounded-md border border-blue-100/70 px-2.5 py-2 dark:border-blue-900/30">
+                          <div className="flex min-w-0 items-start gap-2 text-[11px]">
+                            <span className="mt-0.5 shrink-0">
+                              {group.status === 'running'
+                                ? <Radio className="h-3 w-3 animate-pulse text-blue-500" />
+                                : group.status === 'failed'
+                                  ? <AlertCircle className="h-3 w-3 text-red-500" />
+                                  : group.status === 'cancelled'
+                                    ? <Square className="h-3 w-3 text-zinc-500" />
+                                    : <CheckCircle2 className="h-3 w-3 text-emerald-600 dark:text-emerald-400" />}
+                            </span>
+                            <span className="min-w-0 flex-1">
+                              <span className="font-medium text-zinc-800 dark:text-zinc-200">{group.title}</span>
+                              {group.summary && <span className="ml-2 text-zinc-500">{group.summary}</span>}
+                            </span>
+                            <span className="shrink-0 font-mono text-[10px] text-zinc-400">
+                              {new Date(group.timestamp).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
+                            </span>
+                          </div>
+                          <details className="mt-1.5 border-t border-blue-100/70 pt-1.5 dark:border-blue-900/30">
+                            <summary className="cursor-pointer text-[10px] text-zinc-500 hover:text-zinc-700 dark:hover:text-zinc-300">
+                              Технические события ({group.events.length})
+                            </summary>
+                            <div className="mt-2 space-y-1.5">
+                              {group.events.map((event) => (
+                                <div key={event.id} className="flex min-w-0 items-start gap-2 text-[10px]">
+                                  <span className="mt-0.5 shrink-0">
+                                    {event.status === 'running'
+                                      ? <Radio className="h-3 w-3 animate-pulse text-blue-500" />
+                                      : event.status === 'failed' || event.status === 'interrupted'
+                                        ? <AlertCircle className="h-3 w-3 text-red-500" />
+                                        : event.status === 'cancelled'
+                                          ? <Square className="h-3 w-3 text-zinc-500" />
+                                          : <CheckCircle2 className="h-3 w-3 text-emerald-600 dark:text-emerald-400" />}
+                                  </span>
+                                  <span className="min-w-0 flex-1">
+                                    <span className="font-medium text-zinc-700 dark:text-zinc-300">{event.title}</span>
+                                    <span className="ml-2 text-zinc-500">{event.summary}</span>
+                                  </span>
+                                  <span className="shrink-0 font-mono text-[10px] text-zinc-400">
+                                    {new Date(event.timestamp).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
+                                  </span>
+                                </div>
+                              ))}
+                            </div>
+                          </details>
                         </div>
                       ))}
                     </div>
