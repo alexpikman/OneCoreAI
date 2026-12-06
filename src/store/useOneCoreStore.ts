@@ -13,7 +13,7 @@ import { apiFetch as fetch } from '../utils/apiFetch';
 import { createChatSession, selectChatForProject } from '../utils/projectChatSessions';
 import { grantScopedSideEffectClickApproval } from '../utils/sideEffectApproval';
 import { getProviderCategory } from '../utils/providerCategories';
-import { inferAgentMode, routeAgentPrompt } from '../utils/agentRouter';
+import { inferAgentMode, isPureConversationalGreeting, routeAgentPrompt } from '../utils/agentRouter';
 import {
   INITIAL_GITHUB_SETTINGS,
   INITIAL_SSH_HOSTS,
@@ -3074,8 +3074,14 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
     const activeSkills = state.skills.filter((sk) => sk.enabled);
     const activeProj = targetProjectId ? state.projects.find((p) => p.id === targetProjectId) : undefined;
     const authorityMode: GeneralAgentAuthorityMode = state.generalAgentConfig.authorityMode ?? 'god';
+    const pureGreeting =
+      isPureConversationalGreeting(trimmed) &&
+      attachments.length === 0 &&
+      !options?.forceGeneralAgent &&
+      !options?.agentOverride;
     const useGeneralToolRuntime =
       !trimmed.startsWith('/') &&
+      !pureGreeting &&
       route.kind !== 'browser' &&
       (
         (Boolean(activeProj) && (route.kind === 'chat' || route.kind === 'project')) ||
@@ -3126,22 +3132,45 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
       .join('\n\n');
 
     const historyLimit = options?.historyLimitOverride ?? effectiveTokenBudget.maxHistoryMessages;
-    const rawSessionMessages = (state.sessions.find((session) => session.id === sessionId)?.messages ?? [])
+    const isRetryOrErrorFollowup =
+      /(?:повтор|попроб|ещ[её]\s*раз|продолж|почему\s*ошиб|исправь\s*ошиб|разбери\s*ошиб|retry|try\s*again|continue|why\s*did\s*it\s*fail)/iu.test(
+        trimmed,
+      );
+    const sessionMessagesForHistory = (state.sessions.find((session) => session.id === sessionId)?.messages ?? [])
       .filter((message) => (message.role === 'user' || message.role === 'assistant') &&
         !(message.role === 'assistant' && /<<<?TOOLCALL|<tool_call>/i.test(message.content)));
-    const history = (historyLimit > 0 ? rawSessionMessages.slice(-historyLimit) : [])
+    const cleanedSessionMessages = isRetryOrErrorFollowup
+      ? sessionMessagesForHistory
+      : sessionMessagesForHistory.reduce<typeof sessionMessagesForHistory>((acc, message) => {
+          const isFailedAssistant =
+            message.role === 'assistant' &&
+            (Boolean(message.diagnostic) || /^Ошибка (?:запроса|выполнения задачи):/i.test(message.content.trim()));
+          if (isFailedAssistant) {
+            if (acc.at(-1)?.role === 'user') {
+              acc.pop();
+            }
+            return acc;
+          }
+          acc.push(message);
+          return acc;
+        }, []);
+    const history = (historyLimit > 0 ? cleanedSessionMessages.slice(-historyLimit) : [])
       .map((message) => ({ role: message.role, content: message.content }));
 
     const agentPersonaPrefix = options?.agentOverride
       ? `Ты — назначенный агент-исполнитель «${options.agentOverride.roleName}» в ONE CORE AI.`
       : 'Ты — Основной агент ONE CORE AI';
-    const toolRuntimeInstruction = authorityMode === 'god-pro'
-      ? `${agentPersonaPrefix} в максимальном неограниченном режиме PROFI (без навязанной роли). ${activeProj ? `Активный проект: «${activeProj.name}» (${activeProj.folderPath}).` : 'Можно работать даже без выбранного проекта.'} Используй реальные function tools (open_project_file, read_project_file, list_project_files, search_project_code, edit_project_file, write_project_file, delete_project_file, run_project_command, run_project_git, create_custom_subagent, delegate_subagent_task, list_directory, read_any_file, write_any_file, delete_any_file, exec_system_command). Для точечных правок существующих файлов предпочитай edit_project_file.`
-      : authorityMode === 'god'
-        ? `${agentPersonaPrefix} в режиме EXPERT (опасный с подтверждением, без навязанной роли). Подключён проект «${activeProj?.name}». У тебя есть полный доступ к открытию и чтению файлов (open_project_file, read_project_file, list_project_files, search_project_code), созданию кастомных субагентов с правами и задачами (create_custom_subagent, delegate_subagent_task), а также в режиме ACT к edit_project_file, write_project_file, delete_project_file, run_project_command и run_project_git. Для точечного изменения существующего файла предпочитай edit_project_file; для создания нового файла используй write_project_file или субагента (capabilities: ["list_files", "read_file", "write_file"], readOnly: false), не предлагая пользователю создавать файл вручную. Опасные действия, угрожающие крахом (удаление, терминал, секреты/ключевые конфиги, мутирующий git, пути вне проекта), система автоматически ставит на паузу и ждёт подтверждения пользователя. Не имитируй вызовы инструментов текстом.`
-        : useGeneralToolRuntime
-          ? `${agentPersonaPrefix} в режиме LITE (${mode.toUpperCase()}). Подключён проект «${activeProj?.name}». Используй реальные function tools (${mode === 'act' ? 'open_project_file, read_project_file, list_project_files, search_project_code, edit_project_file, write_project_file, create_custom_subagent, delegate_subagent_task, run_project_command, run_project_git в рамках Библиотеки разрешений' : 'list_project_files, read_project_file, search_project_code'}). В ACT для точечных правок используй edit_project_file, а новые файлы создавай через write_project_file или профильного субагента с write_file (readOnly: false). Дождись реальных результатов инструментов перед выводами.`
-          : `${agentPersonaPrefix}. В этой ветке нет подключённого проекта: не утверждай, что читал или изменял файлы и запускал команды. Если задача требует рабочего каталога или уточнения данных, задай пользователю конкретные вопросы.`;
+    const latestMessageRule =
+      ' Всегда отвечай строго на ПОСЛЕДНЕЕ сообщение пользователя; не возвращайся к более ранним прерванным или завершившимся с ошибкой запросам из истории, если пользователь прямо не попросил повторить или продолжить их.';
+    const toolRuntimeInstruction = pureGreeting
+      ? `${agentPersonaPrefix}. Пользователь прислал короткое приветствие или разговорную реплику.${latestMessageRule} Ответь коротко, естественно и по делу, без чтения файлов и без анализа репозитория.`
+      : authorityMode === 'god-pro'
+        ? `${agentPersonaPrefix} в максимальном неограниченном режиме PROFI (без навязанной роли). ${activeProj ? `Активный проект: «${activeProj.name}» (${activeProj.folderPath}).` : 'Можно работать даже без выбранного проекта.'} Используй реальные function tools (open_project_file, read_project_file, list_project_files, search_project_code, edit_project_file, write_project_file, delete_project_file, run_project_command, run_project_git, create_custom_subagent, delegate_subagent_task, list_directory, read_any_file, write_any_file, delete_any_file, exec_system_command). Для точечных правок существующих файлов предпочитай edit_project_file.${latestMessageRule}`
+        : authorityMode === 'god'
+          ? `${agentPersonaPrefix} в режиме EXPERT (опасный с подтверждением, без навязанной роли). Подключён проект «${activeProj?.name}». У тебя есть полный доступ к открытию и чтению файлов (open_project_file, read_project_file, list_project_files, search_project_code), созданию кастомных субагентов с правами и задачами (create_custom_subagent, delegate_subagent_task), а также в режиме ACT к edit_project_file, write_project_file, delete_project_file, run_project_command и run_project_git. Для точечного изменения существующего файла предпочитай edit_project_file; для создания нового файла используй write_project_file или субагента (capabilities: ["list_files", "read_file", "write_file"], readOnly: false), не предлагая пользователю создавать файл вручную. Опасные действия, угрожающие крахом (удаление, терминал, секреты/ключевые конфиги, мутирующий git, пути вне проекта), система автоматически ставит на паузу и ждёт подтверждения пользователя. Не имитируй вызовы инструментов текстом.${latestMessageRule}`
+          : useGeneralToolRuntime
+            ? `${agentPersonaPrefix} в режиме LITE (${mode.toUpperCase()}). Подключён проект «${activeProj?.name}». Используй реальные function tools (${mode === 'act' ? 'open_project_file, read_project_file, list_project_files, search_project_code, edit_project_file, write_project_file, create_custom_subagent, delegate_subagent_task, run_project_command, run_project_git в рамках Библиотеки разрешений' : 'list_project_files, read_project_file, search_project_code'}). В ACT для точечных правок используй edit_project_file, а новые файлы создавай через write_project_file или профильного субагента с write_file (readOnly: false). Дождись реальных результатов инструментов перед выводами.${latestMessageRule}`
+            : `${agentPersonaPrefix}. В этой ветке нет подключённого проекта: не утверждай, что читал или изменял файлы и запускал команды. Если задача требует рабочего каталога или уточнения данных, задай пользователю конкретные вопросы.${latestMessageRule}`;
 
     const inContextFilesTokens = state.files
       .filter((file) => file.inContext)

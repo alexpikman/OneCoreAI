@@ -6,18 +6,33 @@ export interface AgentRoute {
   browserAction?: 'search' | 'read';
 }
 
+const NON_FILE_OUTPUT_PHRASE =
+  /(?:^|[\s,])(?:созда(?:й|йте|ть)|напиш(?:и|ите)|состав(?:ь|ьте|ить)|сдела(?:й|йте|ть)|сформиру(?:й|йте|овать)|спроектиру(?:й|йте|овать)|create|write|build|make|draft)\s+(?:[а-яёa-z0-9_-]+\s+){0,3}(?:таблиц\p{L}*|карт\p{L}*|схем\p{L}*|план\p{L}*|спис\p{L}*|отч[её]т\p{L}*|ответ\p{L}*|резюме|структур\p{L}*|диаграмм\p{L}*|анализ\p{L}*|обзор\p{L}*|документац\p{L}*|документ\p{L}*|table|map|diagram|list|report|summary|outline|response|analysis|overview)(?!\s+(?:в\s+файл|на\s+диск|to\s+file|to\s+disk))/giu;
+
+export function isPureConversationalGreeting(prompt: string): boolean {
+  const text = prompt.trim().toLowerCase().replace(/[!.,?]+$/g, '').trim();
+  if (!text || text.length > 48) return false;
+  return /^(?:привет(?:\s+(?:всем|друг|агент|бот|ии|ai|чат))?|здравствуй(?:те)?|добр(?:ое\s+утро|ый\s+день|ый\s+вечер|ой\s+ночи)|хай|ку|салют|даров|хеллоу|hi|hello|hey(?:\s+there)?|good\s+(?:morning|afternoon|evening)|how\s+are\s+you|как\s+дела|что\s+нового|ты\s+тут|ты\s+здесь|на\s+связи|спасибо|благодарю|thanks|thank\s+you|ок|окей|понятно)$/i.test(
+    text,
+  );
+}
+
 export function inferAgentMode(prompt: string, fallback: 'plan' | 'act' = 'act'): 'plan' | 'act' {
   const text = prompt.trim();
+  const textWithoutChatDeliverables = text.replace(NON_FILE_OUTPUT_PHRASE, ' ');
   if (
     /^(?:\/run(?:\s|$)|\/undo(?:\s|$)|\/git\s+(?:commit|fetch|push|init)(?=$|[\s,]))/i.test(text) ||
     /(?:^|[\s,])(?:исправь|почини|создай|добавь|реализуй|измени|обнови|удали|запусти|выполни|напиши|сохрани|сделай|рефакторируй|перепиши|fix|create|add|implement|edit|modify|update|delete|run|execute|write|save|refactor|rewrite)(?=$|[\s,])/i.test(
-      text,
+      textWithoutChatDeliverables,
     )
   ) {
     return 'act';
   }
   if (
-    /^(?:\/search(?:\s|$)|\/git(?:\s|$)|(?:пожалуйста\s+)?(?:объясни|расскажи|покажи|прочитай|открой|найди|проанализируй|проверь|сравни|перечисли|объяснить|рассказать|посмотреть|прочитать|explain|describe|show|read|open|find|analyze|review|inspect|compare|list|what|why|how)(?=$|[\s,]))/i.test(
+    /^(?:\/search(?:\s|$)|\/git(?:\s|$)|(?:пожалуйста\s+)?(?:объясни|расскажи|покажи|прочитай|открой|найди|проанализируй|проверь|сравни|перечисли|объяснить|рассказать|посмотреть|прочитать|составь|спроектируй|explain|describe|show|read|open|find|analyze|review|inspect|compare|list|what|why|how)(?=$|[\s,]))/i.test(
+      text,
+    ) ||
+    /(?:проанализировать|составить\s+.*карт|таблиц\p{L}*\s+маппинг|формат\s+выходного\s+документа|архитектурн\p{L}*\s+карт)/iu.test(
       text,
     ) ||
     /\?$/.test(text)

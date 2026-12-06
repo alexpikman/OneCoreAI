@@ -620,7 +620,9 @@ function readInitialProjectContext(
 
   const blocks: string[] = [];
   const readFiles: string[] = [];
-  let remainingChars = Math.max(1000, Math.min(48000, maxTotalChars));
+  const totalBudgetChars = Math.max(1000, Math.min(48000, maxTotalChars));
+  const treeBudgetChars = files.length > 0 ? Math.min(2800, Math.floor(totalBudgetChars * 0.22)) : 0;
+  let remainingChars = totalBudgetChars - treeBudgetChars;
   const perFileCap = Math.min(6000, Math.max(1000, Math.floor(remainingChars / 2)));
   for (const file of ranked) {
     if (blocks.length >= 6 || remainingChars <= 0) break;
@@ -641,8 +643,28 @@ function readInitialProjectContext(
     }
   }
 
+  let fileTreeSection = '';
+  if (files.length > 0 && treeBudgetChars > 0) {
+    const listedPaths: string[] = [];
+    let usedTreeChars = 0;
+    for (const entry of files) {
+      if (listedPaths.length >= 160) break;
+      const lineLen = entry.path.length + 1;
+      if (usedTreeChars + lineLen > treeBudgetChars) break;
+      listedPaths.push(entry.path);
+      usedTreeChars += lineLen;
+    }
+    if (listedPaths.length > 0) {
+      fileTreeSection =
+        `### Реальное дерево файлов проекта (показано ${listedPaths.length} из ${files.length}; только пути, без чтения содержимого)\n` +
+        'Никогда не придумывай и не упоминай как существующие пути, которых нет в этом списке или в результатах list_project_files.\n' +
+        listedPaths.join('\n');
+    }
+  }
+
+  const contextParts = [fileTreeSection, ...blocks].filter(Boolean);
   return {
-    context: blocks.length > 0 ? blocks.join('\n\n') : 'Файлы проекта пока отсутствуют или пусты.',
+    context: contextParts.length > 0 ? contextParts.join('\n\n') : 'Файлы проекта пока отсутствуют или пусты.',
     readFiles,
   };
 }
@@ -2217,28 +2239,61 @@ export async function executeGeneralAgentTask(input: {
   const subagentsPool: CustomSubagentBlueprint[] = [...(input.customSubagents ?? []).map((item) => ({ ...item }))];
 
   const prompt = [...messages].reverse().find((message) => message.role === 'user')?.content ?? '';
-  const filePathPattern = /(?:^|[\s("'`«“])((?:\.{1,2}[\\/])?(?:[\w@.-]+[\\/])*[\w@.-]+\.[a-z0-9]{1,10})(?=$|[\s"'`»”),;:.!?])/gi;
-  const writeActionPattern = /созда|напис|сохран|запис|измен|обнов|исправ|добав|перепис|реализ|create|write|edit|modify|update|fix|add|rewrite|implement/gi;
-  const anyMutationPattern = /созда|напис|сохран|запис|измен|обнов|исправ|добав|перепис|реализ|удал|create|write|edit|modify|update|fix|add|rewrite|implement|delete|remove/gi;
+  const filePathPattern = /(?:^|[\s("'`«“])((?:\.{1,2}[\\/])?(?:[\w@.-]+[\\/])*[\w@.-]+\.[a-z][a-z0-9]{0,9})(?=$|[\s"'`»”),;:.!?])/gi;
+  const isPlausibleFilePath = (candidate: string): boolean => {
+    const normalized = candidate.trim().replace(/\\/g, '/').replace(/^\.\//, '');
+    if (!normalized || /^\d+(?:\.\d+)+$/.test(normalized)) return false;
+    if (!/\.[a-z][a-z0-9]{0,9}$/i.test(normalized)) return false;
+    if (!normalized.includes('/') && /\.(?:com|org|net|ru|io|dev|ai|edu|gov)$/i.test(normalized)) return false;
+    return true;
+  };
+  const nonDiskDeliverableClausePattern =
+    /^\s*(?:[а-яёa-z0-9_-]+\s+){0,3}(?:таблиц\p{L}*|карт\p{L}*|схем\p{L}*|план\p{L}*|спис\p{L}*|отч[её]т\p{L}*|ответ\p{L}*|резюме|структур\p{L}*|диаграмм\p{L}*|анализ\p{L}*|обзор\p{L}*|документац\p{L}*|документ\p{L}*|table|map|diagram|list|report|summary|outline|response|analysis|overview)\b/iu;
+  const explicitDiskDestinationPattern =
+    /(?:^|[\s,])(?:в\s+файл|на\s+диск|в\s+[\w@.-]+\.[a-z][a-z0-9]{0,9}|to\s+file|to\s+disk|into\s+[\w@.-]+\.[a-z][a-z0-9]{0,9})/iu;
+  const writeActionPattern = /созда|напис|сохран|запис|измен|обнов|исправ|добав|перепис|переимен|реализ|create|write|edit|modify|update|fix|add|rewrite|rename|implement/gi;
+  const anyMutationPattern = /созда|напис|сохран|запис|измен|обнов|исправ|добав|перепис|переимен|реализ|удал|create|write|edit|modify|update|fix|add|rewrite|rename|implement|delete|remove/gi;
   const requestedFilePaths = [...prompt.matchAll(writeActionPattern)].flatMap((action) => {
     const segmentStart = action.index! + action[0].length;
-    const remainder = prompt.slice(segmentStart);
+    const boundedSlice = prompt.slice(segmentStart, segmentStart + 180);
+    const sentenceStop = boundedSlice.search(/[\n!?;]|\.(?=\s|$)/);
+    const remainder = sentenceStop >= 0 ? boundedSlice.slice(0, sentenceStop) : boundedSlice;
     const nextMutation = anyMutationPattern.exec(remainder);
     anyMutationPattern.lastIndex = 0;
     const segment = remainder.slice(0, nextMutation?.index ?? remainder.length);
-    return [...segment.matchAll(filePathPattern)].map((match) =>
-      match[1].replace(/\\/g, '/').replace(/^\.\//, ''),
-    );
+    if (nonDiskDeliverableClausePattern.test(segment) && !explicitDiskDestinationPattern.test(segment)) {
+      return [];
+    }
+    return [...segment.matchAll(filePathPattern)]
+      .map((match) => match[1].replace(/\\/g, '/').replace(/^\.\//, ''))
+      .filter(isPlausibleFilePath);
   });
-  const fileMutationRequested = mode === 'act' &&
-    /созда|напис|сохран|запис|измен|обнов|исправ|добав|перепис|реализ|create|write|edit|modify|update|fix|add|rewrite|implement/i.test(prompt) &&
-    (requestedFilePaths.length > 0 || /(?:^|[^\p{L}\p{N}_])(?:файл|документ|документац|код|функц|модул|скрипт|проект|репозитор|ошиб|баг|file|document|code|function|module|script|project|repo|bug)\p{L}*/iu.test(prompt));
+  const nonFileDeliverablePhrasePattern =
+    /(?:^|[\s,])(?:созда\p{L}*|напис\p{L}*|состав\p{L}*|сдела\p{L}*|сформиру\p{L}*|спроектиру\p{L}*|create|write|build|make|draft)\s+(?:[а-яёa-z0-9_-]+\s+){0,3}(?:таблиц\p{L}*|карт\p{L}*|схем\p{L}*|план\p{L}*|спис\p{L}*|отч[её]т\p{L}*|ответ\p{L}*|резюме|структур\p{L}*|диаграмм\p{L}*|анализ\p{L}*|обзор\p{L}*|документац\p{L}*|документ\p{L}*|table|map|diagram|list|report|summary|outline|response|analysis|overview)(?!\s+(?:в\s+файл|на\s+диск|to\s+file|to\s+disk))/giu;
+  const promptForMutationCheck = prompt.replace(nonFileDeliverablePhrasePattern, ' ');
+  const mutationVerbInSentence =
+    /(?<![\p{L}\p{N}_])(?:созда\p{L}*|напис\p{L}*|сохран\p{L}*|запис\p{L}*|измен\p{L}*|обнов\p{L}*|исправ\p{L}*|добав\p{L}*|перепис\p{L}*|переимен\p{L}*|рефактор\p{L}*|реализ\p{L}*|create|write|edit|modify|update|fix|add|rewrite|rename|refactor|implement|save)/iu;
+  const mutationTargetInSentence =
+    /(?<![\p{L}\p{N}_])(?:файл\p{L}*|код\p{L}*|функц\p{L}*|метод\p{L}*|класс\p{L}*|компонент\p{L}*|модул\p{L}*|скрипт\p{L}*|эндпоинт\p{L}*|маршрут\p{L}*|роут\p{L}*|страниц\p{L}*|тест\p{L}*|конфиг\p{L}*|ошиб\p{L}*|баг\p{L}*|file|code|function|method|class|component|module|script|endpoint|route|page|test|config|bug|error|feature)(?![\p{L}\p{N}_])/iu;
+  const negatedMutationInSentence =
+    /(?:только\s+анализ|только\s+отч[её]т|без\s+изменений|ничего\s+не\s+менять|не\s+меняй|не\s+изменяй|не\s+вноси|не\s+трогай|read[- ]only|analysis\s+only)/iu;
+  const hasClauseLevelFileMutationIntent = promptForMutationCheck
+    .split(/(?:[\n!?]+|\.(?=\s|$))/)
+    .some((clause) =>
+      clause.trim().length > 0 &&
+      !negatedMutationInSentence.test(clause) &&
+      mutationVerbInSentence.test(clause) &&
+      mutationTargetInSentence.test(clause),
+    );
+  const fileMutationRequested =
+    mode === 'act' && (requestedFilePaths.length > 0 || hasClauseLevelFileMutationIntent);
   const normalizeEvidencePath = (filePath: string) =>
     filePath.trim().replace(/\\/g, '/').replace(/^\.\//, '').replace(/\/+/g, '/');
   const normalizeReadPath = (filePath: string) => {
     const normalized = normalizeEvidencePath(filePath);
     return process.platform === 'win32' ? normalized.toLocaleLowerCase('en-US') : normalized;
   };
+  const projectListedFiles = projectId ? listProjectFiles(projectId, 2000) : [];
   const getUnsupportedReadClaims = (content: string): string[] => {
     const verifiedReadPaths = new Set([...readFiles, ...openedFiles].map(normalizeReadPath));
     const readClaimPattern =
@@ -2249,6 +2304,7 @@ export async function executeGeneralAgentTask(input: {
 
     for (const match of content.matchAll(filePathPattern)) {
       const filePath = normalizeEvidencePath(match[1]);
+      if (!isPlausibleFilePath(filePath)) continue;
       if (verifiedReadPaths.has(normalizeReadPath(filePath))) continue;
       const contextStart = Math.max(0, match.index! - 120);
       const contextEnd = Math.min(content.length, match.index! + match[0].length + 120);
@@ -2259,6 +2315,35 @@ export async function executeGeneralAgentTask(input: {
     }
 
     return [...unsupported];
+  };
+  const getFabricatedProjectPaths = (content: string): string[] => {
+    if (!projectId || projectListedFiles.length === 0) return [];
+    const existingSet = new Set([
+      ...projectListedFiles.map((f) => normalizeReadPath(f.path)),
+      ...writtenFiles.values(),
+    ].map(normalizeReadPath));
+    const promptLower = prompt.toLowerCase();
+    const repoScopedPathPattern =
+      /(?:^|[\s("'`«“|])((?:\.{1,2}[\\/])?(?:src|server|scripts|tests|docs|designer|public|electron|src-tauri)[\\/][\w@./-]+\.[a-z][a-z0-9]{0,9})(?=$|[\s"'`»”),;:.!?|])/gi;
+    const hypotheticalOrNegatedPattern =
+      /(?<![\p{L}\p{N}_])(?:не\s+существует|отсутствует|не\s+найден[ао]?|его\s+нет|её\s+нет|их\s+нет|не\s+обнаружен[ао]?|не\s+прочитан[ао]?|не\s+входит|целев\p{L}*|предлагаем\p{L}*|планируем\p{L}*|можно\s+создать|будет\s+создан[ао]?|пример\p{L}*|missing|not\s+found|does\s+not\s+exist|doesn't\s+exist|proposed|target|to\s+be\s+created|example)(?![\p{L}\p{N}_])/iu;
+    const fabricated = new Set<string>();
+
+    for (const match of content.matchAll(repoScopedPathPattern)) {
+      const candidate = normalizeEvidencePath(match[1]);
+      if (!isPlausibleFilePath(candidate)) continue;
+      if (/[*<>?{}]|\.\.\./.test(candidate)) continue;
+      const norm = normalizeReadPath(candidate);
+      if (existingSet.has(norm)) continue;
+      if (promptLower.includes(candidate.toLowerCase())) continue;
+      const contextStart = Math.max(0, match.index! - 140);
+      const contextEnd = Math.min(content.length, match.index! + match[0].length + 140);
+      const context = content.slice(contextStart, contextEnd);
+      if (hypotheticalOrNegatedPattern.test(context)) continue;
+      fabricated.add(candidate);
+    }
+
+    return [...fabricated].slice(0, 8);
   };
   const getUnsupportedProgressClaims = (content: string): boolean => [
     /(?<![\p{L}\p{N}_])(?:я\s+(?:уже\s+)?начал[ао]?\s+(?:этот\s+)?процесс|я\s+сейчас\s+(?:читаю|изучаю|анализирую|проверяю)|сейчас\s+(?:читаю|изучаю|анализирую|проверяю)|как только (?:получу|получим)(?![\p{L}\p{N}_])|(?:пожалуйста,?\s*)?подожди(?:те)?(?![\p{L}\p{N}_])|ожидай(?:те)?(?![\p{L}\p{N}_])|please wait(?![\p{L}\p{N}_])|wait\s+(?:while|until|for)(?![\p{L}\p{N}_])|i(?:'m| am) (?:currently )?(?:reading|analyzing|inspecting|checking)|i(?:'ve| have) started (?:the )?(?:process|audit)(?![\p{L}\p{N}_]))/iu,
@@ -2271,6 +2356,10 @@ export async function executeGeneralAgentTask(input: {
   ].some((pattern) => pattern.test(content));
   const getUnsupportedClaims = (content: string): string[] => {
     const claims = getUnsupportedReadClaims(content);
+    const fabricated = getFabricatedProjectPaths(content);
+    if (fabricated.length > 0) {
+      claims.push(`несуществующие пути репозитория: ${fabricated.join(', ')}`);
+    }
     if (getUnsupportedProgressClaims(content)) {
       claims.push('неподтверждённое заявление о текущей обработке или просьба ждать');
     }
@@ -2765,7 +2854,7 @@ export async function executeGeneralAgentTask(input: {
           { role: 'assistant', content },
           {
             role: 'user',
-            content: `Предыдущий ответ содержал неподтверждённые заявления: ${unsupportedClaims.join('; ')}. Это приложение не выполняет чтение или анализ в фоне и не ждёт завершения инструмента между запросами. Используй инструменты сейчас, если нужные файлы доступны; иначе прямо укажи, что файл не прочитан и проверка не выполнена. Не утверждай, что работа уже идёт, и не проси пользователя ждать.`,
+            content: `Предыдущий ответ содержал неподтверждённые заявления: ${unsupportedClaims.join('; ')}. Это приложение не выполняет чтение или анализ в фоне и не ждёт завершения инструмента между запросами. Не выдумывай несуществующие файлы и пути репозитория — используй list_project_files / read_project_file сейчас, если нужные файлы доступны; иначе прямо укажи, что файл не прочитан или отсутствует в проекте. Не утверждай, что работа уже идёт, и не проси пользователя ждать.`,
           },
         );
         continue;

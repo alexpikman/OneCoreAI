@@ -31,7 +31,7 @@ import { listKnowledgeDocuments, readApprovedKnowledgeDocument } from '../server
 import { deleteExternalReference, listExternalReferences, saveExternalReference } from '../server/externalReferences';
 import { readProjectFile, recordProjectMemory, safeResolveInside } from '../server/projectAgent';
 import { verifyCommandResult, verifyFileContent, verifyFileRemoved } from '../server/verificationGate';
-import { inferAgentMode, routeAgentPrompt } from '../src/utils/agentRouter';
+import { inferAgentMode, isPureConversationalGreeting, routeAgentPrompt } from '../src/utils/agentRouter';
 import { createChatSession, selectChatForProject } from '../src/utils/projectChatSessions';
 import { getActiveNavigationGroup, getActiveNavigationGroupId, isNavigationItemActive, NAV_GROUPS } from '../src/data/appNavigation';
 import { LEFT_MENU_VISIBILITY, type VisibilityElement } from '../src/data/navigationVisibility';
@@ -11319,5 +11319,132 @@ test('Error Registry: task executor model selection persists, routes live subage
     fs.rmSync(projectDir, { recursive: true, force: true });
   }
 });
+
+test('Analytical architectural prompts skip file-write Verification Gate and infer plan mode cleanly', async () => {
+  const analyticalPrompt =
+    'Ты — системный архитектор проекта OneCoreAI (стек: Tauri 2.0, React 19). ' +
+    'Твоя задача: проанализировать текущую кодовую базу проекта и составить полную архитектурную карту разделения системы. ' +
+    'Формат выходного документа: #### 1. Дерево навигации. Спроектируй целевую структуру. #### 2. Таблица маппинга. Создай таблицу.';
+  assert.equal(inferAgentMode(analyticalPrompt), 'plan');
+  assert.equal(isPureConversationalGreeting('привет'), true);
+  assert.equal(isPureConversationalGreeting('Привет, проверь server/app.ts'), false);
+
+  const projectDir = fs.mkdtempSync(path.join(os.tmpdir(), 'onecore-arch-analysis-'));
+  fs.mkdirSync(path.join(projectDir, 'src'), { recursive: true });
+  fs.writeFileSync(path.join(projectDir, 'src', 'App.tsx'), 'export function App() { return null; }\n', 'utf-8');
+
+  const projectRes = await jsonReq<{ ok: boolean; project: { id: string } }>('/api/projects', {
+    method: 'POST',
+    body: JSON.stringify({ name: 'Arch Analysis Test', folderSource: 'local', folderPath: projectDir }),
+  });
+  assert.equal(projectRes.status, 201);
+  const projectId = projectRes.data.project.id;
+
+  const providerServer = http.createServer((_req, res) => {
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({
+      choices: [{
+        message: {
+          content: '#### 1. Дерево навигации\nРеальный файл приложения: src/App.tsx.\n\n#### 2. Таблица маппинга\n| Текущий файл | Контур |\n|---|---|\n| src/App.tsx | Пользователь |',
+        },
+      }],
+    }));
+  });
+  await new Promise<void>((resolve) => providerServer.listen(0, '127.0.0.1', resolve));
+  const addr = providerServer.address();
+  if (!addr || typeof addr === 'string') throw new Error('Mock provider failed to bind');
+
+  try {
+    await configureTestProvider('arch-analysis-test', `http://127.0.0.1:${addr.port}/v1`);
+    // Even if caller passes mode: 'act', analytical table/map prompt must NOT fail with Verification Gate file write error
+    const res = await jsonReq<{ ok: boolean; content?: string; error?: string }>('/api/agents/chat', {
+      method: 'POST',
+      body: JSON.stringify({
+        projectId,
+        mode: 'act',
+        authorityMode: 'god',
+        provider: { providerId: 'arch-analysis-test', model: 'mock-arch-model' },
+        messages: [{ role: 'user', content: analyticalPrompt }],
+      }),
+    });
+
+    assert.equal(res.status, 200);
+    assert.equal(res.data.ok, true);
+    assert.match(res.data.content ?? '', /Таблица маппинга/);
+  } finally {
+    await new Promise<void>((resolve, reject) => providerServer.close((e) => (e ? reject(e) : resolve())));
+    await jsonReqApproved(`/api/projects/${encodeURIComponent(projectId)}`, 'project.delete', projectId, { method: 'DELETE' });
+    fs.rmSync(projectDir, { recursive: true, force: true });
+  }
+});
+
+test('General Agent detects fabricated non-existent repository paths and retries with grounded project files', async () => {
+  const projectDir = fs.mkdtempSync(path.join(os.tmpdir(), 'onecore-fake-paths-'));
+  fs.mkdirSync(path.join(projectDir, 'src'), { recursive: true });
+  fs.writeFileSync(path.join(projectDir, 'src', 'App.tsx'), 'export const App = () => null;\n', 'utf-8');
+
+  const projectRes = await jsonReq<{ ok: boolean; project: { id: string } }>('/api/projects', {
+    method: 'POST',
+    body: JSON.stringify({ name: 'Fabricated Paths Guard Test', folderSource: 'local', folderPath: projectDir }),
+  });
+  assert.equal(projectRes.status, 201);
+  const projectId = projectRes.data.project.id;
+
+  let callCount = 0;
+  const providerServer = http.createServer((_req, res) => {
+    callCount += 1;
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({
+      choices: [{
+        message: {
+          content: callCount === 1
+            ? '| Модуль | Контур |\n|---|---|\n| src/routes/chat.ts | Пользователь |\n| src/stores/orchestratorStore.ts | Разработчик |'
+            : '| Модуль | Контур |\n|---|---|\n| src/App.tsx | Пользователь |',
+        },
+      }],
+    }));
+  });
+  await new Promise<void>((resolve) => providerServer.listen(0, '127.0.0.1', resolve));
+  const addr = providerServer.address();
+  if (!addr || typeof addr === 'string') throw new Error('Mock provider failed to bind');
+
+  try {
+    await configureTestProvider('fake-paths-test', `http://127.0.0.1:${addr.port}/v1`);
+    const res = await jsonReq<{ ok: boolean; content?: string; error?: string }>('/api/agents/chat', {
+      method: 'POST',
+      body: JSON.stringify({
+        projectId,
+        mode: 'plan',
+        authorityMode: 'god',
+        provider: { providerId: 'fake-paths-test', model: 'mock-grounding-model' },
+        messages: [{ role: 'user', content: 'Проанализируй структуру проекта и составь таблицу.' }],
+      }),
+    });
+
+    assert.equal(res.status, 200);
+    assert.equal(res.data.ok, true);
+    assert.equal(callCount, 2);
+    assert.match(res.data.content ?? '', /src\/App\.tsx/);
+  } finally {
+    await new Promise<void>((resolve, reject) => providerServer.close((e) => (e ? reject(e) : resolve())));
+    await jsonReqApproved(`/api/projects/${encodeURIComponent(projectId)}`, 'project.delete', projectId, { method: 'DELETE' });
+    fs.rmSync(projectDir, { recursive: true, force: true });
+  }
+});
+
+test('CenterAgentPane collapses agent actions by default and implements wheel-aware auto-scroll', () => {
+  const paneSource = fs.readFileSync(
+    path.join(process.cwd(), 'src', 'components', 'workstation', 'CenterAgentPane.tsx'),
+    'utf-8',
+  );
+  assert.doesNotMatch(paneSource, /<details\s+open=\{msg\.isStreaming\}/);
+  assert.match(paneSource, /open=\{Boolean\(expandedActivityIds\[msg\.id\]\)\}/);
+  assert.match(paneSource, /data-active-activity-indicator=\{msg\.id\}/);
+  assert.match(paneSource, /scrollToMessageIndicator/);
+  assert.match(paneSource, /userScrolledUpRef/);
+  assert.match(paneSource, /onWheel=\{handleChatWheel\}/);
+  assert.match(paneSource, /onScroll=\{handleChatScroll\}/);
+});
+
 
 

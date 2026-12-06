@@ -154,6 +154,7 @@ export const CenterAgentPane: React.FC<CenterAgentPaneProps> = ({ onToggleInspec
   };
   const repeatMessage = (content: string) => {
     if (serverStatus === 'generating') return;
+    userScrolledUpRef.current = false;
     void sendPrompt(content, { sessionId: activeSessionId });
   };
 
@@ -161,7 +162,13 @@ export const CenterAgentPane: React.FC<CenterAgentPaneProps> = ({ onToggleInspec
   const chatScrollRef = useRef<HTMLDivElement>(null);
   const chatNavigatorRef = useRef<HTMLElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const userScrolledUpRef = useRef(false);
+  const isProgrammaticScrollRef = useRef(false);
+  const lastScrollTopRef = useRef(0);
+  const prevSessionIdRef = useRef(activeSessionId);
+  const prevLastUserMsgIdRef = useRef<string | undefined>(undefined);
   const [activeChatMessageIndex, setActiveChatMessageIndex] = useState(0);
+  const [expandedActivityIds, setExpandedActivityIds] = useState<Record<string, boolean>>({});
 
   const activeProject = projects.find((p) => p.id === activeProjectId) ?? null;
   const activeSession = sessions.find((s) => s.id === activeSessionId);
@@ -342,9 +349,138 @@ export const CenterAgentPane: React.FC<CenterAgentPaneProps> = ({ onToggleInspec
     }
   }, [voiceState]);
 
+  const isChatNearBottom = (el: HTMLElement, threshold = 48) =>
+    el.scrollHeight - el.scrollTop - el.clientHeight <= threshold;
+
+  const scrollChatToBottom = (behavior: ScrollBehavior = 'auto') => {
+    const el = chatScrollRef.current;
+    if (!el) return;
+    isProgrammaticScrollRef.current = true;
+    const targetTop = Math.max(0, el.scrollHeight - el.clientHeight);
+    if (behavior === 'auto') {
+      el.scrollTop = targetTop;
+      lastScrollTopRef.current = el.scrollTop;
+      requestAnimationFrame(() => {
+        isProgrammaticScrollRef.current = false;
+        lastScrollTopRef.current = el.scrollTop;
+      });
+    } else {
+      el.scrollTo({ top: targetTop, behavior: 'smooth' });
+      window.setTimeout(() => {
+        isProgrammaticScrollRef.current = false;
+        lastScrollTopRef.current = el.scrollTop;
+      }, 260);
+    }
+  };
+
+  const scrollToMessageIndicator = (messageId: string) => {
+    const container = chatScrollRef.current;
+    if (!container) return;
+    const target =
+      container.querySelector<HTMLElement>(`[data-active-activity-indicator="${messageId}"]`) ??
+      container.querySelector<HTMLElement>(`[data-chat-message-id="${messageId}"]`);
+    if (!target) {
+      scrollChatToBottom('smooth');
+      return;
+    }
+    const containerRect = container.getBoundingClientRect();
+    const targetRect = target.getBoundingClientRect();
+    const bottomPadding = 24;
+    const deltaDown = targetRect.bottom + bottomPadding - containerRect.bottom;
+    const deltaUp = targetRect.top - 16 - containerRect.top;
+    if (deltaDown > 0 || deltaUp < 0) {
+      const nextTop =
+        deltaDown > 0
+          ? container.scrollTop + deltaDown
+          : container.scrollTop + deltaUp;
+      isProgrammaticScrollRef.current = true;
+      container.scrollTo({ top: Math.max(0, nextTop), behavior: 'smooth' });
+      window.setTimeout(() => {
+        isProgrammaticScrollRef.current = false;
+        lastScrollTopRef.current = container.scrollTop;
+      }, 260);
+    }
+  };
+
+  const handleChatWheel = (event: React.WheelEvent<HTMLDivElement>) => {
+    if (event.deltaY < 0) {
+      userScrolledUpRef.current = true;
+      isProgrammaticScrollRef.current = false;
+    }
+  };
+
+  const handleChatScroll = () => {
+    updateActiveChatMessage();
+    const el = chatScrollRef.current;
+    if (!el) return;
+    const currentTop = el.scrollTop;
+    if (!isProgrammaticScrollRef.current) {
+      if (isChatNearBottom(el)) {
+        userScrolledUpRef.current = false;
+      } else if (currentTop < lastScrollTopRef.current - 2) {
+        userScrolledUpRef.current = true;
+      }
+    }
+    lastScrollTopRef.current = currentTop;
+  };
+
+  const toggleMessageActivity = (messageId: string, isActive: boolean) => {
+    const nextOpen = !expandedActivityIds[messageId];
+    setExpandedActivityIds((prev) => ({ ...prev, [messageId]: nextOpen }));
+    if (nextOpen && isActive) {
+      if (chatMessages.at(-1)?.id === messageId) {
+        userScrolledUpRef.current = false;
+      }
+      requestAnimationFrame(() => {
+        requestAnimationFrame(() => {
+          scrollToMessageIndicator(messageId);
+        });
+      });
+    }
+  };
+
+  const lastMessage = chatMessages.at(-1);
+  const lastUserMessageId = [...chatMessages].reverse().find((m) => m.role === 'user')?.id;
+  const lastMessageActivityCount = lastMessage && lastMessage.role === 'assistant'
+    ? journalEvents.filter((event) =>
+        event.messageId === lastMessage.id ||
+        (Boolean(lastMessage.operationId) &&
+          (event.operationId === lastMessage.operationId || event.parentOperationId === lastMessage.operationId)),
+      ).length
+    : 0;
+
   useEffect(() => {
-    streamEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [activeSessionId, activeSession?.messages.length, activeSession?.messages.at(-1)?.content]);
+    const sessionChanged = prevSessionIdRef.current !== activeSessionId;
+    const userSubmittedNewMsg =
+      Boolean(lastUserMessageId) && prevLastUserMsgIdRef.current !== lastUserMessageId;
+    prevSessionIdRef.current = activeSessionId;
+    prevLastUserMsgIdRef.current = lastUserMessageId;
+
+    if (sessionChanged || userSubmittedNewMsg) {
+      userScrolledUpRef.current = false;
+    }
+    if (userScrolledUpRef.current) return;
+
+    const rafId = requestAnimationFrame(() => {
+      if (!userScrolledUpRef.current) {
+        scrollChatToBottom('auto');
+      }
+    });
+    return () => cancelAnimationFrame(rafId);
+  }, [
+    activeSessionId,
+    chatMessages.length,
+    lastUserMessageId,
+    lastMessage?.id,
+    lastMessage?.content,
+    lastMessage?.isStreaming,
+    lastMessage?.diagnostic?.errorId,
+    lastMessage?.diff?.id,
+    lastMessage?.command?.id,
+    lastMessage?.criticalConfirmations?.length,
+    agentActivity,
+    lastMessageActivityCount,
+  ]);
 
   useEffect(() => {
     setActiveChatMessageIndex(Math.max(0, chatMessages.length - 1));
@@ -395,6 +531,7 @@ export const CenterAgentPane: React.FC<CenterAgentPaneProps> = ({ onToggleInspec
   const handleSubmit = (e?: React.FormEvent) => {
     e?.preventDefault();
     if ((!input.trim() && attachments.length === 0) || serverStatus === 'generating') return;
+    userScrolledUpRef.current = false;
     void sendPrompt(input, { attachments });
     setInput('');
     setAttachments([]);
@@ -769,8 +906,9 @@ export const CenterAgentPane: React.FC<CenterAgentPaneProps> = ({ onToggleInspec
           )}
           <div
             ref={chatScrollRef}
-            onScroll={updateActiveChatMessage}
-            className="flex-1 min-w-0 overflow-y-auto bg-transparent px-3 py-4 space-y-5 sm:px-6 sm:py-6 lg:px-8"
+            onScroll={handleChatScroll}
+            onWheel={handleChatWheel}
+            className="flex-1 min-w-0 min-h-0 overflow-y-auto bg-transparent px-3 py-4 space-y-5 sm:px-6 sm:py-6 lg:px-8"
           >
           {(!activeSession || activeSession.messages.length === 0) && (
             <div className={cn('max-w-2xl mx-auto my-8 p-6 border', tokens.cardRadius, tokens.cardBg, tokens.cardBorder)}>
@@ -859,6 +997,7 @@ export const CenterAgentPane: React.FC<CenterAgentPaneProps> = ({ onToggleInspec
               <div
                 key={msg.id}
                 data-chat-message-index={index}
+                data-chat-message-id={msg.id}
                 aria-label={msg.role === 'user' ? 'Сообщение пользователя' : 'Ответ агента'}
                 className={cn(
                   'max-w-4xl mx-auto border border-l-[3px] p-4 shadow-[0_2px_10px_-5px_rgba(45,65,95,0.18)] transition-[background-color,border-color,box-shadow] duration-200',
@@ -946,8 +1085,17 @@ export const CenterAgentPane: React.FC<CenterAgentPaneProps> = ({ onToggleInspec
                 </div>
 
                 {messageActivityEvents.length > 0 && (
-                  <details open={msg.isStreaming} className="mb-3 overflow-hidden rounded-lg border border-blue-100 bg-blue-50/55 dark:border-blue-900/40 dark:bg-blue-950/15">
-                    <summary className="flex cursor-pointer list-none items-center gap-2 px-3 py-2 text-[11px] text-zinc-700 dark:text-zinc-300">
+                  <details
+                    open={Boolean(expandedActivityIds[msg.id])}
+                    className="mb-3 overflow-hidden rounded-lg border border-blue-100 bg-blue-50/55 dark:border-blue-900/40 dark:bg-blue-950/15"
+                  >
+                    <summary
+                      onClick={(event) => {
+                        event.preventDefault();
+                        toggleMessageActivity(msg.id, isMessageActive);
+                      }}
+                      className="flex cursor-pointer list-none items-center gap-2 px-3 py-2 text-[11px] text-zinc-700 dark:text-zinc-300"
+                    >
                       <Activity className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400" />
                       <span className="font-semibold">Действия агента</span>
                       <span className="text-zinc-500">{messageActivityEvents.length}</span>
@@ -1152,6 +1300,7 @@ export const CenterAgentPane: React.FC<CenterAgentPaneProps> = ({ onToggleInspec
 
                 {msg.isStreaming && (
                   <div
+                    data-active-activity-indicator={msg.id}
                     className="mt-3 inline-flex items-center gap-2 rounded-lg border border-blue-100 bg-blue-50/75 px-3 py-2 text-xs text-blue-700 shadow-sm dark:border-blue-900/50 dark:bg-blue-950/30 dark:text-blue-300"
                     role="status"
                     aria-live="polite"
@@ -1315,7 +1464,7 @@ export const CenterAgentPane: React.FC<CenterAgentPaneProps> = ({ onToggleInspec
               </div>
             );
           })}
-          <div ref={streamEndRef} />
+          <div ref={streamEndRef} className="h-3 shrink-0" aria-hidden="true" />
           </div>
         </div>
       )}
