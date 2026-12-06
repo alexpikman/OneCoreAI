@@ -132,6 +132,7 @@ export async function listAvailableErrorSubagents(): Promise<ErrorSubagentOption
     name: contract.title,
     kind: 'builtin',
     roleKey: contract.roleKey,
+    uiRoleId: contract.uiRoleId,
     description: ROLE_REMEDIATION_DESCRIPTIONS[contract.roleKey] ?? `Встроенный субагент роли «${contract.title}».`,
     readOnly: contract.readOnly,
     allowedCapabilities: [...contract.allowedCapabilities],
@@ -616,6 +617,7 @@ function createTaskObject(params: {
     usedLiveLlm: false,
     providerId: params.errorEntry.diagnostic.provider,
     modelName: params.errorEntry.diagnostic.model,
+    executionSessionId: null,
     status: generated ? 'planned' : 'pending',
     createdAt: now,
     updatedAt: now,
@@ -802,6 +804,9 @@ export async function updateRemediationTask(
     status?: ErrorRemediationTaskStatus;
     assignedSubagentId?: string;
     title?: string;
+    providerId?: string | null;
+    modelName?: string | null;
+    executionSessionId?: string | null;
     resolutionPlan?: ErrorResolutionPlanStep[];
     subagentRecommendations?: string[];
     subagentAnalysisSummary?: string;
@@ -827,6 +832,27 @@ export async function updateRemediationTask(
 
   if (typeof patch.title === 'string' && patch.title.trim()) {
     next.title = patch.title.trim().slice(0, 500);
+  }
+
+  if (patch.providerId !== undefined) {
+    next.providerId =
+      typeof patch.providerId === 'string' && patch.providerId.trim()
+        ? patch.providerId.trim().slice(0, 160)
+        : null;
+  }
+
+  if (patch.modelName !== undefined) {
+    next.modelName =
+      typeof patch.modelName === 'string' && patch.modelName.trim()
+        ? patch.modelName.trim().slice(0, 240)
+        : null;
+  }
+
+  if (patch.executionSessionId !== undefined) {
+    next.executionSessionId =
+      typeof patch.executionSessionId === 'string' && patch.executionSessionId.trim()
+        ? patch.executionSessionId.trim().slice(0, 160)
+        : null;
   }
 
   if (typeof patch.assignedSubagentId === 'string' && patch.assignedSubagentId.trim()) {
@@ -886,6 +912,7 @@ async function tryRunLiveSubagentRemediation(
   errorEntry: ErrorRegistryEntry | null,
   task: ErrorRemediationTask,
   subagent: ErrorSubagentOption,
+  override?: { providerId?: string | null; modelName?: string | null },
 ): Promise<{
   summary: string;
   resolutionPlan: ErrorResolutionPlanStep[];
@@ -897,33 +924,90 @@ async function tryRunLiveSubagentRemediation(
   const settings = settingsDoc?.settings;
   if (!settings) return null;
 
-  const roleProfile = subagent.roleKey
-    ? settings.subagentConfig?.providerProfilesByRole?.[subagent.roleKey]
+  const roleProfileKey =
+    (subagent.uiRoleId && settings.subagentConfig?.providerProfilesByRole?.[subagent.uiRoleId]
+      ? subagent.uiRoleId
+      : undefined) ??
+    (subagent.roleKey && settings.subagentConfig?.providerProfilesByRole?.[subagent.roleKey]
+      ? subagent.roleKey
+      : undefined);
+  const roleProfile = roleProfileKey
+    ? settings.subagentConfig?.providerProfilesByRole?.[roleProfileKey]
     : undefined;
   const rolePreferredId = roleProfile?.providerSelectionByCategory?.[roleProfile.providerCategory];
   const subagentConfig = settings.subagentConfig;
   const subagentPreferredId =
     subagentConfig?.providerSelectionByCategory?.[subagentConfig.providerCategory] ??
     subagentConfig?.defaultProviderId;
-  const subagentProvider =
-    roleProfile?.providers?.find((p) => p.id === rolePreferredId && p.selectedModel) ??
-    roleProfile?.providers?.find((p) => p.enabled !== false && p.selectedModel) ??
-    subagentConfig?.providers?.find((p) => p.id === subagentPreferredId && p.selectedModel) ??
-    subagentConfig?.providers?.find((p) => p.enabled !== false && p.selectedModel);
 
-  const primaryProvider =
-    settings.freeProviders?.find((p) => p.id === settings.activeProviderId && p.selectedModel) ??
-    settings.freeProviders?.find((p) => p.enabled !== false && p.selectedModel);
+  const requestedProviderId =
+    (override?.providerId !== undefined ? override.providerId : task.providerId) ?? null;
+  const requestedModelName =
+    (override?.modelName !== undefined ? override.modelName : task.modelName) ?? null;
 
-  let activeProvider = subagentProvider ?? primaryProvider;
-  let conn = subagentProvider
-    ? await getProviderConnection(subagentProvider.id, 'subagent', roleProfile ? subagent.roleKey : undefined).catch(() => null)
-    : null;
-  if (!conn?.baseUrl && primaryProvider) {
-    activeProvider = primaryProvider;
-    conn = await getProviderConnection(primaryProvider.id, 'primary').catch(() => null);
+  let activeProvider:
+    | NonNullable<typeof settings.freeProviders>[number]
+    | undefined;
+  let conn: { baseUrl: string; apiKey: string | null } | null = null;
+
+  if (requestedProviderId) {
+    const roleMatch = roleProfile?.providers?.find((p) => p.id === requestedProviderId && p.enabled !== false);
+    if (roleMatch && roleProfileKey) {
+      const roleConn = await getProviderConnection(roleMatch.id, 'subagent', roleProfileKey).catch(() => null);
+      if (roleConn?.baseUrl) {
+        activeProvider = roleMatch;
+        conn = roleConn;
+      }
+    }
+    if (!conn?.baseUrl) {
+      const subMatch = subagentConfig?.providers?.find((p) => p.id === requestedProviderId && p.enabled !== false);
+      if (subMatch) {
+        const subConn = await getProviderConnection(subMatch.id, 'subagent').catch(() => null);
+        if (subConn?.baseUrl) {
+          activeProvider = subMatch;
+          conn = subConn;
+        }
+      }
+    }
+    if (!conn?.baseUrl) {
+      const primaryMatch = settings.freeProviders?.find((p) => p.id === requestedProviderId && p.enabled !== false);
+      if (primaryMatch) {
+        const primaryConn = await getProviderConnection(primaryMatch.id, 'primary').catch(() => null);
+        if (primaryConn?.baseUrl) {
+          activeProvider = primaryMatch;
+          conn = primaryConn;
+        }
+      }
+    }
   }
-  if (!activeProvider || !activeProvider.selectedModel || !conn?.baseUrl) return null;
+
+  if (!conn?.baseUrl) {
+    const subagentProvider =
+      roleProfile?.providers?.find((p) => p.id === rolePreferredId && p.selectedModel) ??
+      roleProfile?.providers?.find((p) => p.enabled !== false && p.selectedModel) ??
+      subagentConfig?.providers?.find((p) => p.id === subagentPreferredId && p.selectedModel) ??
+      subagentConfig?.providers?.find((p) => p.enabled !== false && p.selectedModel);
+
+    const primaryProvider =
+      settings.freeProviders?.find((p) => p.id === settings.activeProviderId && p.selectedModel) ??
+      settings.freeProviders?.find((p) => p.enabled !== false && p.selectedModel);
+
+    activeProvider = subagentProvider ?? primaryProvider;
+    conn = subagentProvider
+      ? await getProviderConnection(subagentProvider.id, 'subagent', roleProfileKey).catch(() => null)
+      : null;
+    if (!conn?.baseUrl && primaryProvider) {
+      activeProvider = primaryProvider;
+      conn = await getProviderConnection(primaryProvider.id, 'primary').catch(() => null);
+    }
+  }
+
+  const effectiveModel =
+    (requestedModelName && requestedModelName.trim()) ||
+    activeProvider?.selectedModel?.trim() ||
+    '';
+
+  if (!activeProvider || !effectiveModel || !conn?.baseUrl) return null;
 
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 12000);
@@ -956,7 +1040,7 @@ async function tryRunLiveSubagentRemediation(
       headers,
       signal: controller.signal,
       body: JSON.stringify({
-        model: activeProvider.selectedModel,
+        model: effectiveModel,
         temperature: 0.2,
         stream: false,
         messages: [
@@ -1023,7 +1107,7 @@ async function tryRunLiveSubagentRemediation(
       resolutionPlan,
       subagentRecommendations,
       providerId: activeProvider.id,
-      modelName: activeProvider.selectedModel,
+      modelName: effectiveModel,
     };
   } catch {
     return null;
@@ -1034,7 +1118,13 @@ async function tryRunLiveSubagentRemediation(
 
 export async function runSubagentForRemediationTask(
   taskId: string,
-  options: { subagentId?: string; useLiveLlm?: boolean; markCompleted?: boolean } = {},
+  options: {
+    subagentId?: string;
+    providerId?: string | null;
+    modelName?: string | null;
+    useLiveLlm?: boolean;
+    markCompleted?: boolean;
+  } = {},
 ): Promise<{ task: ErrorRemediationTask; overview: ErrorRegistryOverviewResponse }> {
   const manifest = readManifest();
   const taskIndex = manifest.tasks.findIndex((item) => item.id === taskId);
@@ -1052,7 +1142,10 @@ export async function runSubagentForRemediationTask(
 
   const liveResult =
     options.useLiveLlm === true
-      ? await tryRunLiveSubagentRemediation(errorEntry, current, subagent)
+      ? await tryRunLiveSubagentRemediation(errorEntry, current, subagent, {
+          providerId: options.providerId,
+          modelName: options.modelName,
+        })
       : null;
 
   const generated =
@@ -1063,6 +1156,15 @@ export async function runSubagentForRemediationTask(
   const nextStatus: ErrorRemediationTaskStatus = options.markCompleted
     ? 'completed'
     : 'planned';
+
+  const resolvedProviderId =
+    liveResult?.providerId ??
+    (options.providerId !== undefined ? options.providerId : current.providerId) ??
+    null;
+  const resolvedModelName =
+    liveResult?.modelName ??
+    (options.modelName !== undefined ? options.modelName : current.modelName) ??
+    null;
 
   const updatedTask: ErrorRemediationTask = {
     ...current,
@@ -1075,8 +1177,8 @@ export async function runSubagentForRemediationTask(
     subagentRecommendations: generated.subagentRecommendations,
     subagentAnalysisSummary: generated.summary,
     usedLiveLlm: Boolean(liveResult),
-    providerId: liveResult?.providerId ?? current.providerId ?? null,
-    modelName: liveResult?.modelName ?? current.modelName ?? null,
+    providerId: resolvedProviderId,
+    modelName: resolvedModelName,
     status: nextStatus,
     updatedAt: now,
     executedAt: now,
@@ -1099,6 +1201,8 @@ export async function runSubagentForRemediationTask(
       errorId: updatedTask.errorId,
       subagentId: subagent.id,
       usedLiveLlm: Boolean(liveResult),
+      ...(resolvedProviderId ? { providerId: resolvedProviderId } : {}),
+      ...(resolvedModelName ? { model: resolvedModelName } : {}),
     },
   });
 

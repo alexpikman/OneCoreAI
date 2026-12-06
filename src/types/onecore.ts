@@ -1444,6 +1444,7 @@ export interface ErrorSubagentOption {
   name: string;
   kind: ErrorSubagentKind;
   roleKey?: string;
+  uiRoleId?: string;
   description: string;
   readOnly: boolean;
   allowedCapabilities: string[];
@@ -1483,6 +1484,7 @@ export interface ErrorRemediationTask {
   usedLiveLlm?: boolean;
   providerId?: string | null;
   modelName?: string | null;
+  executionSessionId?: string | null;
   status: ErrorRemediationTaskStatus;
   createdAt: string;
   updatedAt: string;

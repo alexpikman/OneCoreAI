@@ -49,7 +49,10 @@ import type {
   CriticalActionConfirmationRequest,
   CustomSubagentBlueprint,
   DirectoriesSectionId,
+  ErrorRegistryEntry,
   ErrorRegistrySectionId,
+  ErrorRemediationTask,
+  ErrorSubagentOption,
   ExecutionEnvConfig,
   ExecutionEnvKind,
   FreeProviderProfile,
@@ -461,11 +464,31 @@ interface OneCoreStore {
       mode?: AgentMode;
       attachments?: ChatAttachment[];
       bypassPreflight?: boolean;
+      forceGeneralAgent?: boolean;
+      projectIdOverride?: string | null;
+      agentOverride?: {
+        roleId?: string;
+        roleName: string;
+        systemPrompt?: string;
+      };
+      providerOverride?: {
+        providerId: string;
+        modelName: string;
+        credentialScope?: 'primary' | 'subagent';
+        roleId?: string;
+      };
       historyLimitOverride?: number;
       contextSizeOverride?: number;
       tokenBudgetOverride?: Partial<TokenBudgetSettings>;
     },
   ) => Promise<void>;
+  startErrorRemediationChat: (payload: {
+    task: ErrorRemediationTask;
+    subagent?: ErrorSubagentOption;
+    errorEntry?: ErrorRegistryEntry | null;
+    providerId?: string | null;
+    modelName?: string | null;
+  }) => Promise<{ ok: boolean; sessionId?: string; error?: string }>;
   cancelActiveChat: () => void;
   resumePendingProjectPrompt: () => Promise<void>;
   applyDiff: (messageId: string) => Promise<void>;
@@ -2628,9 +2651,17 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
     const state = get();
     if (state.serverStatus === 'generating') return;
     const sessionId = options?.sessionId ?? state.activeSessionId;
-    const isReadOnlyProjectRequest = /(?:только анализ|только отч[её]т|без изменений|ничего не менять|менять ничего не нужно|не меняй|не изменяй|не вноси прав|не трогай файлы|read[- ]only|analysis only)/i.test(trimmed);
+    const targetProjectId =
+      options?.projectIdOverride !== undefined
+        ? options.projectIdOverride ?? ''
+        : state.activeProjectId;
+    const isReadOnlyProjectRequest =
+      !options?.forceGeneralAgent &&
+      /(?:только анализ|только отч[её]т|без изменений|ничего не менять|менять ничего не нужно|не меняй|не изменяй|не вноси прав|не трогай файлы|read[- ]only|analysis only)/i.test(trimmed);
     const mode = isReadOnlyProjectRequest ? 'plan' : options?.mode ?? inferAgentMode(trimmed, state.agentMode);
-    const route = routeAgentPrompt(trimmed);
+    const route = options?.forceGeneralAgent
+      ? { kind: (targetProjectId ? 'project' : 'chat') as 'project' | 'chat' }
+      : routeAgentPrompt(trimmed);
     const commandPrompt =
       route.kind === 'browser' && !trimmed.startsWith('/')
         ? `/${route.browserAction === 'read' ? 'browse' : 'web'} ${route.query || trimmed}`
@@ -2978,19 +3009,70 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
       2048,
       Math.round(options?.contextSizeOverride ?? state.inferenceSettings.contextSize),
     );
-    const activeRole = state.enabledRoleIds.length === 0
-      ? { ...(state.roles.find((r) => r.id === state.activeRoleId) ?? state.roles[0]), id: 'general-agent', name: 'Основной агент' }
-      : state.roles.find((r) => r.id === state.activeRoleId) ?? state.roles[0];
+    const activeRole = options?.agentOverride
+      ? {
+          ...(state.roles.find((r) => r.id === options.agentOverride!.roleId) ?? state.roles[0]),
+          id: options.agentOverride.roleId ?? 'error-remediation-agent',
+          name: options.agentOverride.roleName,
+        }
+      : state.enabledRoleIds.length === 0
+        ? { ...(state.roles.find((r) => r.id === state.activeRoleId) ?? state.roles[0]), id: 'general-agent', name: 'Основной агент' }
+        : state.roles.find((r) => r.id === state.activeRoleId) ?? state.roles[0];
     const enabledRoles = state.roles.filter((role) => state.enabledRoleIds.includes(role.id));
     const localModel = state.localModels.find((m) => m.id === state.activeModelId);
-    const activeProvider =
+    const defaultActiveProvider =
       state.freeProviders.find((provider) => provider.id === state.activeProviderId) ??
       state.freeProviders.find((provider) => getProviderCategory(provider.kind) === state.modelSource) ??
       state.freeProviders[0];
-    const providerModel =
-      state.modelSource === 'llama-server' && localModel ? localModel.filename : activeProvider.selectedModel;
+
+    let activeProvider = defaultActiveProvider;
+    let providerModel =
+      state.modelSource === 'llama-server' && localModel
+        ? localModel.filename
+        : defaultActiveProvider.selectedModel;
+    let providerCredentialScope: 'primary' | 'subagent' = 'primary';
+    let providerRoleId: string | undefined;
+
+    if (options?.providerOverride) {
+      const ov = options.providerOverride;
+      const roleProviders =
+        ov.roleId && state.subagentConfig.providerProfilesByRole?.[ov.roleId]
+          ? state.subagentConfig.providerProfilesByRole[ov.roleId].providers
+          : undefined;
+      const roleMatch = roleProviders?.find((p) => p.id === ov.providerId);
+      const subMatch = state.subagentConfig.providers?.find((p) => p.id === ov.providerId);
+      const primaryMatch = state.freeProviders.find((p) => p.id === ov.providerId);
+
+      if (ov.credentialScope === 'subagent' && roleMatch && ov.roleId) {
+        activeProvider = roleMatch;
+        providerCredentialScope = 'subagent';
+        providerRoleId = ov.roleId;
+      } else if (ov.credentialScope === 'subagent' && subMatch) {
+        activeProvider = subMatch;
+        providerCredentialScope = 'subagent';
+      } else if (primaryMatch) {
+        activeProvider = primaryMatch;
+        providerCredentialScope = 'primary';
+      } else if (roleMatch && ov.roleId) {
+        activeProvider = roleMatch;
+        providerCredentialScope = 'subagent';
+        providerRoleId = ov.roleId;
+      } else if (subMatch) {
+        activeProvider = subMatch;
+        providerCredentialScope = 'subagent';
+      }
+
+      if (ov.modelName.trim()) {
+        providerModel = ov.modelName.trim();
+      } else if (activeProvider.kind === 'llama-cpp' && localModel) {
+        providerModel = localModel.filename;
+      } else if (activeProvider.selectedModel.trim()) {
+        providerModel = activeProvider.selectedModel.trim();
+      }
+    }
+
     const activeSkills = state.skills.filter((sk) => sk.enabled);
-    const activeProj = state.projects.find((p) => p.id === state.activeProjectId);
+    const activeProj = targetProjectId ? state.projects.find((p) => p.id === targetProjectId) : undefined;
     const authorityMode: GeneralAgentAuthorityMode = state.generalAgentConfig.authorityMode ?? 'god';
     const useGeneralToolRuntime =
       !trimmed.startsWith('/') &&
@@ -3001,16 +3083,24 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
       );
 
     const systemContext = [
-      enabledRoles.length > 0
-        ? [GENERAL_AGENT_SYSTEM_PROMPT, `## Активные инженерные роли\n${enabledRoles.map((role) => `### ${role.name}\n${role.systemPrompt}`).join('\n\n')}`].join('\n\n')
-        : [
-            '## Режим основного агента',
-            state.generalAgentConfig.systemPrompt,
-            '## Инструкции основного агента',
-            state.generalAgentConfig.instructions,
-            '## Схема поведения основного агента',
-            state.generalAgentConfig.behaviorSchema,
-          ].join('\n\n'),
+      options?.agentOverride
+        ? [
+            GENERAL_AGENT_SYSTEM_PROMPT,
+            `## Назначенный агент-исполнитель: ${options.agentOverride.roleName}`,
+            options.agentOverride.systemPrompt ?? '',
+          ]
+            .filter(Boolean)
+            .join('\n\n')
+        : enabledRoles.length > 0
+          ? [GENERAL_AGENT_SYSTEM_PROMPT, `## Активные инженерные роли\n${enabledRoles.map((role) => `### ${role.name}\n${role.systemPrompt}`).join('\n\n')}`].join('\n\n')
+          : [
+              '## Режим основного агента',
+              state.generalAgentConfig.systemPrompt,
+              '## Инструкции основного агента',
+              state.generalAgentConfig.instructions,
+              '## Схема поведения основного агента',
+              state.generalAgentConfig.behaviorSchema,
+            ].join('\n\n'),
       state.directives.filter((directive) => directive.enabled).map((directive) => `## Правило: ${directive.title}\n${directive.instruction}`).join('\n\n'),
       activeProj
         ? [
@@ -3042,13 +3132,16 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
     const history = (historyLimit > 0 ? rawSessionMessages.slice(-historyLimit) : [])
       .map((message) => ({ role: message.role, content: message.content }));
 
+    const agentPersonaPrefix = options?.agentOverride
+      ? `Ты — назначенный агент-исполнитель «${options.agentOverride.roleName}» в ONE CORE AI.`
+      : 'Ты — Основной агент ONE CORE AI';
     const toolRuntimeInstruction = authorityMode === 'god-pro'
-      ? `Ты — Основной агент ONE CORE AI в максимальном неограниченном режиме PROFI (без навязанной роли). ${activeProj ? `Активный проект: «${activeProj.name}» (${activeProj.folderPath}).` : 'Можно работать даже без выбранного проекта.'} Используй реальные function tools (open_project_file, read_project_file, list_project_files, search_project_code, edit_project_file, write_project_file, delete_project_file, run_project_command, run_project_git, create_custom_subagent, delegate_subagent_task, list_directory, read_any_file, write_any_file, delete_any_file, exec_system_command). Для точечных правок существующих файлов предпочитай edit_project_file.`
+      ? `${agentPersonaPrefix} в максимальном неограниченном режиме PROFI (без навязанной роли). ${activeProj ? `Активный проект: «${activeProj.name}» (${activeProj.folderPath}).` : 'Можно работать даже без выбранного проекта.'} Используй реальные function tools (open_project_file, read_project_file, list_project_files, search_project_code, edit_project_file, write_project_file, delete_project_file, run_project_command, run_project_git, create_custom_subagent, delegate_subagent_task, list_directory, read_any_file, write_any_file, delete_any_file, exec_system_command). Для точечных правок существующих файлов предпочитай edit_project_file.`
       : authorityMode === 'god'
-        ? `Ты — Основной агент ONE CORE AI в режиме EXPERT (опасный с подтверждением, без навязанной роли). Подключён проект «${activeProj?.name}». У тебя есть полный доступ к открытию и чтению файлов (open_project_file, read_project_file, list_project_files, search_project_code), созданию кастомных субагентов с правами и задачами (create_custom_subagent, delegate_subagent_task), а также в режиме ACT к edit_project_file, write_project_file, delete_project_file, run_project_command и run_project_git. Для точечного изменения существующего файла предпочитай edit_project_file; для создания нового файла используй write_project_file или субагента (capabilities: ["list_files", "read_file", "write_file"], readOnly: false), не предлагая пользователю создавать файл вручную. Опасные действия, угрожающие крахом (удаление, терминал, секреты/ключевые конфиги, мутирующий git, пути вне проекта), система автоматически ставит на паузу и ждёт подтверждения пользователя. Не имитируй вызовы инструментов текстом.`
+        ? `${agentPersonaPrefix} в режиме EXPERT (опасный с подтверждением, без навязанной роли). Подключён проект «${activeProj?.name}». У тебя есть полный доступ к открытию и чтению файлов (open_project_file, read_project_file, list_project_files, search_project_code), созданию кастомных субагентов с правами и задачами (create_custom_subagent, delegate_subagent_task), а также в режиме ACT к edit_project_file, write_project_file, delete_project_file, run_project_command и run_project_git. Для точечного изменения существующего файла предпочитай edit_project_file; для создания нового файла используй write_project_file или субагента (capabilities: ["list_files", "read_file", "write_file"], readOnly: false), не предлагая пользователю создавать файл вручную. Опасные действия, угрожающие крахом (удаление, терминал, секреты/ключевые конфиги, мутирующий git, пути вне проекта), система автоматически ставит на паузу и ждёт подтверждения пользователя. Не имитируй вызовы инструментов текстом.`
         : useGeneralToolRuntime
-          ? `Ты — Основной агент ONE CORE AI в режиме LITE (${mode.toUpperCase()}). Подключён проект «${activeProj?.name}». Используй реальные function tools (${mode === 'act' ? 'open_project_file, read_project_file, list_project_files, search_project_code, edit_project_file, write_project_file, create_custom_subagent, delegate_subagent_task, run_project_command, run_project_git в рамках Библиотеки разрешений' : 'list_project_files, read_project_file, search_project_code'}). В ACT для точечных правок используй edit_project_file, а новые файлы создавай через write_project_file или профильного субагента с write_file (readOnly: false). Дождись реальных результатов инструментов перед выводами.`
-          : 'Ты — Основной агент ONE CORE AI. В этой ветке нет подключённого проекта: не утверждай, что читал или изменял файлы и запускал команды. Если задача требует рабочего каталога, попроси выбрать проект.';
+          ? `${agentPersonaPrefix} в режиме LITE (${mode.toUpperCase()}). Подключён проект «${activeProj?.name}». Используй реальные function tools (${mode === 'act' ? 'open_project_file, read_project_file, list_project_files, search_project_code, edit_project_file, write_project_file, create_custom_subagent, delegate_subagent_task, run_project_command, run_project_git в рамках Библиотеки разрешений' : 'list_project_files, read_project_file, search_project_code'}). В ACT для точечных правок используй edit_project_file, а новые файлы создавай через write_project_file или профильного субагента с write_file (readOnly: false). Дождись реальных результатов инструментов перед выводами.`
+          : `${agentPersonaPrefix}. В этой ветке нет подключённого проекта: не утверждай, что читал или изменял файлы и запускал команды. Если задача требует рабочего каталога или уточнения данных, задай пользователю конкретные вопросы.`;
 
     const inContextFilesTokens = state.files
       .filter((file) => file.inContext)
@@ -3130,6 +3223,9 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
     let agentCancelled = false;
     let responseDiagnostic: DiagnosticError | undefined;
     let chatAbortController: AbortController | null = null;
+    const resolvedHeaderTitle =
+      options?.agentOverride?.roleName ??
+      (route.kind === 'chat' ? 'Основной агент' : activeRole.name);
     const publishAgentJournalEvent = (status: 'running' | 'completed' | 'failed' | 'cancelled') => {
       void fetch('/api/agent-journal/events', {
         method: 'POST',
@@ -3141,7 +3237,7 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
           category: 'agent',
           status,
           level: status === 'failed' ? 'error' : status === 'cancelled' ? 'warning' : 'info',
-          title: route.kind === 'chat' ? 'Основной агент' : activeRole.name,
+          title: resolvedHeaderTitle,
           summary: status === 'running'
             ? 'Агент начал обработку задачи'
             : status === 'failed'
@@ -3163,11 +3259,13 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
     beginAssistantResponse({
       operationId: agentOperationId,
       roleId: activeRole.id,
-      roleName: route.kind === 'chat' ? 'Основной агент' : activeRole.name,
+      roleName: resolvedHeaderTitle,
       modelName: providerModel,
     });
     const agentMessageId = assistantStreamMessageId;
-    const effectiveAgentName = route.kind === 'chat' ? 'Основной агент' : route.kind === 'terminal' ? 'Терминал' : activeRole.name;
+    const effectiveAgentName =
+      options?.agentOverride?.roleName ??
+      (route.kind === 'chat' ? 'Основной агент' : route.kind === 'terminal' ? 'Терминал' : activeRole.name);
     const operationHeaders = {
       'Content-Type': 'application/json',
       'X-OneCore-Operation-Id': agentOperationId,
@@ -3375,6 +3473,8 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
                   providerId: activeProvider.id,
                   model: providerModel,
                   temperature: state.inferenceSettings.temperature,
+                  ...(providerCredentialScope === 'subagent' ? { credentialScope: providerCredentialScope } : {}),
+                  ...(providerRoleId ? { roleId: providerRoleId } : {}),
                 },
                 messages: requestMessages,
               }
@@ -3385,6 +3485,8 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
                 providerId: activeProvider.id,
                 model: providerModel,
                 temperature: state.inferenceSettings.temperature,
+                ...(providerCredentialScope === 'subagent' ? { credentialScope: providerCredentialScope } : {}),
+                ...(providerRoleId ? { roleId: providerRoleId } : {}),
                 stream: true,
                 contextSize: activeContextSize,
                 messages: requestMessages,
@@ -3474,7 +3576,13 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
           set({ tokensPerSec: measuredSpeed });
 
           pushReply(result.content, {
-            roleName: authorityMode === 'god-pro' ? 'Основной агент (PROFI)' : authorityMode === 'god' ? 'Основной агент (EXPERT)' : 'Основной агент',
+            roleName:
+              options?.agentOverride?.roleName ??
+              (authorityMode === 'god-pro'
+                ? 'Основной агент (PROFI)'
+                : authorityMode === 'god'
+                  ? 'Основной агент (EXPERT)'
+                  : 'Основной агент'),
             roleId: activeRole.id,
             modelName: providerModel,
             providerLabel: `${activeProvider.name} · ${providerModel}`,
@@ -3621,7 +3729,7 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
           set({ tokensPerSec: finalSpeed });
 
           pushReply(assistantText, {
-            roleName: 'Основной агент',
+            roleName: options?.agentOverride?.roleName ?? 'Основной агент',
             roleId: activeRole.id,
             modelName: responseModel,
             providerLabel: `${activeProvider.name} · ${responseModel}`,
@@ -3645,7 +3753,7 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
       agentCancelled = Boolean(chatAbortController?.signal.aborted);
       if (agentCancelled) {
         pushReply(activeChatCancellationReason ?? 'Запрос отменён или соединение закрыто.', {
-          roleName: route.kind === 'chat' ? 'Основной агент' : activeRole.name,
+          roleName: resolvedHeaderTitle,
           roleId: activeRole.id,
           modelName: providerModel,
           diagnostic: responseDiagnostic,
@@ -3684,7 +3792,7 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
         pushReply(
           `Ошибка запроса: ${errText}`,
           {
-            roleName: route.kind === 'chat' ? 'Основной агент' : activeRole.name,
+            roleName: resolvedHeaderTitle,
             roleId: activeRole.id,
             modelName: providerModel,
             diagnostic: responseDiagnostic,
@@ -3703,6 +3811,224 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
         agentActivity: 'idle',
       });
     }
+  },
+
+  startErrorRemediationChat: async ({ task, subagent, errorEntry, providerId, modelName }) => {
+    const state = get();
+    if (state.serverStatus === 'generating') {
+      return {
+        ok: false,
+        error: 'Сейчас выполняется другой запрос в чате. Дождитесь завершения или остановите текущую генерацию.',
+      };
+    }
+
+    const matchedProject = task.projectId
+      ? state.projects.find((p) => p.id === task.projectId)
+      : undefined;
+
+    if (matchedProject && state.activeProjectId !== matchedProject.id) {
+      await fetch(`/api/projects/${encodeURIComponent(matchedProject.id)}/activate`, {
+        method: 'POST',
+      }).catch(() => undefined);
+    }
+
+    const mappedUiRoleId =
+      subagent?.uiRoleId ??
+      state.roles.find(
+        (r) =>
+          r.id === subagent?.roleKey ||
+          r.persona === subagent?.roleKey ||
+          r.name.toLowerCase() === (subagent?.name ?? task.assignedSubagentName).toLowerCase(),
+      )?.id ??
+      'role-developer';
+    const matchedRole = state.roles.find((r) => r.id === mappedUiRoleId);
+    const customId = task.assignedSubagentId.startsWith('custom:')
+      ? task.assignedSubagentId.slice('custom:'.length)
+      : null;
+    const customBlueprint = customId
+      ? (state.generalAgentConfig.customSubagents ?? []).find((item) => item.id === customId)
+      : undefined;
+
+    const subagentRoleName = subagent?.name || task.assignedSubagentName || 'Агент устранения';
+    const capabilitiesList = customBlueprint?.allowedCapabilities?.length
+      ? customBlueprint.allowedCapabilities
+      : subagent?.allowedCapabilities ?? [];
+
+    const agentSystemPrompt = [
+      customBlueprint
+        ? `Специализация субагента: ${customBlueprint.purpose}\nИнструкции: ${customBlueprint.instructions}`
+        : matchedRole
+          ? `Базовая роль: ${matchedRole.name}\n${matchedRole.systemPrompt}`
+          : '',
+      subagent?.description ? `Профиль в реестре ошибок: ${subagent.description}` : '',
+      capabilitiesList.length > 0
+        ? `Доступные полномочия: ${capabilitiesList.join(', ')} (${(customBlueprint?.readOnly ?? subagent?.readOnly) ? 'режим анализа без прямых записей' : 'допускаются правки через инструменты'}).`
+        : '',
+      [
+        '## Протокол устранения ошибки в отдельном чате',
+        '1. Сформируй чёткий хронологический ход событий и шагов выполнения по плану решения.',
+        '2. При наличии подключённого проекта проверяй реальные файлы, логи и конфигурацию доступными инструментами и выполняй допустимые действия по шагам плана.',
+        '3. Не выдумывай факты или результаты проверок. Если не хватает данных (например, не подключён проект, нужны уточняющие параметры, выбор между вариантами исправления или подтверждение изменений) — явно задай пользователю конкретные вопросы.',
+        '4. После завершения доступных шагов подведи итог: что выполнено, какие шаги требуют подтверждения/ответа пользователя и как проверить результат.',
+      ].join('\n'),
+    ]
+      .filter(Boolean)
+      .join('\n\n');
+
+    const requestedProviderId = (providerId !== undefined ? providerId : task.providerId)?.trim() || '';
+    const requestedModelName = (modelName !== undefined ? modelName : task.modelName)?.trim() || '';
+
+    const findKnownProvider = (pid: string): {
+      provider: FreeProviderProfile;
+      credentialScope: 'primary' | 'subagent';
+      roleId?: string;
+    } | null => {
+      if (!pid) return null;
+      const roleProfile = state.subagentConfig.providerProfilesByRole?.[mappedUiRoleId];
+      const roleMatch = roleProfile?.providers?.find((p) => p.id === pid);
+      if (roleMatch) return { provider: roleMatch, credentialScope: 'subagent', roleId: mappedUiRoleId };
+      const subMatch = state.subagentConfig.providers?.find((p) => p.id === pid);
+      if (subMatch) return { provider: subMatch, credentialScope: 'subagent' };
+      const primaryMatch = state.freeProviders.find((p) => p.id === pid);
+      if (primaryMatch) return { provider: primaryMatch, credentialScope: 'primary' };
+      return null;
+    };
+
+    let providerOverride:
+      | {
+          providerId: string;
+          modelName: string;
+          credentialScope?: 'primary' | 'subagent';
+          roleId?: string;
+        }
+      | undefined;
+
+    if (requestedProviderId) {
+      const known = findKnownProvider(requestedProviderId);
+      if (known) {
+        const localModel = state.localModels.find((m) => m.id === state.activeModelId);
+        const resolvedModel =
+          requestedModelName ||
+          (known.provider.kind === 'llama-cpp' && localModel ? localModel.filename : known.provider.selectedModel.trim());
+        if (resolvedModel) {
+          providerOverride = {
+            providerId: known.provider.id,
+            modelName: resolvedModel,
+            credentialScope: known.credentialScope,
+            roleId: known.roleId,
+          };
+        }
+      }
+    }
+
+    if (!providerOverride) {
+      const resolution = resolvePipelineStageProvider(
+        state,
+        mappedUiRoleId,
+        requestedProviderId || undefined,
+      );
+      const effectiveModel = requestedModelName || resolution.model;
+      if (resolution.provider?.id && effectiveModel) {
+        providerOverride = {
+          providerId: resolution.provider.id,
+          modelName: effectiveModel,
+          credentialScope: resolution.credentialScope,
+          roleId: resolution.roleId,
+        };
+      }
+    }
+
+    const newSession = createChatSession('act', matchedProject?.id);
+    const cleanTitle = task.title.trim();
+    newSession.title = `Устранение: ${cleanTitle.length > 46 ? `${cleanTitle.slice(0, 46)}…` : cleanTitle}`;
+
+    set((s) => ({
+      sessions: [newSession, ...s.sessions],
+      activeSessionId: newSession.id,
+      activeTab: 'workstation',
+      activeNavSubItemId: null,
+      centerPaneMode: 'chat',
+      agentMode: 'act',
+      ...(matchedProject
+        ? {
+            activeProjectId: matchedProject.id,
+            executionEnv: { ...s.executionEnv, localWorkdir: matchedProject.folderPath },
+          }
+        : {}),
+    }));
+
+    if (matchedProject) {
+      await Promise.all([
+        get().refreshProjectFiles(matchedProject.id),
+        get().refreshProjectLogs(matchedProject.id),
+        get().refreshProjectWorkspace(matchedProject.id),
+      ]).catch(() => undefined);
+    }
+
+    await get().saveChatHistory().catch(() => undefined);
+
+    const planText =
+      task.resolutionPlan.length > 0
+        ? task.resolutionPlan
+            .map(
+              (step) =>
+                `${step.stepNumber}. [${step.status}] ${step.title}${step.description ? ` — ${step.description}` : ''}${step.targetArea ? ` (${step.targetArea})` : ''}`,
+            )
+            .join('\n')
+        : 'План шагов ещё не детализирован — сформируй план действий по диагностике и выполни его.';
+
+    const recsText =
+      task.subagentRecommendations.length > 0
+        ? task.subagentRecommendations.map((rec, idx) => `${idx + 1}. ${rec}`).join('\n')
+        : 'Дополнительные рекомендации не заданы.';
+
+    const diag = errorEntry?.diagnostic;
+    const remediationPrompt = [
+      `Приступай к выполнению задачи по устранению ошибки: «${task.title}».`,
+      '',
+      '### Контекст инцидента',
+      `- ID задачи: ${task.id}`,
+      `- ID ошибки: ${task.errorId} (${task.errorCategory})`,
+      `- Сводка ошибки: ${task.errorSummary}`,
+      ...(diag?.rootCause ? [`- Первопричина: ${diag.rootCause}`] : []),
+      ...(diag?.technicalMessage && diag.technicalMessage !== diag.userMessage
+        ? [`- Техническое сообщение: ${diag.technicalMessage}`]
+        : []),
+      ...(diag?.component ? [`- Компонент / этап: ${[diag.component, diag.executionStage].filter(Boolean).join(' / ')}`] : []),
+      `- Проект: ${matchedProject ? `${matchedProject.name} (${matchedProject.folderPath})` : task.projectName}`,
+      `- Назначенный агент-исполнитель: ${subagentRoleName}`,
+      ...(providerOverride
+        ? [`- Выбранная модель: ${providerOverride.modelName} (${providerOverride.providerId})`]
+        : []),
+      '',
+      '### План решения',
+      planText,
+      '',
+      '### Рекомендации субагента',
+      recsText,
+      '',
+      'Сформируй ход событий и последовательно выполни действия по устранению ошибки. Если для продолжения нужны уточнения, доступ или решение пользователя — задай вопросы.',
+    ].join('\n');
+
+    void get()
+      .sendPrompt(remediationPrompt, {
+        sessionId: newSession.id,
+        mode: 'act',
+        bypassPreflight: true,
+        forceGeneralAgent: true,
+        projectIdOverride: matchedProject?.id ?? null,
+        agentOverride: {
+          roleId: mappedUiRoleId,
+          roleName: subagentRoleName,
+          systemPrompt: agentSystemPrompt,
+        },
+        ...(providerOverride ? { providerOverride } : {}),
+      })
+      .finally(() => {
+        void get().saveChatHistory();
+      });
+
+    return { ok: true, sessionId: newSession.id };
   },
 
   applyDiff: async (messageId) => {

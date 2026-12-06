@@ -7,7 +7,9 @@ import {
   ChevronDown,
   ChevronRight,
   Copy,
+  Cpu,
   ListChecks,
+  MessageSquare,
   Network,
   Play,
   Plus,
@@ -100,6 +102,41 @@ function formatRecordPairs(record: Record<string, string | number | boolean | nu
   return entries.map(([key, value]) => `${key}: ${String(value)}`).join('; ');
 }
 
+function encodeModelChoice(providerId: string, modelName: string): string {
+  return JSON.stringify([providerId, modelName]);
+}
+
+function decodeModelChoice(raw: string): { providerId: string | null; modelName: string | null } {
+  if (!raw) return { providerId: null, modelName: null };
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (
+      Array.isArray(parsed) &&
+      typeof parsed[0] === 'string' &&
+      typeof parsed[1] === 'string'
+    ) {
+      return {
+        providerId: parsed[0].trim() || null,
+        modelName: parsed[1].trim() || null,
+      };
+    }
+  } catch {
+    // Ignore malformed value
+  }
+  return { providerId: null, modelName: null };
+}
+
+interface ExecutorModelGroup {
+  groupId: string;
+  groupLabel: string;
+  options: Array<{
+    value: string;
+    providerId: string;
+    modelName: string;
+    label: string;
+  }>;
+}
+
 export const ErrorRegistryPage: FC = () => {
   const {
     uiStyle,
@@ -109,6 +146,14 @@ export const ErrorRegistryPage: FC = () => {
     setErrorRegistryTaskFilterErrorId,
     openErrorTasksForError,
     setActiveNavSubItemId,
+    freeProviders,
+    localModels,
+    subagentConfig,
+    activeProviderId,
+    sessions,
+    setActiveSession,
+    setActiveTab,
+    startErrorRemediationChat,
   } = useOneCoreStore();
 
   const tokens = getPageUiTokens(uiStyle);
@@ -203,6 +248,99 @@ export const ErrorRegistryPage: FC = () => {
     }
     return Array.from(names);
   }, [errors]);
+
+  const executorModelGroups = useMemo<ExecutorModelGroup[]>(() => {
+    const groups: ExecutorModelGroup[] = [];
+    const seenValues = new Set<string>();
+
+    const readyLocalModels = localModels.filter((m) => m.status === 'ready');
+    if (readyLocalModels.length > 0) {
+      const llamaProviderId =
+        freeProviders.find((p) => p.kind === 'llama-cpp')?.id ?? 'prov-llama-cpp';
+      const opts = readyLocalModels
+        .filter((m) => Boolean(m.filename?.trim()))
+        .map((m) => {
+          const value = encodeModelChoice(llamaProviderId, m.filename);
+          seenValues.add(value);
+          return {
+            value,
+            providerId: llamaProviderId,
+            modelName: m.filename,
+            label: m.name && m.name !== m.filename ? `${m.name} (${m.filename})` : m.filename,
+          };
+        });
+      if (opts.length > 0) {
+        groups.push({
+          groupId: 'local-gguf',
+          groupLabel: 'Локальный LlamaServer (GGUF)',
+          options: opts,
+        });
+      }
+    }
+
+    const collectProviders = [
+      ...freeProviders,
+      ...(subagentConfig.providers ?? []),
+      ...Object.values(subagentConfig.providerProfilesByRole ?? {}).flatMap((profile) => profile.providers ?? []),
+    ];
+
+    const byProvider = new Map<
+      string,
+      { name: string; kind: string; requiresKey: boolean; hasKey: boolean; models: Set<string> }
+    >();
+
+    for (const p of collectProviders) {
+      if (!p || p.enabled === false || p.kind === 'llama-cpp') continue;
+      let entry = byProvider.get(p.id);
+      if (!entry) {
+        entry = {
+          name: p.name,
+          kind: p.kind,
+          requiresKey: p.requiresKey,
+          hasKey: Boolean(p.secretConfigured || p.apiKey?.trim()),
+          models: new Set<string>(),
+        };
+        byProvider.set(p.id, entry);
+      } else if (p.secretConfigured || p.apiKey?.trim()) {
+        entry.hasKey = true;
+      }
+      if (p.selectedModel?.trim()) entry.models.add(p.selectedModel.trim());
+      for (const m of p.availableModels ?? []) {
+        if (typeof m === 'string' && m.trim()) entry.models.add(m.trim());
+      }
+    }
+
+    for (const [providerId, info] of byProvider.entries()) {
+      if (info.models.size === 0) continue;
+      const opts: ExecutorModelGroup['options'] = [];
+      for (const modelName of info.models) {
+        const value = encodeModelChoice(providerId, modelName);
+        if (seenValues.has(value)) continue;
+        seenValues.add(value);
+        opts.push({
+          value,
+          providerId,
+          modelName,
+          label: `${modelName} · ${info.name}`,
+        });
+      }
+      if (opts.length > 0) {
+        const keyHint = info.requiresKey && !info.hasKey ? ' (нет ключа)' : '';
+        groups.push({
+          groupId: providerId,
+          groupLabel: `${info.name}${keyHint}`,
+          options: opts,
+        });
+      }
+    }
+
+    return groups;
+  }, [freeProviders, localModels, subagentConfig]);
+
+  const executorModelFlat = useMemo(
+    () => executorModelGroups.flatMap((group) => group.options),
+    [executorModelGroups],
+  );
 
   const visibleErrors = useMemo(() => {
     const q = errorQuery.trim().toLowerCase();
@@ -345,6 +483,9 @@ export const ErrorRegistryPage: FC = () => {
     patch: {
       status?: ErrorRemediationTaskStatus;
       assignedSubagentId?: string;
+      providerId?: string | null;
+      modelName?: string | null;
+      executionSessionId?: string | null;
       resolutionPlan?: ErrorResolutionPlanStep[];
     },
   ) => {
@@ -381,6 +522,8 @@ export const ErrorRegistryPage: FC = () => {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           subagentId: task.assignedSubagentId,
+          ...(task.providerId ? { providerId: task.providerId } : {}),
+          ...(task.modelName ? { modelName: task.modelName } : {}),
           useLiveLlm,
         }),
       });
@@ -402,6 +545,54 @@ export const ErrorRegistryPage: FC = () => {
       setFeedback({
         kind: 'error',
         text: err instanceof Error ? err.message : 'Ошибка запуска субагента.',
+      });
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleStartExecution = async (task: ErrorRemediationTask) => {
+    setBusyAction(`task-start:${task.id}`);
+    setFeedback(null);
+    try {
+      const subagent = subagents.find((s) => s.id === task.assignedSubagentId);
+      const errorEntry = errors.find((e) => e.errorId === task.errorId) ?? null;
+      const launched = await startErrorRemediationChat({
+        task,
+        subagent,
+        errorEntry,
+        providerId: task.providerId ?? null,
+        modelName: task.modelName ?? null,
+      });
+      if (!launched.ok || !launched.sessionId) {
+        setFeedback({
+          kind: 'error',
+          text: launched.error || 'Не удалось создать чат и запустить агента для устранения ошибки.',
+        });
+        return;
+      }
+
+      const res = await apiFetch(`/api/error-registry/tasks/${encodeURIComponent(task.id)}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          status: 'in_progress',
+          providerId: task.providerId ?? null,
+          modelName: task.modelName ?? null,
+          executionSessionId: launched.sessionId,
+        }),
+      });
+      const data = (await res.json()) as {
+        ok?: boolean;
+        overview?: ErrorRegistryOverviewResponse;
+      };
+      if (res.ok && data.ok && data.overview) {
+        setOverview(data.overview);
+      }
+    } catch (err) {
+      setFeedback({
+        kind: 'error',
+        text: err instanceof Error ? err.message : 'Ошибка запуска устранения в чате.',
       });
     } finally {
       setBusyAction(null);
@@ -1221,49 +1412,141 @@ export const ErrorRegistryPage: FC = () => {
                               <span className="font-medium text-zinc-800 dark:text-zinc-200">{task.agentName}</span>
                             </div>
 
-                            {/* Субагент исполнитель */}
-                            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-zinc-200/80 px-3 py-2 text-xs dark:border-zinc-800">
-                              <div className="flex flex-wrap items-center gap-2">
-                                <Bot className="h-3.5 w-3.5 text-blue-500" />
-                                <span className="text-zinc-500 dark:text-zinc-400">Субагент исполнитель:</span>
-                                <select
-                                  value={task.assignedSubagentId}
-                                  disabled={busyAction !== null}
-                                  onChange={(e) =>
-                                    void handleUpdateTask(task.id, { assignedSubagentId: e.target.value })
-                                  }
-                                  aria-label={`Субагент исполнитель для задачи ${task.title}`}
-                                  className="h-7 rounded-md border border-zinc-200 bg-white px-2 text-xs font-medium text-zinc-900 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
-                                >
-                                  {subagents.map((sa) => (
-                                    <option key={sa.id} value={sa.id}>
-                                      {sa.name}
-                                    </option>
-                                  ))}
-                                </select>
-                              </div>
+                            {/* Субагент исполнитель и модель */}
+                            {(() => {
+                              const matchedExistingOption =
+                                task.modelName
+                                  ? executorModelFlat.find(
+                                      (opt) =>
+                                        opt.modelName === task.modelName &&
+                                        (!task.providerId || opt.providerId === task.providerId),
+                                    )
+                                  : undefined;
+                              const selectedModelValue = task.modelName
+                                ? matchedExistingOption?.value ??
+                                  encodeModelChoice(
+                                    task.providerId || activeProviderId || 'prov-llama-cpp',
+                                    task.modelName,
+                                  )
+                                : '';
+                              const needsFallbackOption =
+                                Boolean(task.modelName) && !matchedExistingOption;
+                              const linkedChatSession = task.executionSessionId
+                                ? sessions.find(
+                                    (sess) => sess.id === task.executionSessionId && !sess.archivedAt,
+                                  )
+                                : undefined;
 
-                              <div className="flex flex-wrap items-center gap-1.5">
-                                <button
-                                  type="button"
-                                  disabled={busyAction !== null}
-                                  onClick={() => void handleRunSubagent(task, false)}
-                                  className="inline-flex h-7 items-center gap-1 rounded-md border border-zinc-200 bg-white px-2.5 text-[11px] font-medium text-zinc-700 hover:border-blue-500 hover:text-blue-600 disabled:opacity-50 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-200"
-                                >
-                                  <ListChecks className="h-3 w-3" />
-                                  <span>Обновить план</span>
-                                </button>
-                                <button
-                                  type="button"
-                                  disabled={busyAction !== null}
-                                  onClick={() => void handleRunSubagent(task, true)}
-                                  className="inline-flex h-7 items-center gap-1 rounded-md border border-blue-500/40 bg-blue-50 px-2.5 text-[11px] font-medium text-blue-700 hover:bg-blue-100 disabled:opacity-50 dark:bg-blue-950/30 dark:text-blue-300"
-                                >
-                                  <Sparkles className="h-3 w-3" />
-                                  <span>Анализ ИИ-субагента</span>
-                                </button>
-                              </div>
-                            </div>
+                              return (
+                                <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-lg border border-zinc-200/80 px-3 py-2 text-xs dark:border-zinc-800">
+                                  <div className="flex flex-wrap items-center gap-3">
+                                    <div className="flex flex-wrap items-center gap-1.5">
+                                      <Bot className="h-3.5 w-3.5 text-blue-500" />
+                                      <span className="text-zinc-500 dark:text-zinc-400">Субагент исполнитель:</span>
+                                      <select
+                                        value={task.assignedSubagentId}
+                                        disabled={busyAction !== null}
+                                        onChange={(e) =>
+                                          void handleUpdateTask(task.id, { assignedSubagentId: e.target.value })
+                                        }
+                                        aria-label={`Субагент исполнитель для задачи ${task.title}`}
+                                        className="h-7 rounded-md border border-zinc-200 bg-white px-2 text-xs font-medium text-zinc-900 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+                                      >
+                                        {subagents.map((sa) => (
+                                          <option key={sa.id} value={sa.id}>
+                                            {sa.name}
+                                          </option>
+                                        ))}
+                                      </select>
+                                    </div>
+
+                                    <div className="flex flex-wrap items-center gap-1.5">
+                                      <Cpu className="h-3.5 w-3.5 text-zinc-400" />
+                                      <span className="text-zinc-500 dark:text-zinc-400">Модель исполнителя:</span>
+                                      <select
+                                        value={selectedModelValue}
+                                        disabled={busyAction !== null}
+                                        onChange={(e) => {
+                                          const decoded = decodeModelChoice(e.target.value);
+                                          void handleUpdateTask(task.id, {
+                                            providerId: decoded.providerId,
+                                            modelName: decoded.modelName,
+                                          });
+                                        }}
+                                        aria-label={`Модель исполнителя для задачи ${task.title}`}
+                                        className="h-7 max-w-[260px] rounded-md border border-zinc-200 bg-white px-2 text-xs font-medium text-zinc-900 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+                                      >
+                                        <option value="">Авто (по профилю субагента)</option>
+                                        {needsFallbackOption && task.modelName && (
+                                          <optgroup label="Модель из задачи / диагностики">
+                                            <option value={selectedModelValue}>
+                                              {task.modelName}
+                                              {task.providerId ? ` · ${task.providerId}` : ''}
+                                            </option>
+                                          </optgroup>
+                                        )}
+                                        {executorModelGroups.map((group) => (
+                                          <optgroup key={group.groupId} label={group.groupLabel}>
+                                            {group.options.map((opt) => (
+                                              <option key={opt.value} value={opt.value}>
+                                                {opt.label}
+                                              </option>
+                                            ))}
+                                          </optgroup>
+                                        ))}
+                                      </select>
+                                    </div>
+                                  </div>
+
+                                  <div className="flex flex-wrap items-center gap-1.5">
+                                    <button
+                                      type="button"
+                                      disabled={busyAction !== null}
+                                      onClick={() => void handleRunSubagent(task, false)}
+                                      className="inline-flex h-7 items-center gap-1 rounded-md border border-zinc-200 bg-white px-2.5 text-[11px] font-medium text-zinc-700 hover:border-blue-500 hover:text-blue-600 disabled:opacity-50 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-200"
+                                    >
+                                      <ListChecks className="h-3 w-3" />
+                                      <span>Обновить план</span>
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={busyAction !== null}
+                                      onClick={() => void handleRunSubagent(task, true)}
+                                      className="inline-flex h-7 items-center gap-1 rounded-md border border-blue-500/40 bg-blue-50 px-2.5 text-[11px] font-medium text-blue-700 hover:bg-blue-100 disabled:opacity-50 dark:bg-blue-950/30 dark:text-blue-300"
+                                    >
+                                      <Sparkles className="h-3 w-3" />
+                                      <span>Анализ ИИ-субагента</span>
+                                    </button>
+                                    {linkedChatSession && (
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          setActiveSession(linkedChatSession.id);
+                                          setActiveTab('workstation');
+                                          setActiveNavSubItemId(null);
+                                        }}
+                                        className="inline-flex h-7 items-center gap-1 rounded-md border border-zinc-200 bg-white px-2.5 text-[11px] font-medium text-zinc-700 hover:border-blue-500 hover:text-blue-600 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-200"
+                                      >
+                                        <MessageSquare className="h-3 w-3" />
+                                        <span>Открыть чат</span>
+                                      </button>
+                                    )}
+                                    <button
+                                      type="button"
+                                      disabled={busyAction !== null}
+                                      onClick={() => void handleStartExecution(task)}
+                                      className={cn(
+                                        'inline-flex h-7 items-center gap-1 rounded-md px-2.5 text-[11px] font-medium disabled:opacity-50',
+                                        tokens.accentButton,
+                                      )}
+                                    >
+                                      <Play className="h-3 w-3" />
+                                      <span>Приступить к выполнению</span>
+                                    </button>
+                                  </div>
+                                </div>
+                              );
+                            })()}
 
                             {/* План решения (выпадающий список) */}
                             <div className="rounded-lg border border-zinc-200/80 dark:border-zinc-800">

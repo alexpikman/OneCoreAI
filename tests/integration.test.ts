@@ -11172,3 +11172,152 @@ test('apiFetch buildSafeHeaders encodes non-ISO-8859-1 header values and server 
   assert.equal(chatRes.data.diagnostic?.agentName, 'Основной агент');
 });
 
+test('Error Registry: task executor model selection persists, routes live subagent, and links executionSessionId', async () => {
+  const settingsRes = await jsonReq<{ ok: boolean; settings: Record<string, unknown> }>('/api/settings');
+  const originalSettings = settingsRes.data.settings;
+
+  const projectDir = fs.mkdtempSync(path.join(os.tmpdir(), 'onecore-err-model-'));
+  const projectRes = await jsonReq<{ ok: boolean; project: { id: string } }>('/api/projects', {
+    method: 'POST',
+    body: JSON.stringify({ name: 'ErrorModelSelectProj', folderSource: 'local', folderPath: projectDir }),
+  });
+  assert.equal(projectRes.status, 201);
+  const projectId = projectRes.data.project.id;
+
+  const observedModels: string[] = [];
+  const chosenProviderServer = http.createServer((req, res) => {
+    const chunks: Buffer[] = [];
+    req.on('data', (chunk) => chunks.push(Buffer.from(chunk)));
+    req.on('end', () => {
+      try {
+        const body = JSON.parse(Buffer.concat(chunks).toString('utf-8')) as { model?: string };
+        if (body.model) observedModels.push(body.model);
+      } catch {
+        // ignore
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({
+        choices: [{
+          message: {
+            content: JSON.stringify({
+              summary: 'Выбранная модель выполнила анализ.',
+              steps: [
+                { title: 'Проверить параметры', description: 'Проверка конфигурации', targetArea: 'Конфиг' },
+              ],
+              recommendations: ['Обновить конфигурацию выбранной моделью.'],
+            }),
+          },
+        }],
+      }));
+    });
+  });
+  await new Promise<void>((resolve) => chosenProviderServer.listen(0, '127.0.0.1', resolve));
+  const llmAddr = chosenProviderServer.address();
+  if (!llmAddr || typeof llmAddr === 'string') throw new Error('Mock chosen provider failed to bind');
+
+  try {
+    await jsonReq('/api/settings', {
+      method: 'PUT',
+      body: JSON.stringify({
+        settings: {
+          ...originalSettings,
+          freeProviders: [
+            {
+              id: 'err-model-choice-provider',
+              name: 'Custom Model Choice Provider',
+              kind: 'custom',
+              enabled: true,
+              baseUrl: `http://127.0.0.1:${llmAddr.port}/v1`,
+              selectedModel: 'default-choice-model',
+              availableModels: ['default-choice-model', 'explicit-executor-model'],
+              apiKey: '',
+            },
+          ],
+        },
+      }),
+    });
+
+    const reportRes = await jsonReq<{ ok: boolean; diagnostic: { errorId: string } }>('/api/error-registry/report', {
+      method: 'POST',
+      body: JSON.stringify({
+        message: 'CONFIGURATION ERROR · Некорректный параметр исполнителя.',
+        projectId,
+        agentName: 'Основной агент',
+      }),
+    });
+    assert.equal(reportRes.status, 201);
+    const errorId = reportRes.data.diagnostic.errorId;
+
+    const createRes = await jsonReq<{ ok: boolean; created: Array<{ id: string }> }>('/api/error-registry/tasks', {
+      method: 'POST',
+      body: JSON.stringify({
+        errorId,
+        recommendationIndices: [0],
+        subagentId: 'developer',
+        generateInitialPlan: true,
+      }),
+    });
+    assert.equal(createRes.status, 201);
+    const taskId = createRes.data.created[0].id;
+
+    // Persist selected model and execution chat session id
+    const patchRes = await jsonReq<{
+      ok: boolean;
+      task: { providerId: string | null; modelName: string | null; executionSessionId: string | null; status: string };
+    }>(`/api/error-registry/tasks/${encodeURIComponent(taskId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify({
+        providerId: 'err-model-choice-provider',
+        modelName: 'explicit-executor-model',
+        executionSessionId: 'session-err-exec-42',
+        status: 'in_progress',
+      }),
+    });
+    assert.equal(patchRes.status, 200);
+    assert.equal(patchRes.data.task.providerId, 'err-model-choice-provider');
+    assert.equal(patchRes.data.task.modelName, 'explicit-executor-model');
+    assert.equal(patchRes.data.task.executionSessionId, 'session-err-exec-42');
+    assert.equal(patchRes.data.task.status, 'in_progress');
+
+    // Run live LLM analysis and confirm the exact selected model was requested
+    const runRes = await jsonReq<{
+      ok: boolean;
+      task: { usedLiveLlm: boolean; providerId: string | null; modelName: string | null };
+    }>(`/api/error-registry/tasks/${encodeURIComponent(taskId)}/run-subagent`, {
+      method: 'POST',
+      body: JSON.stringify({
+        subagentId: 'developer',
+        providerId: 'err-model-choice-provider',
+        modelName: 'explicit-executor-model',
+        useLiveLlm: true,
+      }),
+    });
+    assert.equal(runRes.status, 200);
+    assert.equal(runRes.data.task.usedLiveLlm, true);
+    assert.equal(runRes.data.task.providerId, 'err-model-choice-provider');
+    assert.equal(runRes.data.task.modelName, 'explicit-executor-model');
+    assert.deepEqual(observedModels, ['explicit-executor-model']);
+
+    // Verify UI and store wiring for model selector and "Приступить к выполнению"
+    const uiSource = fs.readFileSync(path.join(process.cwd(), 'src', 'pages', 'logs', 'ErrorRegistryPage.tsx'), 'utf-8');
+    const storeSource = fs.readFileSync(path.join(process.cwd(), 'src', 'store', 'useOneCoreStore.ts'), 'utf-8');
+    assert.match(uiSource, /Модель исполнителя/);
+    assert.match(uiSource, /Приступить к выполнению/);
+    assert.match(uiSource, /startErrorRemediationChat/);
+    assert.match(storeSource, /startErrorRemediationChat:/);
+    assert.match(storeSource, /providerOverride/);
+    assert.match(storeSource, /agentOverride/);
+
+    await jsonReq(`/api/error-registry/tasks/${encodeURIComponent(taskId)}`, { method: 'DELETE' });
+  } finally {
+    await jsonReq('/api/settings', {
+      method: 'PUT',
+      body: JSON.stringify({ settings: originalSettings }),
+    });
+    await new Promise<void>((resolve, reject) => chosenProviderServer.close((e) => (e ? reject(e) : resolve())));
+    await jsonReqApproved(`/api/projects/${encodeURIComponent(projectId)}`, 'project.delete', projectId, { method: 'DELETE' });
+    fs.rmSync(projectDir, { recursive: true, force: true });
+  }
+});
+
+

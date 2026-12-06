@@ -6799,6 +6799,9 @@ export function createApiApp(
         ...(req.body?.status !== undefined ? { status: req.body.status } : {}),
         ...(typeof req.body?.assignedSubagentId === 'string' ? { assignedSubagentId: req.body.assignedSubagentId } : {}),
         ...(typeof req.body?.title === 'string' ? { title: req.body.title } : {}),
+        ...(req.body?.providerId !== undefined ? { providerId: req.body.providerId } : {}),
+        ...(req.body?.modelName !== undefined ? { modelName: req.body.modelName } : {}),
+        ...(req.body?.executionSessionId !== undefined ? { executionSessionId: req.body.executionSessionId } : {}),
         ...(Array.isArray(req.body?.resolutionPlan) ? { resolutionPlan: req.body.resolutionPlan } : {}),
         ...(Array.isArray(req.body?.subagentRecommendations) ? { subagentRecommendations: req.body.subagentRecommendations } : {}),
         ...(typeof req.body?.subagentAnalysisSummary === 'string' ? { subagentAnalysisSummary: req.body.subagentAnalysisSummary } : {}),
@@ -6821,6 +6824,12 @@ export function createApiApp(
       }
       const result = await runSubagentForRemediationTask(taskId, {
         subagentId: typeof req.body?.subagentId === 'string' ? req.body.subagentId.trim() : undefined,
+        ...(req.body?.providerId !== undefined
+          ? { providerId: typeof req.body.providerId === 'string' ? req.body.providerId.trim() : null }
+          : {}),
+        ...(req.body?.modelName !== undefined
+          ? { modelName: typeof req.body.modelName === 'string' ? req.body.modelName.trim() : null }
+          : {}),
         useLiveLlm: req.body?.useLiveLlm === true,
         markCompleted: req.body?.markCompleted === true,
       });
