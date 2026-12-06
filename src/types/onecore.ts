@@ -21,6 +21,7 @@ export type AppTab =
   | 'operations-log'
   | 'error-log'
   | 'tasks-history'
+  | 'error-registry'
   | 'tools-hooks'
   | 'permissions'
   | 'security'
@@ -163,6 +164,7 @@ export type SettingsSectionId =
 
 export type SystemSectionId = 'installation' | 'ai-config' | 'tokens';
 export type OperationsLogViewId = 'all' | 'errors' | 'warnings' | 'execution' | 'trace' | 'permissions';
+export type ErrorRegistrySectionId = 'errors' | 'tasks';
 
 export type GeneralAgentTabId = 'permissions' | 'directives' | 'instructions' | 'roles' | 'tools';
 export type SubAgentsTabId = 'delegation' | 'team-execution' | 'registry';
@@ -1424,4 +1426,139 @@ export interface OccWorkspaceState {
   recommendations: OccRecommendation[];
   history: OccChangeHistoryEntry[];
 }
+
+export type ErrorRecordStatus = 'open' | 'in_progress' | 'resolved' | 'dismissed';
+
+export type ErrorRemediationTaskStatus =
+  | 'pending'
+  | 'planned'
+  | 'in_progress'
+  | 'completed'
+  | 'failed'
+  | 'cancelled';
+
+export type ErrorSubagentKind = 'builtin' | 'custom';
+
+export interface ErrorSubagentOption {
+  id: string;
+  name: string;
+  kind: ErrorSubagentKind;
+  roleKey?: string;
+  description: string;
+  readOnly: boolean;
+  allowedCapabilities: string[];
+}
+
+export interface ErrorResolutionPlanStep {
+  id: string;
+  stepNumber: number;
+  title: string;
+  description: string;
+  targetArea?: string;
+  status: 'pending' | 'in_progress' | 'completed' | 'skipped';
+}
+
+export interface ErrorRemediationTask {
+  id: string;
+  errorId: string;
+  journalEventId?: string | null;
+  operationId?: string | null;
+  correlationId?: string | null;
+  recommendationIndex: number;
+  recommendationText: string;
+  title: string;
+  timestamp: string;
+  errorTimestamp: string;
+  projectId: string | null;
+  projectName: string;
+  agentName: string;
+  errorCategory: DiagnosticCategory;
+  errorSummary: string;
+  assignedSubagentId: string;
+  assignedSubagentName: string;
+  assignedSubagentKind: ErrorSubagentKind;
+  resolutionPlan: ErrorResolutionPlanStep[];
+  subagentRecommendations: string[];
+  subagentAnalysisSummary?: string | null;
+  usedLiveLlm?: boolean;
+  providerId?: string | null;
+  modelName?: string | null;
+  status: ErrorRemediationTaskStatus;
+  createdAt: string;
+  updatedAt: string;
+  executedAt?: string | null;
+}
+
+export interface ErrorTriageRecord {
+  errorId: string;
+  status: ErrorRecordStatus;
+  notes?: string;
+  updatedAt: string;
+  autoManaged?: boolean;
+}
+
+export interface ErrorRegistryBindingSchema {
+  schemaVersion: 1;
+  errorToTasks: Record<string, string[]>;
+  taskToSubagent: Record<
+    string,
+    {
+      subagentId: string;
+      subagentName: string;
+      subagentKind: ErrorSubagentKind;
+      assignedAt: string;
+    }
+  >;
+}
+
+export interface ErrorRegistryEntry {
+  errorId: string;
+  journalEventId: string;
+  timestamp: string;
+  projectId: string | null;
+  projectName: string;
+  agentId: string | null;
+  agentName: string;
+  title: string;
+  description: string;
+  recommendations: string[];
+  diagnostic: DiagnosticError;
+  status: ErrorRecordStatus;
+  linkedTaskIds: string[];
+  linkedTasksSummary: {
+    total: number;
+    pending: number;
+    planned: number;
+    inProgress: number;
+    completed: number;
+    failed: number;
+    cancelled: number;
+    dominantStatus: ErrorRemediationTaskStatus | null;
+  };
+}
+
+export interface ErrorRemediationSystemSettings {
+  autoCreateTasks: boolean;
+  autoAssignSubagent: boolean;
+  defaultSubagentId: string;
+}
+
+export interface ErrorRegistryOverviewResponse {
+  ok: true;
+  errors: ErrorRegistryEntry[];
+  tasks: ErrorRemediationTask[];
+  subagents: ErrorSubagentOption[];
+  bindings: ErrorRegistryBindingSchema;
+  settings: ErrorRemediationSystemSettings;
+  stats: {
+    totalErrors: number;
+    openErrors: number;
+    inProgressErrors: number;
+    resolvedErrors: number;
+    totalTasks: number;
+    completedTasks: number;
+    activeTasks: number;
+  };
+}
+
 

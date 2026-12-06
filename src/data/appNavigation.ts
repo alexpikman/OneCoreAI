@@ -4,6 +4,7 @@ import type {
   AiProviderCategory,
   AppTab,
   DirectoriesSectionId,
+  ErrorRegistrySectionId,
   GatewayPlatform,
   GeneralAgentTabId,
   GgufHubTabId,
@@ -43,6 +44,7 @@ export type NavigationSubItem = {
   toolsHooksSection?: ToolsHooksSectionId;
   systemSection?: SystemSectionId;
   occSubPage?: OccSubPageId;
+  errorRegistrySection?: ErrorRegistrySectionId;
 };
 
 export type NavigationItem = {
@@ -351,6 +353,16 @@ export const NAV_GROUPS: NavigationGroup[] = [
     items: [
       { id: 'operations-log', label: 'Журнал операций', icon: 'journal', tab: 'operations-log' },
       { id: 'tasks-history', label: 'История задач', icon: 'clipboard', tab: 'tasks-history' },
+      {
+        id: 'error-registry',
+        label: 'Реестр ошибок',
+        icon: 'alert',
+        tab: 'error-registry',
+        subItems: [
+          { id: 'sub-error-list', label: 'Список ошибок', icon: 'alert', tab: 'error-registry', errorRegistrySection: 'errors' },
+          { id: 'sub-error-tasks', label: 'Рекомендации и задачи', icon: 'tasks', tab: 'error-registry', errorRegistrySection: 'tasks' },
+        ],
+      },
     ],
   },
 ];

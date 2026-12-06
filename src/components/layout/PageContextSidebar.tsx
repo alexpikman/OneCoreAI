@@ -36,6 +36,7 @@ const CONTEXT_TITLES: Record<string, string> = {
   'error-log': 'Журнал ошибок',
   memory: 'Память и профиль агента',
   'tasks-history': 'История задач',
+  'error-registry': 'Реестр ошибок',
   'agent-journal': 'История диалогов',
   'one-core-construct': 'One Core Construct',
   'debug-flow': 'Отладчик запросов (Debug Flow)',
@@ -71,6 +72,9 @@ export const PageContextSidebar: React.FC<PageContextSidebarProps> = ({
     occState,
     occSubPage,
     setOccSubPage,
+    errorRegistrySection,
+    setErrorRegistrySection,
+    setActiveNavSubItemId,
     generalAgentConfig,
     setActiveTab,
   } = useOneCoreStore();
@@ -327,8 +331,45 @@ export const PageContextSidebar: React.FC<PageContextSidebarProps> = ({
           </>
         )}
 
-        {(activeTab === 'agent-journal' || activeTab === 'operations-log' || activeTab === 'error-log' || activeTab === 'memory' || activeTab === 'tasks-history') && (
+        {(activeTab === 'agent-journal' || activeTab === 'operations-log' || activeTab === 'error-log' || activeTab === 'memory' || activeTab === 'tasks-history' || activeTab === 'error-registry') && (
           <>
+            {activeTab === 'error-registry' && (
+              <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 p-3 space-y-2">
+                <div className="text-[11px] text-zinc-500">Разделы реестра ошибок</div>
+                <div className="grid grid-cols-1 gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setErrorRegistrySection('errors');
+                      setActiveNavSubItemId('sub-error-list');
+                    }}
+                    className={cn(
+                      'rounded-lg border px-2.5 py-1.5 text-left text-xs font-medium transition-colors',
+                      errorRegistrySection === 'errors'
+                        ? 'border-blue-500 bg-blue-500/10 text-blue-600 dark:text-blue-400'
+                        : 'border-zinc-200 text-zinc-600 hover:border-zinc-300 dark:border-zinc-800 dark:text-zinc-300',
+                    )}
+                  >
+                    Список ошибок
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setErrorRegistrySection('tasks');
+                      setActiveNavSubItemId('sub-error-tasks');
+                    }}
+                    className={cn(
+                      'rounded-lg border px-2.5 py-1.5 text-left text-xs font-medium transition-colors',
+                      errorRegistrySection === 'tasks'
+                        ? 'border-blue-500 bg-blue-500/10 text-blue-600 dark:text-blue-400'
+                        : 'border-zinc-200 text-zinc-600 hover:border-zinc-300 dark:border-zinc-800 dark:text-zinc-300',
+                    )}
+                  >
+                    Рекомендации и задачи
+                  </button>
+                </div>
+              </div>
+            )}
             <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 p-3">
               <div className="text-[11px] text-zinc-500">Состояние агента</div>
               <div className="mt-1 text-xs font-medium capitalize text-zinc-900 dark:text-zinc-100">{agentActivity}</div>

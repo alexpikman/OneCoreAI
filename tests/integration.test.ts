@@ -448,10 +448,21 @@ test('page-level navigation shares the primary catalog and resolves active desti
       'Журналы',
     ],
   );
-  assert.deepEqual(NAV_GROUPS.map((group) => group.items.length), [1, 6, 3, 3, 3, 5, 8, 4, 2]);
+  assert.deepEqual(NAV_GROUPS.map((group) => group.items.length), [1, 6, 3, 3, 3, 5, 8, 4, 3]);
   for (const group of NAV_GROUPS) {
     assert.ok(group.items.length <= 8, `Group ${group.id} exceeds 8 items`);
   }
+  const logsGroup = NAV_GROUPS.find((group) => group.id === 'logs');
+  assert.deepEqual(
+    logsGroup?.items.map((item) => item.id),
+    ['operations-log', 'tasks-history', 'error-registry'],
+  );
+  const errorRegistryItem = logsGroup?.items.find((item) => item.id === 'error-registry');
+  assert.deepEqual(
+    errorRegistryItem?.subItems?.map((sub) => sub.label),
+    ['Список ошибок', 'Рекомендации и задачи'],
+  );
+  assert.equal(getActiveNavigationGroup('error-registry', 'ui-chat'), 'Журналы');
   assert.equal(getActiveNavigationGroup('directories', 'ui-chat'), 'Знания');
   assert.equal(getActiveNavigationGroup('models', 'roles-pipeline'), 'Агенты');
   assert.equal(getActiveNavigationGroup('models', 'subagents-delegation'), 'Агенты');
@@ -685,6 +696,7 @@ test('remaining non-chat pages use the shared layout and explicit scroll ownersh
     'src/pages/integrations/SshGithubPage.tsx',
     'src/pages/integrations/ToolsHooksPage.tsx',
     'src/pages/logs/OperationsLogPage.tsx',
+    'src/pages/logs/ErrorRegistryPage.tsx',
   ]) {
     const src = readSource(unifiedTabbedPage);
     assert.match(src, /<PageContent scrollable=\{false\}/);
@@ -903,6 +915,7 @@ test('shared navigation ribbon uses a single-row neutral track and pages share u
     'src/pages/settings/UpdatesSettingsPage.tsx',
     'src/pages/settings/VoiceSettingsPage.tsx',
     'src/pages/logs/OperationsLogPage.tsx',
+    'src/pages/logs/ErrorRegistryPage.tsx',
     'src/pages/logs/MemoryPage.tsx',
     'src/pages/logs/TasksHistoryPage.tsx',
     'src/pages/logs/AgentHistoryPage.tsx',
@@ -934,6 +947,7 @@ test('integration navigation has no legacy settings submenu and all tabs route c
   assert.match(appSource, /case 'error-log':[\s\S]*<OperationsLogPage initialView="errors" \/>/);
   assert.match(appSource, /case 'memory':[\s\S]*<MemoryPage \/>/);
   assert.match(appSource, /case 'tasks-history':[\s\S]*<TasksHistoryPage \/>/);
+  assert.match(appSource, /case 'error-registry':[\s\S]*<ErrorRegistryPage \/>/);
   assert.match(appSource, /case 'directories':[\s\S]*<DirectoriesPage \/>/);
   assert.match(appSource, /case 'instructions':[\s\S]*<InstructionsCatalogPage defaultTab="knowledge" \/>/);
 });
@@ -10874,6 +10888,247 @@ test('General Agent recovers final report when model emits pseudo tool call on m
       body: JSON.stringify({ settings: originalSettings }),
     });
     await new Promise<void>((resolve, reject) => providerServer.close((e) => (e ? reject(e) : resolve())));
+    await jsonReqApproved(`/api/projects/${encodeURIComponent(projectId)}`, 'project.delete', projectId, { method: 'DELETE' });
+    fs.rmSync(projectDir, { recursive: true, force: true });
+  }
+});
+
+test('Error Registry: navigation migration, chat error capture, schema bindings, subagent remediation, and system management', async () => {
+  // 1. Legacy layout migration adds error-registry into logs group
+  const layoutWithoutErrorReg = createDefaultNavigationLayout();
+  const logsGroup = layoutWithoutErrorReg.groups.find((g) => g.id === 'logs');
+  assert.ok(logsGroup);
+  logsGroup.items = logsGroup.items.filter((i) => i.id !== 'error-registry');
+  const migratedLayout = migrateNavigationLayout(layoutWithoutErrorReg) as NavigationLayoutConfig;
+  const migratedLogs = migratedLayout.groups.find((g) => g.id === 'logs');
+  assert.ok(migratedLogs?.items.some((i) => i.id === 'error-registry'));
+
+  // 2. Auth enforced on /api/error-registry
+  const unauthRes = await fetch(`${apiBaseUrl}/api/error-registry`, {
+    headers: { Origin: new URL(apiBaseUrl).origin },
+  });
+  assert.equal(unauthRes.status, 401);
+
+  const settingsRes = await jsonReq<{ ok: boolean; settings: Record<string, unknown> }>('/api/settings');
+  const originalSettings = settingsRes.data.settings;
+
+  const projectDir = fs.mkdtempSync(path.join(os.tmpdir(), 'onecore-err-reg-proj-'));
+  const projectRes = await jsonReq<{ ok: boolean; project: { id: string; name: string } }>('/api/projects', {
+    method: 'POST',
+    body: JSON.stringify({ name: 'ErrorRegistryTestProj', folderSource: 'local', folderPath: projectDir }),
+  });
+  assert.equal(projectRes.status, 201);
+  const projectId = projectRes.data.project.id;
+
+  const mockSubagentLlm = http.createServer((_req, res) => {
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({
+      choices: [{
+        message: {
+          content: JSON.stringify({
+            summary: 'ИИ-субагент выявил превышение таймаута при обращении к инструменту.',
+            steps: [
+              { title: 'Проверить параметры инструмента', description: 'Убедиться в валидности входных параметров', targetArea: 'Инструменты' },
+              { title: 'Повторить запрос', description: 'Выполнить контрольный запуск в проекте', targetArea: 'Проверка' },
+            ],
+            recommendations: [
+              'Уменьшить объём контекста или уточнить шаги вызова инструмента.',
+              'Проверить права доступа к целевой директории проекта.',
+            ],
+          }),
+        },
+      }],
+    }));
+  });
+  await new Promise<void>((resolve) => mockSubagentLlm.listen(0, '127.0.0.1', resolve));
+  const llmAddr = mockSubagentLlm.address();
+  if (!llmAddr || typeof llmAddr === 'string') throw new Error('Mock subagent LLM failed to bind');
+
+  try {
+    // 3. Report a chat/agent error with project, agent, model, provider
+    const reportRes = await jsonReq<{ ok: boolean; diagnostic: { errorId: string; correlationId: string } }>('/api/error-registry/report', {
+      method: 'POST',
+      body: JSON.stringify({
+        message: 'TOOL EXECUTION ERROR · Инструмент завершился с ошибкой при чтении конфигурации.',
+        title: 'Ошибка инструмента агента',
+        projectId,
+        agentName: 'Основной агент',
+        model: 'mock-qwen-9b.gguf',
+        provider: 'err-reg-mock-provider',
+        operationId: 'op-err-reg-1',
+        executionStage: 'agent-execution',
+      }),
+    });
+    assert.equal(reportRes.status, 201);
+    assert.equal(reportRes.data.ok, true);
+    const errorId = reportRes.data.diagnostic.errorId;
+    assert.ok(errorId);
+
+    // 4. Overview lists the error with project name, agent, recommendations, diagnostic details, and subagents
+    const overviewRes1 = await jsonReq<{
+      ok: boolean;
+      errors: Array<{
+        errorId: string;
+        projectId: string | null;
+        projectName: string;
+        agentName: string;
+        recommendations: string[];
+        status: string;
+        linkedTaskIds: string[];
+        diagnostic: { component: string; executionStage: string | null; errorId: string; correlationId: string | null };
+      }>;
+      subagents: Array<{ id: string; name: string }>;
+      bindings: { schemaVersion: number; errorToTasks: Record<string, string[]>; taskToSubagent: Record<string, { subagentId: string }> };
+    }>('/api/error-registry');
+    assert.equal(overviewRes1.status, 200);
+    assert.equal(overviewRes1.data.ok, true);
+    assert.ok(overviewRes1.data.subagents.length >= 10);
+
+    const targetError = overviewRes1.data.errors.find((e) => e.errorId === errorId);
+    assert.ok(targetError, 'Reported chat error should appear in Список ошибок');
+    assert.equal(targetError.projectId, projectId);
+    assert.equal(targetError.projectName, 'ErrorRegistryTestProj');
+    assert.equal(targetError.agentName, 'Основной агент');
+    assert.ok(targetError.recommendations.length >= 1);
+    assert.equal(targetError.status, 'open');
+
+    // 5. Create remediation task from first recommendation and assign analyst subagent
+    const createTaskRes = await jsonReq<{
+      ok: boolean;
+      created: Array<{
+        id: string;
+        errorId: string;
+        title: string;
+        assignedSubagentId: string;
+        resolutionPlan: Array<{ id: string; title: string; status: string }>;
+        subagentRecommendations: string[];
+        status: string;
+      }>;
+      overview: {
+        errors: Array<{ errorId: string; status: string; linkedTaskIds: string[] }>;
+        bindings: { errorToTasks: Record<string, string[]>; taskToSubagent: Record<string, { subagentId: string }> };
+      };
+    }>('/api/error-registry/tasks', {
+      method: 'POST',
+      body: JSON.stringify({
+        errorId,
+        recommendationIndices: [0],
+        subagentId: 'analyst',
+        generateInitialPlan: true,
+      }),
+    });
+    assert.equal(createTaskRes.status, 201);
+    assert.equal(createTaskRes.data.created.length, 1);
+    const createdTask = createTaskRes.data.created[0];
+    assert.equal(createdTask.errorId, errorId);
+    assert.equal(createdTask.title, targetError.recommendations[0]);
+    assert.equal(createdTask.assignedSubagentId, 'analyst');
+    assert.ok(createdTask.resolutionPlan.length >= 3);
+    assert.ok(createdTask.subagentRecommendations.length >= 2);
+    assert.equal(createdTask.status, 'planned');
+    assert.ok(createTaskRes.data.overview.bindings.errorToTasks[errorId]?.includes(createdTask.id));
+    assert.equal(createTaskRes.data.overview.bindings.taskToSubagent[createdTask.id]?.subagentId, 'analyst');
+    const updatedErrInProgress = createTaskRes.data.overview.errors.find((e) => e.errorId === errorId);
+    assert.equal(updatedErrInProgress?.status, 'in_progress');
+
+    // 6. Run live LLM subagent analysis on the remediation task
+    await jsonReq('/api/settings', {
+      method: 'PUT',
+      body: JSON.stringify({
+        settings: {
+          ...originalSettings,
+          activeProviderId: 'err-reg-mock-provider',
+          freeProviders: [{
+            id: 'err-reg-mock-provider',
+            name: 'err-reg-mock-provider',
+            kind: 'custom',
+            enabled: true,
+            baseUrl: `http://127.0.0.1:${llmAddr.port}/v1`,
+            selectedModel: 'mock-subagent-model',
+            availableModels: ['mock-subagent-model'],
+            apiKey: '',
+          }],
+        },
+      }),
+    });
+
+    const runSubagentRes = await jsonReq<{
+      ok: boolean;
+      task: {
+        id: string;
+        assignedSubagentId: string;
+        usedLiveLlm: boolean;
+        resolutionPlan: Array<{ title: string }>;
+        subagentRecommendations: string[];
+      };
+    }>(`/api/error-registry/tasks/${encodeURIComponent(createdTask.id)}/run-subagent`, {
+      method: 'POST',
+      body: JSON.stringify({ subagentId: 'developer', useLiveLlm: true }),
+    });
+    assert.equal(runSubagentRes.status, 200);
+    assert.equal(runSubagentRes.data.task.assignedSubagentId, 'developer');
+    assert.equal(runSubagentRes.data.task.usedLiveLlm, true);
+    assert.equal(runSubagentRes.data.task.resolutionPlan.length, 2);
+    assert.equal(runSubagentRes.data.task.subagentRecommendations.length, 2);
+
+    // 7. Complete the task and verify linked error resolves automatically
+    const completeTaskRes = await jsonReq<{
+      ok: boolean;
+      task: { status: string };
+      overview: { errors: Array<{ errorId: string; status: string }> };
+    }>(`/api/error-registry/tasks/${encodeURIComponent(createdTask.id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ status: 'completed' }),
+    });
+    assert.equal(completeTaskRes.status, 200);
+    assert.equal(completeTaskRes.data.task.status, 'completed');
+    const resolvedErr = completeTaskRes.data.overview.errors.find((e) => e.errorId === errorId);
+    assert.equal(resolvedErr?.status, 'resolved');
+
+    // 8. Report second error & test system management auto-assign-open + update-settings
+    const reportRes2 = await jsonReq<{ ok: boolean; diagnostic: { errorId: string } }>('/api/error-registry/report', {
+      method: 'POST',
+      body: JSON.stringify({
+        message: 'Timeout waiting for provider response',
+        projectId,
+        agentName: 'Основной агент',
+      }),
+    });
+    assert.equal(reportRes2.status, 201);
+    const errorId2 = reportRes2.data.diagnostic.errorId;
+
+    const manageRes = await jsonReq<{
+      ok: boolean;
+      createdCount: number;
+      overview: {
+        settings: { autoCreateTasks: boolean; defaultSubagentId: string };
+        bindings: { errorToTasks: Record<string, string[]> };
+      };
+    }>('/api/error-registry/manage', {
+      method: 'POST',
+      body: JSON.stringify({
+        action: 'auto-assign-open',
+        settings: { autoCreateTasks: false, defaultSubagentId: 'qa' },
+        errorId: errorId2,
+      }),
+    });
+    assert.equal(manageRes.status, 200);
+    assert.ok(manageRes.data.createdCount >= 1);
+    assert.equal(manageRes.data.overview.settings.defaultSubagentId, 'qa');
+    assert.ok((manageRes.data.overview.bindings.errorToTasks[errorId2] ?? []).length >= 1);
+
+    // 9. Clean up created task via DELETE
+    const delRes = await jsonReq<{ ok: boolean }>(`/api/error-registry/tasks/${encodeURIComponent(createdTask.id)}`, {
+      method: 'DELETE',
+    });
+    assert.equal(delRes.status, 200);
+    assert.equal(delRes.data.ok, true);
+  } finally {
+    await jsonReq('/api/settings', {
+      method: 'PUT',
+      body: JSON.stringify({ settings: originalSettings }),
+    });
+    await new Promise<void>((resolve, reject) => mockSubagentLlm.close((e) => (e ? reject(e) : resolve())));
     await jsonReqApproved(`/api/projects/${encodeURIComponent(projectId)}`, 'project.delete', projectId, { method: 'DELETE' });
     fs.rmSync(projectDir, { recursive: true, force: true });
   }

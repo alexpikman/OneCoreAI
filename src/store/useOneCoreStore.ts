@@ -49,6 +49,7 @@ import type {
   CriticalActionConfirmationRequest,
   CustomSubagentBlueprint,
   DirectoriesSectionId,
+  ErrorRegistrySectionId,
   ExecutionEnvConfig,
   ExecutionEnvKind,
   FreeProviderProfile,
@@ -213,6 +214,8 @@ interface OneCoreStore {
   occSubPage: OccSubPageId;
   occState: OccWorkspaceState | null;
   occPresentation: OccPresentationConfig;
+  errorRegistrySection: ErrorRegistrySectionId;
+  errorRegistryTaskFilterErrorId: string | null;
   appNavigationWidth: number;
   chatVisibility: ChatVisibilitySettings;
   navigationVisibility: NavigationVisibilitySettings;
@@ -405,6 +408,10 @@ interface OneCoreStore {
   setOccSubPage: (subPage: OccSubPageId) => void;
   setOccState: (occState: OccWorkspaceState | null) => void;
   refreshOccState: () => Promise<void>;
+  setErrorRegistrySection: (section: ErrorRegistrySectionId) => void;
+  setErrorRegistryTaskFilterErrorId: (errorId: string | null) => void;
+  openErrorTasksForError: (errorId: string) => void;
+  openErrorListForError: () => void;
   setAppNavigationWidth: (width: number) => void;
   saveSettings: () => Promise<{ ok: boolean; error?: string }>;
   refreshSettings: () => Promise<void>;
@@ -905,6 +912,8 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
   occSubPage: 'player',
   occState: null,
   occPresentation: DEFAULT_OCC_PRESENTATION,
+  errorRegistrySection: 'errors',
+  errorRegistryTaskFilterErrorId: null,
   appNavigationWidth: 260,
   chatVisibility: FULL_CHAT_VISIBILITY,
   navigationVisibility: DEFAULT_NAVIGATION_VISIBILITY,
@@ -1718,6 +1727,21 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
       // Keep current OCC presentation defaults when offline or unauthenticated
     }
   },
+  setErrorRegistrySection: (section) => set({ errorRegistrySection: section }),
+  setErrorRegistryTaskFilterErrorId: (errorId) => set({ errorRegistryTaskFilterErrorId: errorId }),
+  openErrorTasksForError: (errorId) =>
+    set({
+      activeTab: 'error-registry',
+      errorRegistrySection: 'tasks',
+      errorRegistryTaskFilterErrorId: errorId,
+      activeNavSubItemId: 'sub-error-tasks',
+    }),
+  openErrorListForError: () =>
+    set({
+      activeTab: 'error-registry',
+      errorRegistrySection: 'errors',
+      activeNavSubItemId: 'sub-error-list',
+    }),
   setAppNavigationWidth: (width) =>
     set({ appNavigationWidth: Math.max(220, Math.min(380, Math.round(width))) }),
   refreshChatHistory: async () => {
@@ -3143,11 +3167,14 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
       modelName: providerModel,
     });
     const agentMessageId = assistantStreamMessageId;
+    const effectiveAgentName = route.kind === 'chat' ? 'Основной агент' : route.kind === 'terminal' ? 'Терминал' : activeRole.name;
     const operationHeaders = {
       'Content-Type': 'application/json',
       'X-OneCore-Operation-Id': agentOperationId,
       'X-OneCore-Message-Id': agentMessageId ?? '',
       'X-OneCore-Session-Id': sessionId,
+      'X-OneCore-Project-Id': activeProj?.id ?? '',
+      'X-OneCore-Agent-Name': effectiveAgentName,
     };
     publishAgentJournalEvent('running');
 
@@ -3189,9 +3216,38 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
 
         if (!res.ok || !data.ok) {
           agentFailed = true;
-          pushReply(`Ошибка выполнения задачи: ${data.error || `HTTP ${res.status}`}`, {
+          const projectErrText = data.error || `HTTP ${res.status}`;
+          let projectDiag = (data as { diagnostic?: DiagnosticError }).diagnostic;
+          if (!projectDiag) {
+            try {
+              const reportRes = await fetch('/api/error-registry/report', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                  message: projectErrText,
+                  title: 'Ошибка выполнения задачи проекта',
+                  projectId: activeProj.id,
+                  agentName: effectiveAgentName,
+                  model: providerModel,
+                  provider: activeProvider.id,
+                  operationId: agentOperationId,
+                  sessionId,
+                  messageId: agentMessageId ?? undefined,
+                  executionStage: 'project-task',
+                }),
+              });
+              if (reportRes.ok) {
+                const reportData = (await reportRes.json()) as { ok?: boolean; diagnostic?: DiagnosticError };
+                if (reportData.ok && reportData.diagnostic) projectDiag = reportData.diagnostic;
+              }
+            } catch {
+              // Non-fatal fallback
+            }
+          }
+          pushReply(`Ошибка выполнения задачи: ${projectErrText}`, {
             roleName: route.kind === 'terminal' ? 'Терминал' : activeRole.name,
             providerLabel: activeProj.name,
+            diagnostic: projectDiag,
           });
           set({ serverStatus: state.activeModelId ? 'ready' : 'stopped' });
           return;
@@ -3592,8 +3648,37 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
         });
       } else {
         agentFailed = true;
+        const errText = err instanceof Error ? err.message : 'Сетевая ошибка';
+        if (!responseDiagnostic) {
+          try {
+            const reportRes = await fetch('/api/error-registry/report', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                message: errText,
+                title: 'Ошибка запроса в чате',
+                projectId: activeProj?.id ?? undefined,
+                agentName: effectiveAgentName,
+                model: providerModel,
+                provider: activeProvider.id,
+                operationId: agentOperationId,
+                sessionId,
+                messageId: agentMessageId ?? undefined,
+                executionStage: useGeneralToolRuntime ? 'general-agent-chat' : 'provider-chat-stream',
+              }),
+            });
+            if (reportRes.ok) {
+              const reportData = (await reportRes.json()) as { ok?: boolean; diagnostic?: DiagnosticError };
+              if (reportData.ok && reportData.diagnostic) {
+                responseDiagnostic = reportData.diagnostic;
+              }
+            }
+          } catch {
+            // Non-fatal fallback
+          }
+        }
         pushReply(
-          `Ошибка запроса: ${err instanceof Error ? err.message : 'Сетевая ошибка'}`,
+          `Ошибка запроса: ${errText}`,
           {
             roleName: route.kind === 'chat' ? 'Основной агент' : activeRole.name,
             roleId: activeRole.id,

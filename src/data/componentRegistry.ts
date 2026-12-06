@@ -87,6 +87,7 @@ const NAVIGATION_COMPONENT_IDS: Record<string, string> = {
   'operations-log': 'page.operations-log',
   memory: 'page.memory',
   'tasks-history': 'page.tasks-history',
+  'error-registry': 'page.error-registry',
   'debug-flow': 'page.debug-flow',
 };
 
@@ -137,6 +138,7 @@ export const BUILTIN_COMPONENT_REGISTRY: readonly BuiltinPageComponent[] = [
   { id: 'page.updates', kind: 'page', label: 'Обновления', renderer: 'UpdatesSettingsPage', category: 'settings', protected: false, constraints: ['settings-section:updates'], supportsNavigationPlacement: true, supportsPageBlockReorder: false },
   { id: 'page.operations-log', kind: 'page', label: 'Журнал операций', renderer: 'OperationsLogPage', category: 'logs', protected: false, constraints: [], supportsNavigationPlacement: true, supportsPageBlockReorder: false },
   { id: 'page.tasks-history', kind: 'page', label: 'История задач', renderer: 'TasksHistoryPage', category: 'logs', protected: false, constraints: [], supportsNavigationPlacement: true, supportsPageBlockReorder: false },
+  { id: 'page.error-registry', kind: 'page', label: 'Реестр ошибок', renderer: 'ErrorRegistryPage', category: 'logs', protected: false, constraints: [], supportsNavigationPlacement: true, supportsPageBlockReorder: false },
   { id: 'page.agent-history', kind: 'page', label: 'История диалогов', renderer: 'AgentHistoryPage', category: 'chat', protected: false, constraints: [], supportsNavigationPlacement: true, supportsPageBlockReorder: false },
 ];
 

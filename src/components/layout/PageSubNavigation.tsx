@@ -32,6 +32,8 @@ export const PageSubNavigation: React.FC = () => {
     setAgentTeamFocus,
     setActiveNavSubItemId,
     setOccSubPage,
+    setErrorRegistrySection,
+    setErrorRegistryTaskFilterErrorId,
   } = useOneCoreStore();
 
   if (activeTab === 'workstation') return null;
@@ -97,6 +99,10 @@ export const PageSubNavigation: React.FC = () => {
           }
           if (item.id === 'one-core-construct') {
             setOccSubPage('player');
+          }
+          if (item.id === 'error-registry') {
+            setErrorRegistrySection('errors');
+            setErrorRegistryTaskFilterErrorId(null);
           }
           if (item.id === 'intelligence-library') {
             setIntelligenceSection('all');

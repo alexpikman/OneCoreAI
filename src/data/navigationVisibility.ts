@@ -71,6 +71,7 @@ export const LEFT_MENU_VISIBILITY: VisibilityGroup[] = [
     { id: 'group.logs', label: 'Журналы', children: [
       { id: 'item.operations-log', label: 'Журнал операций' },
       { id: 'item.tasks-history', label: 'История задач' },
+      { id: 'item.error-registry', label: 'Реестр ошибок' },
     ]},
   ]},
   { id: 'workspace-sidebar', label: 'Рабочая область левого меню', elements: [

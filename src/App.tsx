@@ -32,6 +32,7 @@ import { McpPage } from './pages/integrations/McpPage';
 import { SshGithubPage } from './pages/integrations/SshGithubPage';
 import { ToolsHooksPage } from './pages/integrations/ToolsHooksPage';
 import { AgentHistoryPage } from './pages/logs/AgentHistoryPage';
+import { ErrorRegistryPage } from './pages/logs/ErrorRegistryPage';
 import { MemoryPage } from './pages/logs/MemoryPage';
 import { OperationsLogPage } from './pages/logs/OperationsLogPage';
 import { TasksHistoryPage } from './pages/logs/TasksHistoryPage';
@@ -285,6 +286,8 @@ export default function App() {
         return <MemoryPage />;
       case 'tasks-history':
         return <TasksHistoryPage />;
+      case 'error-registry':
+        return <ErrorRegistryPage />;
       case 'agent-journal':
         return <AgentHistoryPage />;
       default:

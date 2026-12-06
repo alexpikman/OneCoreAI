@@ -90,6 +90,9 @@ export const AppNavigation: React.FC = () => {
     occSubPage,
     setOccSubPage,
     occPresentation,
+    errorRegistrySection,
+    setErrorRegistrySection,
+    setErrorRegistryTaskFilterErrorId,
   } = useOneCoreStore();
 
   const [mobileExpanded, setMobileExpanded] = useState(false);
@@ -177,6 +180,10 @@ export const AppNavigation: React.FC = () => {
     if (item.id === 'one-core-construct') {
       setOccSubPage('player');
     }
+    if (item.id === 'error-registry') {
+      setErrorRegistrySection('errors');
+      setErrorRegistryTaskFilterErrorId(null);
+    }
     if (item.id === 'llama-gguf') {
       setGgufHubTab('search');
     }
@@ -214,6 +221,10 @@ export const AppNavigation: React.FC = () => {
     if (sub.toolsHooksSection) setToolsHooksSection(sub.toolsHooksSection);
     if (sub.systemSection) setSystemSection(sub.systemSection);
     if (sub.occSubPage) setOccSubPage(sub.occSubPage);
+    if (sub.errorRegistrySection) {
+      setErrorRegistrySection(sub.errorRegistrySection);
+      if (sub.errorRegistrySection === 'tasks') setErrorRegistryTaskFilterErrorId(null);
+    }
     setActiveNavSubItemId(sub.id);
     setActiveTab(sub.tab);
     if (typeof window !== 'undefined' && window.innerWidth < 1024) setMobileExpanded(false);
@@ -597,6 +608,7 @@ export const AppNavigation: React.FC = () => {
         gatewayPlatform={gatewayPlatform}
         systemSection={systemSection}
         occSubPage={occSubPage}
+        errorRegistrySection={errorRegistrySection}
       />
 
       <WorkspaceControlsModal

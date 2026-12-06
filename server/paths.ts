@@ -88,3 +88,8 @@ export function getVaultPath(): string {
 export function getNotesManifestPath(): string {
   return path.join(ensureOneCoreDirs().home, 'notes.json');
 }
+
+export function getErrorRegistryPath(): string {
+  return path.join(ensureOneCoreDirs().home, 'error-registry.json');
+}
+

@@ -74,6 +74,16 @@ import { beginAgentEvent, deleteAgentJournalEventsForProject, finishAgentEvent, 
 import { cancelOperation, finishOperation, getOperation, getOperationSignal, listOperations, startOperation } from './operationRegistry';
 import { ContextSizeExceededError, executeGeneralAgentTask, ToolLoopLimitError } from './agentOrchestrator';
 import { createDiagnosticError } from './errorDiagnostics';
+import {
+  createRemediationTasksForError,
+  deleteRemediationTask,
+  getErrorRegistryOverview,
+  manageErrorRemediationSystem,
+  reportClientChatError,
+  runSubagentForRemediationTask,
+  updateErrorTriage,
+  updateRemediationTask,
+} from './errorRegistryManager';
 import { readChatHistory, saveChatHistory } from './chatHistoryManager';
 import { createNote, deleteNote, listNotes, updateNote } from './notesManager';
 import { normalizeSystemConfig } from '../src/data/systemConfig';
@@ -1016,7 +1026,10 @@ export function createApiApp(
       res.setHeader('Access-Control-Allow-Origin', origin);
       res.setHeader('Vary', 'Origin');
       res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,PATCH,DELETE,OPTIONS');
-      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-OneCore-Approval-Ticket, X-Archive-Name');
+      res.setHeader(
+        'Access-Control-Allow-Headers',
+        'Content-Type, Authorization, X-OneCore-Approval-Ticket, X-Archive-Name, X-OneCore-Operation-Id, X-OneCore-Message-Id, X-OneCore-Session-Id, X-OneCore-Project-Id, X-OneCore-Agent-Name',
+      );
       if (req.header('Access-Control-Request-Private-Network') === 'true') {
         res.setHeader('Access-Control-Allow-Private-Network', 'true');
       }
@@ -3932,7 +3945,32 @@ export function createApiApp(
             : err instanceof Error
               ? err.message
               : 'Ошибка анализа проекта';
-          res.status(requestSignal.aborted ? 504 : 502).json({ ok: false, error: errorMessage });
+          const agentNameHeader = (req.header('X-OneCore-Agent-Name') ?? '').trim() || 'Агент проекта';
+          const diagnostic = createDiagnosticError(err instanceof Error ? err : new Error(errorMessage), {
+            category: requestSignal.aborted ? 'TIMEOUT' : undefined,
+            component: 'Project Agent',
+            agentName: agentNameHeader,
+            model: typeof provider?.model === 'string' ? provider.model : null,
+            provider: typeof provider?.providerId === 'string' ? provider.providerId : null,
+            operationId: String(res.locals.operationId ?? '') || null,
+            parentOperationId: String(res.locals.parentOperationId ?? '') || null,
+            correlationId: String(res.locals.correlationId ?? '') || null,
+            executionStage: 'project-plan-analysis',
+          });
+          recordAgentEvent({
+            category: 'project',
+            level: 'error',
+            status: 'failed',
+            title: 'Ошибка анализа проекта',
+            summary: diagnostic.userMessage,
+            source: 'project-agent-api',
+            projectId: req.params.id,
+            operationId: String(res.locals.operationId ?? '') || undefined,
+            correlationId: diagnostic.correlationId ?? undefined,
+            diagnostic,
+            details: { errorId: diagnostic.errorId, role: agentNameHeader, model: provider?.model, provider: provider?.providerId },
+          });
+          res.status(requestSignal.aborted ? 504 : 502).json({ ok: false, error: errorMessage, diagnostic });
         } finally {
           clearTimeout(timeout);
         }
@@ -3949,10 +3987,36 @@ export function createApiApp(
       res.json({ ok: true, ...result });
     } catch (err) {
       const conflict = err instanceof ProjectFileConflictError || err instanceof ProjectFileLockError;
+      const errorMessage = err instanceof Error ? err.message : 'Ошибка выполнения задачи';
+      const agentNameHeader = (req.header('X-OneCore-Agent-Name') ?? '').trim() || 'Агент проекта';
+      const diagnostic = createDiagnosticError(err instanceof Error ? err : new Error(errorMessage), {
+        component: 'Project Agent',
+        agentName: agentNameHeader,
+        model: typeof req.body?.provider?.model === 'string' ? req.body.provider.model : null,
+        provider: typeof req.body?.provider?.providerId === 'string' ? req.body.provider.providerId : null,
+        operationId: String(res.locals.operationId ?? '') || null,
+        parentOperationId: String(res.locals.parentOperationId ?? '') || null,
+        correlationId: String(res.locals.correlationId ?? '') || null,
+        executionStage: 'project-task-execution',
+      });
+      recordAgentEvent({
+        category: 'project',
+        level: 'error',
+        status: 'failed',
+        title: 'Ошибка выполнения задачи проекта',
+        summary: diagnostic.userMessage,
+        source: 'project-agent-api',
+        projectId: req.params.id,
+        operationId: String(res.locals.operationId ?? '') || undefined,
+        correlationId: diagnostic.correlationId ?? undefined,
+        diagnostic,
+        details: { errorId: diagnostic.errorId, role: agentNameHeader },
+      });
       res.status(conflict ? 409 : 400).json({
         ok: false,
         ...(conflict ? { code: err instanceof ProjectFileLockError ? 'file_lock_conflict' : 'file_version_conflict' } : {}),
-        error: err instanceof Error ? err.message : 'Ошибка выполнения задачи',
+        error: errorMessage,
+        diagnostic,
       });
     }
   });
@@ -4732,8 +4796,10 @@ export function createApiApp(
         category: contextError ? 'model' : 'agent', level: 'error', status: 'failed',
         title: diagnostic.category === 'TIMEOUT' ? 'Превышено время выполнения General Agent' : 'Ошибка выполнения General Agent',
         summary: diagnostic.userMessage, source: 'general-agent-api',
+        projectId: projectId || undefined,
         operationId: String(res.locals.operationId ?? '') || undefined,
-        diagnostic, details: { errorId: diagnostic.errorId, category: diagnostic.category, durationMs },
+        correlationId: diagnostic.correlationId ?? undefined,
+        diagnostic, details: { errorId: diagnostic.errorId, category: diagnostic.category, durationMs, role: 'General Agent' },
       });
       res.status(contextError ? 400 : timedOut ? 504 : 502).json({
         ok: false,
@@ -4864,6 +4930,13 @@ export function createApiApp(
     const providerId = typeof req.body?.providerId === 'string' ? req.body.providerId : '';
     const credentialScope = req.body?.credentialScope === 'subagent' ? 'subagent' : 'primary';
     const roleId = typeof req.body?.roleId === 'string' ? req.body.roleId : undefined;
+    const chatProjectId =
+      (typeof req.body?.projectId === 'string' ? req.body.projectId.trim() : '') ||
+      (req.header('X-OneCore-Project-Id') ?? '').trim();
+    const chatAgentName =
+      (typeof req.body?.agentName === 'string' ? req.body.agentName.trim() : '') ||
+      (req.header('X-OneCore-Agent-Name') ?? '').trim() ||
+      'Основной агент';
     const providerConnection = await getProviderConnection(providerId, credentialScope, roleId);
     const settingsManifest = await readAppSettings();
     const systemConfig = normalizeSystemConfig(settingsManifest?.settings.systemConfig);
@@ -5153,6 +5226,7 @@ export function createApiApp(
         const diagnostic = createDiagnosticError(new Error(`HTTP ${response.status}: ${error}`), {
           category: exceeded.isContextExceeded ? 'CONTEXT_OVERFLOW' : response.status === 429 ? 'RATE_LIMIT' : undefined,
           component: 'Model Provider',
+          agentName: chatAgentName,
           model: activeModel,
           provider: providerId,
           operationId: String(res.locals.operationId ?? '') || null,
@@ -5180,9 +5254,11 @@ export function createApiApp(
           title: 'Провайдер вернул ошибку',
           summary: diagnostic.userMessage,
           source: 'provider-chat',
+          projectId: chatProjectId || undefined,
           operationId: String(res.locals.operationId ?? '') || undefined,
+          correlationId: diagnostic.correlationId ?? undefined,
           diagnostic,
-          details: { errorId: diagnostic.errorId, httpStatus: response.status, providerId, model: activeModel },
+          details: { errorId: diagnostic.errorId, httpStatus: response.status, providerId, model: activeModel, role: chatAgentName },
         });
         recordModelRequest({ success: false, latencyMs: durationMs, fallback: attemptedModels.size > 1, error: diagnostic.technicalMessage });
         recordTokenUsage({
@@ -5420,6 +5496,7 @@ export function createApiApp(
       const diagnostic = shouldDiagnose ? createDiagnosticError(timedOut && abortReason ? abortReason : err, {
         category: timedOut ? 'TIMEOUT' : undefined,
         component: 'Model Provider',
+        agentName: chatAgentName,
         model,
         provider: providerId,
         operationId: String(res.locals.operationId ?? '') || null,
@@ -5440,9 +5517,11 @@ export function createApiApp(
         title: timedOut ? 'Превышено время ожидания провайдера' : 'Ошибка запроса к провайдеру',
         summary: diagnostic.userMessage,
         source: 'provider-chat',
+        projectId: chatProjectId || undefined,
         operationId: String(res.locals.operationId ?? '') || undefined,
+        correlationId: diagnostic.correlationId ?? undefined,
         diagnostic,
-        details: { errorId: diagnostic.errorId, providerId, model, durationMs },
+        details: { errorId: diagnostic.errorId, providerId, model, durationMs, role: chatAgentName },
       });
       if (res.headersSent) {
         await recordLlamaHistory({
@@ -6614,6 +6693,180 @@ export function createApiApp(
       res.status(400).json({
         ok: false,
         error: err instanceof Error ? err.message : 'Не удалось выполнить откат изменения One Core Construct',
+      });
+    }
+  });
+
+  app.get('/api/error-registry', async (_req, res) => {
+    try {
+      const overview = await getErrorRegistryOverview();
+      res.json(overview);
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Не удалось загрузить реестр ошибок',
+      });
+    }
+  });
+
+  app.post('/api/error-registry/report', (req, res) => {
+    try {
+      const message = typeof req.body?.message === 'string' ? req.body.message.trim() : '';
+      if (!message) {
+        res.status(400).json({ ok: false, error: 'Не указано сообщение об ошибке.' });
+        return;
+      }
+      const diagnostic = reportClientChatError({
+        message: message.slice(0, 2000),
+        title: typeof req.body?.title === 'string' ? req.body.title.trim().slice(0, 160) : undefined,
+        projectId: typeof req.body?.projectId === 'string' ? req.body.projectId.trim().slice(0, 120) : undefined,
+        agentName: typeof req.body?.agentName === 'string' ? req.body.agentName.trim().slice(0, 160) : undefined,
+        model: typeof req.body?.model === 'string' ? req.body.model.trim().slice(0, 160) : undefined,
+        provider: typeof req.body?.provider === 'string' ? req.body.provider.trim().slice(0, 160) : undefined,
+        operationId: typeof req.body?.operationId === 'string' ? req.body.operationId.trim().slice(0, 160) : undefined,
+        sessionId: typeof req.body?.sessionId === 'string' ? req.body.sessionId.trim().slice(0, 160) : undefined,
+        messageId: typeof req.body?.messageId === 'string' ? req.body.messageId.trim().slice(0, 160) : undefined,
+        executionStage: typeof req.body?.executionStage === 'string' ? req.body.executionStage.trim().slice(0, 120) : undefined,
+      });
+      res.status(201).json({ ok: true, diagnostic });
+    } catch (err) {
+      res.status(400).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Не удалось зафиксировать ошибку в реестре',
+      });
+    }
+  });
+
+  app.post('/api/error-registry/tasks', async (req, res) => {
+    try {
+      const errorId = typeof req.body?.errorId === 'string' ? req.body.errorId.trim() : '';
+      if (!errorId) {
+        res.status(400).json({ ok: false, error: 'Не указан errorId.' });
+        return;
+      }
+      const recommendationIndices = Array.isArray(req.body?.recommendationIndices)
+        ? req.body.recommendationIndices.filter((item: unknown): item is number => typeof item === 'number' && Number.isInteger(item))
+        : undefined;
+      const recommendationText = typeof req.body?.recommendationText === 'string' ? req.body.recommendationText.trim() : undefined;
+      const subagentId = typeof req.body?.subagentId === 'string' ? req.body.subagentId.trim() : undefined;
+      const generateInitialPlan = req.body?.generateInitialPlan !== false;
+
+      const result = await createRemediationTasksForError({
+        errorId,
+        recommendationIndices,
+        recommendationText,
+        subagentId,
+        generateInitialPlan,
+      });
+      res.status(201).json({ ok: true, created: result.created, overview: result.overview });
+    } catch (err) {
+      res.status(400).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Не удалось поставить задачу по рекомендации',
+      });
+    }
+  });
+
+  app.patch('/api/error-registry/tasks/:taskId', async (req, res) => {
+    try {
+      const taskId = String(req.params.taskId || '').trim();
+      if (!taskId) {
+        res.status(400).json({ ok: false, error: 'Не указан taskId.' });
+        return;
+      }
+      const result = await updateRemediationTask(taskId, {
+        ...(req.body?.status !== undefined ? { status: req.body.status } : {}),
+        ...(typeof req.body?.assignedSubagentId === 'string' ? { assignedSubagentId: req.body.assignedSubagentId } : {}),
+        ...(typeof req.body?.title === 'string' ? { title: req.body.title } : {}),
+        ...(Array.isArray(req.body?.resolutionPlan) ? { resolutionPlan: req.body.resolutionPlan } : {}),
+        ...(Array.isArray(req.body?.subagentRecommendations) ? { subagentRecommendations: req.body.subagentRecommendations } : {}),
+        ...(typeof req.body?.subagentAnalysisSummary === 'string' ? { subagentAnalysisSummary: req.body.subagentAnalysisSummary } : {}),
+      });
+      res.json({ ok: true, task: result.task, overview: result.overview });
+    } catch (err) {
+      res.status(400).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Не удалось обновить задачу устранения',
+      });
+    }
+  });
+
+  app.post('/api/error-registry/tasks/:taskId/run-subagent', async (req, res) => {
+    try {
+      const taskId = String(req.params.taskId || '').trim();
+      if (!taskId) {
+        res.status(400).json({ ok: false, error: 'Не указан taskId.' });
+        return;
+      }
+      const result = await runSubagentForRemediationTask(taskId, {
+        subagentId: typeof req.body?.subagentId === 'string' ? req.body.subagentId.trim() : undefined,
+        useLiveLlm: req.body?.useLiveLlm === true,
+        markCompleted: req.body?.markCompleted === true,
+      });
+      res.json({ ok: true, task: result.task, overview: result.overview });
+    } catch (err) {
+      res.status(400).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Не удалось выполнить анализ субагентом',
+      });
+    }
+  });
+
+  app.delete('/api/error-registry/tasks/:taskId', async (req, res) => {
+    try {
+      const taskId = String(req.params.taskId || '').trim();
+      if (!taskId) {
+        res.status(400).json({ ok: false, error: 'Не указан taskId.' });
+        return;
+      }
+      const result = await deleteRemediationTask(taskId);
+      res.json({ ok: true, overview: result.overview });
+    } catch (err) {
+      res.status(400).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Не удалось удалить задачу устранения',
+      });
+    }
+  });
+
+  app.patch('/api/error-registry/errors/:errorId', async (req, res) => {
+    try {
+      const errorId = String(req.params.errorId || '').trim();
+      if (!errorId) {
+        res.status(400).json({ ok: false, error: 'Не указан errorId.' });
+        return;
+      }
+      const result = await updateErrorTriage(errorId, {
+        status: req.body?.status,
+        notes: typeof req.body?.notes === 'string' ? req.body.notes : undefined,
+      });
+      res.json({ ok: true, overview: result.overview });
+    } catch (err) {
+      res.status(400).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Не удалось обновить статус ошибки',
+      });
+    }
+  });
+
+  app.post('/api/error-registry/manage', async (req, res) => {
+    try {
+      const action = req.body?.action;
+      if (action !== 'auto-assign-open' && action !== 'sync-statuses' && action !== 'update-settings') {
+        res.status(400).json({ ok: false, error: 'Недопустимое действие управления реестром ошибок.' });
+        return;
+      }
+      const result = await manageErrorRemediationSystem({
+        action,
+        settings: req.body?.settings && typeof req.body.settings === 'object' ? req.body.settings : undefined,
+        errorId: typeof req.body?.errorId === 'string' ? req.body.errorId.trim() : undefined,
+        subagentId: typeof req.body?.subagentId === 'string' ? req.body.subagentId.trim() : undefined,
+      });
+      res.json({ ok: true, createdCount: result.createdCount, overview: result.overview });
+    } catch (err) {
+      res.status(400).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Не удалось выполнить управление системой устранения ошибок',
       });
     }
   });
