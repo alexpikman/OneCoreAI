@@ -10,7 +10,7 @@ export interface SystemConfig {
 export const DEFAULT_SYSTEM_CONFIG: SystemConfig = {
   providerRequestTimeoutMs: 30000,
   providerStreamIdleTimeoutMs: 60000,
-  agentOperationTimeoutMs: 120000,
+  agentOperationTimeoutMs: 300000,
   modelFallbackAttempts: 5,
   maxToolRounds: 6,
   maxToolCalls: 12,
