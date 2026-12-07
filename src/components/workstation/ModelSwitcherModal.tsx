@@ -221,6 +221,7 @@ export const ModelSwitcherModal: React.FC = () => {
           && (provider.isLocal || provider.status === 'connected'),
       );
       void Promise.all(providersToCheck.map((provider) => fetchProviderModels(provider.id)));
+      void inspectLocalAiApps();
       if (current.serverStatus === 'ready' || current.serverStatus === 'generating') {
         setLlamaChecks({ downloaded: true, installed: true, running: true, version: null, executablePath: null });
         setCheckSteps([
@@ -233,7 +234,6 @@ export const ModelSwitcherModal: React.FC = () => {
         setChecksFinished(true);
       } else {
         void inspectLlamaServer();
-        void inspectLocalAiApps();
       }
     };
     window.addEventListener('onecore:open-model-switcher', show);
