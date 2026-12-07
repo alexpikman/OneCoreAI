@@ -2823,7 +2823,30 @@ export async function executeGeneralAgentTask(input: {
     };
     input.onTrace?.(providerTrace, 'running', 'Запрос отправлен провайдеру');
     const roundStartedAt = Date.now();
+    const providerController = new AbortController();
+    const providerSignal = input.signal ? AbortSignal.any([input.signal, providerController.signal]) : providerController.signal;
+    const providerTimeout = systemConfig.unlimited.providerRequestTimeoutMs
+      ? undefined
+      : setTimeout(
+          () => providerController.abort(new Error('Тайм-аут ожидания ответа провайдера модели.')),
+          systemConfig.providerRequestTimeoutMs,
+        );
     let response: Response;
+    let responseErrorText = '';
+    let parsedPayload: {
+      choices?: Array<{
+        message?: {
+          content?: string | null;
+          tool_calls?: Array<{
+            id?: string;
+            type?: string;
+            function?: { name?: string; arguments?: string };
+          }>;
+        };
+      }>;
+      usage?: { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number };
+      timings?: { predicted_per_second?: number; prompt_n?: number; predicted_n?: number };
+    } | null = null;
     try {
       response = await fetch(`${baseUrl}/chat/completions`, {
         method: 'POST',
@@ -2835,16 +2858,28 @@ export async function executeGeneralAgentTask(input: {
           ...(allowToolsThisRound ? { tools, tool_choice: 'auto' } : {}),
           stream: false,
         }),
-        signal: input.signal,
+        signal: providerSignal,
       });
+      if (!response.ok) responseErrorText = (await response.text()).slice(0, 800);
+      else parsedPayload = await response.json() as typeof parsedPayload;
     } catch (error) {
-      const diagnostic = createDiagnosticError(error, {
+      if (providerTimeout) clearTimeout(providerTimeout);
+      const requestTimedOut = providerController.signal.aborted && !input.signal?.aborted;
+      const effectiveError = requestTimedOut && providerController.signal.reason instanceof Error
+        ? providerController.signal.reason
+        : error;
+      const diagnostic = createDiagnosticError(effectiveError, {
+        category: requestTimedOut ? 'TIMEOUT' : undefined,
         component: 'Model Provider', model, provider: input.providerId ?? null,
         operationId: input.diagnosticOperationId ?? null,
         parentOperationId: input.parentOperationId ?? null,
         correlationId: input.correlationId ?? null,
         executionStage: 'provider-request',
         durationMs: Math.max(0, Date.now() - roundStartedAt),
+        configuredLimits: {
+          providerRequestTimeoutMs: systemConfig.providerRequestTimeoutMs,
+          unlimited: systemConfig.unlimited.providerRequestTimeoutMs,
+        },
       });
       recordAgentEvent({
         category: 'model', level: 'error', status: input.signal?.aborted ? 'cancelled' : 'failed',
@@ -2853,12 +2888,13 @@ export async function executeGeneralAgentTask(input: {
         details: { errorId: diagnostic.errorId, provider: input.providerId ?? 'unknown', model },
       });
       input.onTrace?.({ ...providerTrace, outputSummary: diagnostic.technicalMessage.slice(0, 200) }, input.signal?.aborted ? 'cancelled' : 'failed', input.signal?.aborted ? 'Запрос к модели отменён' : 'Запрос к модели завершился ошибкой');
-      throw error;
+      throw effectiveError;
     }
+    if (providerTimeout) clearTimeout(providerTimeout);
 
     if (input.signal?.aborted) throw new Error('Запрос отменён после ответа провайдера.');
     if (!response.ok) {
-      const errorText = (await response.text()).slice(0, 800);
+      const errorText = responseErrorText;
       input.onTrace?.({ ...providerTrace, outputSummary: `HTTP ${response.status} · ${errorText.slice(0, 180)}` }, 'failed', 'Провайдер вернул ошибку');
       const exceeded = parseContextExceededError(errorText);
       if (exceeded.isContextExceeded) {
@@ -2923,20 +2959,8 @@ export async function executeGeneralAgentTask(input: {
     }
 
     totalModelDurationMs += Math.max(1, Date.now() - roundStartedAt);
-    const payload = await response.json() as {
-      choices?: Array<{
-        message?: {
-          content?: string | null;
-          tool_calls?: Array<{
-            id?: string;
-            type?: string;
-            function?: { name?: string; arguments?: string };
-          }>;
-        };
-      }>;
-      usage?: { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number };
-      timings?: { predicted_per_second?: number; prompt_n?: number; predicted_n?: number };
-    };
+    if (!parsedPayload) throw new Error('Провайдер вернул пустой ответ.');
+    const payload = parsedPayload;
     if (typeof payload.usage?.prompt_tokens === 'number' && Number.isFinite(payload.usage.prompt_tokens)) {
       lastPromptTokens = payload.usage.prompt_tokens;
     } else if (typeof payload.timings?.prompt_n === 'number' && Number.isFinite(payload.timings.prompt_n)) {
