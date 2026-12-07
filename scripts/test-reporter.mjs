@@ -303,7 +303,7 @@ export default class OneCoreTestReporter extends Transform {
             const name = data.name ?? `Unnamed test ${this.#counter}`;
             this.#activeTests.push({ num: this.#counter, name });
             const label = this.#testNames.get(name) ?? `Проверка: ${name}`;
-            this.push(`▶ ${formatTestNumber(this.#counter)} | ${label}\\n`);
+            this.push(`▶ ${formatTestNumber(this.#counter)} | ${label}\n`);
           }
           break;
         }
@@ -343,7 +343,7 @@ export default class OneCoreTestReporter extends Transform {
         case 'test:diagnostic': {
           const message = event.data?.message;
           if (typeof message === 'string' && message.trim()) {
-            this.push(`\\n${message.trim()}\\n`);
+            this.push(`\n${message.trim()}\n`);
           }
           break;
         }
