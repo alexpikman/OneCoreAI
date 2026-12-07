@@ -1,6 +1,6 @@
 import fs from 'fs';
 import path from 'path';
-import type {ModuleManifest,RegisteredModuleRecord} from '../../modules/sdk';
+import type {ModuleManifest,ModulePermission,RegisteredModuleRecord} from '../../modules/sdk';
 import {MODULE_REGISTRY_WRITE_TOKEN} from './moduleRegistryInternal';
 import {ModuleRegistry} from './moduleRegistry';
 import {isModulePermissionAllowed,MODULE_APP_VERSION,MODULE_RUNTIME_API_VERSION,validateModuleManifest} from './manifestValidator';
@@ -74,9 +74,11 @@ export class ModuleManager{
     if(missing){this.diagnostics.push({moduleId:id,status:'failed',code:'DEPENDENCY_NOT_SATISFIED',message:`Dependency "${missing[0]}" is missing, disabled, or outside version range "${missing[1]}".`});continue;}
     const current=state.modules[id]??{enabled:true,grantedPermissions:[]};
     if(current.enabled===false){this.diagnostics.push({moduleId:id,status:'disabled',code:'MODULE_DISABLED',message:'Module is disabled in registry state.'});continue;}
-    const grants=new Set(current.grantedPermissions??[]),required=(candidate.manifest.permissions??[]).find((p)=>p.required===true&&!grants.has(p.id));
+    const requested=new Set<ModulePermission>((candidate.manifest.permissions??[]).map((p)=>p.id));
+    const grants=new Set<ModulePermission>((current.grantedPermissions??[]).filter((permission):permission is ModulePermission=>isModulePermissionAllowed(permission)&&requested.has(permission)));
+    const required=(candidate.manifest.permissions??[]).find((p)=>p.required===true&&!grants.has(p.id));
     if(required){this.diagnostics.push({moduleId:id,status:'disabled',code:'REQUIRED_PERMISSION_NOT_GRANTED',message:`Required permission "${required.id}" has not been granted.`});continue;}
-    const result=this.registry.registerModule(MODULE_REGISTRY_WRITE_TOKEN,{manifest:candidate.manifest,rootDir:candidate.rootDir,status:'registered'});
+    const result=this.registry.registerModule(MODULE_REGISTRY_WRITE_TOKEN,{manifest:candidate.manifest,rootDir:candidate.rootDir,status:'registered',grantedPermissions:[...grants]});
     if(!result.ok)this.diagnostics.push({moduleId:id,status:'failed',code:result.code,message:result.message});
    }
   }catch(error){this.diagnostics.push({status:'failed',code:'MODULE_SYSTEM_INITIALIZATION_FAILED',message:error instanceof Error?error.message:String(error)});}

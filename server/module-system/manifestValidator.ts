@@ -34,48 +34,73 @@ function safeRoute(v:unknown):v is string{
  if(typeof v!=='string'||!v.startsWith('/')||v.startsWith('//')||v.includes('\\')||v.includes('\0'))return false;
  return v.split('/').every((s)=>s!=='.'&&s!=='..');
 }
-function validateContributions(v:unknown,errors:string[]):void{
+function validateContributions(v:unknown,errors:string[],moduleId?:string):void{
  if(!isObject(v)){errors.push('contributions must be an object.');return;}
  for(const key of Object.keys(v))if(!['ui','server','tools','config'].includes(key))errors.push(`contributions contains unsupported key "${key}".`);
  if(v.ui!==undefined){
   if(!Array.isArray(v.ui))errors.push('contributions.ui must be an array.');
-  else v.ui.forEach((item,i)=>{
-   if(!isObject(item)){errors.push(`contributions.ui[${i}] must be an object.`);return;}
-   if(typeof item.id!=='string'||!MODULE_ID_PATTERN.test(item.id))errors.push(`contributions.ui[${i}].id is invalid.`);
-   if(!nonEmpty(item.title)||item.title.length>120)errors.push(`contributions.ui[${i}].title is invalid.`);
-   if(item.route!==undefined&&!safeRoute(item.route))errors.push(`contributions.ui[${i}].route is unsafe.`);
-   if(item.navId!==undefined&&!nonEmpty(item.navId))errors.push(`contributions.ui[${i}].navId is invalid.`);
-   if(item.order!==undefined&&(typeof item.order!=='number'||!Number.isFinite(item.order)))errors.push(`contributions.ui[${i}].order must be finite.`);
-  });
+  else {
+   const ids=new Set<string>(),navIds=new Set<string>();
+   v.ui.forEach((item,i)=>{
+    if(!isObject(item)){errors.push(`contributions.ui[${i}] must be an object.`);return;}
+    if(typeof item.id!=='string'||!MODULE_ID_PATTERN.test(item.id))errors.push(`contributions.ui[${i}].id is invalid.`);
+    else if(ids.has(item.id))errors.push(`contributions.ui contains duplicate id "${item.id}".`);else ids.add(item.id);
+    if(!nonEmpty(item.title)||item.title.length>120)errors.push(`contributions.ui[${i}].title is invalid.`);
+    if(item.route!==undefined){
+     if(!safeRoute(item.route))errors.push(`contributions.ui[${i}].route is unsafe.`);
+     else if(moduleId&&!((item.route as string)===`/modules/${moduleId}`||(item.route as string).startsWith(`/modules/${moduleId}/`)))errors.push(`contributions.ui[${i}].route must stay under /modules/${moduleId}.`);
+    }
+    if(item.navId!==undefined){
+     if(!nonEmpty(item.navId)||!/^[a-z0-9][a-z0-9._-]{0,95}$/i.test(item.navId))errors.push(`contributions.ui[${i}].navId is invalid.`);
+     else if(navIds.has(item.navId))errors.push(`contributions.ui contains duplicate navId "${item.navId}".`);else navIds.add(item.navId);
+    }
+    if(item.order!==undefined&&(typeof item.order!=='number'||!Number.isFinite(item.order)))errors.push(`contributions.ui[${i}].order must be finite.`);
+   });
+  }
  }
  if(v.server!==undefined){
   if(!Array.isArray(v.server))errors.push('contributions.server must be an array.');
-  else v.server.forEach((item,i)=>{
-   if(!isObject(item)){errors.push(`contributions.server[${i}] must be an object.`);return;}
-   if(typeof item.id!=='string'||!MODULE_ID_PATTERN.test(item.id))errors.push(`contributions.server[${i}].id is invalid.`);
-   if(!safeRoute(item.basePath))errors.push(`contributions.server[${i}].basePath is unsafe.`);
-   if(!Array.isArray(item.methods)||item.methods.length===0||item.methods.some((m)=>typeof m!=='string'||!SERVER_METHODS.has(m)))errors.push(`contributions.server[${i}].methods are invalid.`);
-   if(item.authRequired!==undefined&&typeof item.authRequired!=='boolean')errors.push(`contributions.server[${i}].authRequired must be boolean.`);
-  });
+  else {
+   const ids=new Set<string>(),routes=new Set<string>();
+   v.server.forEach((item,i)=>{
+    if(!isObject(item)){errors.push(`contributions.server[${i}] must be an object.`);return;}
+    if(typeof item.id!=='string'||!MODULE_ID_PATTERN.test(item.id))errors.push(`contributions.server[${i}].id is invalid.`);
+    else if(ids.has(item.id))errors.push(`contributions.server contains duplicate id "${item.id}".`);else ids.add(item.id);
+    if(!safeRoute(item.basePath))errors.push(`contributions.server[${i}].basePath is unsafe.`);
+    else if(moduleId&&!((item.basePath as string)===`/api/modules/${moduleId}`||(item.basePath as string).startsWith(`/api/modules/${moduleId}/`)))errors.push(`contributions.server[${i}].basePath must stay under /api/modules/${moduleId}.`);
+    if(!Array.isArray(item.methods)||item.methods.length===0||item.methods.some((m)=>typeof m!=='string'||!SERVER_METHODS.has(m)))errors.push(`contributions.server[${i}].methods are invalid.`);
+    else for(const method of item.methods as string[]){const key=`${method}:${String(item.basePath)}`;if(routes.has(key))errors.push(`contributions.server contains duplicate route "${key}".`);else routes.add(key);}
+    if(item.authRequired!==undefined&&typeof item.authRequired!=='boolean')errors.push(`contributions.server[${i}].authRequired must be boolean.`);
+    if(item.authRequired===false)errors.push(`contributions.server[${i}].authRequired must be true for module API routes.`);
+   });
+  }
  }
  if(v.tools!==undefined){
   if(!Array.isArray(v.tools))errors.push('contributions.tools must be an array.');
-  else v.tools.forEach((item,i)=>{
-   if(!isObject(item)){errors.push(`contributions.tools[${i}] must be an object.`);return;}
-   if(typeof item.name!=='string'||!/^[a-z][a-z0-9_.-]{1,63}$/.test(item.name))errors.push(`contributions.tools[${i}].name is invalid.`);
-   if(!nonEmpty(item.description))errors.push(`contributions.tools[${i}].description is required.`);
-   if(!isObject(item.inputSchema))errors.push(`contributions.tools[${i}].inputSchema must be an object.`);
-   if(item.permissionKey!==undefined&&(typeof item.permissionKey!=='string'||!ALLOWED_PERMISSIONS.has(item.permissionKey as ModulePermission)))errors.push(`contributions.tools[${i}].permissionKey is not allowed.`);
-  });
+  else {
+   const names=new Set<string>();
+   v.tools.forEach((item,i)=>{
+    if(!isObject(item)){errors.push(`contributions.tools[${i}] must be an object.`);return;}
+    if(typeof item.name!=='string'||!/^[a-z][a-z0-9_.-]{1,63}$/.test(item.name))errors.push(`contributions.tools[${i}].name is invalid.`);
+    else if(names.has(item.name))errors.push(`contributions.tools contains duplicate name "${item.name}".`);else names.add(item.name);
+    if(!nonEmpty(item.description))errors.push(`contributions.tools[${i}].description is required.`);
+    if(!isObject(item.inputSchema))errors.push(`contributions.tools[${i}].inputSchema must be an object.`);
+    if(item.permissionKey!==undefined&&(typeof item.permissionKey!=='string'||!ALLOWED_PERMISSIONS.has(item.permissionKey as ModulePermission)))errors.push(`contributions.tools[${i}].permissionKey is not allowed.`);
+   });
+  }
  }
  if(v.config!==undefined){
   if(!Array.isArray(v.config))errors.push('contributions.config must be an array.');
-  else v.config.forEach((item,i)=>{
-   if(!isObject(item)){errors.push(`contributions.config[${i}] must be an object.`);return;}
-   if(typeof item.namespace!=='string'||!/^[a-z][a-z0-9._-]{1,95}$/.test(item.namespace))errors.push(`contributions.config[${i}].namespace is invalid.`);
-   if(!Number.isInteger(item.schemaVersion)||(item.schemaVersion as number)<1)errors.push(`contributions.config[${i}].schemaVersion must be positive.`);
-   if(item.defaults!==undefined&&!isObject(item.defaults))errors.push(`contributions.config[${i}].defaults must be an object.`);
-  });
+  else {
+   const namespaces=new Set<string>();
+   v.config.forEach((item,i)=>{
+    if(!isObject(item)){errors.push(`contributions.config[${i}] must be an object.`);return;}
+    if(typeof item.namespace!=='string'||!/^[a-z][a-z0-9._-]{1,95}$/.test(item.namespace))errors.push(`contributions.config[${i}].namespace is invalid.`);
+    else if(namespaces.has(item.namespace))errors.push(`contributions.config contains duplicate namespace "${item.namespace}".`);else namespaces.add(item.namespace);
+    if(!Number.isInteger(item.schemaVersion)||(item.schemaVersion as number)<1)errors.push(`contributions.config[${i}].schemaVersion must be positive.`);
+    if(item.defaults!==undefined&&!isObject(item.defaults))errors.push(`contributions.config[${i}].defaults must be an object.`);
+   });
+  }
  }
 }
 export function validateModuleManifest(input:unknown,options:ManifestValidationOptions={}):ManifestValidationResult{
@@ -116,7 +141,7 @@ export function validateModuleManifest(input:unknown,options:ManifestValidationO
    });
   }
  }
- validateContributions(input.contributions,errors);
+ validateContributions(input.contributions,errors,typeof input.id==='string'?input.id:undefined);
  if(input.entry!==undefined){
   if(!isObject(input.entry))errors.push('entry must be an object.');
   else{

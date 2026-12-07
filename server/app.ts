@@ -184,6 +184,7 @@ import {
 import { applyOccRecommendation, runOccDiagnostics } from './occ/occDiagnostics';
 import type { CustomSubagentBlueprint } from '../src/types/onecore';
 import { ensureOneCoreDirs, getStorageConfiguration, saveStorageConfiguration } from './paths';
+import { getModuleSystemSnapshot } from './module-system';
 import { BUILTIN_NAVIGATION_ICON_IDS, getBuiltInComponentRegistry, validateBuiltInComponentRegistry } from '../src/data/componentRegistry';
 import { createDefaultNavigationLayout, validateNavigationLayout } from '../src/data/navigationLayout';
 import { validateDashboardLayout } from '../src/data/dashboardLayout';
@@ -1433,6 +1434,11 @@ export function createApiApp(
     } catch (error) {
       res.status(500).json({ ok: false, error: error instanceof Error ? error.message : 'Не удалось загрузить реестр ролей агентов.' });
     }
+  });
+
+  app.get('/api/modules', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ ok: true, ...getModuleSystemSnapshot() });
   });
 
   app.get('/api/tools/registry', (_req, res) => {

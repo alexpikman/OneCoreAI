@@ -245,8 +245,11 @@ export function analyzeConfigurationDependencies(
 export const CONFIGURATION_SCHEMA_VERSION = 1 as const;
 
 export interface ConfigurationScope {
-  type: 'global' | 'project';
+  type: 'global' | 'project' | 'module';
   projectId?: string;
+  moduleId?: string;
+  namespace?: string;
+  namespaceVersion?: number;
 }
 
 export interface ConfigurationDocument {
@@ -298,6 +301,25 @@ function validateConfigurationValue(
   return valid;
 }
 
+function isValidConfigurationScope(value: unknown): value is ConfigurationScope {
+  if (!isConfigurationObject(value)) return false;
+  if (value.type === 'global') {
+    return value.projectId === undefined && value.moduleId === undefined &&
+      value.namespace === undefined && value.namespaceVersion === undefined;
+  }
+  if (value.type === 'project') {
+    return typeof value.projectId === 'string' && Boolean(value.projectId.trim()) &&
+      value.moduleId === undefined && value.namespace === undefined && value.namespaceVersion === undefined;
+  }
+  if (value.type === 'module') {
+    return typeof value.moduleId === 'string' && /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(value.moduleId) &&
+      typeof value.namespace === 'string' && /^[a-z][a-z0-9._-]{1,95}$/.test(value.namespace) &&
+      Number.isSafeInteger(value.namespaceVersion) && (value.namespaceVersion as number) >= 1 &&
+      value.projectId === undefined;
+  }
+  return false;
+}
+
 export function validateConfigurationDocument(
   value: unknown,
 ): ConfigurationDocumentValidation {
@@ -328,14 +350,10 @@ export function validateConfigurationDocument(
       code: 'invalid-scope',
       message: 'Область конфигурации должна быть объектом',
     });
-  } else if (
-    (value.scope.type !== 'global' && value.scope.type !== 'project') ||
-    (value.scope.type === 'project' && (typeof value.scope.projectId !== 'string' || !value.scope.projectId.trim())) ||
-    (value.scope.type === 'global' && value.scope.projectId !== undefined)
-  ) {
+  } else if (!isValidConfigurationScope(value.scope)) {
     diagnostics.push({
       code: 'invalid-scope',
-      message: 'Область должна быть global либо project с непустым projectId',
+      message: 'Область должна быть global, project с projectId либо module с moduleId, namespace и namespaceVersion',
     });
   }
 
@@ -405,10 +423,7 @@ export function analyzeConfigurationDraft(
     draft.schemaVersion !== CONFIGURATION_SCHEMA_VERSION ||
     !Number.isSafeInteger(draft.baseRevision) ||
     draft.baseRevision < 0 ||
-    !isConfigurationObject(draft.scope) ||
-    (draft.scope.type !== 'global' && draft.scope.type !== 'project') ||
-    (draft.scope.type === 'project' && (typeof draft.scope.projectId !== 'string' || !draft.scope.projectId.trim())) ||
-    (draft.scope.type === 'global' && draft.scope.projectId !== undefined) ||
+    !isValidConfigurationScope(draft.scope) ||
     !isConfigurationObject(draft.config) ||
     !validateConfigurationValue(draft.config, new WeakSet())
   ) {

@@ -28,6 +28,7 @@ import { cancelOperation, finishOperation, getOperation, getOperationSignal, ini
 import { expandUserPath, getDefaultModelsDir, getOneCoreHome, getVaultPath, saveStorageConfiguration } from '../server/paths';
 import { ModuleManager } from '../server/module-system/moduleManager';
 import { ModuleRegistry } from '../server/module-system/moduleRegistry';
+import { ModuleContributionAdapters } from '../server/module-system/moduleContributionAdapters';
 import { validateModuleManifest } from '../server/module-system/manifestValidator';
 import type { ModuleManifest } from '../modules/sdk';
 import { getSecret, setEncryptedVaultSecret } from '../server/vault';
@@ -280,12 +281,69 @@ test('fresh application data defaults to a DATA directory beside each project co
 });
 
 test('module manifest validation accepts safe declarations and rejects unsafe paths and incompatible versions',()=>{
- const manifest:ModuleManifest={id:'sample-module',name:'Sample Module',version:'1.2.0',kind:'external',compatibility:{runtimeApiVersion:'1.0.0',minAppVersion:'1.0.0'},permissions:[],contributions:{ui:[{id:'sample-page',route:'/extensions/sample',title:'Sample'}],server:[{id:'sample-api',basePath:'/extensions/sample',methods:['GET'],authRequired:true}],tools:[{name:'sample.lookup',description:'Read sample data',inputSchema:{type:'object'}}],config:[{namespace:'sample.settings',schemaVersion:1,defaults:{enabled:true}}]},entry:{server:'dist/server.js'}};
+ const manifest:ModuleManifest={id:'sample-module',name:'Sample Module',version:'1.2.0',kind:'external',compatibility:{runtimeApiVersion:'1.0.0',minAppVersion:'1.0.0'},permissions:[],contributions:{ui:[{id:'sample-page',route:'/modules/sample-module/sample',title:'Sample'}],server:[{id:'sample-api',basePath:'/api/modules/sample-module/sample',methods:['GET'],authRequired:true}],tools:[{name:'sample.lookup',description:'Read sample data',inputSchema:{type:'object'}}],config:[{namespace:'sample.settings',schemaVersion:1,defaults:{enabled:true}}]},entry:{server:'dist/server.js'}};
  assert.equal(validateModuleManifest(manifest,{moduleRoot:path.join(tempOneCoreHome,'sample-module')}).valid,true);
  const unsafe=validateModuleManifest({...manifest,id:'../escape',entry:{server:'../outside.js'}},{moduleRoot:path.join(tempOneCoreHome,'sample-module')});
  assert.equal(unsafe.valid,false);
  if(!unsafe.valid){assert.ok(unsafe.errors.some((e)=>e.includes('id')));assert.ok(unsafe.errors.some((e)=>e.includes('entry.server')));}
  assert.equal(validateModuleManifest({...manifest,compatibility:{runtimeApiVersion:'2.0.0'}}).valid,false);
+});
+
+test('module contribution adapters enforce grants, namespace configuration, and keep code execution disabled',async()=>{
+ const modulesDir=fs.mkdtempSync(path.join(os.tmpdir(),'onecore-module-adapters-'));
+ const moduleDir=path.join(modulesDir,'external','sample-module');
+ const storageRoot=path.join(tempOneCoreHome,'MODULES','configuration');
+ const configKey=crypto.createHash('sha256').update('module:sample-module:sample.settings').digest('hex');
+ try{
+  fs.mkdirSync(moduleDir,{recursive:true});
+  fs.mkdirSync(path.join(modulesDir,'registry'),{recursive:true});
+  fs.writeFileSync(path.join(modulesDir,'registry','state.json'),JSON.stringify({
+   version:1,
+   modules:{'sample-module':{enabled:true,grantedPermissions:['ui.navigation','server.routes','agent.tools','configuration.read','configuration.write']}},
+  },null,2),'utf8');
+  const manifest:ModuleManifest={
+   id:'sample-module',name:'Sample Module',version:'1.0.0',kind:'external',
+   compatibility:{runtimeApiVersion:'1.0.0'},
+   permissions:[
+    {id:'ui.navigation',reason:'Expose a module page'},
+    {id:'server.routes',reason:'Declare module API'},
+    {id:'agent.tools',reason:'Declare agent tools'},
+    {id:'configuration.read',reason:'Read module settings'},
+    {id:'configuration.write',reason:'Update module settings'},
+    {id:'storage.module.read',reason:'Read module files when a tool is implemented'},
+   ],
+   contributions:{
+    ui:[{id:'sample-page',navId:'sample-module.page',route:'/modules/sample-module/page',title:'Sample'}],
+    server:[{id:'sample-api',basePath:'/api/modules/sample-module/sample',methods:['GET'],authRequired:true}],
+    tools:[
+     {name:'sample.lookup',description:'Read protected sample data',permissionKey:'storage.module.read',inputSchema:{type:'object'}},
+     {name:'sample.info',description:'Read public sample metadata',inputSchema:{type:'object'}},
+    ],
+    config:[{namespace:'sample.settings',schemaVersion:1,defaults:{enabled:true}}],
+   },
+  };
+  fs.writeFileSync(path.join(moduleDir,'module.manifest.json'),JSON.stringify(manifest,null,2),'utf8');
+  const registry=new ModuleRegistry();
+  const manager=new ModuleManager(registry,{modulesDir});
+  assert.equal(manager.initialize().modules.length,1);
+  const adapters=new ModuleContributionAdapters(registry);
+  const snapshot=await adapters.initialize();
+  assert.equal(snapshot.ui[0]?.status,'pending-renderer');
+  assert.equal(snapshot.server[0]?.status,'pending-handler');
+  assert.equal(snapshot.tools[0]?.status,'blocked');
+  assert.equal(snapshot.tools[1]?.status,'pending-executor');
+  assert.equal(snapshot.config[0]?.status,'connected');
+  const initial=adapters.readConfiguration('sample-module','sample.settings');
+  assert.deepEqual(initial?.config,{enabled:true});
+  const updated=await adapters.writeConfiguration('sample-module','sample.settings',{enabled:false},initial!.revision);
+  assert.equal(updated.revision,2);
+  assert.deepEqual(updated.config,{enabled:false});
+  assert.throws(()=>adapters.readConfiguration('sample-module','other.settings'),/не объявлено/i);
+ } finally {
+  fs.rmSync(modulesDir,{recursive:true,force:true});
+  fs.rmSync(path.join(storageRoot,'current',`${configKey}.json`),{force:true});
+  fs.rmSync(path.join(storageRoot,'history',configKey),{recursive:true,force:true});
+ }
 });
 
 test('module registry starts empty, blocks direct writes and duplicates, and never executes declared entry code',()=>{
@@ -4260,6 +4318,15 @@ test('configuration documents enforce schema version, revision, scope and JSON-s
     ...document,
     config: { value: Number.NaN },
   }).diagnostics[0]?.code, 'invalid-config');
+  const moduleDocument = createConfigurationDocument(
+    { type: 'module', moduleId: 'sample-module', namespace: 'sample.settings', namespaceVersion: 1 },
+    { enabled: true },
+  );
+  assert.equal(validateConfigurationDocument(moduleDocument).valid, true);
+  assert.equal(validateConfigurationDocument({
+    ...moduleDocument,
+    scope: { type: 'module', moduleId: '../outside', namespace: 'sample.settings', namespaceVersion: 1 },
+  }).diagnostics[0]?.code, 'invalid-scope');
 });
 
 test('configuration drafts are isolated, retain base revision and do not apply changes', () => {

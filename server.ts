@@ -46,6 +46,9 @@ async function startServer() {
   for (const diagnostic of moduleSystem.result.diagnostics) {
     if (diagnostic.status === 'failed' || diagnostic.status === 'disabled') console.warn('[ModuleSystem]', diagnostic.code, diagnostic.message);
   }
+  for (const diagnostic of moduleSystem.contributionSnapshot.diagnostics) {
+    console.warn('[ModuleSystem]', diagnostic.code, diagnostic.message);
+  }
   recoverAgentJournal();
   const appRoot = process.env.ONECORE_APP_ROOT?.trim() || process.cwd();
   const isBundledBackend =

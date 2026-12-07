@@ -1,0 +1,186 @@
+import type {
+  ConfigContributionSpec, ModuleContributionAdapterEntry, ModuleContributionDiagnostic,
+  ModuleContributionAdapterStatus, ModulePermission, RegisteredModuleRecord,
+} from '../../modules/sdk';
+import type { ConfigurationDocument, ConfigurationObject, ConfigurationScope } from '../configurationEngine';
+import { applyModuleConfiguration, ensureModuleConfiguration, readModuleConfiguration } from '../configurationManager';
+import { BUILTIN_NAVIGATION_REGISTRY } from '../../src/data/componentRegistry';
+import { ModuleRegistry } from './moduleRegistry';
+
+type UiSpec = NonNullable<RegisteredModuleRecord['manifest']['contributions']['ui']>[number];
+type ServerSpec = NonNullable<RegisteredModuleRecord['manifest']['contributions']['server']>[number];
+type ToolSpec = NonNullable<RegisteredModuleRecord['manifest']['contributions']['tools']>[number];
+
+export interface ModuleContributionAdapterSnapshot {
+  ui: ModuleContributionAdapterEntry<UiSpec>[];
+  server: ModuleContributionAdapterEntry<ServerSpec>[];
+  tools: ModuleContributionAdapterEntry<ToolSpec>[];
+  config: ModuleContributionAdapterEntry<ConfigContributionSpec>[];
+  diagnostics: ModuleContributionDiagnostic[];
+}
+
+function moduleConfigScope(moduleId: string, namespace: string, namespaceVersion: number): ConfigurationScope {
+  return { type: 'module', moduleId, namespace, namespaceVersion };
+}
+
+export class ModuleContributionAdapters {
+  private snapshot: ModuleContributionAdapterSnapshot = {
+    ui: [], server: [], tools: [], config: [], diagnostics: [],
+  };
+
+  constructor(private readonly registry: ModuleRegistry) {}
+
+  async initialize(): Promise<ModuleContributionAdapterSnapshot> {
+    const ui: ModuleContributionAdapterSnapshot['ui'] = [];
+    const server: ModuleContributionAdapterSnapshot['server'] = [];
+    const tools: ModuleContributionAdapterSnapshot['tools'] = [];
+    const config: ModuleContributionAdapterSnapshot['config'] = [];
+    const diagnostics: ModuleContributionDiagnostic[] = [];
+    const navigationIds = new Set(BUILTIN_NAVIGATION_REGISTRY.map((item) => item.id));
+    const uiRoutes = new Set<string>();
+    const serverRoutes = new Set<string>();
+
+    const addDiagnostic = (
+      record: RegisteredModuleRecord,
+      contributionType: ModuleContributionDiagnostic['contributionType'],
+      contributionId: string,
+      code: string,
+      message: string,
+    ) => diagnostics.push({ moduleId: record.manifest.id, contributionType, contributionId, code, message });
+
+    for (const record of this.registry.listModules()) {
+      const moduleId = record.manifest.id;
+      const grants = new Set<ModulePermission>(record.grantedPermissions ?? []);
+
+      for (const spec of record.manifest.contributions.ui ?? []) {
+        const contributionId = spec.id;
+        const runtimeKey = `${moduleId}.${spec.id}`;
+        if (!grants.has('ui.navigation')) {
+          ui.push({ moduleId, kind: record.manifest.kind, spec, contributionId, runtimeKey, status: 'blocked' });
+          addDiagnostic(record, 'ui', contributionId, 'PERMISSION_NOT_GRANTED', 'Требуется разрешение ui.navigation.');
+          continue;
+        }
+        const navId = spec.navId ?? runtimeKey;
+        if (navigationIds.has(navId)) {
+          ui.push({ moduleId, kind: record.manifest.kind, spec, contributionId, runtimeKey, status: 'failed' });
+          addDiagnostic(record, 'ui', contributionId, 'NAVIGATION_ID_CONFLICT', `Идентификатор навигации "${navId}" уже занят.`);
+          continue;
+        }
+        if (spec.route && uiRoutes.has(spec.route)) {
+          ui.push({ moduleId, kind: record.manifest.kind, spec, contributionId, runtimeKey, status: 'failed' });
+          addDiagnostic(record, 'ui', contributionId, 'UI_ROUTE_CONFLICT', `UI-маршрут "${spec.route}" уже занят.`);
+          continue;
+        }
+        navigationIds.add(navId);
+        if (spec.route) uiRoutes.add(spec.route);
+        ui.push({ moduleId, kind: record.manifest.kind, spec, contributionId, runtimeKey, status: 'pending-renderer' });
+      }
+
+      for (const spec of record.manifest.contributions.server ?? []) {
+        const contributionId = spec.id;
+        const runtimeKey = `${moduleId}.${spec.id}`;
+        if (!grants.has('server.routes')) {
+          server.push({ moduleId, kind: record.manifest.kind, spec, contributionId, runtimeKey, status: 'blocked' });
+          addDiagnostic(record, 'server', contributionId, 'PERMISSION_NOT_GRANTED', 'Требуется разрешение server.routes.');
+          continue;
+        }
+        const conflicts = spec.methods.filter((method) => serverRoutes.has(`${method}:${spec.basePath}`));
+        if (conflicts.length > 0) {
+          server.push({ moduleId, kind: record.manifest.kind, spec, contributionId, runtimeKey, status: 'failed' });
+          addDiagnostic(record, 'server', contributionId, 'SERVER_ROUTE_CONFLICT', `Маршрут ${spec.basePath} конфликтует по методам: ${conflicts.join(', ')}.`);
+          continue;
+        }
+        for (const method of spec.methods) serverRoutes.add(`${method}:${spec.basePath}`);
+        server.push({ moduleId, kind: record.manifest.kind, spec, contributionId, runtimeKey, status: 'pending-handler' });
+      }
+
+      for (const spec of record.manifest.contributions.tools ?? []) {
+        const contributionId = spec.name;
+        const runtimeKey = `${moduleId}.${spec.name}`;
+        const hasToolPermissions = grants.has('agent.tools') && (!spec.permissionKey || grants.has(spec.permissionKey));
+        const status: ModuleContributionAdapterStatus = hasToolPermissions ? 'pending-executor' : 'blocked';
+        tools.push({ moduleId, kind: record.manifest.kind, spec, contributionId, runtimeKey, status });
+        if (!hasToolPermissions) {
+          const missingPermission = !grants.has('agent.tools') ? 'agent.tools' : spec.permissionKey;
+          addDiagnostic(record, 'tools', contributionId, 'PERMISSION_NOT_GRANTED', `Требуется разрешение ${missingPermission}.`);
+        }
+      }
+
+      for (const spec of record.manifest.contributions.config ?? []) {
+        const contributionId = spec.namespace;
+        const runtimeKey = `${moduleId}:${spec.namespace}`;
+        if (!grants.has('configuration.read')) {
+          config.push({ moduleId, kind: record.manifest.kind, spec, contributionId, runtimeKey, status: 'blocked' });
+          addDiagnostic(record, 'config', contributionId, 'PERMISSION_NOT_GRANTED', 'Для доступа к пространству конфигурации требуется configuration.read.');
+          continue;
+        }
+        try {
+          await ensureModuleConfiguration(
+            moduleConfigScope(moduleId, spec.namespace, spec.schemaVersion),
+            (spec.defaults ?? {}) as ConfigurationObject,
+          );
+          config.push({ moduleId, kind: record.manifest.kind, spec, contributionId, runtimeKey, status: 'connected' });
+        } catch (error) {
+          config.push({ moduleId, kind: record.manifest.kind, spec, contributionId, runtimeKey, status: 'failed' });
+          addDiagnostic(record, 'config', contributionId, 'CONFIGURATION_INITIALIZATION_FAILED', error instanceof Error ? error.message : String(error));
+        }
+      }
+    }
+
+    this.snapshot = { ui, server, tools, config, diagnostics };
+    return this.getSnapshot();
+  }
+
+  getSnapshot(): ModuleContributionAdapterSnapshot {
+    return {
+      ui: [...this.snapshot.ui],
+      server: [...this.snapshot.server],
+      tools: [...this.snapshot.tools],
+      config: [...this.snapshot.config],
+      diagnostics: [...this.snapshot.diagnostics],
+    };
+  }
+
+  readConfiguration(moduleId: string, namespace: string): ConfigurationDocument | null {
+    const record = this.registry.getModule(moduleId);
+    if (!record) throw new Error(`Модуль "${moduleId}" не зарегистрирован`);
+    if (!(record.grantedPermissions ?? []).includes('configuration.read')) {
+      throw new Error('Модулю не выдано разрешение configuration.read');
+    }
+    const spec = this.assertConfigNamespace(record, namespace);
+    this.assertConfigConnected(moduleId, namespace);
+    return readModuleConfiguration(moduleConfigScope(moduleId, namespace, spec.schemaVersion));
+  }
+
+  async writeConfiguration(
+    moduleId: string,
+    namespace: string,
+    changes: ConfigurationObject,
+    expectedRevision: number,
+  ): Promise<ConfigurationDocument> {
+    const record = this.registry.getModule(moduleId);
+    if (!record) throw new Error(`Модуль "${moduleId}" не зарегистрирован`);
+    if (!(record.grantedPermissions ?? []).includes('configuration.write')) {
+      throw new Error('Модулю не выдано разрешение configuration.write');
+    }
+    if (!(record.grantedPermissions ?? []).includes('configuration.read')) {
+      throw new Error('Для изменения конфигурации требуется разрешение configuration.read');
+    }
+    const spec = this.assertConfigNamespace(record, namespace);
+    this.assertConfigConnected(moduleId, namespace);
+    return applyModuleConfiguration(moduleConfigScope(moduleId, namespace, spec.schemaVersion), changes, expectedRevision);
+  }
+
+  private assertConfigNamespace(record: RegisteredModuleRecord, namespace: string): ConfigContributionSpec {
+    const spec = record.manifest.contributions.config?.find((item) => item.namespace === namespace);
+    if (!spec) {
+      throw new Error(`Пространство конфигурации "${namespace}" не объявлено модулем "${record.manifest.id}"`);
+    }
+    return spec;
+  }
+
+  private assertConfigConnected(moduleId: string, namespace: string): void {
+    const entry = this.snapshot.config.find((item) => item.moduleId === moduleId && item.spec.namespace === namespace);
+    if (entry?.status !== 'connected') throw new Error('Пространство конфигурации модуля не подключено');
+  }
+}

@@ -2,7 +2,7 @@
 
 ## Status
 
-Stage 1 implements a metadata-only module foundation. It does not implement module code execution, runtime adapters, or a marketplace.
+Stage 1 established metadata-only discovery and registration. Stage 2A connects contribution declarations to safe adapter registries and connects module configuration namespaces to the existing revisioned Configuration Manager. Module code is still not executed. UI renderers, server handlers, and agent-tool executors remain pending runtime contracts.
 
 ## Source layout
 
@@ -36,8 +36,20 @@ The validator checks module IDs, semantic versions, runtime API and minimum app 
 
 A valid module progresses through discovery and validation before registration. Successfully loaded records end Stage 1 with status `registered`. Disabled and failed modules are reported as diagnostics and are not exposed as registered contributions. Duplicate IDs return a typed error. Registry mutation requires an internal token held by ModuleManager and not exported from the SDK barrel.
 
+## Stage 2A contribution adapters
+
+The server initializes a contribution adapter snapshot after metadata registration:
+
+- UI contributions are checked against the built-in navigation IDs and other module navigation IDs. A granted contribution is recorded as `pending-renderer`; it is not inserted into the React navigation or rendered because an external page renderer is not available yet.
+- Server route declarations must stay under `/api/modules/<module-id>`. Method/path collisions are rejected. A granted declaration is recorded as `pending-handler`; no Express route is mounted.
+- Agent tool names are namespaced as `<module-id>.<tool-name>`. A granted declaration is recorded as `pending-executor`; it is not added to model function-calling schemas and cannot be invoked. A tool-specific `permissionKey` is enforced in addition to `agent.tools`.
+- Configuration namespaces use the existing revisioned Configuration Manager, stored under `MODULES/configuration`, with a module scope (`moduleId` + `namespace`). Defaults initialize a namespace only when no saved document exists. The module namespace schema version is checked on every access. Reads require `configuration.read`; writes require both `configuration.read` and `configuration.write`. Existing revisions and optimistic concurrency checks are retained.
+- Module API declarations cannot disable authentication.
+
+The authenticated `GET /api/modules` endpoint exposes module metadata, contribution adapter statuses, and diagnostics without exposing module filesystem roots or configuration values.
+
 ## Execution boundary
 
-`entry.client` and `entry.server` are declarations only. Stage 1 never imports, evaluates, spawns, or otherwise executes module code. Contributions are readable from ModuleRegistry but are not connected to the existing UI, server route, agent tool, or configuration systems.
+`entry.client` and `entry.server` remain declarations only. No module JavaScript is imported, evaluated, spawned, or executed. The adapter statuses `pending-renderer`, `pending-handler`, and `pending-executor` are explicit gaps, not active runtime capabilities.
 
-This foundation is not a sandbox and is not approval to execute external code. Stage 2 adapters, execution isolation, module installation/update flows, and the public catalog are not implemented.
+This foundation is not a sandbox and is not approval to execute external code. A later runtime stage must define isolated execution, constrained RPC, permission enforcement at each call, and revocation before module code can run.
