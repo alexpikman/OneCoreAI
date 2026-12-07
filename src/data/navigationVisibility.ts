@@ -51,6 +51,7 @@ export const LEFT_MENU_VISIBILITY: VisibilityGroup[] = [
       { id: 'item.security', label: 'Безопасность' },
       { id: 'item.system', label: 'Система' },
       { id: 'item.updates', label: 'Обновления' },
+      { id: 'item.storage', label: 'Хранение данных' },
     ]},
     { id: 'group.integrations', label: 'Интеграции', children: [
       { id: 'item.terminal', label: 'Терминал' },

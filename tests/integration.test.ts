@@ -255,14 +255,23 @@ test('GGUF model directory follows the active profile and expands user paths', (
   assert.equal(expandUserPath('~/.onecoreai/models'), path.join(os.homedir(), '.onecoreai', 'models'));
 });
 
-test('fresh application data uses the OneCore_AI profile by default', () => {
+test('fresh application data defaults to a DATA directory beside each project copy', () => {
   const configuredHome = process.env.ONECORE_HOME;
+  const configuredDataDir = process.env.ONECORE_DATA_DIR;
+  const configuredAppRoot = process.env.ONECORE_APP_ROOT;
+  const testAppRoot = path.join(tempOneCoreHome, 'project-copy', 'OneCoreAI');
   try {
     delete process.env.ONECORE_HOME;
-    assert.equal(getOneCoreHome(), path.join(os.homedir(), 'OneCore_AI'));
+    delete process.env.ONECORE_DATA_DIR;
+    process.env.ONECORE_APP_ROOT = testAppRoot;
+    assert.equal(getOneCoreHome(), path.join(path.dirname(testAppRoot), 'DATA'));
   } finally {
     if (configuredHome === undefined) delete process.env.ONECORE_HOME;
     else process.env.ONECORE_HOME = configuredHome;
+    if (configuredDataDir === undefined) delete process.env.ONECORE_DATA_DIR;
+    else process.env.ONECORE_DATA_DIR = configuredDataDir;
+    if (configuredAppRoot === undefined) delete process.env.ONECORE_APP_ROOT;
+    else process.env.ONECORE_APP_ROOT = configuredAppRoot;
   }
 });
 
@@ -449,7 +458,7 @@ test('page-level navigation shares the primary catalog and resolves active desti
       'Журналы',
     ],
   );
-  assert.deepEqual(NAV_GROUPS.map((group) => group.items.length), [1, 6, 3, 3, 3, 5, 8, 4, 3]);
+  assert.deepEqual(NAV_GROUPS.map((group) => group.items.length), [1, 6, 3, 3, 3, 6, 8, 4, 3]);
   for (const group of NAV_GROUPS) {
     assert.ok(group.items.length <= 8, `Group ${group.id} exceeds 8 items`);
   }
@@ -1785,7 +1794,7 @@ test('settings can be saved and loaded from the local settings store', async () 
     systemConfig: {
       providerRequestTimeoutMs: 30000,
       providerStreamIdleTimeoutMs: 60000,
-      agentOperationTimeoutMs: 120000,
+      agentOperationTimeoutMs: 300000,
       modelFallbackAttempts: 5,
       maxToolRounds: 6,
       maxToolCalls: 12,
