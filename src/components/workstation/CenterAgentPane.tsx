@@ -34,6 +34,8 @@ import { ONECORE_SLASH_COMMANDS } from '../../data/oneCoreSeed';
 import { useOneCoreStore } from '../../store/useOneCoreStore';
 import { apiFetch } from '../../utils/apiFetch';
 import { SystemTrayControl } from '../layout/SystemTrayControl';
+import { useNavigationFacade } from '../../store/facades';
+import { isNavigationVisibilityEnabled } from '../../data/navigationVisibility';
 import { cn } from '../../utils/cn';
 import { grantScopedSideEffectClickApproval } from '../../utils/sideEffectApproval';
 import { estimateChatMessagesTokens, estimateTextTokens, recommendContextSize } from '../../utils/tokenEstimator';
@@ -220,6 +222,8 @@ interface CenterAgentPaneProps {
 }
 
 export const CenterAgentPane: React.FC<CenterAgentPaneProps> = ({ onToggleInspector, mobileInspectorOpen = false }) => {
+  const { navigationVisibility } = useNavigationFacade();
+  const showMonitor = isNavigationVisibilityEnabled(navigationVisibility, 'right.quick-actions.tray');
   const {
     projects,
     activeProjectId,
@@ -772,7 +776,7 @@ export const CenterAgentPane: React.FC<CenterAgentPaneProps> = ({ onToggleInspec
                 <span className="font-medium text-zinc-900 dark:text-zinc-100 truncate">
                   {activeProject.name}
                 </span>
-                <SystemTrayControl />
+                {showMonitor && <SystemTrayControl />}
               </div>
             ) : (
               <button
