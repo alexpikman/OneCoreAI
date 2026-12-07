@@ -300,10 +300,10 @@ export default class OneCoreTestReporter extends Transform {
           const nesting = typeof data.nesting === 'number' ? data.nesting : 0;
           if (nesting === 0) {
             this.#counter += 1;
-            this.#activeTests.push({
-              num: this.#counter,
-              name: data.name ?? `Unnamed test ${this.#counter}`,
-            });
+            const name = data.name ?? `Unnamed test ${this.#counter}`;
+            this.#activeTests.push({ num: this.#counter, name });
+            const label = this.#testNames.get(name) ?? `Проверка: ${name}`;
+            this.push(`▶ ${formatTestNumber(this.#counter)} | ${label}\\n`);
           }
           break;
         }
@@ -336,6 +336,14 @@ export default class OneCoreTestReporter extends Transform {
             if (status === 'FAIL') this.#failedTestNumbers.push(formatTestNumber(num));
           } else if (data.details?.type === 'suite') {
             this.#takeActiveTest(data.name);
+          }
+          break;
+        }
+
+        case 'test:diagnostic': {
+          const message = event.data?.message;
+          if (typeof message === 'string' && message.trim()) {
+            this.push(`\\n${message.trim()}\\n`);
           }
           break;
         }
