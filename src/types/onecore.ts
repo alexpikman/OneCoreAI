@@ -703,7 +703,7 @@ export interface Checkpoint {
   label: string;
   timestamp: string;
   actionSummary: string;
-  filesSnapshot: Record<string, string>;
+  filesSnapshot: Record<string, string | null>;
 }
 
 export interface DiffProposal {
