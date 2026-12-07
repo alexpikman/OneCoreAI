@@ -1225,13 +1225,12 @@ export const OCC_CORE_MODULE_GROUPS: OccCoreModuleGroup[] = [
   {
     id: 'docs-platform',
     title: 'Документация, схемы и платформенные модули',
-    subtitle: 'Архитектурные спецификации, JSON Schema, Tauri и Designer',
+    subtitle: 'Архитектурные спецификации, JSON Schema и Tauri',
     modules: [
       { name: 'SYSTEM_MAP.md', path: 'docs/architecture/SYSTEM_MAP.md', role: 'Архитектурная карта системы', criticality: 'high' },
       { name: 'docs/README.md', path: 'docs/README.md', role: 'Входной индекс базы знаний проекта', criticality: 'high' },
       { name: 'docs/knowledge/README.md', path: 'docs/knowledge/README.md', role: 'Регламент базы знаний и ролей', criticality: 'high' },
       { name: 'tauri.conf.json', path: 'src-tauri/tauri.conf.json', role: 'Конфигурация настольной оболочки Tauri', criticality: 'medium' },
-      { name: 'designer/index.html', path: 'designer/index.html', role: 'Входная точка приложения Дизайнера UI', criticality: 'medium' },
     ],
   },
 ];

@@ -11776,7 +11776,7 @@ test('CenterAgentPane collapses agent actions by default and implements wheel-aw
   assert.match(paneSource, /onScroll=\{handleChatScroll\}/);
 });
 
-test('shared contracts decouple server module-system, configurationManager, and Designer from src/', () => {
+test('shared contracts decouple server module-system and configurationManager from src/', () => {
   const adaptersSource = fs.readFileSync(
     path.join(process.cwd(), 'server', 'module-system', 'moduleContributionAdapters.ts'),
     'utf-8',
@@ -11785,14 +11785,8 @@ test('shared contracts decouple server module-system, configurationManager, and 
     path.join(process.cwd(), 'server', 'configurationManager.ts'),
     'utf-8',
   );
-  const designerAppSource = fs.readFileSync(
-    path.join(process.cwd(), 'designer', 'src', 'App.tsx'),
-    'utf-8',
-  );
-
   assert.doesNotMatch(adaptersSource, /\.\.\/src\//);
   assert.doesNotMatch(configManagerSource, /\.\.\/src\//);
-  assert.doesNotMatch(designerAppSource, /\.\.\/src\//);
   assert.ok(BUILTIN_COMPONENT_REGISTRY.length > 0);
   assert.equal(BUILTIN_COMPONENT_REGISTRY, SHARED_COMPONENT_REGISTRY);
   assert.equal(validateDashboardLayout, sharedValidateDashboardLayout);
