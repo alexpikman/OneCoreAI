@@ -72,7 +72,7 @@ export const ModelSwitcherModal: React.FC = () => {
     { label: 'Поиск системных файлов llama-server…', state: 'pending' },
     { label: 'Проверка установленных компонентов llama-server…', state: 'pending' },
     { label: 'Проверка состояния сервера…', state: 'pending' },
-    { label: 'Запуск llama-server…', state: 'pending' },
+    { label: 'Проверка готовности к запуску…', state: 'pending' },
   ]);
 
   const inspectLlamaServer = useCallback(async () => {
@@ -143,44 +143,12 @@ export const ModelSwitcherModal: React.FC = () => {
         detail: running ? 'Сервер запущен и отвечает.' : 'Сервер остановлен.',
       });
 
-      updateStep(4, { state: 'checking' });
-      if (!running && checks.downloaded === true && installed) {
-        await refreshLocalModels();
-        const state = useOneCoreStore.getState();
-        const llamaProvider = state.freeProviders.find((provider) => provider.kind === 'llama-cpp');
-        const selectedModel = llamaProvider?.selectedModel?.trim().toLowerCase();
-        const readyModels = state.localModels.filter((model) =>
-          model.status === 'ready'
-          && model.sourceType !== 'ollama'
-          && model.filename.toLowerCase().endsWith('.gguf'),
-        );
-        const readyModel = readyModels.find((model) =>
-          selectedModel && [model.filename, model.name, model.localPath].some((value) => {
-            const normalized = value.replace(/\\/g, '/').toLowerCase();
-            return normalized === selectedModel || normalized.endsWith(`/${selectedModel.replace(/\\/g, '/')}`);
-          }),
-        ) ?? readyModels.find((model) => model.id === state.activeModelId);
-        if (readyModel) {
-          const startResponse = await apiFetch('/api/models/llama-cpp/start', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({}),
-          });
-          const startData = await startResponse.json() as { ok?: boolean; status?: string; error?: string };
-          if (!startResponse.ok || !startData.ok || startData.status !== 'ready') {
-            throw new Error(startData.error || 'Автоматический запуск llama-server не подтвердил готовность.');
-          }
-          running = true;
-          updateStep(4, { state: 'success', detail: 'Сервер автоматически запущен.' });
-        } else {
-          updateStep(4, { state: 'error', detail: 'Нет выбранной готовой GGUF-модели для запуска.' });
-        }
-      } else {
-        updateStep(4, {
-          state: 'success',
-          detail: running ? 'Запуск не требуется: сервер уже работает.' : 'Запуск пропущен: runtime не скачан или не установлен.',
-        });
-      }
+      updateStep(4, {
+        state: 'success',
+        detail: running
+          ? 'Сервер уже работает.'
+          : 'Проверка завершена. Для запуска используйте кнопку «Запуск».',
+      });
 
       setLlamaChecks({
         downloaded: checks.downloaded === true,
