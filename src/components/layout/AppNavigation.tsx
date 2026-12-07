@@ -438,47 +438,50 @@ export const AppNavigation: React.FC = () => {
                   const popupOpen = popupGroupId === group.id;
 
                   return (
-                    <div key={group.id} className={cn("flex items-center gap-1", isDirectChatGroup && "rounded-xl border border-zinc-200/80 bg-white/70 p-1.5 dark:border-zinc-800 dark:bg-zinc-900/60")}>
-                    <button
-                      type="button"
-                      data-nav-group-trigger="true"
-                      onClick={(event) => {
-                        if (directChatItem) {
-                          handleSelectNavItem(directChatItem);
-                          setPopupGroupId(null);
-                          return;
-                        }
-                        const rect = event.currentTarget.getBoundingClientRect();
-                        setPopupAnchor({ top: rect.top, left: rect.left, width: rect.width });
-                        setActiveNavGroup(group.id);
-                        setPopupGroupId((current) => (current === group.id ? null : group.id));
-                      }}
-                      title={group.label}
-                      aria-label={group.label}
-                      aria-haspopup={isDirectChatGroup ? undefined : 'menu'}
-                      aria-expanded={isDirectChatGroup ? undefined : popupOpen}
-                      className={cn(
-                        'h-8.5 px-2.5 lg:px-3 inline-flex items-center gap-2 rounded-xl text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/70 focus-visible:ring-offset-2 dark:focus-visible:ring-offset-zinc-950',
-                        isDirectChatGroup ? 'flex-1 rounded-lg' : 'w-full',
-                        mobileExpanded ? 'justify-between' : 'justify-center lg:justify-between',
-                        active || popupOpen
-                          ? 'bg-white text-blue-600 shadow-sm ring-2 ring-zinc-200/80 dark:bg-zinc-800 dark:text-blue-400 dark:ring-zinc-700'
-                          : 'text-zinc-600 hover:bg-white/70 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800/70 dark:hover:text-zinc-100',
-                      )}
-                    >
-                      <span className={cn('inline-flex min-w-0 items-center gap-2', mobileExpanded ? 'justify-start' : 'justify-center lg:justify-start')}>
-                        {showGroupIcon && (
-                          <NavTablerIcon
-                            name={group.icon}
-                            className={cn('h-4 w-4 shrink-0', active || popupOpen ? 'text-blue-600 dark:text-blue-400' : 'text-zinc-400')}
-                          />
+                    <div key={group.id} className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        data-nav-group-trigger="true"
+                        onClick={(event) => {
+                          const rect = event.currentTarget.getBoundingClientRect();
+                          setPopupAnchor({ top: rect.top, left: rect.left, width: rect.width });
+                          setActiveNavGroup(group.id);
+                          setPopupGroupId((current) => (current === group.id ? null : group.id));
+                        }}
+                        title={group.label}
+                        aria-label={group.label}
+                        aria-haspopup="menu"
+                        aria-expanded={popupOpen}
+                        className={cn(
+                          'h-8.5 px-2.5 lg:px-3 inline-flex items-center gap-2 rounded-xl text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/70 focus-visible:ring-offset-2 dark:focus-visible:ring-offset-zinc-950',
+                          'w-full',
+                          mobileExpanded ? 'justify-between' : 'justify-center lg:justify-between',
+                          active || popupOpen
+                            ? 'bg-white text-blue-600 shadow-sm ring-2 ring-zinc-200/80 dark:bg-zinc-800 dark:text-blue-400 dark:ring-zinc-700'
+                            : 'text-zinc-600 hover:bg-white/70 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800/70 dark:hover:text-zinc-100',
                         )}
-                        {showGroupLabel && (
-                          <span className={cn('truncate', mobileExpanded ? 'inline' : 'hidden lg:inline')}>
-                            {group.label}
-                          </span>
-                        )}
-                      </span>
+                      >
+                        <span className={cn('inline-flex min-w-0 items-center gap-2', mobileExpanded ? 'justify-start' : 'justify-center lg:justify-start')}>
+                          {showNav(`group.${group.id}.icon`) && (
+                            <NavTablerIcon
+                              name={group.icon}
+                              className={cn('h-4 w-4 shrink-0', active || popupOpen ? 'text-blue-600 dark:text-blue-400' : 'text-zinc-400')}
+                            />
+                          )}
+                          {showNav(`group.${group.id}.label`) && (
+                            <span className={cn('truncate', mobileExpanded ? 'inline' : 'hidden lg:inline')}>
+                              {group.label}
+                            </span>
+                          )}
+                        </span>
+                        <ChevronRight
+                          className={cn(
+                            'h-3.5 w-3.5 shrink-0 transition-transform',
+                            mobileExpanded ? 'block' : 'hidden lg:block',
+                            popupOpen ? 'text-blue-500 translate-x-0.5' : 'text-zinc-400',
+                          )}
+                        />
+                      </button>
                     </div>
                   );
                 })}
