@@ -307,7 +307,7 @@ export const AppNavigation: React.FC = () => {
               )}
             </div>
           </div>
-          <div className="mt-3 flex items-center justify-center gap-2 border-t border-zinc-200 pt-3 dark:border-zinc-800">
+          <div className={cn('mt-3 flex items-center justify-center gap-2 border-t border-zinc-200 pt-3 dark:border-zinc-800', !mobileExpanded && 'hidden lg:flex')}>
             {showNav('nav.ai-settings') && showNav('nav.ai-settings.icon') && (
               <button
                 type="button"
@@ -423,7 +423,7 @@ export const AppNavigation: React.FC = () => {
                         }}
                         title="Новый чат"
                         aria-label="Создать новый чат"
-                        className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-zinc-500 transition-colors hover:bg-white/70 hover:text-blue-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/70 dark:text-zinc-400 dark:hover:bg-zinc-800/70 dark:hover:text-blue-400"
+                        className={cn('h-8 w-8 shrink-0 items-center justify-center rounded-lg text-zinc-500 transition-colors hover:bg-white/70 hover:text-blue-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/70 dark:text-zinc-400 dark:hover:bg-zinc-800/70 dark:hover:text-blue-400', mobileExpanded ? 'inline-flex' : 'hidden lg:inline-flex')}
                       >
                         <MessageSquarePlus className="h-4 w-4" />
                       </button>
