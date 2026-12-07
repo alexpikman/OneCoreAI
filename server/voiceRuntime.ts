@@ -2,7 +2,6 @@ import { execFile } from 'child_process';
 import crypto from 'crypto';
 import fs from 'fs';
 import net from 'net';
-import os from 'os';
 import path from 'path';
 import { promisify } from 'util';
 import type {
@@ -542,7 +541,7 @@ export async function transcribeAudioBuffer(input: {
     );
   }
 
-  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'onecore-stt-'));
+  const tempDir = fs.mkdtempSync(path.join(ensureOneCoreDirs().tempDir, 'onecore-stt-'));
   const audioPath = path.join(tempDir, `input-${crypto.randomBytes(4).toString('hex')}.wav`);
   try {
     fs.writeFileSync(audioPath, input.audioBuffer);
@@ -687,7 +686,7 @@ export async function synthesizeSpeechAudio(input: {
     );
   }
 
-  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'onecore-tts-'));
+  const tempDir = fs.mkdtempSync(path.join(ensureOneCoreDirs().tempDir, 'onecore-tts-'));
   const outputPath = path.join(tempDir, `speech-${crypto.randomBytes(4).toString('hex')}.wav`);
   try {
     const lengthScale = Number((1 / Math.max(0.7, Math.min(1.5, speed))).toFixed(2));

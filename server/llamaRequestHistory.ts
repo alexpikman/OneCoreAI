@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { getOneCoreHome } from './paths';
+import { getLlamaRequestHistoryPath } from './paths';
 
 export interface LlamaRuntimeUsageSnapshot {
   activeSlots: number;
@@ -33,7 +33,7 @@ export interface LlamaRequestRecord {
 const MAX_RECORDS = 1000;
 
 function historyPath(): string {
-  return path.join(getOneCoreHome(), 'llama-request-history.json');
+  return getLlamaRequestHistoryPath();
 }
 
 function readHistory(): LlamaRequestRecord[] {

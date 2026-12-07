@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import os from 'os';
 import os from 'node:os';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
@@ -7,7 +8,7 @@ import { promisify } from 'node:util';
 import { pipeline } from 'node:stream/promises';
 import { Readable, Transform } from 'node:stream';
 import type { VoiceEngineInstallStatus, VoiceInstallOperationProgress } from '../src/types/onecore';
-import { ensureOneCoreDirs, getOneCoreHome } from './paths';
+import { getVoiceRuntimeDir } from './paths';
 import { saveVoiceConfigPatch } from './settingsManager';
 
 const execFileAsync = promisify(execFile);
@@ -59,15 +60,7 @@ export function getVoiceInstallOperationProgress(): VoiceInstallOperationProgres
 }
 
 export function getVoiceRuntimeRoot(): string {
-  const explicitHome = process.env.ONECORE_HOME?.trim();
-  if (explicitHome) {
-    return path.join(getOneCoreHome(), 'runtimes', 'voice');
-  }
-  if (process.platform === 'win32') {
-    const base = process.env.LOCALAPPDATA?.trim() || path.join(os.homedir(), 'AppData', 'Local');
-    return path.join(base, 'OneCoreAI', 'runtimes', 'voice');
-  }
-  return path.join(ensureOneCoreDirs().home, 'runtimes', 'voice');
+  return getVoiceRuntimeDir();
 }
 
 function findExecutableInDir(root: string, candidateNames: Set<string>): string | null {

@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { getInstallersDir } from './paths';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { pipeline } from 'node:stream/promises';
@@ -51,8 +52,7 @@ const config: Record<LocalAiAppId, {
 };
 
 function getInstallerPath(app: LocalAiAppId): string {
-  const base = process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local');
-  return path.join(base, 'OneCoreAI', 'installers', app, config[app].fileName);
+  return path.join(getInstallersDir(), app, config[app].fileName);
 }
 
 function assertAppId(value: string): asserts value is LocalAiAppId {

@@ -141,7 +141,7 @@ const idempotencyCache = new Map<string, CachedIdempotentEntry>();
 let loadedIdempotencyPath: string | null = null;
 
 function getIdempotencyFilePath(): string {
-  return path.join(ensureOneCoreDirs().home, 'control-layer-idempotency.json');
+  return path.join(ensureOneCoreDirs().databaseDir, 'control-layer-idempotency.json');
 }
 
 function ensureIdempotencyLoaded(): void {

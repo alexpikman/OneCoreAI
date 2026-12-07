@@ -251,15 +251,15 @@ test('agent journal accepts structured trace metadata while retaining ordinary e
 });
 
 test('GGUF model directory follows the active profile and expands user paths', () => {
-  assert.equal(getDefaultModelsDir(), path.join(getOneCoreHome(), 'models'));
+  assert.equal(getDefaultModelsDir(), path.join(getOneCoreHome(), 'MODELS'));
   assert.equal(expandUserPath('~/.onecoreai/models'), path.join(os.homedir(), '.onecoreai', 'models'));
 });
 
-test('fresh application data uses the ~/.onecoreai profile by default', () => {
+test('fresh application data uses the OneCore_AI profile by default', () => {
   const configuredHome = process.env.ONECORE_HOME;
   try {
     delete process.env.ONECORE_HOME;
-    assert.equal(getOneCoreHome(), path.join(os.homedir(), '.onecoreai'));
+    assert.equal(getOneCoreHome(), path.join(os.homedir(), 'OneCore_AI'));
   } finally {
     if (configuredHome === undefined) delete process.env.ONECORE_HOME;
     else process.env.ONECORE_HOME = configuredHome;
@@ -1109,7 +1109,7 @@ test('agent journal flush persists the latest version of an updated event', asyn
   });
   await flushAgentJournal();
 
-  const journalPath = path.join(tempOneCoreHome, 'logs', 'agent-journal.json');
+  const journalPath = path.join(tempOneCoreHome, 'LOGS', 'agent-journal.json');
   const persistedEvents = JSON.parse(fs.readFileSync(journalPath, 'utf-8')) as Array<{
     id: string;
     status: string;
@@ -1328,7 +1328,7 @@ test('personal notes API creates, updates, persists and deletes notes', async ()
   assert.equal(updated.data.note.title, 'Updated note');
   assert.equal(updated.data.note.content, 'Saved content');
 
-  const manifestPath = path.join(tempOneCoreHome, 'notes.json');
+  const manifestPath = path.join(tempOneCoreHome, 'DATABASE', 'notes.json');
   const persisted = JSON.parse(fs.readFileSync(manifestPath, 'utf-8')) as {
     notes: Array<{ id: string; title: string; content: string }>;
   };
@@ -1793,7 +1793,7 @@ test('settings can be saved and loaded from the local settings store', async () 
     security: { cloudFallbackConfigured: false, githubTokenConfigured: false },
   });
   assert.equal(loaded.data.savedAt, saved.data.savedAt);
-  const persistedFile = fs.readFileSync(path.join(tempOneCoreHome, 'settings.json'), 'utf-8');
+  const persistedFile = fs.readFileSync(path.join(tempOneCoreHome, 'SETTINGS', 'settings.json'), 'utf-8');
   assert.equal(persistedFile.includes(providerKey), false);
   assert.equal(persistedFile.includes(gatewayToken), false);
 });
@@ -4242,7 +4242,7 @@ test('configuration documents reject cyclic object graphs before cloning', () =>
 test('configuration manager applies revisions, rejects stale drafts and restores history safely', async () => {
   const scope = { type: 'project' as const, projectId: `designer-test-${crypto.randomUUID()}` };
   const scopeKey = crypto.createHash('sha256').update(scope.projectId).digest('hex');
-  const storageRoot = path.join(tempOneCoreHome, 'designer-configurations');
+  const storageRoot = path.join(tempOneCoreHome, 'SETTINGS', 'designer-configurations');
 
   try {
     const base = createConfigurationDocument(scope, { layout: { columns: 3 } });
@@ -4278,7 +4278,7 @@ test('configuration manager applies revisions, rejects stale drafts and restores
 test('configuration manager serializes concurrent applies against the same base revision', async () => {
   const scope = { type: 'project' as const, projectId: `designer-race-${crypto.randomUUID()}` };
   const scopeKey = crypto.createHash('sha256').update(scope.projectId).digest('hex');
-  const storageRoot = path.join(tempOneCoreHome, 'designer-configurations');
+  const storageRoot = path.join(tempOneCoreHome, 'SETTINGS', 'designer-configurations');
 
   try {
     const base = createConfigurationDocument(scope, { value: 0 });
@@ -4301,7 +4301,7 @@ test('configuration manager serializes concurrent applies against the same base 
 test('Designer configuration API requires approval and exposes revision history and restore', async () => {
   const scope = { type: 'project' as const, projectId: `designer-api-${crypto.randomUUID()}` };
   const scopeKey = crypto.createHash('sha256').update(scope.projectId).digest('hex');
-  const storageRoot = path.join(tempOneCoreHome, 'designer-configurations');
+  const storageRoot = path.join(tempOneCoreHome, 'SETTINGS', 'designer-configurations');
 
   try {
     const created = await jsonReq<{
@@ -4659,7 +4659,7 @@ test('navigation layout schema rejects missing, duplicate, unknown and remapped 
 test('configuration manager refuses to persist invalid appearance tokens', async () => {
   const scope = { type: 'project' as const, projectId: `designer-invalid-appearance-${crypto.randomUUID()}` };
   const scopeKey = crypto.createHash('sha256').update(scope.projectId).digest('hex');
-  const storageRoot = path.join(tempOneCoreHome, 'designer-configurations');
+  const storageRoot = path.join(tempOneCoreHome, 'SETTINGS', 'designer-configurations');
   const invalidAppearance = {
     ...DEFAULT_APPEARANCE_TOKENS,
     opacity: { ...DEFAULT_APPEARANCE_TOKENS.opacity, panel: 2 },
@@ -4681,7 +4681,7 @@ test('configuration manager refuses to persist invalid appearance tokens', async
 test('configuration manager refuses to persist an invalid navigation layout', async () => {
   const scope = { type: 'project' as const, projectId: `designer-invalid-nav-${crypto.randomUUID()}` };
   const scopeKey = crypto.createHash('sha256').update(scope.projectId).digest('hex');
-  const storageRoot = path.join(tempOneCoreHome, 'designer-configurations');
+  const storageRoot = path.join(tempOneCoreHome, 'SETTINGS', 'designer-configurations');
   const base = createConfigurationDocument(scope, {});
   const draft = createConfigurationDraft(base, {
     navigation: { schemaVersion: 1, groups: [] },
@@ -8660,7 +8660,7 @@ test('P0: approval tickets reject legacy bypasses, forged/mismatched scope/resou
     assert.equal(fs.readFileSync(path.join(workdir, 'ticket-ok.txt'), 'utf-8'), 'single-use ok\n');
 
     const safeProjectId = projectId.replace(/[^a-zA-Z0-9._-]+/g, '_');
-    const actionLogPath = path.join(getOneCoreHome(), 'logs', `${safeProjectId}.json`);
+    const actionLogPath = path.join(getOneCoreHome(), 'LOGS', `${safeProjectId}.json`);
     const lockfilePath = `${actionLogPath}.workspace-lock`;
     const lockHolder = spawn(process.execPath, [
       '-e',
@@ -10333,7 +10333,7 @@ test('Control Layer persists idempotency cache to disk across resets and instrum
     assert.equal(firstWrite.ok, true);
     assert.equal(firstWrite.idempotentReplay, false);
 
-    const idemFilePath = path.join(getOneCoreHome(), 'control-layer-idempotency.json');
+    const idemFilePath = path.join(getOneCoreHome(), 'DATABASE', 'control-layer-idempotency.json');
     assert.equal(fs.existsSync(idemFilePath), true, 'Idempotency file must persist under ONECORE_HOME');
 
     // Clear in-memory cache (resetting loaded path tracking as well) and verify disk reload replays

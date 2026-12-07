@@ -9,8 +9,8 @@
 param(
     [string]$Repo = "alexpikman/OneCoreAI",
     [string]$Branch = "main",
-    [string]$AppDir = "$env:LOCALAPPDATA\OneCoreAI\app",
-    [string]$ModelsDir = "$env:USERPROFILE\.onecoreai\models",
+    [string]$AppDir = "$env:USERPROFILE\OneCore_AI",
+    [string]$ModelsDir = "$env:USERPROFILE\OneCore_AI\MODELS",
     [ValidateSet("auto", "cuda", "vulkan", "cpu")]
     [string]$GpuBackend = "auto",
     [string]$GitHubToken = $env:GITHUB_TOKEN,
@@ -98,8 +98,8 @@ Write-Host "=========================================================" -Foregrou
 Write-Host "Репозиторий: https://github.com/$Repo (ветка: $Branch)" -ForegroundColor Gray
 
 # 1. Создание локальных каталогов
-Write-Step "1/5. Подготовка каталогов %USERPROFILE%\.onecoreai\models и %LOCALAPPDATA%\OneCoreAI"
-$BinDir = "$env:LOCALAPPDATA\OneCoreAI\bin"
+Write-Step "1/5. Подготовка единого каталога %USERPROFILE%\OneCore_AI"
+$BinDir = Join-Path $AppDir "BIN"
 New-Item -ItemType Directory -Force -Path $ModelsDir, $BinDir, $AppDir | Out-Null
 
 # 2. Проверка и установка Microsoft Edge WebView2 Runtime
@@ -273,9 +273,9 @@ if (-not $extractedRoot) {
     throw "Не удалось найти распакованную папку репозитория внутри архива."
 }
 
-$projectDir = Join-Path $AppDir "repo"
+$projectDir = Join-Path $AppDir "OneCoreAI"
 if (Test-Path $projectDir) {
-    Remove-Item $projectDir -Recurse -Force -ErrorAction SilentlyContinue
+    throw "Папка $projectDir уже существует. Установщик не будет удалять или перезаписывать её."
 }
 Move-Item -Path $extractedRoot.FullName -Destination $projectDir -Force
 Remove-Item $stageDir -Recurse -Force -ErrorAction SilentlyContinue
@@ -289,7 +289,7 @@ try {
 }
 
 # Создаём удобный запускатель (Рабочий стол + Меню Пуск)
-$launcherCmd = "$env:LOCALAPPDATA\OneCoreAI\Start-ONE-CORE-AI.cmd"
+$launcherCmd = Join-Path $AppDir "Start-ONE-CORE-AI.cmd"
 $launcherBody = @"
 @echo off
 title ONE CORE AI

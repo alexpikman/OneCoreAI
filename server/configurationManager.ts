@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
-import { getOneCoreHome } from './paths';
+import { getDesignerConfigurationsDir } from './paths';
 import { migrateNavigationLayout, validateNavigationLayout } from '../src/data/navigationLayout';
 import { validateAppearanceTokens } from '../src/data/appearanceTokens';
 import {
@@ -30,7 +30,7 @@ function scopeKey(scope: ConfigurationScope): string {
 }
 
 function storagePaths(scope: ConfigurationScope): { current: string; history: string } {
-  const root = path.join(getOneCoreHome(), 'designer-configurations');
+  const root = getDesignerConfigurationsDir();
   const key = scopeKey(scope);
   return {
     current: path.join(root, 'current', `${key}.json`),

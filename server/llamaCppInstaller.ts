@@ -1,12 +1,12 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { pipeline } from 'node:stream/promises';
 import { Readable, Transform } from 'node:stream';
 import { readInternalAppSettings, saveAppSettings } from './settingsManager';
+import { getLlamaCppRuntimeDir } from './paths';
 
 const execFileAsync = promisify(execFile);
 const RELEASES_API = 'https://api.github.com/repos/ggml-org/llama.cpp/releases?per_page=10';
@@ -116,11 +116,7 @@ export interface LlamaCppInstallResult {
 }
 
 function getRuntimeRoot(): string {
-  const localAppData = process.env.LOCALAPPDATA?.trim();
-  const base = process.platform === 'win32'
-    ? (localAppData || path.join(os.homedir(), 'AppData', 'Local'))
-    : path.join(os.homedir(), '.onecoreai');
-  return path.join(base, 'OneCoreAI', 'runtimes', 'llama.cpp');
+  return getLlamaCppRuntimeDir();
 }
 
 function validAsset(asset: ReleaseAsset | undefined): asset is ReleaseAsset {

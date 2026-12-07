@@ -2,12 +2,12 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { TokenUsageHistoryEntry } from '../src/types/onecore';
-import { getOneCoreHome } from './paths';
+import { getTokenHistoryPath } from './paths';
 
 const MAX_TOKEN_HISTORY_RECORDS = 500;
 
 function tokenHistoryPath(): string {
-  return path.join(getOneCoreHome(), 'token-usage-history.json');
+  return getTokenHistoryPath();
 }
 
 function readTokenHistoryFile(): TokenUsageHistoryEntry[] {
