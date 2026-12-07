@@ -5388,9 +5388,9 @@ test('Project folders: information roots are readable and remain read-only', asy
     projectId = createRes.data.project.id;
     const files = listProjectFiles(projectId);
     assert.ok(files.some((file) => file.path === 'same.ts'));
-    assert.ok(files.some((file) => file.path === '@info-1/same.ts'));
-    assert.equal(readProjectFile(projectId, '@info-1/same.ts').content, 'information');
-    assert.throws(() => writeProjectFile(projectId, '@info-1/new.ts', 'blocked', 'test write', null), /только для чтения/i);
+    assert.ok(files.some((file) => file.path === '@info-1::same.ts'));
+    assert.equal(readProjectFile(projectId, '@info-1::same.ts').content, 'information');
+    assert.throws(() => writeProjectFile(projectId, '@info-1::new.ts', 'blocked', 'test write', null), /только для чтения/i);
     assert.equal(fs.existsSync(path.join(infoDir, 'new.ts')), false);
   } finally {
     if (projectId) await jsonReqApproved(`/api/projects/${encodeURIComponent(projectId)}`, 'project.delete', projectId, { method: 'DELETE', body: JSON.stringify({}) });

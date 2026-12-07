@@ -301,26 +301,26 @@ function requireLocalProject(projectId: string): ProjectRecord {
 
 function resolveProjectReadTarget(project: ProjectRecord, relPath: string): { fullPath: string; displayPath: string } {
   const portablePath = relPath.replaceAll('\\', '/');
-  const infoMatch = /^@info-(\d+)\/(.+)$/i.exec(portablePath);
+  const infoMatch = /^@info-(\d+)::(.+)$/i.exec(portablePath);
   if (infoMatch) {
     const folderIndex = Number(infoMatch[1]) - 1;
     const infoRoot = project.folderPathinfo?.[folderIndex];
     if (!infoRoot) throw new Error(`Информационная папка @info-${folderIndex + 1} не подключена`);
-    return { fullPath: safeResolveInside(infoRoot, infoMatch[2]), displayPath: `@info-${folderIndex + 1}/${infoMatch[2]}` };
+    return { fullPath: safeResolveInside(infoRoot, infoMatch[2]), displayPath: `@info-${folderIndex + 1}::${infoMatch[2]}` };
   }
-  if (/^@info-\d+(?:\/|$)/i.test(portablePath)) throw new Error(`Некорректный путь информационной папки: ${relPath}`);
+  if (/^@info-\d+::/i.test(portablePath)) throw new Error(`Некорректный путь информационной папки: ${relPath}`);
   const fullPath = safeResolveInside(project.folderPath, relPath);
   return { fullPath, displayPath: path.relative(project.folderPath, fullPath).split(path.sep).join('/') };
 }
 
 function assertWritableProjectPath(relPath: string): void {
-  if (/^@info-\d+(?:\/|$)/i.test(relPath.replaceAll('\\', '/'))) {
+  if (/^@info-\d+::/i.test(relPath.replaceAll('\\', '/'))) {
     throw new Error('Информационные папки доступны только для чтения. Запись разрешена только в рабочую папку проекта.');
   }
 }
 export function listProjectFiles(projectId: string, maxFiles = 200): RealProjectFileInfo[] {
   const project = requireLocalProject(projectId);
-  const roots = [{ root: path.resolve(project.folderPath), prefix: '' }, ...(project.folderPathinfo ?? []).map((folder, index) => ({ root: path.resolve(folder), prefix: `@info-${index + 1}/` }))];
+  const roots = [{ root: path.resolve(project.folderPath), prefix: '' }, ...(project.folderPathinfo ?? []).map((folder, index) => ({ root: path.resolve(folder), prefix: `@info-${index + 1}::` }))];
   const results: RealProjectFileInfo[] = [];
 
   function walk(root: string, dir: string, prefix: string): void {

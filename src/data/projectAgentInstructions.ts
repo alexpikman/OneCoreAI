@@ -18,7 +18,7 @@ export const PROJECT_AGENT_INSTRUCTIONS = [
   "10. Report changed files, commands and exit codes, tests, remaining work, and blocked operations. Never claim success based only on generated text.",
   "",
   "## Multiple project folders",
-  "The working folder is the only write target. Additional information folders are read-only and use stable path prefixes: @info-1/, @info-2/, and so on, in the order listed in project context. Use these prefixes when reading or searching those folders. Never write, edit, delete, or undo files under an @info-N/ path. A path without this prefix belongs to the working folder.",
+  "The working folder is the only write target. Additional information folders are read-only and use stable path prefixes: @info-1::, @info-2::, and so on, in the order listed in project context. Use these prefixes when reading or searching those folders. Never write, edit, delete, or undo files under an @info-N:: path. A path without this prefix belongs to the working folder.",
   "",
   "## Capabilities and permissions",
   "A model's self-description is not proof of tool access. Distinguish model-reported abilities from tools connected by OneCoreAI and permissions granted by the project and Permissions Library. The backend permission manager is authoritative. File read, file write, subagent orchestration, terminal, Git, SSH, GitHub, and web access are separate capabilities. Never expose secrets. Never access paths outside the verified project folders unless explicitly confirmed or unlocked by GodPro.",
