@@ -9,6 +9,7 @@ export const MAX_TOOL_READ_CHARS = 24_000;
 export const MAX_HANDOFF_FILES = 8;
 export const MAX_HANDOFF_EXCERPT_CHARS = 16_000;
 export const MAX_WORKER_TOTAL_CHARS = 40_000;
+const SESSION_FILE_CONTENT_TTL_MS = 60 * 60 * 1000;
 
 export interface FragmentCacheInput {
   taskId: string;
@@ -30,9 +31,36 @@ interface CachedFragment extends FragmentCacheResult {
   expiresAt: number;
 }
 
+export interface SessionFileContentCacheInput {
+  sessionId: string;
+  scopeId: string;
+  normalizedPath: string;
+  version: string;
+  content: string;
+  contentHash: string;
+}
+
+export interface SessionFileContentCacheLookup {
+  status: 'hit' | 'miss' | 'stale';
+  content?: string;
+  contentHash?: string;
+  sizeBytes?: number;
+}
+
+interface CachedSessionFileContent {
+  identity: string;
+  version: string;
+  content: string;
+  contentHash: string;
+  sizeBytes: number;
+  expiresAt: number;
+}
+
 export class FragmentDeduplicationCache {
   private readonly entries = new Map<string, CachedFragment>();
   private readonly latestKeys = new Map<string, string>();
+  private readonly sessionFileEntries = new Map<string, CachedSessionFileContent>();
+  private sessionFileContentBytes = 0;
 
   constructor(
     private readonly maxEntries = 512,
@@ -85,6 +113,81 @@ export class FragmentDeduplicationCache {
     }
 
     return { content: input.content, contentHash, cacheHit: false };
+  }
+
+  getSessionFileContent(input: Pick<SessionFileContentCacheInput, 'sessionId' | 'scopeId' | 'normalizedPath' | 'version'>): SessionFileContentCacheLookup {
+    const normalizedPath = input.normalizedPath.replace(/\\/g, '/');
+    const identity = JSON.stringify([input.sessionId, input.scopeId, normalizedPath]);
+    const now = Date.now();
+    this.pruneSessionFileContent(now);
+    const cached = this.sessionFileEntries.get(identity);
+    if (!cached) return { status: 'miss' };
+    if (cached.version !== input.version) {
+      this.deleteSessionFileContent(identity);
+      return { status: 'stale' };
+    }
+    this.sessionFileEntries.delete(identity);
+    this.sessionFileEntries.set(identity, { ...cached, expiresAt: now + SESSION_FILE_CONTENT_TTL_MS });
+    return {
+      status: 'hit',
+      content: cached.content,
+      contentHash: cached.contentHash,
+      sizeBytes: cached.sizeBytes,
+    };
+  }
+
+  setSessionFileContent(input: SessionFileContentCacheInput): void {
+    if (!input.sessionId || !input.scopeId || !input.normalizedPath) return;
+    const sizeBytes = Buffer.byteLength(input.content, 'utf-8');
+    const maxSessionFileEntries = Math.min(this.maxEntries, 128);
+    const maxSessionFileContentBytes = 32 * 1024 * 1024;
+    if (sizeBytes > 2 * 1024 * 1024 || sizeBytes > maxSessionFileContentBytes) return;
+    const normalizedPath = input.normalizedPath.replace(/\\/g, '/');
+    const identity = JSON.stringify([input.sessionId, input.scopeId, normalizedPath]);
+    this.deleteSessionFileContent(identity);
+    this.sessionFileEntries.set(identity, {
+      identity,
+      version: input.version,
+      content: input.content,
+      contentHash: input.contentHash,
+      sizeBytes,
+      expiresAt: Date.now() + SESSION_FILE_CONTENT_TTL_MS,
+    });
+    this.sessionFileContentBytes += sizeBytes;
+    while (
+      this.sessionFileEntries.size > maxSessionFileEntries ||
+      this.sessionFileContentBytes > maxSessionFileContentBytes
+    ) {
+      const oldestIdentity = this.sessionFileEntries.keys().next().value;
+      if (!oldestIdentity) break;
+      this.deleteSessionFileContent(oldestIdentity);
+    }
+  }
+
+  invalidateSessionFileContent(sessionId: string, scopeId?: string, normalizedPath?: string): number {
+    let removed = 0;
+    for (const [identity] of this.sessionFileEntries) {
+      const [entrySessionId, entryScopeId, entryPath] = JSON.parse(identity) as string[];
+      if (entrySessionId !== sessionId) continue;
+      if (scopeId && entryScopeId !== scopeId) continue;
+      if (normalizedPath && entryPath !== normalizedPath.replace(/\\/g, '/')) continue;
+      this.deleteSessionFileContent(identity);
+      removed += 1;
+    }
+    return removed;
+  }
+
+  private deleteSessionFileContent(identity: string): void {
+    const cached = this.sessionFileEntries.get(identity);
+    if (!cached) return;
+    this.sessionFileEntries.delete(identity);
+    this.sessionFileContentBytes = Math.max(0, this.sessionFileContentBytes - cached.sizeBytes);
+  }
+
+  private pruneSessionFileContent(now: number): void {
+    for (const [identity, entry] of this.sessionFileEntries) {
+      if (entry.expiresAt <= now) this.deleteSessionFileContent(identity);
+    }
   }
 
   private pruneExpired(now: number): void {

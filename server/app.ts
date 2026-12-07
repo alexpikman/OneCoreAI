@@ -4661,6 +4661,10 @@ export function createApiApp(
 
   app.post('/api/agents/chat', async (req, res) => {
     const projectId = typeof req.body?.projectId === 'string' ? req.body.projectId.trim() : '';
+    const sessionIdHeader = req.header('X-OneCore-Session-Id');
+    const sessionId = sessionIdHeader && /^[a-zA-Z0-9._:-]{1,120}$/.test(sessionIdHeader)
+      ? sessionIdHeader
+      : undefined;
     const provider = req.body?.provider;
     const providerConnection = provider && typeof provider.providerId === 'string'
       ? await getProviderConnection(provider.providerId, provider.credentialScope === 'subagent' ? 'subagent' : 'primary', typeof provider.roleId === 'string' ? provider.roleId : undefined)
@@ -4719,6 +4723,7 @@ export function createApiApp(
     try {
       const result = await executeGeneralAgentTask({
         projectId,
+        sessionId,
         knowledgeRoot: path.join(rootDir, 'docs', 'knowledge'),
         mode,
         authorityMode,

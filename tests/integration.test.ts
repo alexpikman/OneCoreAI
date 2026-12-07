@@ -2305,6 +2305,44 @@ test('general agent executes real read-only project tools and returns their resu
     );
     assert.ok(toolEvents.some((event) => event.status === 'running'));
     assert.ok(toolEvents.some((event) => event.status === 'completed'));
+
+    const followup = await jsonReq<{
+      ok: boolean;
+      content: string;
+      readFiles: string[];
+      toolCalls: number;
+    }>('/api/agents/chat', {
+      method: 'POST',
+      headers: {
+        'X-OneCore-Operation-Id': 'general-agent-tools-followup',
+        'X-OneCore-Message-Id': 'general-agent-tools-followup-message',
+        'X-OneCore-Session-Id': 'general-agent-tools-session',
+      },
+      body: JSON.stringify({
+        projectId,
+        provider: {
+          providerId: 'agent-tools-test',
+          model: 'mock-tool-model',
+        },
+        messages: [
+          { role: 'system', content: 'Use the available tools.' },
+          { role: 'user', content: 'Use the README.md content already read in this chat.' },
+        ],
+      }),
+    });
+    assert.equal(followup.status, 200);
+    assert.equal(followup.data.ok, true);
+    assert.equal(followup.data.toolCalls, 0);
+    assert.match(providerRequests[3].messages[0].content ?? '', /This file was read by the tool runtime/);
+
+    const sessionEvents = readAgentJournal(5000).filter(
+      (event) => event.sessionId === 'general-agent-tools-session',
+    );
+    assert.equal(
+      sessionEvents.filter((event) => event.details?.event === 'FILE_READ').length,
+      1,
+    );
+    assert.ok(sessionEvents.some((event) => event.details?.event === 'FILE_CACHE_HIT'));
   } finally {
     await new Promise<void>((resolve, reject) =>
       providerServer.close((error) => (error ? reject(error) : resolve())),
@@ -5070,6 +5108,45 @@ test('Stage 5: fragment deduplication uses contentHash and refreshes changed fil
     expiring.getFragment(expiringInput);
     await new Promise((resolve) => setTimeout(resolve, 5));
     assert.equal(expiring.getFragment(expiringInput).cacheHit, false);
+
+    const sessionCache = new FragmentDeduplicationCache(4, 60_000);
+    const sessionFile = {
+      sessionId: 'chat-1',
+      scopeId: 'project-project-1',
+      normalizedPath: 'src/app.ts',
+      version: 'v1',
+      content: 'export const value = 1;',
+      contentHash: crypto.createHash('sha256').update('export const value = 1;').digest('hex'),
+    };
+    sessionCache.setSessionFileContent(sessionFile);
+    assert.deepEqual(
+      sessionCache.getSessionFileContent({
+        sessionId: 'chat-1',
+        scopeId: 'project-project-1',
+        normalizedPath: 'src/app.ts',
+        version: 'v1',
+      }),
+      {
+        status: 'hit',
+        content: sessionFile.content,
+        contentHash: sessionFile.contentHash,
+        sizeBytes: Buffer.byteLength(sessionFile.content, 'utf-8'),
+      },
+    );
+    assert.equal(sessionCache.getSessionFileContent({
+      sessionId: 'chat-1',
+      scopeId: 'project-project-1',
+      normalizedPath: 'src/app.ts',
+      version: 'v2',
+    }).status, 'stale');
+    sessionCache.setSessionFileContent(sessionFile);
+    assert.equal(sessionCache.invalidateSessionFileContent('chat-1', 'project-project-1', 'src/app.ts'), 1);
+    assert.equal(sessionCache.getSessionFileContent({
+      sessionId: 'chat-1',
+      scopeId: 'project-project-1',
+      normalizedPath: 'src/app.ts',
+      version: 'v1',
+    }).status, 'miss');
   } finally {
     fs.rmSync(projectDir, { recursive: true, force: true });
   }

@@ -578,12 +578,137 @@ function normalizeProjectRelPathCandidate(projectId: string, rawPath: string): s
   return trimmed;
 }
 
+function getFileCacheVersion(fullPath: string): { version: string; sizeBytes: number } {
+  const stat = fs.statSync(fullPath);
+  if (!stat.isFile()) throw new Error('Указанный путь не является файлом.');
+  return {
+    version: [stat.dev, stat.ino, stat.size, stat.mtimeMs, stat.ctimeMs].join(':'),
+    sizeBytes: stat.size,
+  };
+}
+
+function recordSessionFileCacheEvent(
+  event: 'FILE_CACHE_HIT' | 'FILE_CACHE_INVALIDATED' | 'FILE_CACHE_REFRESHED',
+  sessionId: string,
+  scopeId: string,
+  filePath: string,
+  projectId?: string,
+): void {
+  recordAgentEvent({
+    category: 'project',
+    level: 'info',
+    status: 'completed',
+    title: event,
+    summary: event === 'FILE_CACHE_HIT'
+      ? `Повторно использовано содержимое файла ${filePath}`
+      : event === 'FILE_CACHE_INVALIDATED'
+        ? `Кэш файла ${filePath} признан устаревшим`
+        : `Кэш файла ${filePath} обновлён`,
+    source: 'agent-session-file-cache',
+    ...(projectId ? { projectId } : {}),
+    sessionId,
+    details: { event, scopeId, filePath },
+  });
+}
+
+function invalidateSessionFileCache(
+  sessionId: string | undefined,
+  scopeId?: string,
+  normalizedPath?: string,
+  projectId?: string,
+): void {
+  if (!sessionId) return;
+  const removed = workerFragmentDeduplicationCache.invalidateSessionFileContent(sessionId, scopeId, normalizedPath);
+  if (removed > 0) {
+    recordSessionFileCacheEvent('FILE_CACHE_INVALIDATED', sessionId, scopeId ?? 'session', normalizedPath ?? '*', projectId);
+  }
+}
+
+function readProjectFileForSession(
+  projectId: string,
+  relPath: string,
+  sessionId: string | undefined,
+  signal: AbortSignal | undefined,
+  bypassProjectGate: boolean,
+): { path: string; content: string; sizeBytes: number; sha256: string; sessionCacheHit: boolean } {
+  const readFromDisk = () => {
+    const result = bypassProjectGate
+      ? readProjectFileWithoutGate(projectId, relPath, signal)
+      : readProjectFile(projectId, relPath, signal);
+    return {
+      ...result,
+      sha256: 'sha256' in result
+        ? result.sha256
+        : createHash('sha256').update(result.content, 'utf-8').digest('hex'),
+      sessionCacheHit: false,
+    };
+  };
+  if (!sessionId) return readFromDisk();
+
+  const project = getProjectById(projectId);
+  if (!project?.folderPath) return readFromDisk();
+  let normalizedPath: string;
+  let fullPath: string;
+  let before: { version: string; sizeBytes: number };
+  try {
+    fullPath = safeResolveInside(project.folderPath, relPath);
+    normalizedPath = path.relative(project.folderPath, fullPath).split(path.sep).join('/');
+    before = getFileCacheVersion(fullPath);
+  } catch {
+    return readFromDisk();
+  }
+  if (before.sizeBytes > 2 * 1024 * 1024) return readFromDisk();
+
+  const scopeId = `project:${projectId}`;
+  const cached = workerFragmentDeduplicationCache.getSessionFileContent({
+    sessionId,
+    scopeId,
+    normalizedPath,
+    version: before.version,
+  });
+  if (cached.status === 'hit' && cached.content !== undefined && cached.contentHash) {
+    recordSessionFileCacheEvent('FILE_CACHE_HIT', sessionId, scopeId, normalizedPath, projectId);
+    return {
+      path: normalizedPath,
+      content: cached.content,
+      sizeBytes: cached.sizeBytes ?? Buffer.byteLength(cached.content, 'utf-8'),
+      sha256: cached.contentHash,
+      sessionCacheHit: true,
+    };
+  }
+  if (cached.status === 'stale') {
+    recordSessionFileCacheEvent('FILE_CACHE_INVALIDATED', sessionId, scopeId, normalizedPath, projectId);
+  }
+
+  const result = readFromDisk();
+  try {
+    const after = getFileCacheVersion(fullPath);
+    if (after.version === before.version && after.sizeBytes <= 2 * 1024 * 1024) {
+      workerFragmentDeduplicationCache.setSessionFileContent({
+        sessionId,
+        scopeId,
+        normalizedPath,
+        version: after.version,
+        content: result.content,
+        contentHash: result.sha256,
+      });
+      if (cached.status === 'stale') {
+        recordSessionFileCacheEvent('FILE_CACHE_REFRESHED', sessionId, scopeId, normalizedPath, projectId);
+      }
+    }
+  } catch {
+    // The file disappeared or became inaccessible while being read; do not cache it.
+  }
+  return result;
+}
+
 function readInitialProjectContext(
   projectId: string,
   prompt: string,
   signal?: AbortSignal,
   bypassProjectGate = false,
   maxTotalChars = 12000,
+  sessionId?: string,
 ): { context: string; readFiles: string[] } {
   if (!projectId) {
     return { context: 'Активный проект не подключён.', readFiles: [] };
@@ -629,9 +754,7 @@ function readInitialProjectContext(
     if (signal?.aborted) throw new Error('Подготовка контекста отменена.');
     if (file.sizeBytes > 2 * 1024 * 1024) continue;
     try {
-      const result = bypassProjectGate
-        ? readProjectFileWithoutGate(projectId, file.path, signal)
-        : readProjectFile(projectId, file.path, signal);
+      const result = readProjectFileForSession(projectId, file.path, sessionId, signal, bypassProjectGate);
       if (signal?.aborted) throw new Error('Подготовка контекста отменена.');
       const excerpt = result.content.slice(0, Math.min(perFileCap, remainingChars));
       blocks.push(`### ${result.path}${excerpt.length < result.content.length ? ' (содержимое сокращено)' : ''}\n\`\`\`\n${excerpt}\n\`\`\``);
@@ -1243,6 +1366,7 @@ async function executeTool(options: {
   createdSubagents: CustomSubagentBlueprint[];
   pendingConfirmations: CriticalActionConfirmationRequest[];
   operationId?: string;
+  sessionId?: string;
 }): Promise<{ content: string; readFiles: string[]; openedFiles: string[]; searchedFiles: string[]; writtenFiles?: string[] }> {
   const {
     projectId,
@@ -1260,6 +1384,7 @@ async function executeTool(options: {
     createdSubagents,
     pendingConfirmations,
     operationId,
+    sessionId,
   } = options;
 
   if (signal?.aborted) throw new Error('Запрос отменён.');
@@ -1389,9 +1514,7 @@ async function executeTool(options: {
     }
 
     const normalizedCandidate = normalizeProjectRelPathCandidate(projectId, rawPath);
-    const file = bypassProjectGate
-      ? readProjectFileWithoutGate(projectId, normalizedCandidate, signal)
-      : readProjectFile(projectId, normalizedCandidate, signal);
+    const file = readProjectFileForSession(projectId, normalizedCandidate, sessionId, signal, bypassProjectGate);
     if (signal?.aborted) throw new Error('Запрос отменён после чтения файла.');
     const startLine = args.startLine === undefined ? undefined : Number(args.startLine);
     const endLine = args.endLine === undefined ? undefined : Number(args.endLine);
@@ -1418,7 +1541,7 @@ async function executeTool(options: {
         endLine: fragment.endLine,
         content: cachedFragment.content,
         contentHash: cachedFragment.contentHash,
-        cacheHit: cachedFragment.cacheHit,
+        cacheHit: file.sessionCacheHit || cachedFragment.cacheHit,
         truncated: cachedFragment.content.length < fragment.content.length,
       }),
       readFiles: cachedFragment.content.length > 0 ? [file.path] : [],
@@ -1568,6 +1691,7 @@ async function executeTool(options: {
       summary,
       getProjectFileSha256(projectId, normPath),
     );
+    invalidateSessionFileCache(sessionId, `project:${projectId}`, res.path, projectId);
     return {
       content: JSON.stringify({ ok: true, path: res.path, existedBefore: res.existedBefore, verified: res.verification.verified }),
       readFiles: [res.path],
@@ -1720,6 +1844,7 @@ async function executeTool(options: {
       summary,
       expectedSha256,
     );
+    invalidateSessionFileCache(sessionId, `project:${projectId}`, res.path, projectId);
     return {
       content: JSON.stringify({
         ok: true,
@@ -1775,6 +1900,7 @@ async function executeTool(options: {
     const full = safeResolveInside(project.folderPath, normPath);
     if (fs.existsSync(full)) fs.unlinkSync(full);
     const verification = verifyFileRemoved(full);
+    invalidateSessionFileCache(sessionId, `project:${projectId}`, normPath, projectId);
     return {
       content: JSON.stringify({ ok: verification.verified, path: normPath, deleted: verification.verified }),
       readFiles: [],
@@ -1824,6 +1950,7 @@ async function executeTool(options: {
     }
 
     const res = await execProjectCommand(projectId, command, 30000, signal);
+    invalidateSessionFileCache(sessionId);
     return {
       content: JSON.stringify({
         ok: res.exitCode === 0,
@@ -1877,6 +2004,7 @@ async function executeTool(options: {
       ? (action as 'status' | 'diff' | 'log' | 'commit' | 'fetch' | 'push' | 'init')
       : 'status';
     const res = await runProjectGit(projectId, valid, message);
+    invalidateSessionFileCache(sessionId, `project:${projectId}`, undefined, projectId);
     return {
       content: JSON.stringify({ ok: res.exitCode === 0, action: valid, ...res }),
       readFiles: [],
@@ -2012,7 +2140,55 @@ async function executeTool(options: {
 
     if (name === 'read_any_file') {
       const target = resolveHostPath(typeof args.path === 'string' ? args.path : '');
-      const rawContent = fs.readFileSync(target, 'utf-8');
+      const scopeId = `host:${projectId || 'global'}`;
+      let rawContent: string;
+      if (sessionId) {
+        let before: { version: string; sizeBytes: number } | null = null;
+        try {
+          before = getFileCacheVersion(target);
+        } catch {
+          before = null;
+        }
+        const cached = before
+          ? workerFragmentDeduplicationCache.getSessionFileContent({
+              sessionId,
+              scopeId,
+              normalizedPath: path.resolve(target),
+              version: before.version,
+            })
+          : { status: 'miss' as const };
+        if (cached.status === 'hit' && cached.content !== undefined) {
+          rawContent = cached.content;
+          recordSessionFileCacheEvent('FILE_CACHE_HIT', sessionId, scopeId, target, projectId || undefined);
+        } else {
+          if (cached.status === 'stale') {
+            recordSessionFileCacheEvent('FILE_CACHE_INVALIDATED', sessionId, scopeId, target, projectId || undefined);
+          }
+          rawContent = fs.readFileSync(target, 'utf-8');
+          if (before && before.sizeBytes <= 2 * 1024 * 1024) {
+            try {
+              const after = getFileCacheVersion(target);
+              if (after.version === before.version) {
+                workerFragmentDeduplicationCache.setSessionFileContent({
+                  sessionId,
+                  scopeId,
+                  normalizedPath: path.resolve(target),
+                  version: after.version,
+                  content: rawContent,
+                  contentHash: createHash('sha256').update(rawContent, 'utf-8').digest('hex'),
+                });
+                if (cached.status === 'stale') {
+                  recordSessionFileCacheEvent('FILE_CACHE_REFRESHED', sessionId, scopeId, target, projectId || undefined);
+                }
+              }
+            } catch {
+              // The file changed or disappeared during the read; do not cache it.
+            }
+          }
+        }
+      } else {
+        rawContent = fs.readFileSync(target, 'utf-8');
+      }
       const startLine = args.startLine === undefined ? undefined : Number(args.startLine);
       const endLine = args.endLine === undefined ? undefined : Number(args.endLine);
       const fragment = extractLineFragment(rawContent, startLine, endLine);
@@ -2034,6 +2210,7 @@ async function executeTool(options: {
       const content = typeof args.content === 'string' ? args.content : '';
       fs.mkdirSync(path.dirname(target), { recursive: true });
       fs.writeFileSync(target, content, 'utf-8');
+      invalidateSessionFileCache(sessionId);
       return {
         content: JSON.stringify({ ok: true, path: target, bytes: Buffer.byteLength(content, 'utf-8') }),
         readFiles: [target],
@@ -2045,6 +2222,7 @@ async function executeTool(options: {
     if (name === 'delete_any_file') {
       const target = resolveHostPath(typeof args.path === 'string' ? args.path : '');
       if (fs.existsSync(target)) fs.unlinkSync(target);
+      invalidateSessionFileCache(sessionId);
       return {
         content: JSON.stringify({ ok: true, path: target, deleted: !fs.existsSync(target) }),
         readFiles: [],
@@ -2058,6 +2236,7 @@ async function executeTool(options: {
       const project = projectId ? getProjectById(projectId) : null;
       const cwd = typeof args.cwd === 'string' && args.cwd.trim() ? args.cwd.trim() : project?.folderPath || os.homedir();
       const res = await execSystemCommandDirect(command, cwd, 30000, signal);
+      invalidateSessionFileCache(sessionId);
       return {
         content: JSON.stringify({
           ok: res.exitCode === 0,
@@ -2172,6 +2351,7 @@ export async function executeGeneralAgentTask(input: {
   contextSize?: number;
   tokenBudget?: Partial<TokenBudgetSettings>;
   provisionedContext?: ProvisionedWorkerContext;
+  sessionId?: string;
   signal?: AbortSignal;
   operationId?: string;
   diagnosticOperationId?: string;
@@ -2421,7 +2601,7 @@ export async function executeGeneralAgentTask(input: {
   );
   const initialContext = input.provisionedContext
     ? { context: input.provisionedContext.context, readFiles: [] as string[] }
-    : readInitialProjectContext(projectId, prompt, input.signal, bypassProjectGate, initialContextMaxChars);
+    : readInitialProjectContext(projectId, prompt, input.signal, bypassProjectGate, initialContextMaxChars, input.sessionId);
   const contextBudget = input.provisionedContext
     ? { remainingChars: Math.max(0, input.provisionedContext.maxTotalChars - input.provisionedContext.initialChars) }
     : undefined;
@@ -2967,7 +3147,8 @@ export async function executeGeneralAgentTask(input: {
           rawArguments: call.function.arguments,
           knowledgeRoot: input.knowledgeRoot,
           contextBudget,
-          taskId: input.provisionedContext?.taskId ?? `direct:${projectId}`,
+          taskId: input.provisionedContext?.taskId ?? `direct:${projectId}:${input.sessionId ?? input.operationId ?? taskStartedAt}`,
+          sessionId: input.sessionId,
           signal: input.signal,
           mode,
           authorityMode,

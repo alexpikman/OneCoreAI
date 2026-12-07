@@ -397,7 +397,7 @@ export function readProjectFile(projectId: string, relPath: string, signal?: Abo
     summary: `Прочитан файл ${normalizedPath}`,
     source: 'project-agent',
     projectId,
-    details: { filePath: normalizedPath, sizeBytes: stat.size },
+    details: { event: 'FILE_READ', filePath: normalizedPath, sizeBytes: stat.size },
   });
   return {
     path: normalizedPath,
