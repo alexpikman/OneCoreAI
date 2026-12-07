@@ -159,14 +159,28 @@ function writeCheckpoints(projectId: string, checkpoints: Checkpoint[]): void {
 }
 
 function createCheckpointLocked(projectId: string, filePath: string, previousContent: string | null): Checkpoint {
+  const project = requireLocalProject(projectId);
+  const filesSnapshot: Record<string, string | null> = {};
+  for (const file of listProjectFiles(projectId)) {
+    if (file.path.startsWith('@info-') || file.sizeBytes > 2 * 1024 * 1024) continue;
+    try {
+      const bytes = fs.readFileSync(safeResolveInside(project.folderPath, file.path));
+      if (bytes.includes(0)) continue;
+      const content = bytes.toString('utf-8');
+      if (Buffer.from(content, 'utf-8').equals(bytes)) filesSnapshot[file.path] = content;
+    } catch {
+      // Ignore files that become unavailable while the snapshot is being created.
+    }
+  }
+  filesSnapshot[filePath] = previousContent;
   const checkpoint: Checkpoint = {
     id: `checkpoint-${Date.now().toString(36)}-${crypto.randomBytes(4).toString('hex')}`,
     label: `Перед изменением ${filePath}`,
     timestamp: new Date().toISOString(),
-    actionSummary: `Сохранено состояние файла ${filePath} перед записью агентом`,
-    filesSnapshot: { [filePath]: previousContent },
+    actionSummary: `Сохранено состояние проекта перед записью агентом: ${filePath}`,
+    filesSnapshot,
   };
-  writeCheckpoints(projectId, [checkpoint, ...readCheckpoints(projectId)].slice(0, 40));
+  writeCheckpoints(projectId, [checkpoint, ...readCheckpoints(projectId)].slice(0, 10));
   return checkpoint;
 }
 
@@ -181,6 +195,19 @@ export function rollbackProjectCheckpoint(projectId: string, checkpointId: strin
   return withProjectFileLock(projectId, () => {
     const checkpoint = readCheckpoints(projectId).find((item) => item.id === checkpointId);
     if (!checkpoint) throw new Error('Контрольная точка не найдена.');
+    const snapshotPaths = new Set(Object.keys(checkpoint.filesSnapshot));
+    for (const file of listProjectFiles(projectId)) {
+      if (file.path.startsWith('@info-') || snapshotPaths.has(file.path) || file.sizeBytes > 2 * 1024 * 1024) continue;
+      const fullPath = safeResolveInside(project.folderPath, file.path);
+      try {
+        const bytes = fs.readFileSync(fullPath);
+        if (!bytes.includes(0) && Buffer.from(bytes.toString('utf-8'), 'utf-8').equals(bytes)) {
+          fs.unlinkSync(fullPath);
+        }
+      } catch {
+        // Preserve files that cannot be safely inspected or removed.
+      }
+    }
     for (const [relativePath, content] of Object.entries(checkpoint.filesSnapshot)) {
       assertWritableProjectPath(relativePath);
       const fullPath = safeResolveInside(project.folderPath, relativePath);
