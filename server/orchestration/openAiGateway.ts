@@ -43,7 +43,7 @@ export interface GatewayAuditEntry {
 const VALID_SCOPES = new Set<GatewayKeyScope>(['models:read', 'chat:completions']);
 
 function getGatewayKeysFilePath(): string {
-  return path.join(ensureOneCoreDirs().home, 'gateway-keys.json');
+  return path.join(ensureOneCoreDirs().settingsDir, 'gateway-keys.json');
 }
 
 function getGatewayAuditFilePath(): string {

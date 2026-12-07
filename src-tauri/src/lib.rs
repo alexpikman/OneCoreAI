@@ -14,6 +14,17 @@ use std::{
 use tauri::Manager;
 use tauri_plugin_shell::ShellExt;
 
+fn storage_instance_key(path: &Path) -> String {
+    let path_text = path.to_string_lossy();
+    let normalized = if cfg!(windows) { path_text.to_lowercase() } else { path_text.to_string() };
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for byte in normalized.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    format!("{hash:016x}")
+}
+
 fn directory_has_entries(path: &Path) -> bool {
     fs::read_dir(path)
         .map(|mut entries| entries.next().is_some())
@@ -177,6 +188,19 @@ fn start_packaged_backend(app: &tauri::AppHandle) -> Result<BackendRuntime, Stri
     let node_app_data = node_compatible_path(&app_data);
     fs::create_dir_all(&app_data)
         .map_err(|error| format!("Could not create application data directory: {error}"))?;
+    let user_home = std::env::var("USERPROFILE")
+        .or_else(|_| std::env::var("HOME"))
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| app_data.clone());
+    let executable_path = std::env::current_exe().unwrap_or_else(|_| app_data.join("OneCoreAI.exe"));
+    let instance_key = storage_instance_key(&executable_path);
+    let instance_app_data = app_data.join("instances").join(&instance_key);
+    fs::create_dir_all(&instance_app_data)
+        .map_err(|error| format!("Could not create instance configuration directory: {error}"))?;
+    let data_root = node_compatible_path(
+        &user_home.join("OneCore_AI").join("instances").join(&instance_key).join("DATA"),
+    );
+    let storage_config = node_compatible_path(&instance_app_data.join("storage-location.json"));
     let log_path = app_data.join("backend.log");
     let mut log = OpenOptions::new()
         .create(true)
@@ -219,7 +243,9 @@ fn start_packaged_backend(app: &tauri::AppHandle) -> Result<BackendRuntime, Stri
             .env("ONECORE_BACKEND_ONLY", "true")
             .env("ONECORE_APP_ROOT", &node_resource_dir)
             .env("ONECORE_BACKEND_SCRIPT", &backend)
-            .env("ONECORE_HOME", &node_app_data)
+            .env("ONECORE_DATA_DIR", &data_root)
+            .env("ONECORE_LEGACY_HOME", &node_app_data)
+            .env("ONECORE_STORAGE_CONFIG", &storage_config)
             .env("ONECORE_API_TOKEN", &session_token)
             .env("HOST", "127.0.0.1")
             .env("PORT", port.to_string())

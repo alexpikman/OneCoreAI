@@ -68,11 +68,11 @@ const DEFAULT_PRESENTATION: OccPresentationConfig = {
 };
 
 function getOccConfigPath(): string {
-  return path.join(ensureOneCoreDirs().home, 'occ-config.json');
+  return path.join(ensureOneCoreDirs().settingsDir, 'occ-config.json');
 }
 
 function getOccHistoryPath(): string {
-  return path.join(ensureOneCoreDirs().home, 'occ-history.json');
+  return path.join(ensureOneCoreDirs().savesDir, 'occ-history.json');
 }
 
 function writeJsonAtomic(filePath: string, payload: unknown): void {

@@ -183,7 +183,7 @@ import {
 } from './occ/occScanner';
 import { applyOccRecommendation, runOccDiagnostics } from './occ/occDiagnostics';
 import type { CustomSubagentBlueprint } from '../src/types/onecore';
-import { getOneCoreHome } from './paths';
+import { ensureOneCoreDirs, getStorageConfiguration, saveStorageConfiguration } from './paths';
 import { BUILTIN_NAVIGATION_ICON_IDS, getBuiltInComponentRegistry, validateBuiltInComponentRegistry } from '../src/data/componentRegistry';
 import { createDefaultNavigationLayout, validateNavigationLayout } from '../src/data/navigationLayout';
 import { validateDashboardLayout } from '../src/data/dashboardLayout';
@@ -2510,6 +2510,28 @@ export function createApiApp(
     }
   });
 
+  app.get('/api/storage/paths', (_req, res) => {
+    try {
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({ ok: true, ...getStorageConfiguration() });
+    } catch (err) {
+      res.status(500).json({ ok: false, error: err instanceof Error ? err.message : 'Не удалось прочитать пути хранения' });
+    }
+  });
+
+  app.put('/api/storage/paths', (req, res) => {
+    try {
+      const result = saveStorageConfiguration({
+        dataRoot: req.body?.dataRoot,
+        overrides: req.body?.overrides,
+      });
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({ ok: true, ...result, restartRequired: true });
+    } catch (err) {
+      res.status(400).json({ ok: false, error: err instanceof Error ? err.message : 'Не удалось сохранить пути хранения' });
+    }
+  });
+
   app.get('/api/settings', async (_req, res) => {
     try {
       res.json({ ok: true, ...(await readAppSettings()) });
@@ -2675,7 +2697,7 @@ export function createApiApp(
     }
     return parsed.origin + '/v1';
   };
-  const benchmarkHistoryPath = path.join(getOneCoreHome(), 'benchmarks', 'llama-server.json');
+  const benchmarkHistoryPath = path.join(ensureOneCoreDirs().logsDir, 'benchmarks', 'llama-server.json');
   const readBenchmarkHistory = (): Array<Record<string, unknown>> => {
     try {
       if (!fs.existsSync(benchmarkHistoryPath)) return [];
@@ -2947,7 +2969,7 @@ export function createApiApp(
       return;
     }
 
-    const tempBase = process.env.TMPDIR || process.env.TEMP || process.cwd();
+    const tempBase = ensureOneCoreDirs().tempDir;
     const uploadDir = fs.mkdtempSync(path.join(tempBase, 'onecore-llama-archive-'));
     const archivePath = path.join(uploadDir, fileName);
     const output = fs.createWriteStream(archivePath, { flags: 'wx' });

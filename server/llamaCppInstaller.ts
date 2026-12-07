@@ -6,7 +6,7 @@ import { promisify } from 'node:util';
 import { pipeline } from 'node:stream/promises';
 import { Readable, Transform } from 'node:stream';
 import { readInternalAppSettings, saveAppSettings } from './settingsManager';
-import { getLlamaCppRuntimeDir } from './paths';
+import { ensureOneCoreDirs, getLlamaCppRuntimeDir } from './paths';
 
 const execFileAsync = promisify(execFile);
 const RELEASES_API = 'https://api.github.com/repos/ggml-org/llama.cpp/releases?per_page=10';
@@ -327,6 +327,7 @@ export async function getLlamaCppInstallationStatus(configuredPath: string): Pro
     .filter(Boolean)
     .map((directory) => path.join(directory, binaryName));
   const appDirectories = [
+    path.join(ensureOneCoreDirs().binDir, binaryName),
     path.join(process.cwd(), 'bin', binaryName),
     path.join(process.cwd(), binaryName),
     path.join(path.dirname(process.execPath), binaryName),

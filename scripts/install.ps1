@@ -10,7 +10,8 @@ param(
     [string]$Repo = "alexpikman/OneCoreAI",
     [string]$Branch = "main",
     [string]$AppDir = "$env:USERPROFILE\OneCore_AI",
-    [string]$ModelsDir = "$env:USERPROFILE\OneCore_AI\MODELS",
+    [string]$DataDir = "",
+    [string]$ModelsDir = "",
     [ValidateSet("auto", "cuda", "vulkan", "cpu")]
     [string]$GpuBackend = "auto",
     [string]$GitHubToken = $env:GITHUB_TOKEN,
@@ -21,6 +22,8 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+if ([string]::IsNullOrWhiteSpace($DataDir)) { $DataDir = Join-Path $AppDir "DATA" }
+if ([string]::IsNullOrWhiteSpace($ModelsDir)) { $ModelsDir = Join-Path $DataDir "MODELS" }
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
 function Write-Step($msg) {
@@ -99,8 +102,8 @@ Write-Host "Репозиторий: https://github.com/$Repo (ветка: $Branc
 
 # 1. Создание локальных каталогов
 Write-Step "1/5. Подготовка единого каталога %USERPROFILE%\OneCore_AI"
-$BinDir = Join-Path $AppDir "BIN"
-New-Item -ItemType Directory -Force -Path $ModelsDir, $BinDir, $AppDir | Out-Null
+$BinDir = Join-Path $DataDir "BIN"
+New-Item -ItemType Directory -Force -Path $DataDir, $ModelsDir, $BinDir, $AppDir | Out-Null
 
 # 2. Проверка и установка Microsoft Edge WebView2 Runtime
 Write-Step "2/5. Проверка Microsoft Edge WebView2 Runtime"

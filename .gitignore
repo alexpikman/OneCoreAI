@@ -13,3 +13,4 @@ src-tauri/target/
 
 *storybook.log
 storybook-static
+.onecoreai-storage.json

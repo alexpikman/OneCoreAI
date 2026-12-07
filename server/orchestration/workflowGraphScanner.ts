@@ -1655,7 +1655,7 @@ export async function scanSystemWorkflowGraph(rootDir: string): Promise<SystemWo
       microFeatures: [
         'YAML frontmatter: id, version, status, owner_role обязательны от 0-го байта',
         'readApprovedKnowledgeDocument отклоняет все документы со статусом != approved',
-        'externalReferences.ts хранит ссылки в %ONECORE_HOME%/external-references.json вне docs/knowledge',
+        'externalReferences.ts хранит ссылки в %DATA%/DATABASE/external-references.json вне docs/knowledge',
       ],
       sourceFiles: ['server/knowledgeManager.ts', 'server/externalReferences.ts'],
       apiRoutes: matchRoutes(['/api/knowledge', '/api/external-references']),
@@ -2078,7 +2078,7 @@ export async function scanSystemWorkflowGraph(rootDir: string): Promise<SystemWo
           layer: 'Layer 6 · Внешний справочник «КАК У ДРУГИХ»',
           stateName: 'VALIDATE_HTTP_URL -> STORE_OUTSIDE_KNOWLEDGE',
           actor: 'externalReferences.ts',
-          summary: 'Отдельное хранилище external-references.json в %ONECORE_HOME%; никогда не сканируется Knowledge Manager и не становится инструкцией.',
+          summary: 'Отдельное хранилище external-references.json в %DATA%/DATABASE; никогда не сканируется Knowledge Manager и не становится инструкцией.',
           nodeIds: ['state-knowledge-vs-external'],
           deadEnds: ['dead-draft-knowledge-blocked'],
         },

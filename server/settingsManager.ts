@@ -1,5 +1,7 @@
 import fs from 'fs';
-import { getDefaultModelsDir, getSettingsManifestPath } from './paths';
+import os from 'os';
+import path from 'path';
+import { getDefaultModelsDir, getDefaultVoiceModelsDir, getSettingsManifestPath } from './paths';
 import { deleteSecret, getSecret, setSecret } from './vault';
 import type { PersistedAppSettings } from '../src/types/onecore';
 import { normalizeSystemConfig } from '../src/data/systemConfig';
@@ -15,6 +17,24 @@ const CLOUD_FALLBACK_KEY = 'settings:cloud-fallback-key';
 const GITHUB_TOKEN = 'settings:github-access-token';
 const VOICE_STT_KEY = 'settings:voice:stt-api-key';
 const VOICE_TTS_KEY = 'settings:voice:tts-api-key';
+
+function normalizeStoredVoiceConfig(raw: NonNullable<PersistedAppSettings['voiceConfig']>) {
+  const configuredDir = raw.voiceModelsDir?.trim() || '';
+  const legacyVoiceDirs = new Set([
+    '~/.onecoreai/voice-models',
+    '~/.onecore-ai/voice-models',
+    path.join(os.homedir(), 'OneCore_AI', 'VOICE', 'models'),
+    ...(process.env.ONECORE_LEGACY_HOME?.trim()
+      ? [path.join(process.env.ONECORE_LEGACY_HOME.trim(), 'VOICE', 'models')]
+      : []),
+  ]);
+  return normalizeVoiceConfig({
+    ...raw,
+    voiceModelsDir: !configuredDir || legacyVoiceDirs.has(configuredDir)
+      ? getDefaultVoiceModelsDir()
+      : configuredDir,
+  });
+}
 
 function readSettingsManifest(): SettingsManifest | null {
   const filePath = getSettingsManifestPath();
@@ -38,6 +58,10 @@ function readSettingsManifest(): SettingsManifest | null {
     '~/.onecoreai/models',
     '%APPDATA%\\OneCoreAI\\models\\',
     '%APPDATA%\\OneCoreAI\\models',
+    path.join(os.homedir(), 'OneCore_AI', 'MODELS'),
+    ...(process.env.ONECORE_LEGACY_HOME?.trim()
+      ? [path.join(process.env.ONECORE_LEGACY_HOME.trim(), 'MODELS')]
+      : []),
   ]);
   if (!configuredModelsDir || legacyModelDirs.has(configuredModelsDir)) {
     parsed.settings.appSettings = {
@@ -117,7 +141,7 @@ export async function readInternalAppSettings(): Promise<SettingsManifest | null
       appSettings: { ...settings.appSettings, cloudFallbackKey: cloudFallbackKey ?? '' },
       githubAccess: { ...settings.githubAccess, tokenInput: githubToken ?? '' },
       ...(settings.voiceConfig ? {
-        voiceConfig: normalizeVoiceConfig({
+        voiceConfig: normalizeStoredVoiceConfig({
           ...settings.voiceConfig,
           sttApiKey: voiceSttKey ?? '',
           ttsApiKey: voiceTtsKey ?? '',
@@ -185,7 +209,7 @@ export async function readAppSettings(): Promise<SettingsManifest | null> {
       appSettings: { ...settings.appSettings, cloudFallbackKey: '' },
       githubAccess: { ...settings.githubAccess, tokenInput: '' },
       ...(settings.voiceConfig ? {
-        voiceConfig: normalizeVoiceConfig({
+        voiceConfig: normalizeStoredVoiceConfig({
           ...settings.voiceConfig,
           sttApiKey: '',
           ttsApiKey: '',
@@ -395,7 +419,7 @@ export async function saveAppSettings(incomingSettings: PersistedAppSettings): P
     systemConfig: normalizeSystemConfig(settings.systemConfig),
     ...(settings.tokenBudget ? { tokenBudget: normalizeTokenBudget(settings.tokenBudget) } : {}),
     ...(settings.voiceConfig ? {
-      voiceConfig: normalizeVoiceConfig({
+      voiceConfig: normalizeStoredVoiceConfig({
         ...settings.voiceConfig,
         sttApiKey: '',
         ttsApiKey: '',
@@ -594,7 +618,7 @@ export async function saveVoiceConfigPatch(
   const prevVoice = normalizeVoiceConfig(baseSettings.voiceConfig);
   const updated: PersistedAppSettings = {
     ...baseSettings,
-    voiceConfig: normalizeVoiceConfig({
+    voiceConfig: normalizeStoredVoiceConfig({
       ...prevVoice,
       ...patch,
     }),

@@ -28,7 +28,7 @@ const SOURCE_TYPES: ExternalReferenceSourceType[] = ['repository', 'documentatio
 const STATUSES: ExternalReferenceStatus[] = ['unreviewed', 'reviewed', 'archived'];
 
 function getStorePath(): string {
-  return path.join(ensureOneCoreDirs().home, 'external-references.json');
+  return path.join(ensureOneCoreDirs().databaseDir, 'external-references.json');
 }
 
 function readRecords(): ExternalReference[] {

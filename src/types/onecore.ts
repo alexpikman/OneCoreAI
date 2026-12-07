@@ -158,6 +158,7 @@ export type SettingsSectionId =
   | 'ssh-github'
   | 'github-download'
   | 'updates'
+  | 'storage'
   | 'voice'
   | 'voice-providers'
   | 'voice-models';

@@ -38,6 +38,7 @@ import { OperationsLogPage } from './pages/logs/OperationsLogPage';
 import { TasksHistoryPage } from './pages/logs/TasksHistoryPage';
 import { InterfaceSettingsPage } from './pages/settings/InterfaceSettingsPage';
 import { SecurityPage } from './pages/settings/SecurityPage';
+import { StorageSettingsPage } from './pages/settings/StorageSettingsPage';
 import { SystemPage } from './pages/settings/SystemPage';
 import { UpdatesSettingsPage } from './pages/settings/UpdatesSettingsPage';
 import { VoiceSettingsPage } from './pages/settings/VoiceSettingsPage';
@@ -192,6 +193,8 @@ export default function App() {
     switch (settingsSection) {
       case 'updates':
         return <UpdatesSettingsPage />;
+      case 'storage':
+        return <StorageSettingsPage />;
       case 'ssh-github':
         return <SshGithubPage />;
       case 'gateway':

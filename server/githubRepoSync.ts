@@ -1,7 +1,7 @@
 import { execFile } from 'child_process';
 import crypto from 'crypto';
 import fs from 'fs';
-import os from 'os';
+import { ensureOneCoreDirs } from './paths';
 import path from 'path';
 import { promisify } from 'util';
 import { recordAgentEvent } from './agentJournal';
@@ -830,7 +830,7 @@ export async function checkRepoSyncDiff(
   const checkedAt = new Date().toISOString();
 
   if (!hasGitRepo) {
-    const tmpGitDir = fs.mkdtempSync(path.join(os.tmpdir(), 'onecore-git-check-'));
+    const tmpGitDir = fs.mkdtempSync(path.join(ensureOneCoreDirs().tempDir, 'onecore-git-check-'));
     try {
       await execGitWithDir(tmpGitDir, ['init', '--bare']);
       let remoteBranchExists = true;

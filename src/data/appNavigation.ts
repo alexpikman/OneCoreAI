@@ -245,6 +245,7 @@ export const NAV_GROUPS: NavigationGroup[] = [
         ],
       },
       { id: 'updates', label: 'Обновления', icon: 'refresh', tab: 'settings', section: 'updates' },
+      { id: 'storage', label: 'Хранение данных', icon: 'folder', tab: 'settings', section: 'storage' },
     ],
   },
   {

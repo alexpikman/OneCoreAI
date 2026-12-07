@@ -86,7 +86,7 @@ let loadedFilePath: string | null = null;
 let cachedState: PersistedSkillRegistryState | null = null;
 
 function getRegistryFilePath(): string {
-  return path.join(ensureOneCoreDirs().home, 'skill-registry.json');
+  return path.join(ensureOneCoreDirs().databaseDir, 'skill-registry.json');
 }
 
 function getSkillSchemaValidator(rootDir = process.cwd()): ValidateFunction | null {
