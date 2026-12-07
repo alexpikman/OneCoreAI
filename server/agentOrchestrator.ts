@@ -3203,13 +3203,11 @@ export async function executeGeneralAgentTask(input: {
       if (/<<<?TOOLCALL|<tool_call>|"name"\s*:\s*"read_file"/i.test(content)) {
         if (!pseudoToolRecoveryUsed) {
           pseudoToolRecoveryUsed = true;
-          forceFinalOnly = true;
-          finalNoticeInjected = true;
           messages.push(
             { role: 'assistant', content },
             {
               role: 'user',
-              content: 'Предыдущий ответ содержал текстовую имитацию вызова инструмента. Такой вызов не исполняется. Файлы, реально прочитанные приложением, уже приложены в системном контексте. Не выводи псевдовызовы и не заявляй о чтении других файлов. Сформируй итоговый отчёт только по подтверждённым материалам и перечисли ограничения проверки.',
+              content: 'Предыдущий ответ содержал текстовую имитацию вызова инструмента. Такой вызов не исполняется. Повтори необходимое действие через доступный структурированный инструмент: используй read_project_file с точным путём или list_project_files для обнаружения путей. Не заявляй о чтении файла до успешного результата инструмента.',
             },
           );
           maxLoopIterations = Math.max(maxLoopIterations, round + 1);
