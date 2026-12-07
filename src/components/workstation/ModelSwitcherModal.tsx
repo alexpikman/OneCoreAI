@@ -354,15 +354,44 @@ export const ModelSwitcherModal: React.FC = () => {
         const saved = await saveSettings();
         if (!saved.ok) throw new Error(saved.error || 'Не удалось сохранить выбранную модель.');
 
-        setStage('Установка runtime и запуск llama-server…');
-        const startResponse = await apiFetch('/api/models/llama-cpp/start', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({}),
-        });
-        const startData = await startResponse.json() as { ok?: boolean; status?: string; error?: string };
-        if (!startResponse.ok || !startData.ok || startData.status !== 'ready') {
-          throw new Error(startData.error || 'llama-server не подтвердил готовность модели.');
+        setStage('Запуск llama-server и загрузка GGUF-модели…');
+        let startupPolling = true;
+        const startupPollingPromise = (async () => {
+          while (startupPolling) {
+            try {
+              const statusResponse = await apiFetch('/api/models/llama-cpp/status');
+              if (statusResponse.ok) {
+                const statusData = await statusResponse.json() as { status?: string };
+                if (statusData.status === 'loading') {
+                  setStage('Загрузка GGUF-модели в память llama-server…');
+                } else if (statusData.status === 'ready') {
+                  setStage('Модель загружена, завершаю подключение…');
+                } else if (statusData.status === 'error') {
+                  setStage('llama-server сообщил об ошибке запуска…');
+                }
+              }
+            } catch {
+              // The startup request remains authoritative if a status poll fails.
+            }
+            if (startupPolling) await new Promise<void>((resolve) => setTimeout(resolve, 1500));
+          }
+        })();
+        let startData: { ok?: boolean; status?: string; error?: string } | null = null;
+        let startResponseOk = false;
+        try {
+          const startResponse = await apiFetch('/api/models/llama-cpp/start', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({}),
+          });
+          startResponseOk = startResponse.ok;
+          startData = await startResponse.json() as { ok?: boolean; status?: string; error?: string };
+        } finally {
+          startupPolling = false;
+          await startupPollingPromise;
+        }
+        if (!startResponseOk || !startData?.ok || startData.status !== 'ready') {
+          throw new Error(startData?.error || 'llama-server не подтвердил готовность модели.');
         }
         await Promise.all([refreshLocalModels(), refreshLlamaCppStatus()]);
       } else {
