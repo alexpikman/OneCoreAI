@@ -7,6 +7,7 @@ import {
   Bot,
   CheckCircle2,
   Check,
+  Clock3,
   Copy,
   Eye,
   FileText,
@@ -80,6 +81,14 @@ function formatActivityCount(count: number, one: string, few: string, many: stri
   const mod100 = count % 100;
   const word = mod10 === 1 && mod100 !== 11 ? one : mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14) ? few : many;
   return String(count) + ' ' + word;
+}
+
+function formatActivityDuration(durationMs: number): string {
+  const totalSeconds = Math.floor(Math.max(0, durationMs) / 1000);
+  if (totalSeconds < 60) return `${totalSeconds} с`;
+  const minutes = Math.floor(totalSeconds / 60);
+  const seconds = totalSeconds % 60;
+  return seconds ? `${minutes} мин ${seconds} с` : `${minutes} мин`;
 }
 
 export function groupAgentJournalEvents(events: AgentJournalEvent[]): AgentJournalActivityGroup[] {
@@ -1117,6 +1126,14 @@ export const CenterAgentPane: React.FC<CenterAgentPaneProps> = ({ onToggleInspec
                 )
               : [];
             const messageActivityGroups = groupAgentJournalEvents(messageActivityEvents);
+            const activityTimestamps = messageActivityEvents
+              .map((event) => Date.parse(event.timestamp))
+              .filter(Number.isFinite);
+            const activityStartedAt = activityTimestamps.length ? Math.min(...activityTimestamps) : null;
+            const activityFinishedAt = activityTimestamps.length ? Math.max(...activityTimestamps) : null;
+            const activityDurationMs = activityStartedAt === null
+              ? 0
+              : Math.max(0, (isMessageActive ? Date.now() : activityFinishedAt ?? activityStartedAt) - activityStartedAt);
             const activeOperationEvent = [...messageActivityEvents].reverse().find((event) =>
               event.status === 'running' &&
               ['tool', 'terminal', 'git', 'project', 'subagent'].includes(event.category),
@@ -1245,6 +1262,10 @@ export const CenterAgentPane: React.FC<CenterAgentPaneProps> = ({ onToggleInspec
                       <Activity className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400" />
                       <span className="font-semibold">Действия агента</span>
                       <span className="text-zinc-500">{messageActivityGroups.length}</span>
+                      <span className="ml-auto inline-flex items-center gap-1 font-mono tabular-nums text-[10px] text-zinc-500">
+                        <Clock3 className="h-3 w-3" />
+                        {formatActivityDuration(activityDurationMs)}
+                      </span>
                       {isMessageActive &&
                         !messageActivityGroups.some((group) => group.status === 'failed' || group.status === 'cancelled') &&
                         messageActivityGroups.some((group) => group.status === 'running') && (
@@ -1268,53 +1289,56 @@ export const CenterAgentPane: React.FC<CenterAgentPaneProps> = ({ onToggleInspec
                     </summary>
                     <div className="space-y-2 border-t border-blue-100/80 px-3 py-2 dark:border-blue-900/30">
                       {messageActivityGroups.map((group) => (
-                        <div key={group.id} className="min-w-0 rounded-md border border-blue-100/70 px-2.5 py-2 dark:border-blue-900/30">
-                          <div className="flex min-w-0 items-start gap-2 text-[11px]">
-                            <span className="mt-0.5 shrink-0">
+                        <details
+                          key={group.id}
+                          className={cn(
+                            'min-w-0 overflow-hidden rounded-md border px-2.5 py-2',
+                            group.status === 'running'
+                              ? 'border-blue-300 bg-blue-50/80 dark:border-blue-700/60 dark:bg-blue-950/35'
+                              : 'border-blue-100/70 dark:border-blue-900/30',
+                          )}
+                        >
+                          <summary className="flex cursor-pointer list-none items-center gap-2 text-[11px]">
+                            <span className="shrink-0">
                               {group.status === 'running'
-                                ? <Radio className="h-3 w-3 animate-pulse text-blue-500" />
+                                ? <Radio className="h-3.5 w-3.5 animate-pulse text-blue-500" />
                                 : group.status === 'failed'
-                                  ? <AlertCircle className="h-3 w-3 text-red-500" />
+                                  ? <AlertCircle className="h-3.5 w-3.5 text-red-500" />
                                   : group.status === 'cancelled'
-                                    ? <Square className="h-3 w-3 text-zinc-500" />
-                                    : <CheckCircle2 className="h-3 w-3 text-emerald-600 dark:text-emerald-400" />}
+                                    ? <Square className="h-3.5 w-3.5 text-zinc-500" />
+                                    : <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />}
                             </span>
-                            <span className="min-w-0 flex-1">
-                              <span className="font-medium text-zinc-800 dark:text-zinc-200">{group.title}</span>
-                              {group.summary && <span className="ml-2 text-zinc-500">{group.summary}</span>}
+                            <span className={cn('min-w-0 flex-1 font-medium', group.status === 'running' ? 'text-blue-800 dark:text-blue-200' : 'text-zinc-800 dark:text-zinc-200')}>
+                              {group.title}
+                              {group.summary && <span className="ml-2 font-normal text-zinc-500">{group.summary}</span>}
                             </span>
                             <span className="shrink-0 font-mono text-[10px] text-zinc-400">
                               {new Date(group.timestamp).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
                             </span>
+                          </summary>
+                          <div className="mt-2 space-y-1.5 border-t border-blue-100/70 pt-2 dark:border-blue-900/30">
+                            {group.events.map((event) => (
+                              <div key={event.id} className="flex min-w-0 items-start gap-2 text-[10px]">
+                                <span className="mt-0.5 shrink-0">
+                                  {event.status === 'running'
+                                    ? <Radio className="h-3 w-3 animate-pulse text-blue-500" />
+                                    : event.status === 'failed' || event.status === 'interrupted'
+                                      ? <AlertCircle className="h-3 w-3 text-red-500" />
+                                      : event.status === 'cancelled'
+                                        ? <Square className="h-3 w-3 text-zinc-500" />
+                                        : <CheckCircle2 className="h-3 w-3 text-emerald-600 dark:text-emerald-400" />}
+                                </span>
+                                <span className="min-w-0 flex-1">
+                                  <span className="font-medium text-zinc-700 dark:text-zinc-300">{event.title}</span>
+                                  <span className="ml-2 text-zinc-500">{event.summary}</span>
+                                </span>
+                                <span className="shrink-0 font-mono text-[10px] text-zinc-400">
+                                  {new Date(event.timestamp).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
+                                </span>
+                              </div>
+                            ))}
                           </div>
-                          <details className="mt-1.5 border-t border-blue-100/70 pt-1.5 dark:border-blue-900/30">
-                            <summary className="cursor-pointer text-[10px] text-zinc-500 hover:text-zinc-700 dark:hover:text-zinc-300">
-                              Технические события ({group.events.length})
-                            </summary>
-                            <div className="mt-2 space-y-1.5">
-                              {group.events.map((event) => (
-                                <div key={event.id} className="flex min-w-0 items-start gap-2 text-[10px]">
-                                  <span className="mt-0.5 shrink-0">
-                                    {event.status === 'running'
-                                      ? <Radio className="h-3 w-3 animate-pulse text-blue-500" />
-                                      : event.status === 'failed' || event.status === 'interrupted'
-                                        ? <AlertCircle className="h-3 w-3 text-red-500" />
-                                        : event.status === 'cancelled'
-                                          ? <Square className="h-3 w-3 text-zinc-500" />
-                                          : <CheckCircle2 className="h-3 w-3 text-emerald-600 dark:text-emerald-400" />}
-                                  </span>
-                                  <span className="min-w-0 flex-1">
-                                    <span className="font-medium text-zinc-700 dark:text-zinc-300">{event.title}</span>
-                                    <span className="ml-2 text-zinc-500">{event.summary}</span>
-                                  </span>
-                                  <span className="shrink-0 font-mono text-[10px] text-zinc-400">
-                                    {new Date(event.timestamp).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
-                                  </span>
-                                </div>
-                              ))}
-                            </div>
-                          </details>
-                        </div>
+                        </details>
                       ))}
                     </div>
                   </details>
