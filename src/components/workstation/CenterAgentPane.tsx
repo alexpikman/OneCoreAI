@@ -1126,14 +1126,6 @@ export const CenterAgentPane: React.FC<CenterAgentPaneProps> = ({ onToggleInspec
                 )
               : [];
             const messageActivityGroups = groupAgentJournalEvents(messageActivityEvents);
-            const activityTimestamps = messageActivityEvents
-              .map((event) => Date.parse(event.timestamp))
-              .filter(Number.isFinite);
-            const activityStartedAt = activityTimestamps.length ? Math.min(...activityTimestamps) : null;
-            const activityFinishedAt = activityTimestamps.length ? Math.max(...activityTimestamps) : null;
-            const activityDurationMs = activityStartedAt === null
-              ? 0
-              : Math.max(0, (isMessageActive ? Date.now() : activityFinishedAt ?? activityStartedAt) - activityStartedAt);
             const activeOperationEvent = [...messageActivityEvents].reverse().find((event) =>
               event.status === 'running' &&
               ['tool', 'terminal', 'git', 'project', 'subagent'].includes(event.category),
@@ -1156,6 +1148,14 @@ export const CenterAgentPane: React.FC<CenterAgentPaneProps> = ({ onToggleInspec
                 (agentActivity !== 'idle' &&
                   (msg.diff?.status === 'pending' || msg.command?.status === 'running')),
             );
+            const activityTimestamps = messageActivityEvents
+              .map((event) => Date.parse(event.timestamp))
+              .filter(Number.isFinite);
+            const activityStartedAt = activityTimestamps.length ? Math.min(...activityTimestamps) : null;
+            const activityFinishedAt = activityTimestamps.length ? Math.max(...activityTimestamps) : null;
+            const activityDurationMs = activityStartedAt === null
+              ? 0
+              : Math.max(0, (isMessageActive ? Date.now() : activityFinishedAt ?? activityStartedAt) - activityStartedAt);
             return (
               <div
                 key={msg.id}
