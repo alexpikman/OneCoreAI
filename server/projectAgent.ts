@@ -8,7 +8,7 @@ import { promisify } from 'util';
 import { ensureOneCoreDirs } from './paths';
 import { getProjectById, getProjectWorkspaceData, type ProjectRecord } from './projectsManager';
 import { PROJECT_AGENT_INSTRUCTIONS } from '../src/data/projectAgentInstructions';
-import type { ProjectTaskProposal } from '../src/types/onecore';
+import type { Checkpoint, ProjectTaskProposal } from '../src/types/onecore';
 import { assertProjectToolAllowed, isProjectToolAllowed } from './permissionManager';
 import { recordAgentEvent } from './agentJournal';
 import { verifyCommandResult, verifyFileContent, verifyFileRemoved, type VerificationReport } from './verificationGate';
@@ -134,6 +134,80 @@ function writeProjectActionLog(projectId: string, entries: ProjectActionLogEntry
   const tmp = `${p}.tmp`;
   fs.writeFileSync(tmp, JSON.stringify(entries, null, 2), 'utf-8');
   fs.renameSync(tmp, p);
+}
+
+function getCheckpointFilePath(projectId: string): string {
+  const { logsDir } = ensureOneCoreDirs();
+  const safeId = projectId.replace(/[^a-zA-Z0-9._-]+/g, '_');
+  return path.join(logsDir, `${safeId}.checkpoints.json`);
+}
+
+function readCheckpoints(projectId: string): Checkpoint[] {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(getCheckpointFilePath(projectId), 'utf-8'));
+    return Array.isArray(parsed) ? parsed as Checkpoint[] : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeCheckpoints(projectId: string, checkpoints: Checkpoint[]): void {
+  const filePath = getCheckpointFilePath(projectId);
+  const temporaryPath = `${filePath}.tmp`;
+  fs.writeFileSync(temporaryPath, JSON.stringify(checkpoints, null, 2), 'utf-8');
+  fs.renameSync(temporaryPath, filePath);
+}
+
+function createCheckpointLocked(projectId: string, filePath: string, previousContent: string | null): Checkpoint {
+  const checkpoint: Checkpoint = {
+    id: `checkpoint-${Date.now().toString(36)}-${crypto.randomBytes(4).toString('hex')}`,
+    label: `Перед изменением ${filePath}`,
+    timestamp: new Date().toISOString(),
+    actionSummary: `Сохранено состояние файла ${filePath} перед записью агентом`,
+    filesSnapshot: { [filePath]: previousContent },
+  };
+  writeCheckpoints(projectId, [checkpoint, ...readCheckpoints(projectId)].slice(0, 40));
+  return checkpoint;
+}
+
+export function listProjectCheckpoints(projectId: string): Checkpoint[] {
+  requireLocalProject(projectId);
+  return readCheckpoints(projectId);
+}
+
+export function rollbackProjectCheckpoint(projectId: string, checkpointId: string): { ok: boolean; message: string } {
+  const project = requireLocalProject(projectId);
+  assertProjectToolAllowed(projectId, 'write_file');
+  return withProjectFileLock(projectId, () => {
+    const checkpoint = readCheckpoints(projectId).find((item) => item.id === checkpointId);
+    if (!checkpoint) throw new Error('Контрольная точка не найдена.');
+    for (const [relativePath, content] of Object.entries(checkpoint.filesSnapshot)) {
+      assertWritableProjectPath(relativePath);
+      const fullPath = safeResolveInside(project.folderPath, relativePath);
+      if (content === null) {
+        if (fs.existsSync(fullPath)) fs.rmSync(fullPath, { force: true });
+        if (fs.existsSync(fullPath)) throw new Error(`Не удалось удалить созданный файл ${relativePath} при откате.`);
+        continue;
+      }
+      fs.mkdirSync(path.dirname(fullPath), { recursive: true });
+      const verifiedPath = safeResolveInside(project.folderPath, relativePath);
+      const temporaryPath = `${verifiedPath}.onecore-${crypto.randomBytes(8).toString('hex')}.tmp`;
+      try {
+        fs.writeFileSync(temporaryPath, content, { encoding: 'utf-8', flag: 'wx' });
+        fs.renameSync(temporaryPath, verifiedPath);
+      } finally {
+        if (fs.existsSync(temporaryPath)) fs.unlinkSync(temporaryPath);
+      }
+      const verification = verifyFileContent(verifiedPath, content);
+      if (!verification.verified) throw new Error(`Проверка восстановления файла ${relativePath} не пройдена.`);
+    }
+    appendActionLog({
+      projectId,
+      kind: 'undo',
+      summary: `Восстановлена контрольная точка: ${checkpoint.label}`,
+    }, true);
+    return { ok: true, message: `Контрольная точка восстановлена: ${checkpoint.label}` };
+  });
 }
 
 function appendActionLog(
@@ -449,7 +523,8 @@ export function writeProjectFile(
   newContent: string,
   summary: string,
   expectedSha256: string | null,
-): { path: string; existedBefore: boolean; verification: VerificationReport; logEntry: ProjectActionLogEntry } {
+  createCheckpoint = false,
+): { path: string; existedBefore: boolean; verification: VerificationReport; logEntry: ProjectActionLogEntry; checkpoint?: Checkpoint } {
   const project = requireLocalProject(projectId);
   assertProjectToolAllowed(projectId, 'write_file');
   assertWritableProjectPath(relPath);
@@ -491,6 +566,7 @@ export function writeProjectFile(
     }
     const existedBefore = previousFile !== null;
     const previousContent = previousFile?.content ?? null;
+    const checkpoint = createCheckpoint ? createCheckpointLocked(projectId, normalizedRel, previousContent) : undefined;
 
     fs.mkdirSync(path.dirname(full), { recursive: true });
     const verifiedFull = safeResolveInside(project.folderPath, relPath);
@@ -524,6 +600,7 @@ export function writeProjectFile(
       existedBefore,
       verification,
       logEntry,
+      ...(checkpoint ? { checkpoint } : {}),
     };
   });
 }
