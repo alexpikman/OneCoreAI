@@ -98,9 +98,9 @@ export const GENERAL_AGENT_AUTHORITY_META: Record<
   }
 > = {
   standard: {
-    label: 'LITE (Безопасный)',
-    shortLabel: 'LITE',
-    badgeRu: 'LITE (Безопасный)',
+    label: 'STANDARD (Безопасный)',
+    shortLabel: 'STANDARD',
+    badgeRu: 'STANDARD (Безопасный)',
     summaryRu:
       'Read-only инструменты в PLAN, предложения правок/команд в ACT и проверка разрешений проекта.',
   },
