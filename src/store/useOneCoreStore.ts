@@ -4428,6 +4428,7 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
       });
       const data = await res.json() as { ok?: boolean; message?: string };
       await Promise.all([get().refreshProjectFiles(projectId), get().refreshProjectLogs(projectId)]);
+      if (get().selectedFilePath) await get().selectFile(get().selectedFilePath, false);
       const checkpointsResponse = await fetch(`/api/projects/${encodeURIComponent(projectId)}/checkpoints`);
       const checkpointsData = await checkpointsResponse.json() as { checkpoints?: Checkpoint[] };
       set((s) => ({
