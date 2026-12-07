@@ -2047,7 +2047,7 @@ async function executeTool(options: {
     const valid = ['status', 'diff', 'log', 'commit', 'fetch', 'push', 'init'].includes(action)
       ? (action as 'status' | 'diff' | 'log' | 'commit' | 'fetch' | 'push' | 'init')
       : 'status';
-    const res = await runProjectGit(projectId, valid, message);
+    const res = await runProjectGit(projectId, valid, message, systemConfig.unlimited.toolExecutionTimeoutMs ? null : systemConfig.toolExecutionTimeoutMs, signal);
     invalidateSessionFileCache(sessionId, `project:${projectId}`, undefined, projectId);
     return {
       content: JSON.stringify({ ok: res.exitCode === 0, action: valid, ...res }),
