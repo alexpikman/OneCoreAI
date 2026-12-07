@@ -42,8 +42,8 @@ export const SystemTrayControl: React.FC = () => {
         ref={anchorRef}
         type="button"
         onClick={() => setTrayOpen(!trayOpen)}
-        title={`Уведомления и системный трей${unreadCount > 0 ? ` · непрочитанных: ${unreadCount}` : ''}`}
-        aria-label="Открыть системный трей"
+        title={`Монитор${unreadCount > 0 ? ` · непрочитанных: ${unreadCount}` : ''}`}
+        aria-label="Открыть монитор"
         aria-expanded={trayOpen}
         className={cn(
           'relative inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/70',
