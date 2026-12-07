@@ -4040,15 +4040,15 @@ export function createApiApp(
       });
       try {
         const result = await executeProjectTask({
-        projectId: req.params.id,
-        prompt,
-        mode,
-        provider,
-        signal: requestSignal,
-        providerRequestTimeoutMs: systemConfig.providerRequestTimeoutMs,
-        providerRequestTimeoutUnlimited: systemConfig.unlimited.providerRequestTimeoutMs,
-      });
-      if (!res.destroyed) res.json({ ok: true, ...result });
+          projectId: req.params.id,
+          prompt,
+          mode,
+          provider,
+          signal: requestSignal,
+          providerRequestTimeoutMs: systemConfig.providerRequestTimeoutMs,
+          providerRequestTimeoutUnlimited: systemConfig.unlimited.providerRequestTimeoutMs,
+        });
+        if (!res.destroyed) res.json({ ok: true, ...result });
       } finally {
         if (timeout) clearTimeout(timeout);
       }
@@ -4850,9 +4850,11 @@ export function createApiApp(
         durationMs,
         rootCause: timedOut
           ? 'Сработал общий timeout агентской операции, значение которого взято из systemConfig.agentOperationTimeoutMs.'
-          : loopError
-            ? 'Модель исчерпала допустимый лимит циклов/вызовов инструментов (systemConfig.maxToolRounds / maxToolCalls) до формирования итогового отчёта.'
-            : undefined,
+          : providerTimedOut
+            ? 'Истекло время ожидания ответа модели, заданное systemConfig.providerRequestTimeoutMs.'
+            : loopError
+              ? 'Модель исчерпала допустимый лимит циклов/вызовов инструментов (systemConfig.maxToolRounds / maxToolCalls) до формирования итогового отчёта.'
+              : undefined,
         configuredLimits: {
           agentOperationTimeoutMs: systemConfig.agentOperationTimeoutMs,
           contextSize: requestedContextSize ?? null,
@@ -4871,11 +4873,13 @@ export function createApiApp(
         },
         expectedValues: timedOut
           ? { timeoutMs: systemConfig.agentOperationTimeoutMs }
-          : contextError?.nCtx !== null && contextError?.nCtx !== undefined
-            ? { contextSize: contextError.nCtx }
-            : loopError
-              ? { maxToolRounds: loopError.maxToolRounds, maxToolCalls: loopError.maxToolCalls }
-              : {},
+          : providerTimedOut
+            ? { timeoutMs: systemConfig.providerRequestTimeoutMs }
+            : contextError?.nCtx !== null && contextError?.nCtx !== undefined
+              ? { contextSize: contextError.nCtx }
+              : loopError
+                ? { maxToolRounds: loopError.maxToolRounds, maxToolCalls: loopError.maxToolCalls }
+                : {},
       });
       recordAgentEvent({
         category: contextError ? 'model' : 'agent', level: 'error', status: 'failed',
