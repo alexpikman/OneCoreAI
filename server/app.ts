@@ -699,7 +699,7 @@ export function createApiApp(
       const navigation = current?.config.navigation;
       const layout = navigation === undefined
         ? createDefaultNavigationLayout()
-        : navigation as NavigationLayoutConfig;
+        : navigation as unknown as NavigationLayoutConfig;
       const sourceGroup = layout.groups.find((group) => group.items.some((item) => item.id === itemId));
       const targetGroup = layout.groups.find((group) => group.id === targetGroupId);
       const item = sourceGroup?.items.find((candidate) => candidate.id === itemId);
@@ -2608,7 +2608,7 @@ export function createApiApp(
       const savedNavigation = current?.config.navigation;
       const layout = savedNavigation === undefined
         ? createDefaultNavigationLayout()
-        : savedNavigation as NavigationLayoutConfig;
+        : savedNavigation as unknown as NavigationLayoutConfig;
       const navigationValidation = validateNavigationLayout(layout);
       if (!navigationValidation.valid) {
         res.status(400).json({
@@ -2677,10 +2677,10 @@ export function createApiApp(
       };
       const base = createConfigurationDocument(
         scope,
-        { ...(current?.config ?? {}), navigation: layout },
+        { ...(current?.config ?? {}), navigation: layout as unknown as ConfigurationObject['navigation'] },
         currentRevision,
       );
-      const draft = createConfigurationDraft(base, { navigation: nextLayout });
+      const draft = createConfigurationDraft(base, { navigation: nextLayout as unknown as ConfigurationObject['navigation'] });
       const analysis = analyzeConfigurationDraft(draft);
       if (!analysis.canApply) {
         res.status(400).json({
