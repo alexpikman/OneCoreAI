@@ -823,7 +823,7 @@ export const CenterAgentPane: React.FC<CenterAgentPaneProps> = ({ onToggleInspec
               ) : (
                 <ShieldAlert className="h-3 w-3" />
               )}
-              <span>{authorityMode === 'god-pro' ? 'PROFI' : authorityMode === 'god' ? 'EXPERT' : 'LITE'}</span>
+              <span>{authorityMode === 'god-pro' ? 'PROFI' : authorityMode === 'god' ? 'EXPERT' : 'STANDARD'}</span>
             </button>
             <span>·</span>
             <button
