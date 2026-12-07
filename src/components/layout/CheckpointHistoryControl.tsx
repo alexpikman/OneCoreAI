@@ -81,7 +81,7 @@ export const CheckpointHistoryControl: React.FC<CheckpointHistoryControlProps> =
           <div className="min-h-0 space-y-1.5 overflow-y-auto">
             {checkpoints.length === 0 ? (
               <p className="py-2 text-xs text-zinc-500">
-                Контрольные точки появятся после изменений проекта.
+                Контрольные точки создаются перед изменениями, которые выполняет агент.
               </p>
             ) : checkpoints.map((checkpoint, index) => (
               <div
