@@ -120,28 +120,53 @@ export const TemporaryNavigationEditor: React.FC = () => {
     setMessage('');
   };
 
-  const moveItemToGroup = (itemId: string, targetGroupId: string) => {
-    setLayout((current) => {
-      if (!current) return current;
-      const sourceGroup = current.groups.find((group) => group.items.some((item) => item.id === itemId));
-      const targetGroup = current.groups.find((group) => group.id === targetGroupId);
-      if (!sourceGroup || !targetGroup || sourceGroup.id === targetGroup.id) return current;
-      const item = sourceGroup.items.find((candidate) => candidate.id === itemId);
-      if (!item) return current;
-      return {
-        ...current,
-        groups: current.groups.map((group) => {
-          if (group.id === sourceGroup.id) {
-            return { ...group, items: group.items.filter((candidate) => candidate.id !== itemId) };
-          }
-          if (group.id === targetGroup.id) {
-            return { ...group, items: [...group.items, item] };
-          }
-          return group;
-        }),
-      };
-    });
+  const moveItemToGroup = async (itemId: string, targetGroupId: string) => {
+    if (!layout || saving) return;
+    const sourceGroup = layout.groups.find((group) => group.items.some((item) => item.id === itemId));
+    if (!sourceGroup || sourceGroup.id === targetGroupId) return;
+
+    setSaving(true);
+    setError('');
     setMessage('');
+    try {
+      const response = await apiFetch('/api/designer/navigation/move-item', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          itemId,
+          targetGroupId,
+          expectedRevision: String(revision),
+        }),
+      });
+      const payload = await response.json() as ConfigurationApiResponse & {
+        applied?: boolean;
+        revisionId?: string;
+        configuration?: {
+          revision?: number;
+          config?: { navigation?: unknown };
+        };
+      };
+      if (!response.ok || !payload.ok || !payload.applied || !payload.configuration) {
+        throw new Error(getResponseError(payload, 'Не удалось переместить пункт меню'));
+      }
+
+      const savedLayout = payload.configuration.config?.navigation;
+      if (savedLayout !== undefined) {
+        const validation = validateNavigationLayout(savedLayout);
+        if (!validation.valid) {
+          throw new Error(validation.diagnostics.map((item) => item.message).join('; '));
+        }
+        setLayout(savedLayout as NavigationLayoutConfig);
+      }
+      const nextRevision = payload.configuration.revision ?? Number(payload.revisionId) ?? revision + 1;
+      setRevision(nextRevision);
+      setMessage(`Пункт перемещён. Ревизия ${nextRevision}.`);
+      window.dispatchEvent(new Event('focus'));
+    } catch (moveError) {
+      setError(moveError instanceof Error ? moveError.message : 'Не удалось переместить пункт меню');
+    } finally {
+      setSaving(false);
+    }
   };
 
   const moveGroup = (groupId: string, direction: -1 | 1) => {
@@ -291,11 +316,13 @@ export const TemporaryNavigationEditor: React.FC = () => {
                     </select>
                     <select
                       aria-label={`Группа пункта ${item.label}`}
-                      value={group.id}
-                      onChange={(event) => moveItemToGroup(item.id, event.target.value)}
-                      className="h-8 max-w-36 rounded-md border border-zinc-200 bg-white px-2 text-[11px] dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200"
+                      value={group.id === 'chat-group' ? '' : group.id}
+                      disabled={saving || group.id === 'chat-group'}
+                      onChange={(event) => void moveItemToGroup(item.id, event.target.value)}
+                      className="h-8 max-w-36 rounded-md border border-zinc-200 bg-white px-2 text-[11px] dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200 disabled:opacity-50"
                     >
-                      {layout.groups.map((targetGroup) => <option key={targetGroup.id} value={targetGroup.id}>{targetGroup.label}</option>)}
+                      {group.id === 'chat-group' && <option value="" disabled>Чат (недоступно)</option>}
+                      {layout.groups.filter((targetGroup) => targetGroup.id !== 'chat-group').map((targetGroup) => <option key={targetGroup.id} value={targetGroup.id}>{targetGroup.label}</option>)}
                     </select>
                     <label className="inline-flex shrink-0 items-center gap-1.5 px-1 text-[11px] text-zinc-600 dark:text-zinc-400">
                       <input type="checkbox" checked={item.visible} onChange={(event) => updateItem(item.id, (current) => ({ ...current, visible: event.target.checked }))} className="h-3.5 w-3.5 accent-blue-600" />
