@@ -914,6 +914,8 @@ export async function runProjectGit(
   projectId: string,
   action: 'status' | 'diff' | 'log' | 'commit' | 'fetch' | 'push' | 'init',
   commitMessage?: string,
+  timeoutMs: number | null = 25000,
+  signal?: AbortSignal,
 ): Promise<{ stdout: string; stderr: string; exitCode: number }> {
   const project = requireLocalProject(projectId);
   assertProjectToolAllowed(projectId, 'git');
@@ -934,12 +936,14 @@ export async function runProjectGit(
     args = ['push'];
   } else if (action === 'commit') {
     const msg = commitMessage?.trim() || 'ONE CORE AI commit';
-    await execFileAsync('git', ['-C', cwd, 'add', '-A']);
     args = ['commit', '-m', msg];
   }
 
+  const execOptions = { timeout: timeoutMs ?? undefined, ...(signal ? { signal } : {}) };
   try {
-    const { stdout, stderr } = await execFileAsync('git', ['-C', cwd, ...args], { timeout: 25000 });
+    if (signal?.aborted) throw signal.reason instanceof Error ? signal.reason : new Error('Git-операция отменена.');
+    if (action === 'commit') await execFileAsync('git', ['-C', cwd, 'add', '-A'], execOptions);
+    const { stdout, stderr } = await execFileAsync('git', ['-C', cwd, ...args], execOptions);
     appendActionLog({
       projectId,
       kind: 'git',
@@ -952,6 +956,7 @@ export async function runProjectGit(
     return { stdout: stdout.trimEnd(), stderr: stderr.trimEnd(), exitCode: 0 };
   } catch (err) {
     if (err instanceof ProjectFileLockError) throw err;
+    if (signal?.aborted) throw signal.reason instanceof Error ? signal.reason : err;
     const e = err as { stdout?: string; stderr?: string; code?: number; message?: string };
     const exitCode = typeof e.code === 'number' ? e.code : 1;
     const stderr = (e.stderr || e.message || 'Ошибка git').trim();
@@ -976,6 +981,8 @@ export async function executeProjectTask(input: {
   signal?: AbortSignal;
   providerRequestTimeoutMs?: number;
   providerRequestTimeoutUnlimited?: boolean;
+  toolExecutionTimeoutMs?: number;
+  toolExecutionTimeoutUnlimited?: boolean;
   provider?: {
     baseUrl: string;
     apiKey?: string;
@@ -1061,7 +1068,7 @@ export async function executeProjectTask(input: {
     const valid = ['status', 'diff', 'log'].includes(sub)
       ? (sub as 'status' | 'diff' | 'log')
       : 'status';
-    const gitRes = await runProjectGit(project.id, valid);
+    const gitRes = await runProjectGit(project.id, valid, undefined, input.toolExecutionTimeoutUnlimited ? null : input.toolExecutionTimeoutMs ?? 25000, input.signal);
     return {
       replyText: `Результат \`git ${valid}\` (код ${gitRes.exitCode}):\n\`\`\`\n${gitRes.stdout || gitRes.stderr || '(пустой вывод)'}\n\`\`\``,
       readFiles: [],
