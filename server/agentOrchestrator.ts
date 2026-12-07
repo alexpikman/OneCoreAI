@@ -632,14 +632,19 @@ function readProjectFileForSession(
   bypassProjectGate: boolean,
 ): { path: string; content: string; sizeBytes: number; sha256: string; sessionCacheHit: boolean } {
   const readFromDisk = () => {
-    const result = bypassProjectGate
-      ? readProjectFileWithoutGate(projectId, relPath, signal)
-      : readProjectFile(projectId, relPath, signal);
+    if (bypassProjectGate) {
+      const result = readProjectFileWithoutGate(projectId, relPath, signal);
+      return {
+        ...result,
+        sha256: createHash('sha256').update(result.content, 'utf-8').digest('hex'),
+        sessionCacheHit: false,
+      };
+    }
+
+    const result = readProjectFile(projectId, relPath, signal);
     return {
       ...result,
-      sha256: 'sha256' in result
-        ? result.sha256
-        : createHash('sha256').update(result.content, 'utf-8').digest('hex'),
+      sha256: result.sha256,
       sessionCacheHit: false,
     };
   };
