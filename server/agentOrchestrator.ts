@@ -727,6 +727,7 @@ function readInitialProjectContext(
   bypassProjectGate = false,
   maxTotalChars = 12000,
   sessionId?: string,
+  listedFiles?: ReturnType<typeof listProjectFiles>,
 ): { context: string; readFiles: string[] } {
   if (!projectId) {
     return { context: 'Активный проект не подключён.', readFiles: [] };
@@ -735,7 +736,7 @@ function readInitialProjectContext(
     assertProjectToolAllowed(projectId, 'read_file');
   }
   if (signal?.aborted) throw new Error('Подготовка контекста отменена.');
-  const files = listProjectFiles(projectId);
+  const files = listedFiles ?? listProjectFiles(projectId);
   const promptLower = prompt.toLowerCase();
   const terms = promptLower.match(/[a-zа-я0-9_./-]{3,}/gi) ?? [];
   const priority = [
@@ -2687,7 +2688,7 @@ export async function executeGeneralAgentTask(input: {
   );
   const initialContext = input.provisionedContext
     ? { context: input.provisionedContext.context, readFiles: [] as string[] }
-    : readInitialProjectContext(projectId, prompt, input.signal, bypassProjectGate, initialContextMaxChars, input.sessionId);
+    : readInitialProjectContext(projectId, prompt, input.signal, bypassProjectGate, initialContextMaxChars, input.sessionId, projectListedFiles);
   const contextBudget = input.provisionedContext
     ? { remainingChars: Math.max(0, input.provisionedContext.maxTotalChars - input.provisionedContext.initialChars) }
     : undefined;
