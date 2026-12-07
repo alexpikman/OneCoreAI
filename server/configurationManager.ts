@@ -2,8 +2,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { ensureOneCoreDirs, getDesignerConfigurationsDir } from './paths';
-import { migrateNavigationLayout, validateNavigationLayout } from '../src/data/navigationLayout';
-import { validateAppearanceTokens } from '../src/data/appearanceTokens';
+import { migrateNavigationLayout, validateNavigationLayout } from '../shared/contracts/navigationLayout';
+import { validateAppearanceTokens } from '../shared/contracts/appearanceTokens';
 import {
   analyzeConfigurationDraft,
   createConfigurationDocument,

@@ -34,7 +34,8 @@ function safeRoute(v:unknown):v is string{
  if(typeof v!=='string'||!v.startsWith('/')||v.startsWith('//')||v.includes('\\')||v.includes('\0'))return false;
  return v.split('/').every((s)=>s!=='.'&&s!=='..');
 }
-function validateContributions(v:unknown,errors:string[],moduleId?:string):void{
+function validateContributions(v:unknown,errors:string[],moduleId?:string,kind?:unknown):void{
+ const isBuiltin=kind==='builtin';
  if(!isObject(v)){errors.push('contributions must be an object.');return;}
  for(const key of Object.keys(v))if(!['ui','server','tools','config'].includes(key))errors.push(`contributions contains unsupported key "${key}".`);
  if(v.ui!==undefined){
@@ -48,7 +49,7 @@ function validateContributions(v:unknown,errors:string[],moduleId?:string):void{
     if(!nonEmpty(item.title)||item.title.length>120)errors.push(`contributions.ui[${i}].title is invalid.`);
     if(item.route!==undefined){
      if(!safeRoute(item.route))errors.push(`contributions.ui[${i}].route is unsafe.`);
-     else if(moduleId&&!((item.route as string)===`/modules/${moduleId}`||(item.route as string).startsWith(`/modules/${moduleId}/`)))errors.push(`contributions.ui[${i}].route must stay under /modules/${moduleId}.`);
+     else if(!isBuiltin&&moduleId&&!((item.route as string)===`/modules/${moduleId}`||(item.route as string).startsWith(`/modules/${moduleId}/`)))errors.push(`contributions.ui[${i}].route must stay under /modules/${moduleId}.`);
     }
     if(item.navId!==undefined){
      if(!nonEmpty(item.navId)||!/^[a-z0-9][a-z0-9._-]{0,95}$/i.test(item.navId))errors.push(`contributions.ui[${i}].navId is invalid.`);
@@ -67,7 +68,8 @@ function validateContributions(v:unknown,errors:string[],moduleId?:string):void{
     if(typeof item.id!=='string'||!MODULE_ID_PATTERN.test(item.id))errors.push(`contributions.server[${i}].id is invalid.`);
     else if(ids.has(item.id))errors.push(`contributions.server contains duplicate id "${item.id}".`);else ids.add(item.id);
     if(!safeRoute(item.basePath))errors.push(`contributions.server[${i}].basePath is unsafe.`);
-    else if(moduleId&&!((item.basePath as string)===`/api/modules/${moduleId}`||(item.basePath as string).startsWith(`/api/modules/${moduleId}/`)))errors.push(`contributions.server[${i}].basePath must stay under /api/modules/${moduleId}.`);
+    else if(isBuiltin&&!(item.basePath as string).startsWith('/api/'))errors.push(`contributions.server[${i}].basePath for builtin modules must stay under /api/.`);
+    else if(!isBuiltin&&moduleId&&!((item.basePath as string)===`/api/modules/${moduleId}`||(item.basePath as string).startsWith(`/api/modules/${moduleId}/`)))errors.push(`contributions.server[${i}].basePath must stay under /api/modules/${moduleId}.`);
     if(!Array.isArray(item.methods)||item.methods.length===0||item.methods.some((m)=>typeof m!=='string'||!SERVER_METHODS.has(m)))errors.push(`contributions.server[${i}].methods are invalid.`);
     else for(const method of item.methods as string[]){const key=`${method}:${String(item.basePath)}`;if(routes.has(key))errors.push(`contributions.server contains duplicate route "${key}".`);else routes.add(key);}
     if(item.authRequired!==undefined&&typeof item.authRequired!=='boolean')errors.push(`contributions.server[${i}].authRequired must be boolean.`);
@@ -141,7 +143,7 @@ export function validateModuleManifest(input:unknown,options:ManifestValidationO
    });
   }
  }
- validateContributions(input.contributions,errors,typeof input.id==='string'?input.id:undefined);
+ validateContributions(input.contributions,errors,typeof input.id==='string'?input.id:undefined,input.kind);
  if(input.entry!==undefined){
   if(!isObject(input.entry))errors.push('entry must be an object.');
   else{

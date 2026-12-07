@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { AppearanceEditor } from './AppearanceEditor';
 import { NavigationEditor } from './NavigationEditor';
 import { createDefaultDesignerLayout, LayoutEditor, type DesignerLayout } from './LayoutEditor';
-import { validateDashboardLayout } from '../../src/data/dashboardLayout';
+import { validateDashboardLayout } from '../../shared/contracts/dashboardLayout';
 import type { AppearanceTokens, ComponentRegistry, NavigationLayoutConfig } from './types';
 
 interface ConfigurationDocument {

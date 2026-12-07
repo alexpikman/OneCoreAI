@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { Play, Square, Terminal as TerminalIcon, Trash2 } from 'lucide-react';
-import { useOneCoreStore } from '../../store/useOneCoreStore';
+import { useProjectsFacade } from '../../store/facades';
 import { apiFetch } from '../../utils/apiFetch';
 import { cn } from '../../utils/cn';
 import { PageContent } from '../../components/layout/PageContent';
@@ -24,7 +24,7 @@ interface CommandExecutionRecord {
 const PRESET_COMMANDS = ['git status', 'git log -n 5 --oneline', 'npm test', 'npm run lint'];
 
 export const TerminalPage: React.FC = () => {
-  const { projects, activeProjectId, selectProject, executionEnv } = useOneCoreStore();
+  const { projects, activeProjectId, selectProject } = useProjectsFacade();
   const [commandInput, setCommandInput] = useState('');
   const [runningOpId, setRunningOpId] = useState<string | null>(null);
   const [history, setHistory] = useState<CommandExecutionRecord[]>([]);

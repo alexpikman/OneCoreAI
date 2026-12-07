@@ -4,7 +4,6 @@ import fs from 'fs';
 import path from 'path';
 import { browseDirectory, createDirectory, tryNativeFolderPicker } from './fsBrowse';
 import { detectHardware, recommendModelForHardware } from './hardware';
-import { readPublicWebPage, searchPublicWeb } from './browserTools';
 import {
   activateLocalModel,
   deleteLocalModel,
@@ -85,7 +84,6 @@ import {
   updateRemediationTask,
 } from './errorRegistryManager';
 import { readChatHistory, saveChatHistory } from './chatHistoryManager';
-import { createNote, deleteNote, listNotes, updateNote } from './notesManager';
 import { normalizeSystemConfig } from '../src/data/systemConfig';
 import { getModelMetrics, recordModelRequest } from './modelMetrics';
 import { listLlamaRequestHistory, recordLlamaRequest as appendLlamaRequestRecord } from './llamaRequestHistory';
@@ -184,11 +182,13 @@ import {
 import { applyOccRecommendation, runOccDiagnostics } from './occ/occDiagnostics';
 import type { CustomSubagentBlueprint } from '../src/types/onecore';
 import { ensureOneCoreDirs, getStorageConfiguration, saveStorageConfiguration } from './paths';
-import { getModuleSystemSnapshot } from './module-system';
-import { BUILTIN_NAVIGATION_ICON_IDS, getBuiltInComponentRegistry, validateBuiltInComponentRegistry } from '../src/data/componentRegistry';
-import { createDefaultNavigationLayout, validateNavigationLayout } from '../src/data/navigationLayout';
-import { validateDashboardLayout } from '../src/data/dashboardLayout';
-import { createAppearanceStylesheet, DEFAULT_APPEARANCE_TOKENS, validateAppearanceTokens } from '../src/data/appearanceTokens';
+import { getModuleSystemSnapshot, mountBuiltinModuleRoutes } from './module-system';
+import { BUILTIN_SERVER_MODULES } from '../modules/builtin';
+import type { BuiltinApprovalPreview } from '../modules/sdk';
+import { BUILTIN_NAVIGATION_ICON_IDS, getBuiltInComponentRegistry, validateBuiltInComponentRegistry } from '../shared/contracts/componentRegistry';
+import { createDefaultNavigationLayout, validateNavigationLayout } from '../shared/contracts/navigationLayout';
+import { validateDashboardLayout } from '../shared/contracts/dashboardLayout';
+import { createAppearanceStylesheet, DEFAULT_APPEARANCE_TOKENS, validateAppearanceTokens } from '../shared/contracts/appearanceTokens';
 import {
   analyzeConfigurationDraft,
   createConfigurationDocument,
@@ -361,6 +361,7 @@ export function createApiApp(
     };
     return crypto.createHash('sha256').update(canonicalize(action)).digest('hex');
   };
+  const moduleApprovalPreviewHandlers: Array<(req: express.Request) => BuiltinApprovalPreview | undefined> = [];
   const buildApprovalPreview = (
     req: express.Request,
   ): { title: string; details: string[] } | undefined => {
@@ -563,24 +564,6 @@ export function createApiApp(
       }
     }
 
-    if (req.path === '/api/browser/search') {
-      const query = typeof req.query.q === 'string'
-        ? normalizeApprovalResource(req.query.q).slice(0, 180)
-        : 'не указан';
-      return {
-        title: 'Выполнить публичный веб-поиск',
-        details: [`Поисковый запрос (будет проверен сервером): ${query}`],
-      };
-    }
-    if (req.path === '/api/browser/read') {
-      const url = typeof req.query.url === 'string'
-        ? normalizeApprovalResource(req.query.url).slice(0, 240)
-        : 'не указан';
-      return {
-        title: 'Прочитать публичную веб-страницу',
-        details: [`URL из запроса (будет проверен сервером): ${url}`],
-      };
-    }
     if (req.path === '/api/ssh/test') {
       return {
         title: 'Проверить SSH-подключение',
@@ -862,6 +845,10 @@ export function createApiApp(
         details: [`Запись истории ID: ${normalizeApprovalResource(occRollbackMatch[1])}`],
       };
     }
+    for (const previewHandler of moduleApprovalPreviewHandlers) {
+      const preview = previewHandler(req);
+      if (preview) return preview;
+    }
     return undefined;
   };
   const requireSideEffectApproval = (
@@ -1102,6 +1089,7 @@ export function createApiApp(
       (req.method === 'POST' && [
         '/designer/navigation/validate',
         '/designer/appearance/validate',
+        '/designer/layout/validate',
         '/designer/configuration/drafts',
         '/designer/configuration/apply',
         '/designer/configuration/restore',
@@ -2267,46 +2255,18 @@ export function createApiApp(
     }
   });
 
-  app.get('/api/notes', (_req, res) => {
-    try {
-      res.json({ ok: true, notes: listNotes() });
-    } catch (err) {
-      res.status(500).json({ ok: false, error: err instanceof Error ? err.message : 'Не удалось загрузить заметки' });
-    }
-  });
-
-  app.post('/api/notes', (req, res) => {
-    try {
-      const note = createNote({ title: req.body?.title, content: req.body?.content });
-      res.status(201).json({ ok: true, note });
-    } catch (err) {
-      res.status(400).json({ ok: false, error: err instanceof Error ? err.message : 'Не удалось создать заметку' });
-    }
-  });
-
-  app.put('/api/notes/:id', (req, res) => {
-    try {
-      const note = updateNote(req.params.id, { title: req.body?.title, content: req.body?.content });
-      if (!note) {
-        res.status(404).json({ ok: false, error: 'Заметка не найдена' });
-        return;
-      }
-      res.json({ ok: true, note });
-    } catch (err) {
-      res.status(400).json({ ok: false, error: err instanceof Error ? err.message : 'Не удалось сохранить заметку' });
-    }
-  });
-
-  app.delete('/api/notes/:id', (req, res) => {
-    try {
-      if (!deleteNote(req.params.id)) {
-        res.status(404).json({ ok: false, error: 'Заметка не найдена' });
-        return;
-      }
-      res.json({ ok: true });
-    } catch (err) {
-      res.status(400).json({ ok: false, error: err instanceof Error ? err.message : 'Не удалось удалить заметку' });
-    }
+  mountBuiltinModuleRoutes(BUILTIN_SERVER_MODULES, {
+    app,
+    rootDir,
+    requireSideEffectApproval,
+    registerApprovalPreview: (handler) => {
+      moduleApprovalPreviewHandlers.push(handler);
+    },
+    normalizeApprovalResource,
+    recordDecisionTraceEvent,
+    recordAgentEvent,
+    computeCanonicalHash,
+    scrubTraceString,
   });
 
   app.get('/api/system/metrics', (_req, res) => {
@@ -2392,6 +2352,11 @@ export function createApiApp(
       validation,
       ...(validation.valid ? { css: createAppearanceStylesheet(req.body.appearance) } : {}),
     });
+  });
+
+  app.post('/api/designer/layout/validate', (req, res) => {
+    const validation = validateDashboardLayout(req.body?.layout);
+    res.json({ ok: true, validation });
   });
 
   app.get('/api/designer/theme.css', (_req, res) => {
@@ -4102,149 +4067,6 @@ export function createApiApp(
         ...(conflict ? { code: err instanceof ProjectFileLockError ? 'file_lock_conflict' : 'file_version_conflict' } : {}),
         error: errorMessage,
         diagnostic,
-      });
-    }
-  });
-
-  app.get('/api/browser/search', async (req, res) => {
-    if (!requireSideEffectApproval(req, res, 'browser.network', String(req.query.q || 'web-search'))) return;
-    const startedMs = Date.now();
-    const attemptId = String(res.locals.operationId || `browser-search-${startedMs}`);
-    const query = typeof req.query.q === 'string' ? req.query.q : '';
-    const argsHash = computeCanonicalHash({ action: 'browser.search', query: scrubTraceString(query) });
-    try {
-      const results = await searchPublicWeb(query);
-      try {
-        recordDecisionTraceEvent({
-          execution_attempt_id: attemptId,
-          snapshot_id: null,
-          event_type: 'tool_operation',
-          actor: { type: 'tool', id: 'tool.browser.search' },
-          phase_id: null,
-          decision: `Public web search completed (results=${Array.isArray(results) ? results.length : 0})`,
-          policy_checks: [{ gate: 'confirmation', outcome: 'approved', rule_id: 'browser.network', reason: 'Approval verified for browser.network' }],
-          input_refs: [`args_hash:${argsHash}`],
-          output_refs: [`results:${Array.isArray(results) ? results.length : 0}`],
-          status: 'ok',
-          contract_versions: { decision_trace: '1.0.0' },
-          tool_operation: {
-            tool_id: 'tool.browser.search',
-            operation_id: 'net.browser.search',
-            version: '1.0.0',
-            args_hash: argsHash,
-            declared_effects: ['external.network:public_web'],
-            observed_effects: ['external.network:public_web'],
-            duration_ms: Math.max(0, Date.now() - startedMs),
-            exit_status: 0,
-          },
-        }, { rootDir });
-      } catch {
-        // Non-fatal trace recording fallback
-      }
-      res.json({ ok: true, results });
-    } catch (err) {
-      const errMsg = scrubTraceString(err instanceof Error ? err.message : 'Ошибка поиска в интернете');
-      try {
-        recordDecisionTraceEvent({
-          execution_attempt_id: attemptId,
-          snapshot_id: null,
-          event_type: 'tool_operation',
-          actor: { type: 'tool', id: 'tool.browser.search' },
-          phase_id: null,
-          decision: `Public web search failed: ${errMsg}`,
-          policy_checks: [{ gate: 'confirmation', outcome: 'approved', rule_id: 'browser.network', reason: 'Approval verified for browser.network' }],
-          input_refs: [`args_hash:${argsHash}`],
-          status: 'failed',
-          failure_code: 'tool_failure',
-          contract_versions: { decision_trace: '1.0.0' },
-          tool_operation: {
-            tool_id: 'tool.browser.search',
-            operation_id: 'net.browser.search',
-            version: '1.0.0',
-            args_hash: argsHash,
-            declared_effects: ['external.network:public_web'],
-            observed_effects: ['external.network:public_web'],
-            duration_ms: Math.max(0, Date.now() - startedMs),
-            exit_status: 'error',
-          },
-        }, { rootDir });
-      } catch {
-        // Non-fatal trace recording fallback
-      }
-      res.status(400).json({
-        ok: false,
-        error: err instanceof Error ? err.message : 'Ошибка поиска в интернете',
-      });
-    }
-  });
-
-  app.get('/api/browser/read', async (req, res) => {
-    if (!requireSideEffectApproval(req, res, 'browser.network', String(req.query.url || 'web-read'))) return;
-    const startedMs = Date.now();
-    const attemptId = String(res.locals.operationId || `browser-read-${startedMs}`);
-    const url = typeof req.query.url === 'string' ? req.query.url : '';
-    const argsHash = computeCanonicalHash({ action: 'browser.read', url: scrubTraceString(url) });
-    try {
-      const page = await readPublicWebPage(url);
-      try {
-        recordDecisionTraceEvent({
-          execution_attempt_id: attemptId,
-          snapshot_id: null,
-          event_type: 'tool_operation',
-          actor: { type: 'tool', id: 'tool.browser.read' },
-          phase_id: null,
-          decision: `Public web page read completed (${scrubTraceString(url).slice(0, 120)})`,
-          policy_checks: [{ gate: 'confirmation', outcome: 'approved', rule_id: 'browser.network', reason: 'Approval verified for browser.network' }],
-          input_refs: [`args_hash:${argsHash}`],
-          status: 'ok',
-          contract_versions: { decision_trace: '1.0.0' },
-          tool_operation: {
-            tool_id: 'tool.browser.read',
-            operation_id: 'net.browser.read',
-            version: '1.0.0',
-            args_hash: argsHash,
-            declared_effects: ['external.network:public_web'],
-            observed_effects: ['external.network:public_web'],
-            duration_ms: Math.max(0, Date.now() - startedMs),
-            exit_status: 0,
-          },
-        }, { rootDir });
-      } catch {
-        // Non-fatal trace recording fallback
-      }
-      res.json({ ok: true, page });
-    } catch (err) {
-      const errMsg = scrubTraceString(err instanceof Error ? err.message : 'Ошибка чтения веб-страницы');
-      try {
-        recordDecisionTraceEvent({
-          execution_attempt_id: attemptId,
-          snapshot_id: null,
-          event_type: 'tool_operation',
-          actor: { type: 'tool', id: 'tool.browser.read' },
-          phase_id: null,
-          decision: `Public web page read failed: ${errMsg}`,
-          policy_checks: [{ gate: 'confirmation', outcome: 'approved', rule_id: 'browser.network', reason: 'Approval verified for browser.network' }],
-          input_refs: [`args_hash:${argsHash}`],
-          status: 'failed',
-          failure_code: 'tool_failure',
-          contract_versions: { decision_trace: '1.0.0' },
-          tool_operation: {
-            tool_id: 'tool.browser.read',
-            operation_id: 'net.browser.read',
-            version: '1.0.0',
-            args_hash: argsHash,
-            declared_effects: ['external.network:public_web'],
-            observed_effects: ['external.network:public_web'],
-            duration_ms: Math.max(0, Date.now() - startedMs),
-            exit_status: 'error',
-          },
-        }, { rootDir });
-      } catch {
-        // Non-fatal trace recording fallback
-      }
-      res.status(400).json({
-        ok: false,
-        error: err instanceof Error ? err.message : 'Ошибка чтения веб-страницы',
       });
     }
   });

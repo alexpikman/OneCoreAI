@@ -7,8 +7,9 @@ import { flushAgentJournal, recoverAgentJournal } from './server/agentJournal';
 import { autoStartLlamaCppServer, stopLlamaCppServer } from './server/llamaCppRuntime';
 import { stopVoiceServer } from './server/voiceServerRuntime';
 import { initializeOperationRegistry } from './server/operationRegistry';
+import { BUILTIN_SERVER_MODULES, BUILTIN_UI_NAV_IDS } from './modules/builtin';
 import { ensureOneCoreDirs } from './server/paths';
-import { initModuleSystem } from './server/module-system';
+import { initModuleSystem, listBuiltinServerKeys } from './server/module-system';
 
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
 
@@ -42,7 +43,12 @@ function resolveDistPath(appRoot: string): string {
 async function startServer() {
   const storageDirectories = ensureOneCoreDirs();
   initializeOperationRegistry();
-  const moduleSystem = await initModuleSystem({ modulesDir: storageDirectories.modulesDir });
+  const moduleSystem = await initModuleSystem({
+    modulesDir: storageDirectories.modulesDir,
+    builtinModules: BUILTIN_SERVER_MODULES,
+    connectedUiNavIds: BUILTIN_UI_NAV_IDS,
+    connectedServerKeys: listBuiltinServerKeys(BUILTIN_SERVER_MODULES),
+  });
   for (const diagnostic of moduleSystem.result.diagnostics) {
     if (diagnostic.status === 'failed' || diagnostic.status === 'disabled') console.warn('[ModuleSystem]', diagnostic.code, diagnostic.message);
   }

@@ -3,7 +3,7 @@ import { CheckCircle2, Loader2, Plug, Plus, RefreshCw, Trash2, Wrench, XCircle }
 import { PageContent } from '../../components/layout/PageContent';
 import { PageHeader } from '../../components/layout/PageHeader';
 import { PageLayout } from '../../components/layout/StandardPageLayout';
-import { useOneCoreStore } from '../../store/useOneCoreStore';
+import { useIntegrationsFacade } from '../../store/facades';
 import { cn } from '../../utils/cn';
 import { requestDeleteWarning } from '../../utils/deleteWarning';
 import { getPageUiTokens } from '../../utils/uiStyle';
@@ -16,7 +16,7 @@ export const McpPage: React.FC = () => {
     updateMcpServer,
     deleteMcpServer,
     inspectMcpServer,
-  } = useOneCoreStore();
+  } = useIntegrationsFacade();
 
   const tokens = getPageUiTokens(uiStyle);
   const [name, setName] = useState('');

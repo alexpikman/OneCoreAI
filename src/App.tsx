@@ -49,8 +49,12 @@ import { TerminalPage } from './pages/workspace/TerminalPage';
 import { WorkstationPage } from './pages/workspace/WorkstationPage';
 import { DebugFlowPage } from './pages/context/DebugFlowPage';
 import { useOneCoreStore } from './store/useOneCoreStore';
+import { ensureBuiltinUiModulesRegistered } from './modules/builtinRegistry';
+import { resolveBuiltinModulePage } from './modules/uiRegistry';
 import { cn } from './utils/cn';
 import { getUiTokens } from './utils/uiStyle';
+
+ensureBuiltinUiModulesRegistered();
 
 export default function App() {
   const {
@@ -213,6 +217,11 @@ export default function App() {
   };
 
   const renderActivePage = () => {
+    const modularPage = resolveBuiltinModulePage({ tab: activeTab, section: settingsSection });
+    if (modularPage) {
+      return modularPage;
+    }
+
     switch (activeTab) {
       case 'dashboard':
         return <DashboardPage />;

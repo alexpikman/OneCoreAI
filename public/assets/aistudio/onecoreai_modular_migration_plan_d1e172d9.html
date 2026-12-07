@@ -1,0 +1,614 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>OneCoreAI — План перехода к модульной архитектуре</title>
+<style>
+  :root {
+    --bg: #f4f7fb;
+    --surface: #ffffff;
+    --surface-alt: #f8fafd;
+    --border: #e2e8f0;
+    --text: #1e293b;
+    --text-muted: #64748b;
+    --accent: #2563eb;
+    --accent-soft: #eff6ff;
+    --success: #059669;
+    --success-soft: #ecfdf5;
+    --warn: #d97706;
+    --warn-soft: #fffbeb;
+    --danger: #dc2626;
+    --danger-soft: #fef2f2;
+    --radius: 14px;
+    --shadow: 0 4px 20px rgba(15, 23, 42, 0.04);
+  }
+
+  * { box-sizing: border-box; }
+
+  body {
+    margin: 0;
+    padding: 32px 20px 64px;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, Helvetica, Arial, sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    line-height: 1.55;
+  }
+
+  .container {
+    max-width: 1120px;
+    margin: 0 auto;
+    display: flex;
+    flex-direction: column;
+    gap: 24px;
+  }
+
+  header.hero {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 28px 32px;
+    box-shadow: var(--shadow);
+  }
+
+  .eyebrow {
+    display: inline-block;
+    font-size: 12px;
+    font-weight: 600;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--accent);
+    background: var(--accent-soft);
+    padding: 4px 10px;
+    border-radius: 999px;
+    margin-bottom: 12px;
+  }
+
+  h1 {
+    margin: 0 0 8px;
+    font-size: 26px;
+    font-weight: 700;
+    color: #0f172a;
+  }
+
+  .subtitle {
+    margin: 0;
+    color: var(--text-muted);
+    font-size: 15px;
+  }
+
+  .card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 24px 28px;
+    box-shadow: var(--shadow);
+  }
+
+  h2 {
+    margin: 0 0 16px;
+    font-size: 19px;
+    font-weight: 700;
+    color: #0f172a;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+
+  h3 {
+    margin: 18px 0 10px;
+    font-size: 15px;
+    font-weight: 600;
+    color: #0f172a;
+  }
+
+  p { margin: 0 0 12px; }
+  p:last-child { margin-bottom: 0; }
+
+  ul, ol {
+    margin: 0 0 12px;
+    padding-left: 20px;
+  }
+
+  li { margin-bottom: 6px; }
+
+  code {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    font-size: 13px;
+    background: #f1f5f9;
+    padding: 2px 6px;
+    border-radius: 6px;
+    color: #0f172a;
+  }
+
+  .grid-2 {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+    gap: 16px;
+  }
+
+  .grid-4 {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+    gap: 16px;
+  }
+
+  .subcard {
+    background: var(--surface-alt);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 16px 18px;
+  }
+
+  .badge {
+    display: inline-block;
+    font-size: 11px;
+    font-weight: 600;
+    padding: 2px 8px;
+    border-radius: 999px;
+  }
+
+  .badge-core { background: var(--accent-soft); color: var(--accent); }
+  .badge-mixed { background: var(--success-soft); color: var(--success); }
+  .badge-hybrid { background: var(--warn-soft); color: var(--warn); }
+  .badge-external { background: #f3e8ff; color: #7e22ce; }
+  .badge-danger { background: var(--danger-soft); color: var(--danger); }
+
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 14px;
+    margin-top: 8px;
+  }
+
+  th, td {
+    text-align: left;
+    padding: 10px 12px;
+    border-bottom: 1px solid var(--border);
+    vertical-align: top;
+  }
+
+  th {
+    background: var(--surface-alt);
+    font-weight: 600;
+    color: #334155;
+    font-size: 13px;
+  }
+
+  tr:last-child td { border-bottom: none; }
+
+  .callout {
+    border-left: 4px solid var(--accent);
+    background: var(--accent-soft);
+    padding: 14px 18px;
+    border-radius: 0 10px 10px 0;
+    margin: 12px 0;
+  }
+
+  .callout-warn {
+    border-left-color: var(--warn);
+    background: var(--warn-soft);
+  }
+
+  .diagram {
+    background: var(--surface-alt);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 18px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    font-size: 13px;
+    white-space: pre;
+    overflow-x: auto;
+    line-height: 1.45;
+  }
+
+  .stage-list {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+
+  .stage-item {
+    display: grid;
+    grid-template-columns: 110px 1fr;
+    gap: 16px;
+    padding: 16px;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    background: var(--surface-alt);
+  }
+
+  .stage-num {
+    font-weight: 700;
+    font-size: 13px;
+    color: var(--accent);
+    background: var(--accent-soft);
+    border-radius: 8px;
+    padding: 6px 10px;
+    text-align: center;
+    align-self: start;
+  }
+
+  .stage-title {
+    font-weight: 700;
+    font-size: 15px;
+    margin-bottom: 4px;
+    color: #0f172a;
+  }
+
+  footer {
+    text-align: center;
+    color: var(--text-muted);
+    font-size: 13px;
+    margin-top: 8px;
+  }
+
+  @media (max-width: 640px) {
+    .stage-item { grid-template-columns: 1fr; }
+  }
+</style>
+</head>
+<body>
+<div class="container">
+
+  <header class="hero">
+    <div class="eyebrow">Архитектура и миграция • OneCoreAI</div>
+    <h1>План перехода к модульной структуре OneCoreAI</h1>
+    <p class="subtitle">Постепенная трансформация централизованного приложения в модульную платформу без остановки работы, потери данных и дублирования источников истины.</p>
+  </header>
+
+  <!-- 1. Аудит зависимостей -->
+  <section class="card">
+    <h2>1. Результаты аудита реальных зависимостей</h2>
+    <p>Инфраструктурные заготовки модульной системы уже существуют, однако функциональные области тесно связаны через общие точки управления.</p>
+
+    <div class="grid-2">
+      <div class="subcard">
+        <h3>Frontend: связанность через общий Store</h3>
+        <ul>
+          <li><code>src/store/useOneCoreStore.ts</code>: ~6 905 строк, интерфейс Store ~494 строки, 328 свойств (включая 198 методов).</li>
+          <li>В одном Store объединены чат, проекты, модели, провайдеры, агенты, интеграции, голос, настройки и навигация.</li>
+          <li><strong>40 из 46 файлов</strong> в <code>src/pages/</code> напрямую импортируют <code>useOneCoreStore</code>.</li>
+          <li><code>src/App.tsx</code> остаётся диспетчером страниц через <code>switch</code> по <code>activeTab</code> и <code>settingsSection</code>.</li>
+          <li><code>src/data/appNavigation.ts</code> и <code>src/data/componentRegistry.ts</code> — основа навигации и реестра встроенных страниц (расширяются адаптерами).</li>
+        </ul>
+      </div>
+
+      <div class="subcard">
+        <h3>Backend: сервисы разделены, маршруты централизованы</h3>
+        <ul>
+          <li><code>server/app.ts</code>: ~7 017 строк и 190 явных регистраций HTTP-маршрутов + общие middleware (сессии, доверенные клиенты, журнал операций, отмена запросов).</li>
+          <li>Бизнес-логика уже распределена: <code>projectsManager</code>, <code>modelsManager</code>, <code>agentOrchestrator</code>, <code>permissionManager</code>, <code>voiceRuntime</code>, <code>notesManager</code>, <code>agentJournal</code>.</li>
+          <li>Переписывать серверную логику с нуля не требуется: задача сводится к выделению регистрации маршрутов с сохранением middleware.</li>
+        </ul>
+      </div>
+    </div>
+
+    <div class="callout callout-warn">
+      <strong>Выявленные нежелательные зависимости (подлежат устранению через общие контракты / API):</strong>
+      <ol style="margin-top: 8px; margin-bottom: 0;">
+        <li><code>server/module-system/moduleContributionAdapters.ts</code> импортирует <code>BUILTIN_NAVIGATION_REGISTRY</code> из <code>src/data/componentRegistry.ts</code> (сервер зависит от frontend-реестра).</li>
+        <li><code>designer/src/App.tsx</code> импортирует <code>validateDashboardLayout</code> напрямую из <code>src/data/dashboardLayout.ts</code> (внешний Designer зависит от исходников основного UI).</li>
+      </ol>
+    </div>
+  </section>
+
+  <!-- 2. Фактическая карта и домены -->
+  <section class="card">
+    <h2>2. Фактическая карта OneCoreAI и функциональные домены</h2>
+
+    <div class="diagram">┌───────────────────────────┐      GET /api/modules &amp; Ограниченный API      ┌───────────────────────────────────────┐
+│   Отдельный Designer      │ ──────────────────────────────────────────▶ │             Backend (Node)            │
+│        designer/          │                                             │  server/app.ts + Общие middleware     │
+└───────────────────────────┘                                             │  Сервисы: projects, models, voice...  │
+                                                                          │  Ядро: права, операции, журнал, DATA  │
+┌───────────────────────────┐                                             └───────────────────▲───────────────────┘
+│  Модульная инфраструктура │                                                                 │
+│  modules/sdk              │                                                                 │
+│  ModuleManager            │ ◀───────────────────────────────────────────────────────────────┤
+│  ModuleRegistry           │                                                                 │
+│  ContributionAdapters     │ ──────┐                                                         │
+│  Configuration Manager    │       │ (пока регистрация описаний, без исполнения кода)        │
+└───────────────────────────┘       ▼                                                         │
+                              ┌───────────────────────────────────────────────────────────────┴───────────────────┐
+                              │                                  Frontend (React)                                 │
+                              │  src/App.tsx ──▶ AppNavigation (appNavigation + componentRegistry)                │
+                              │  Функциональные страницы ──▶ useOneCoreStore / apiFetch                           │
+                              └───────────────────────────────────────────────────────────────────────────────────┘</div>
+
+    <h3>Распределение доменов и реальные границы</h3>
+    <table>
+      <thead>
+        <tr>
+          <th>Домен</th>
+          <th>Frontend</th>
+          <th>Backend</th>
+          <th>Зависимость от ядра</th>
+          <th>Архитектурный вывод</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>Чат и рабочая станция</strong></td>
+          <td><code>workspace/</code>, <code>workstation/</code>, <code>agent/</code></td>
+          <td><code>agentOrchestrator</code>, <code>chatHistoryManager</code></td>
+          <td><span class="badge badge-danger">Очень высокая</span></td>
+          <td>Требуются контракты с проектами, правами, журналом и исполнением.</td>
+        </tr>
+        <tr>
+          <td><strong>Проекты</strong></td>
+          <td><code>context/</code>, <code>projects/</code></td>
+          <td><code>projectsManager</code>, <code>projectAgent</code></td>
+          <td><span class="badge badge-danger">Очень высокая</span></td>
+          <td><code>permissionManager</code> напрямую импортирует <code>projectsManager</code>; сначала выделяется интерфейс сведений о проекте.</td>
+        </tr>
+        <tr>
+          <td><strong>AI-провайдеры и модели</strong></td>
+          <td><code>ProvidersPage</code>, <code>models/</code></td>
+          <td><code>modelsManager</code>, <code>modelRouter</code>, Ollama/llama.cpp</td>
+          <td><span class="badge badge-hybrid">Высокая</span></td>
+          <td>Выделяется после появления фасада Store для моделей и провайдеров.</td>
+        </tr>
+        <tr>
+          <td><strong>Агентная система</strong></td>
+          <td><code>ai-resources/</code>, <code>agent/</code></td>
+          <td><code>orchestration/</code>, <code>agentOrchestrator</code></td>
+          <td><span class="badge badge-danger">Очень высокая</span></td>
+          <td>Инструменты могут поставляться модулями, но исполнение и права остаются в ядре.</td>
+        </tr>
+        <tr>
+          <td><strong>Интеграции</strong></td>
+          <td><code>integrations/</code></td>
+          <td>MCP, GitHub, SSH, Gateway, Hooks</td>
+          <td><span class="badge badge-core">Средняя / высокая</span></td>
+          <td>Подходит для поэтапного выделения; Secrets Vault, сессии и права остаются в ядре.</td>
+        </tr>
+        <tr>
+          <td><strong>Голос</strong></td>
+          <td><code>VoiceSettingsPage</code></td>
+          <td><code>voiceRuntime</code>, <code>voiceServerRuntime</code></td>
+          <td><span class="badge badge-hybrid">Высокая</span></td>
+          <td>Доступ к проектам, секретам и управлению процессами предоставляется через ядро.</td>
+        </tr>
+        <tr>
+          <td><strong>Рабочие инструменты (Notes)</strong></td>
+          <td><code>NotesPage</code></td>
+          <td><code>notesManager</code>, <code>/api/notes</code> (4 маршрута)</td>
+          <td><span class="badge badge-mixed">Минимальная (Пилот)</span></td>
+          <td><code>NotesPage</code> не импортирует глобальный Store, а <code>notesManager</code> зависит только от FS, <code>crypto</code> и <code>paths.ts</code>.</td>
+        </tr>
+        <tr>
+          <td><strong>Диагностика и система</strong></td>
+          <td><code>logs/</code>, <code>settings/</code></td>
+          <td><code>agentJournal</code>, <code>operationRegistry</code></td>
+          <td><span class="badge badge-hybrid">Высокая</span></td>
+          <td>Журнал и реестр операций остаются в ядре; интерфейсы выделяются в последнюю очередь.</td>
+        </tr>
+        <tr>
+          <td><strong>Designer</strong></td>
+          <td><code>designer/</code></td>
+          <td>API Designer</td>
+          <td><span class="badge badge-core">Средняя</span></td>
+          <td>Полностью отдельное приложение; убирается прямой импорт из <code>src/</code>.</td>
+        </tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- 3. Что сохраняем и статус Module System -->
+  <section class="card">
+    <h2>3. Сохраняемая база и текущее состояние Module System</h2>
+
+    <div class="grid-2">
+      <div class="subcard">
+        <h3>Что сохраняем (без создания параллельных систем)</h3>
+        <ul>
+          <li><code>modules/sdk/</code> — развиваем как единый контракт.</li>
+          <li><code>server/module-system/</code> — сохраняем как ядро реестра.</li>
+          <li><code>server/paths.ts</code>, <code>configurationEngine.ts</code> — оставляем в ядре.</li>
+          <li><code>server/configurationManager.ts</code> — сохраняем, убираем frontend-зависимости.</li>
+          <li><code>src/data/appNavigation.ts</code> и <code>componentRegistry.ts</code> — основа навигации и UI-реестра.</li>
+          <li><code>useOneCoreStore</code> и <code>server/app.ts</code> — не переписываем с нуля, а постепенно разгружаем через фасады и адаптеры.</li>
+          <li><code>designer/</code> и <code>DATA/MODULES/</code> — сохраняем текущую структуру.</li>
+        </ul>
+      </div>
+
+      <div class="subcard">
+        <h3>Текущие возможности Module System</h3>
+        <table>
+          <thead>
+            <tr>
+              <th>Механизм</th>
+              <th>Статус</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr><td>Поиск внешних модулей и проверка манифестов</td><td><span class="badge badge-mixed">Реализовано</span></td></tr>
+            <tr><td>Совместимость версий, зависимости, разрешения</td><td><span class="badge badge-mixed">Реализовано</span></td></tr>
+            <tr><td>Реестр модулей и диагностика</td><td><span class="badge badge-mixed">Реализовано</span></td></tr>
+            <tr><td>Модульная конфигурация</td><td><span class="badge badge-mixed">connected</span></td></tr>
+            <tr><td>UI contributions</td><td><span class="badge badge-hybrid">pending-renderer</span></td></tr>
+            <tr><td>Server contributions</td><td><span class="badge badge-hybrid">pending-handler</span></td></tr>
+            <tr><td>Agent Tools contributions</td><td><span class="badge badge-hybrid">pending-executor</span></td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <!-- 4. Целевая архитектура -->
+  <section class="card">
+    <h2>4. Целевая архитектура (4 контура)</h2>
+    <div class="grid-4">
+      <div class="subcard">
+        <span class="badge badge-core">CORE</span>
+        <h3>Ядро OneCoreAI</h3>
+        <p>Жизненный цикл, безопасность и общие сервисы:</p>
+        <ul>
+          <li>API и сессии</li>
+          <li>DATA и <code>paths.ts</code></li>
+          <li>Secrets Vault</li>
+          <li>Permissions и Approval</li>
+          <li>Operation Registry и Agent Journal</li>
+          <li>Исполнение файлов и команд</li>
+        </ul>
+      </div>
+
+      <div class="subcard">
+        <span class="badge badge-mixed">MIXED</span>
+        <h3>Встроенные модули</h3>
+        <p>UI и серверная бизнес-логика как единый функциональный модуль (Projects, Voice, Notes, Integrations, AI Providers), использующий сервисы ядра через контракты.</p>
+      </div>
+
+      <div class="subcard">
+        <span class="badge badge-hybrid">HYBRID</span>
+        <h3>Сторонние модули</h3>
+        <p>Поддержка UI, серверных обработчиков, инструментов и настроек. Требует отдельный runtime, ограниченный RPC, гранулярные разрешения и их отзыв.</p>
+      </div>
+
+      <div class="subcard">
+        <span class="badge badge-external">EXTERNAL</span>
+        <h3>Designer</h3>
+        <p>Самостоятельное приложение со своим жизненным циклом. Работает только через Runtime API и общие контракты без импортов из <code>src/</code>.</p>
+      </div>
+    </div>
+
+    <div class="callout" style="margin-top: 16px;">
+      <strong>Принципиальное правило границ:</strong> модуль владеет своей прикладной функциональностью, но не инфраструктурой приложения (никаких собственных систем прав, хранилищ секретов, HTTP-серверов или прямого исполнения команд).
+    </div>
+  </section>
+
+  <!-- 5. Общие контракты -->
+  <section class="card">
+    <h2>5. Разделение общих контрактов (Shared Contracts)</h2>
+    <p>Общие типы, схемы и валидаторы (<code>componentRegistry</code>, <code>dashboardLayout</code>, <code>navigationLayout</code>, <code>appearanceTokens</code>) выносятся из <code>src/data/</code> в независимый слой контрактов, доступный всем потребителям:</p>
+    <div class="diagram">                   ┌────────────────────┐
+                   │  Shared Contracts  │
+                   └─────────┬──────────┘
+         ┌───────────────────┼───────────────────┬───────────────────┐
+         ▼                   ▼                   ▼                   ▼
+   ┌───────────┐       ┌───────────┐       ┌───────────┐       ┌────────────┐
+   │ Frontend  │       │  Backend  │       │ Designer  │       │ Module SDK │
+   └───────────┘       └───────────┘       └───────────┘       └────────────┘</div>
+  </section>
+
+  <!-- 6. Последовательность миграции -->
+  <section class="card">
+    <h2>6. Последовательность миграции (Этапы 0–9)</h2>
+    <div class="stage-list">
+      <div class="stage-item">
+        <div class="stage-num">Этап 0</div>
+        <div>
+          <div class="stage-title">Зафиксировать архитектурную карту (Выполнено)</div>
+          <div>Зафиксированы функциональные домены, зависимости страниц от Store, состав маршрутов <code>server/app.ts</code>, инфраструктура ядра и текущие статусы Module System.</div>
+        </div>
+      </div>
+
+      <div class="stage-item">
+        <div class="stage-num">Этап 1</div>
+        <div>
+          <div class="stage-title">Стабилизировать общие контракты</div>
+          <div>Расширить SDK, выделить независимые типы и схемы, устранить импорты серверной инфраструктуры из frontend-реестров. Никакого запуска стороннего кода на этом этапе.</div>
+        </div>
+      </div>
+
+      <div class="stage-item">
+        <div class="stage-num">Этап 2</div>
+        <div>
+          <div class="stage-title">Подготовить фасады Store</div>
+          <div>Создать доменные интерфейсы доступа к состоянию и действиям (Chat API, Projects API, Providers API, Voice API, Integrations API), делегирующие вызовы в <code>useOneCoreStore</code> без его переписывания.</div>
+        </div>
+      </div>
+
+      <div class="stage-item">
+        <div class="stage-num">Этап 3</div>
+        <div>
+          <div class="stage-title">Подготовить UI Renderer и навигационный адаптер</div>
+          <div>Реализовать регистрацию и рендер страниц встроенных модулей через реестры; <code>src/App.tsx</code> сохраняет старую маршрутизацию как fallback.</div>
+        </div>
+      </div>
+
+      <div class="stage-item">
+        <div class="stage-num">Этап 4</div>
+        <div>
+          <div class="stage-title">Подготовить Server Route Adapter</div>
+          <div>Постепенно выделять маршруты из <code>server/app.ts</code> с сохранением всех middleware, авторизации, журналирования, отмены операций и API-контрактов.</div>
+        </div>
+      </div>
+
+      <div class="stage-item">
+        <div class="stage-num">Этап 5</div>
+        <div>
+          <div class="stage-title">Первый пилотный встроенный модуль — Notes</div>
+          <div>Выделить <code>Notes</code> в полноценный модуль <code>MIXED</code> (страница, навигация, серверные обработчики, связь с <code>notesManager</code>) с сохранением <code>/api/notes</code> и формата данных.</div>
+        </div>
+      </div>
+
+      <div class="stage-item">
+        <div class="stage-num">Этап 6</div>
+        <div>
+          <div class="stage-title">Постепенное выделение остальных встроенных модулей</div>
+          <div>Порядок по возрастанию сложности: 1) Browser и Notes → 2) отдельные интеграции → 3) Voice → 4) AI Providers → 5) Projects → 6) Agent Tools и агентные интерфейсы → 7) диагностика и системные настройки.</div>
+        </div>
+      </div>
+
+      <div class="stage-item">
+        <div class="stage-num">Этап 7</div>
+        <div>
+          <div class="stage-title">Реализовать External HYBRID Runtime</div>
+          <div>После стабилизации встроенных модулей: безопасная загрузка пакетов, проверка совместимости, изолированное исполнение, ограниченный RPC, разрешения и отзыв прав, управление версиями.</div>
+        </div>
+      </div>
+
+      <div class="stage-item">
+        <div class="stage-num">Этап 8</div>
+        <div>
+          <div class="stage-title">Завершить независимость Designer</div>
+          <div>Устранить прямые импорты из <code>src/</code>, перевести взаимодействие полностью на Runtime API и общие контракты.</div>
+        </div>
+      </div>
+
+      <div class="stage-item">
+        <div class="stage-num">Этап 9</div>
+        <div>
+          <div class="stage-title">Портал и каталог модулей</div>
+          <div>Внешняя инфраструктура распространения, проверки и каталогизации сторонних модулей после стабилизации формата пакетов.</div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 7. Правила безопасности и следующие шаги -->
+  <section class="card">
+    <h2>7. Защита работоспособности и ближайший шаг</h2>
+    <div class="grid-2">
+      <div class="subcard">
+        <h3>Инварианты каждого этапа</h3>
+        <ol>
+          <li>Существующие функции и API-маршруты продолжают работать без регрессий.</li>
+          <li>Данные в <code>DATA</code> и форматы конфигураций сохраняются без принудительной миграции.</li>
+          <li>Перенос UI, серверной логики и формата хранения выполняется раздельно.</li>
+          <li>Новый механизм сначала работает параллельно со старым; старый код удаляется только после верификации нового.</li>
+          <li>Полный diff каждого шага проверяется на посторонние изменения.</li>
+        </ol>
+      </div>
+
+      <div class="subcard">
+        <h3>Следующий практический шаг (до изменений в main)</h3>
+        <p>Завершить граф транзитивных импортов и проверку циклических зависимостей (импорты компонентов внутри доменов, точки вызова доменных действий Store, транзитивные связи серверных сервисов и общие API-контракты).</p>
+        <p>После завершения проверки — подготовить техническое задание на пилотное выделение модуля <strong>Notes</strong>.</p>
+      </div>
+    </div>
+
+    <div class="callout" style="margin-top: 16px;">
+      <strong>Главный принцип миграции:</strong> сначала модуль получает безопасный доступ к существующей функции, затем функция отделяется от ядра, и только после этого старая реализация удаляется.
+    </div>
+  </section>
+
+  <footer>
+    Автор: Александр Пикман • 2026 • OneCoreAI Architecture Migration Plan
+  </footer>
+
+</div>
+</body>
+</html>

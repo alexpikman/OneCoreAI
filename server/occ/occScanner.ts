@@ -14,7 +14,7 @@ const IGNORED_DIRS = new Set([
   '.venv',
 ]);
 
-const ALLOWED_SCAN_DIRS = ['docs', 'server', 'src', 'src-tauri', 'designer'] as const;
+const ALLOWED_SCAN_DIRS = ['docs', 'server', 'src', 'shared', 'modules', 'src-tauri', 'designer'] as const;
 const ALLOWED_ROOT_EXACT_FILES = new Set([
   'README.md',
   'GO/ContinueDevProject.md',
@@ -36,6 +36,9 @@ const CRITICAL_CORE_FILES = new Set([
   'server/orchestration/playbookEngine.ts',
   'server/orchestration/playbookValidator.ts',
   'server/orchestration/teamOrchestrator.ts',
+  'shared/contracts/appNavigation.ts',
+  'shared/contracts/componentRegistry.ts',
+  'shared/contracts/navigationLayout.ts',
   'src/data/appNavigation.ts',
   'src/data/componentRegistry.ts',
   'src/data/navigationLayout.ts',

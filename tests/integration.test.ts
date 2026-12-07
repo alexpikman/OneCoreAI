@@ -30,7 +30,12 @@ import { ModuleManager } from '../server/module-system/moduleManager';
 import { ModuleRegistry } from '../server/module-system/moduleRegistry';
 import { ModuleContributionAdapters } from '../server/module-system/moduleContributionAdapters';
 import { validateModuleManifest } from '../server/module-system/manifestValidator';
+import { listBuiltinServerKeys } from '../server/module-system/moduleRouteAdapter';
+import { BUILTIN_SERVER_MODULES, BUILTIN_UI_NAV_IDS } from '../modules/builtin';
 import type { ModuleManifest } from '../modules/sdk';
+import { registerBuiltinModulePage, resolveBuiltinModulePage } from '../src/modules/uiRegistry';
+import { BUILTIN_COMPONENT_REGISTRY as SHARED_COMPONENT_REGISTRY } from '../shared/contracts/componentRegistry';
+import { validateDashboardLayout as sharedValidateDashboardLayout } from '../shared/contracts/dashboardLayout';
 import { getSecret, setEncryptedVaultSecret } from '../server/vault';
 import { listKnowledgeDocuments, readApprovedKnowledgeDocument } from '../server/knowledgeManager';
 import { deleteExternalReference, listExternalReferences, saveExternalReference } from '../server/externalReferences';
@@ -911,7 +916,7 @@ test('remaining non-chat pages use the shared layout and explicit scroll ownersh
   assert.match(llamaSettingsSource, /label: 'Бенчмарк'/);
   assert.match(appSource, /<ModelHubView title="Модели GGUF" \/>/);
 
-  const navigationSource = readSource('src/data/appNavigation.ts');
+  const navigationSource = readSource('shared/contracts/appNavigation.ts');
   assert.match(navigationSource, /label: 'Провайдеры'/);
   assert.match(navigationSource, /label: 'Агенты'/);
   assert.match(navigationSource, /label: 'Модели'/);
@@ -6818,7 +6823,7 @@ test('System Tokens subpage, real-time 75/90/95% telemetry warnings, and Context
   const paneSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'components', 'workstation', 'CenterAgentPane.tsx'), 'utf-8');
   const modalSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'components', 'workstation', 'ContextBudgetModal.tsx'), 'utf-8');
   const storeSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'store', 'useOneCoreStore.ts'), 'utf-8');
-  const navSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'data', 'appNavigation.ts'), 'utf-8');
+  const navSrc = fs.readFileSync(path.join(process.cwd(), 'shared', 'contracts', 'appNavigation.ts'), 'utf-8');
 
   assert.match(navSrc, /systemSection:\s*'tokens'/);
   assert.match(systemPageSrc, /SystemTokensView/);
@@ -11788,6 +11793,113 @@ test('CenterAgentPane collapses agent actions by default and implements wheel-aw
   assert.match(paneSource, /onWheel=\{handleChatWheel\}/);
   assert.match(paneSource, /onScroll=\{handleChatScroll\}/);
 });
+
+test('shared contracts decouple server module-system, configurationManager, and Designer from src/', () => {
+  const adaptersSource = fs.readFileSync(
+    path.join(process.cwd(), 'server', 'module-system', 'moduleContributionAdapters.ts'),
+    'utf-8',
+  );
+  const configManagerSource = fs.readFileSync(
+    path.join(process.cwd(), 'server', 'configurationManager.ts'),
+    'utf-8',
+  );
+  const designerAppSource = fs.readFileSync(
+    path.join(process.cwd(), 'designer', 'src', 'App.tsx'),
+    'utf-8',
+  );
+
+  assert.doesNotMatch(adaptersSource, /\.\.\/src\//);
+  assert.doesNotMatch(configManagerSource, /\.\.\/src\//);
+  assert.doesNotMatch(designerAppSource, /\.\.\/src\//);
+  assert.ok(BUILTIN_COMPONENT_REGISTRY.length > 0);
+  assert.equal(BUILTIN_COMPONENT_REGISTRY, SHARED_COMPONENT_REGISTRY);
+  assert.equal(validateDashboardLayout, sharedValidateDashboardLayout);
+});
+
+test('built-in Notes and Browser modules register as connected while external modules remain non-executable', async () => {
+  const modulesDir = fs.mkdtempSync(path.join(os.tmpdir(), 'onecore-builtin-modules-'));
+  const externalDir = path.join(modulesDir, 'external', 'third-party-ext');
+  try {
+    fs.mkdirSync(externalDir, { recursive: true });
+    fs.mkdirSync(path.join(modulesDir, 'registry'), { recursive: true });
+    fs.writeFileSync(
+      path.join(modulesDir, 'registry', 'state.json'),
+      JSON.stringify(
+        {
+          version: 1,
+          modules: {
+            'third-party-ext': {
+              enabled: true,
+              grantedPermissions: ['ui.navigation', 'server.routes', 'agent.tools'],
+            },
+          },
+        },
+        null,
+        2,
+      ),
+      'utf8',
+    );
+    const externalManifest: ModuleManifest = {
+      id: 'third-party-ext',
+      name: 'Third Party',
+      version: '1.0.0',
+      kind: 'external',
+      compatibility: { runtimeApiVersion: '1.0.0' },
+      permissions: [
+        { id: 'ui.navigation' },
+        { id: 'server.routes' },
+        { id: 'agent.tools' },
+      ],
+      contributions: {
+        ui: [{ id: 'ext-page', navId: 'third-party-ext.page', route: '/modules/third-party-ext/page', title: 'External' }],
+        server: [{ id: 'ext-api', basePath: '/api/modules/third-party-ext/data', methods: ['GET'], authRequired: true }],
+        tools: [{ name: 'ext.tool', description: 'Tool', inputSchema: { type: 'object' } }],
+      },
+    };
+    fs.writeFileSync(path.join(externalDir, 'module.manifest.json'), JSON.stringify(externalManifest, null, 2), 'utf8');
+
+    const registry = new ModuleRegistry();
+    const manager = new ModuleManager(registry, {
+      modulesDir,
+      builtinModules: BUILTIN_SERVER_MODULES,
+    });
+    const managerResult = manager.initialize();
+    assert.ok(managerResult.modules.some((m) => m.manifest.id === 'notes' && m.manifest.kind === 'builtin'));
+    assert.ok(managerResult.modules.some((m) => m.manifest.id === 'browser' && m.manifest.kind === 'builtin'));
+    assert.ok(managerResult.modules.some((m) => m.manifest.id === 'third-party-ext' && m.manifest.kind === 'external'));
+
+    const adapters = new ModuleContributionAdapters(registry, {
+      connectedUiNavIds: BUILTIN_UI_NAV_IDS,
+      connectedServerKeys: listBuiltinServerKeys(BUILTIN_SERVER_MODULES),
+    });
+    const snapshot = await adapters.initialize();
+
+    assert.equal(snapshot.ui.find((u) => u.moduleId === 'notes')?.status, 'connected');
+    assert.equal(snapshot.ui.find((u) => u.moduleId === 'browser')?.status, 'connected');
+    assert.equal(snapshot.server.find((s) => s.moduleId === 'notes')?.status, 'connected');
+    assert.ok(snapshot.server.filter((s) => s.moduleId === 'browser').every((s) => s.status === 'connected'));
+
+    // External module contributions MUST remain non-executable
+    assert.equal(snapshot.ui.find((u) => u.moduleId === 'third-party-ext')?.status, 'pending-renderer');
+    assert.equal(snapshot.server.find((s) => s.moduleId === 'third-party-ext')?.status, 'pending-handler');
+    assert.equal(snapshot.tools.find((t) => t.moduleId === 'third-party-ext')?.status, 'pending-executor');
+  } finally {
+    fs.rmSync(modulesDir, { recursive: true, force: true });
+  }
+});
+
+test('uiRegistry resolves registered built-in pages cleanly without affecting unknown tabs', () => {
+  registerBuiltinModulePage({
+    moduleId: 'test-probe',
+    contributionId: 'probe-page',
+    navId: 'notes',
+    match: ({ tab }) => tab === 'notes',
+    render: () => 'probe-notes-rendered',
+  });
+  assert.equal(resolveBuiltinModulePage({ tab: 'notes' }), 'probe-notes-rendered');
+  assert.equal(resolveBuiltinModulePage({ tab: 'dashboard' }), null);
+});
+
 
 
 

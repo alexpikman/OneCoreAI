@@ -4,7 +4,7 @@ import type {
 } from '../../modules/sdk';
 import type { ConfigurationDocument, ConfigurationObject, ConfigurationScope } from '../configurationEngine';
 import { applyModuleConfiguration, ensureModuleConfiguration, readModuleConfiguration } from '../configurationManager';
-import { BUILTIN_NAVIGATION_REGISTRY } from '../../src/data/componentRegistry';
+import { BUILTIN_NAVIGATION_REGISTRY } from '../../shared/contracts/componentRegistry';
 import { ModuleRegistry } from './moduleRegistry';
 
 type UiSpec = NonNullable<RegisteredModuleRecord['manifest']['contributions']['ui']>[number];
@@ -19,6 +19,12 @@ export interface ModuleContributionAdapterSnapshot {
   diagnostics: ModuleContributionDiagnostic[];
 }
 
+export interface ModuleContributionAdaptersOptions {
+  connectedUiNavIds?: Iterable<string>;
+  connectedServerKeys?: Iterable<string>;
+  connectedToolNames?: Iterable<string>;
+}
+
 function moduleConfigScope(moduleId: string, namespace: string, namespaceVersion: number): ConfigurationScope {
   return { type: 'module', moduleId, namespace, namespaceVersion };
 }
@@ -28,7 +34,10 @@ export class ModuleContributionAdapters {
     ui: [], server: [], tools: [], config: [], diagnostics: [],
   };
 
-  constructor(private readonly registry: ModuleRegistry) {}
+  constructor(
+    private readonly registry: ModuleRegistry,
+    private readonly options: ModuleContributionAdaptersOptions = {},
+  ) {}
 
   async initialize(): Promise<ModuleContributionAdapterSnapshot> {
     const ui: ModuleContributionAdapterSnapshot['ui'] = [];
@@ -36,9 +45,13 @@ export class ModuleContributionAdapters {
     const tools: ModuleContributionAdapterSnapshot['tools'] = [];
     const config: ModuleContributionAdapterSnapshot['config'] = [];
     const diagnostics: ModuleContributionDiagnostic[] = [];
-    const navigationIds = new Set(BUILTIN_NAVIGATION_REGISTRY.map((item) => item.id));
+    const builtinNavigationIds = new Set(BUILTIN_NAVIGATION_REGISTRY.map((item) => item.id));
+    const claimedNavigationIds = new Set<string>();
     const uiRoutes = new Set<string>();
     const serverRoutes = new Set<string>();
+    const connectedUiNavIds = new Set(this.options.connectedUiNavIds ?? []);
+    const connectedServerKeys = new Set(this.options.connectedServerKeys ?? []);
+    const connectedToolNames = new Set(this.options.connectedToolNames ?? []);
 
     const addDiagnostic = (
       record: RegisteredModuleRecord,
@@ -50,6 +63,7 @@ export class ModuleContributionAdapters {
 
     for (const record of this.registry.listModules()) {
       const moduleId = record.manifest.id;
+      const isBuiltin = record.manifest.kind === 'builtin';
       const grants = new Set<ModulePermission>(record.grantedPermissions ?? []);
 
       for (const spec of record.manifest.contributions.ui ?? []) {
@@ -61,7 +75,8 @@ export class ModuleContributionAdapters {
           continue;
         }
         const navId = spec.navId ?? runtimeKey;
-        if (navigationIds.has(navId)) {
+        const collidesWithCoreNav = builtinNavigationIds.has(navId) && !(isBuiltin && navId === moduleId);
+        if (claimedNavigationIds.has(navId) || collidesWithCoreNav) {
           ui.push({ moduleId, kind: record.manifest.kind, spec, contributionId, runtimeKey, status: 'failed' });
           addDiagnostic(record, 'ui', contributionId, 'NAVIGATION_ID_CONFLICT', `Идентификатор навигации "${navId}" уже занят.`);
           continue;
@@ -71,9 +86,11 @@ export class ModuleContributionAdapters {
           addDiagnostic(record, 'ui', contributionId, 'UI_ROUTE_CONFLICT', `UI-маршрут "${spec.route}" уже занят.`);
           continue;
         }
-        navigationIds.add(navId);
+        claimedNavigationIds.add(navId);
         if (spec.route) uiRoutes.add(spec.route);
-        ui.push({ moduleId, kind: record.manifest.kind, spec, contributionId, runtimeKey, status: 'pending-renderer' });
+        const uiStatus: ModuleContributionAdapterStatus =
+          isBuiltin && connectedUiNavIds.has(navId) ? 'connected' : 'pending-renderer';
+        ui.push({ moduleId, kind: record.manifest.kind, spec, contributionId, runtimeKey, status: uiStatus });
       }
 
       for (const spec of record.manifest.contributions.server ?? []) {
@@ -91,14 +108,22 @@ export class ModuleContributionAdapters {
           continue;
         }
         for (const method of spec.methods) serverRoutes.add(`${method}:${spec.basePath}`);
-        server.push({ moduleId, kind: record.manifest.kind, spec, contributionId, runtimeKey, status: 'pending-handler' });
+        const serverStatus: ModuleContributionAdapterStatus =
+          isBuiltin && (connectedServerKeys.has(runtimeKey) || connectedServerKeys.has(spec.basePath))
+            ? 'connected'
+            : 'pending-handler';
+        server.push({ moduleId, kind: record.manifest.kind, spec, contributionId, runtimeKey, status: serverStatus });
       }
 
       for (const spec of record.manifest.contributions.tools ?? []) {
         const contributionId = spec.name;
         const runtimeKey = `${moduleId}.${spec.name}`;
         const hasToolPermissions = grants.has('agent.tools') && (!spec.permissionKey || grants.has(spec.permissionKey));
-        const status: ModuleContributionAdapterStatus = hasToolPermissions ? 'pending-executor' : 'blocked';
+        const status: ModuleContributionAdapterStatus = !hasToolPermissions
+          ? 'blocked'
+          : isBuiltin && connectedToolNames.has(spec.name)
+            ? 'connected'
+            : 'pending-executor';
         tools.push({ moduleId, kind: record.manifest.kind, spec, contributionId, runtimeKey, status });
         if (!hasToolPermissions) {
           const missingPermission = !grants.has('agent.tools') ? 'agent.tools' : spec.permissionKey;

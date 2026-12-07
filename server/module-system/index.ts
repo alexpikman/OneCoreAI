@@ -1,6 +1,12 @@
 import { ModuleManager, type ModuleManagerOptions, type ModuleManagerResult } from './moduleManager';
 import { ModuleRegistry } from './moduleRegistry';
-import { ModuleContributionAdapters, type ModuleContributionAdapterSnapshot } from './moduleContributionAdapters';
+import {
+  ModuleContributionAdapters,
+  type ModuleContributionAdaptersOptions,
+  type ModuleContributionAdapterSnapshot,
+} from './moduleContributionAdapters';
+
+export interface InitModuleSystemOptions extends ModuleManagerOptions, ModuleContributionAdaptersOptions {}
 
 export interface ModuleSystemInstance {
   registry: ModuleRegistry;
@@ -12,11 +18,11 @@ export interface ModuleSystemInstance {
 
 let current: ModuleSystemInstance | undefined;
 
-export async function initModuleSystem(options: ModuleManagerOptions): Promise<ModuleSystemInstance> {
+export async function initModuleSystem(options: InitModuleSystemOptions): Promise<ModuleSystemInstance> {
   const registry = new ModuleRegistry();
   const manager = new ModuleManager(registry, options);
   const result = manager.initialize();
-  const contributions = new ModuleContributionAdapters(registry);
+  const contributions = new ModuleContributionAdapters(registry, options);
   const contributionSnapshot = await contributions.initialize();
   current = { registry, manager, result, contributions, contributionSnapshot };
   return current;
@@ -54,3 +60,4 @@ export * from './manifestValidator';
 export * from './moduleRegistry';
 export * from './moduleManager';
 export * from './moduleContributionAdapters';
+export * from './moduleRouteAdapter';
