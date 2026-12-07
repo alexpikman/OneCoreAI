@@ -274,7 +274,7 @@ export const AppNavigation: React.FC = () => {
               </span>
             </div>
           )}
-          <div className={cn('mt-3 flex min-w-0 items-center justify-between gap-2 px-2 pt-0 lg:px-3', mobileExpanded ? 'flex' : 'hidden lg:flex')}>
+          <div className={cn('mt-3 mb-2 flex min-w-0 items-center justify-between gap-2 px-2 pt-0 lg:px-3', mobileExpanded ? 'flex' : 'hidden lg:flex')}>
             <div className="flex min-w-0 flex-1 items-center gap-2">
               {activeRole && showNav('brand.mascot') && showNav('brand.mascot.icon') && (
                 <div className="-ml-2">
@@ -347,7 +347,7 @@ export const AppNavigation: React.FC = () => {
 
           return (
             <div className="-mt-2 shrink-0 pb-0">
-              <div className="flex items-center gap-1.5 rounded-xl border-0 border-zinc-200/80 bg-white/70 p-2.5 dark:border-zinc-800 dark:bg-zinc-900/60">
+              <div className="border-t border-gray-200 flex items-center gap-1.5 rounded-x0 border-zinc-200/80 bg-white/70 p-2.5 dark:border-zinc-800 dark:bg-zinc-900/60">
                 <button
                   type="button"
                   data-nav-group-trigger="true"
