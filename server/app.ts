@@ -4701,6 +4701,7 @@ export function createApiApp(
     const customSubagents = Array.isArray(req.body?.customSubagents)
       ? (req.body.customSubagents as CustomSubagentBlueprint[])
       : [];
+    const streamResponse = req.body?.stream === true;
 
     if ((!projectId && authorityMode !== 'god-pro') || !provider || !providerConnection || typeof provider.model !== 'string' || rawMessages.length === 0) {
       res.status(400).json({ ok: false, error: 'Не заданы projectId, provider или messages' });
@@ -4746,6 +4747,16 @@ export function createApiApp(
     res.on('close', () => {
       if (!res.writableEnded) controller.abort(new Error('Клиент отменил агентскую операцию.'));
     });
+    const sendStreamEvent = (event: string, payload: unknown) => {
+      if (!res.destroyed) res.write(`event: ${event}\ndata: ${JSON.stringify(payload)}\n\n`);
+    };
+    if (streamResponse) {
+      res.status(200);
+      res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-cache, no-transform');
+      res.setHeader('Connection', 'keep-alive');
+      res.flushHeaders();
+    }
 
     try {
       const result = await executeGeneralAgentTask({
@@ -4769,6 +4780,8 @@ export function createApiApp(
         },
         messages,
         signal: requestSignal,
+        onContentDelta: streamResponse ? (delta) => sendStreamEvent('delta', { delta }) : undefined,
+        onContentReset: streamResponse ? () => sendStreamEvent('reset', {}) : undefined,
         onToolCall: (name, status, summary, trace) => {
           recordAgentEvent({
             category: 'tool',
@@ -4795,7 +4808,14 @@ export function createApiApp(
           });
         },
       });
-      if (!res.destroyed) res.json({ ok: true, authorityMode, ...result });
+      if (!res.destroyed) {
+        if (streamResponse) {
+          sendStreamEvent('result', { ok: true, authorityMode, ...result });
+          res.end();
+        } else {
+          res.json({ ok: true, authorityMode, ...result });
+        }
+      }
     } catch (err) {
       if (res.destroyed) return;
       const durationMs = Math.max(0, Date.now() - operationStartedAt);
@@ -4859,12 +4879,19 @@ export function createApiApp(
         correlationId: diagnostic.correlationId ?? undefined,
         diagnostic, details: { errorId: diagnostic.errorId, category: diagnostic.category, durationMs, role: agentChatName },
       });
-      res.status(contextError ? 400 : timedOut || providerTimedOut ? 504 : 502).json({
+      const errorPayload = {
         ok: false,
         ...(contextError ? { code: contextError.code, nPromptTokens: contextError.nPromptTokens, nCtx: contextError.nCtx } : {}),
         error: diagnostic.technicalMessage,
         diagnostic,
-      });
+      };
+      if (streamResponse && res.headersSent) {
+        sendStreamEvent('reset', {});
+        sendStreamEvent('error', errorPayload);
+        res.end();
+      } else {
+        res.status(contextError ? 400 : timedOut || providerTimedOut ? 504 : 502).json(errorPayload);
+      }
     } finally {
       if (timeout) clearTimeout(timeout);
     }

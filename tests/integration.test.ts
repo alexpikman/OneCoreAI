@@ -2354,6 +2354,115 @@ test('provider chat does not retry OpenRouter free models after the shared daily
   }
 });
 
+test('general agent streams project replies and reconstructs fragmented tool calls', async () => {
+  const projectDir = fs.mkdtempSync(path.join(os.tmpdir(), 'onecore-agent-stream-'));
+  fs.writeFileSync(path.join(projectDir, 'README.md'), '# Streamed project\nVerified project file.\n', 'utf-8');
+  const projectResponse = await jsonReq<{ ok: boolean; project: { id: string } }>('/api/projects', {
+    method: 'POST',
+    body: JSON.stringify({
+      name: 'Agent Streaming Test',
+      folderSource: 'local',
+      folderPath: projectDir,
+    }),
+  });
+  assert.equal(projectResponse.status, 201);
+  const projectId = projectResponse.data.project.id;
+  let providerRequestCount = 0;
+  let providerReceivedStream = true;
+  const providerServer = http.createServer((req, res) => {
+    let body = '';
+    req.setEncoding('utf8');
+    req.on('data', (chunk) => { body += chunk; });
+    req.on('end', () => {
+      const request = JSON.parse(body) as { stream?: boolean };
+      providerReceivedStream = providerReceivedStream && request.stream === true;
+      providerRequestCount += 1;
+      res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8' });
+      const send = (payload: unknown) => res.write('data: ' + JSON.stringify(payload) + '\n\n');
+      if (providerRequestCount === 1) {
+        send({
+          choices: [{
+            delta: {
+              content: 'Промежуточный текст ',
+              tool_calls: [{
+                index: 0,
+                id: 'stream-readme-call',
+                type: 'function',
+                function: { name: 'read_project_', arguments: '{"path":' },
+              }],
+            },
+          }],
+        });
+        send({
+          choices: [{
+            delta: {
+              tool_calls: [{
+                index: 0,
+                function: { name: 'file', arguments: '"README.md"}' },
+              }],
+            },
+          }],
+        });
+        send({ choices: [{ delta: {}, finish_reason: 'tool_calls' }] });
+      } else {
+        send({ choices: [{ delta: { content: 'README.md ' } }] });
+        send({ choices: [{ delta: { content: 'прочитан инструментом.' } }] });
+        send({ choices: [{ delta: {}, finish_reason: 'stop' }] });
+      }
+      res.end('data: [DONE]\n\n');
+    });
+  });
+  await new Promise<void>((resolve) => providerServer.listen(0, '127.0.0.1', resolve));
+  const address = providerServer.address();
+  if (!address || typeof address === 'string') throw new Error('Mock streaming provider did not bind a TCP port');
+
+  try {
+    await configureTestProvider('agent-stream-test', 'http://127.0.0.1:' + address.port + '/v1');
+    const response = await fetch(apiBaseUrl + '/api/agents/chat', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Origin: new URL(apiBaseUrl).origin,
+        Authorization: 'Bearer ' + testApiToken,
+        'X-OneCore-Operation-Id': 'general-agent-stream-test',
+        'X-OneCore-Message-Id': 'general-agent-stream-message',
+        'X-OneCore-Session-Id': 'general-agent-stream-session',
+      },
+      body: JSON.stringify({
+        projectId,
+        stream: true,
+        provider: { providerId: 'agent-stream-test', model: 'mock-stream-model' },
+        messages: [
+          { role: 'system', content: 'Use the available tools.' },
+          { role: 'user', content: 'Read README.md and summarize it.' },
+        ],
+      }),
+    });
+    assert.equal(response.status, 200);
+    assert.match(response.headers.get('content-type') ?? '', /text\/event-stream/);
+    const rawStream = await response.text();
+    const events = rawStream.split(/\r?\n\r?\n/).filter(Boolean);
+    const eventNames = events.map((event) => event.split(/\r?\n/).find((line) => line.startsWith('event:'))?.slice(6).trim());
+    assert.ok(eventNames.includes('delta'), 'Provider text deltas should reach the client');
+    assert.ok(eventNames.includes('reset'), 'Tool-call round draft should be cleared before final synthesis');
+    const resultEvent = events.find((event) => event.startsWith('event: result\n'));
+    assert.ok(resultEvent, 'The stream should end with a structured result event');
+    const resultData = resultEvent!.split(/\r?\n/).find((line) => line.startsWith('data:'))?.slice(5).trim();
+    assert.ok(resultData);
+    const result = JSON.parse(resultData!) as { ok: boolean; content: string; readFiles: string[]; toolCalls: number };
+    assert.equal(result.ok, true);
+    assert.equal(result.content, 'README.md прочитан инструментом.');
+    assert.deepEqual(result.readFiles, ['README.md']);
+    assert.equal(result.toolCalls, 1);
+    assert.equal(providerRequestCount, 2);
+    assert.equal(providerReceivedStream, true);
+  } finally {
+    await new Promise<void>((resolve, reject) =>
+      providerServer.close((error) => (error ? reject(error) : resolve())),
+    );
+  }
+});
+
 test('general agent executes real read-only project tools and returns their results to the model', async () => {
   const projectDir = fs.mkdtempSync(path.join(os.tmpdir(), 'onecore-agent-tools-'));
   fs.writeFileSync(path.join(projectDir, 'README.md'), '# Real project content\nThis file was read by the tool runtime.\n', 'utf-8');

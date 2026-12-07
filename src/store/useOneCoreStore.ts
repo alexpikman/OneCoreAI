@@ -2790,6 +2790,15 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
         } : sess),
       }));
     };
+    const clearAssistantStream = () => {
+      if (!assistantStreamMessageId) return;
+      set((s) => ({
+        sessions: s.sessions.map((sess) => sess.id === sessionId ? {
+          ...sess,
+          messages: sess.messages.map((message) => message.id === assistantStreamMessageId ? { ...message, content: '', isStreaming: true } : message),
+        } : sess),
+      }));
+    };
 
     // Handle local configuration slash commands
     if (commandPrompt.startsWith('/')) {
@@ -3512,6 +3521,7 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
             ? {
                 projectId: activeProj?.id ?? '',
                 agentName: effectiveAgentName,
+                stream: true,
                 mode,
                 authorityMode,
                 customSubagents: state.generalAgentConfig.customSubagents ?? [],
@@ -3581,7 +3591,7 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
         }
 
         if (useProjectTools) {
-          const result = await resp.json() as {
+          type ProjectAgentResponse = {
             ok?: boolean;
             content?: string;
             readFiles?: string[];
@@ -3597,8 +3607,76 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
               tokensPerSecond?: number | null;
             };
             error?: string;
+            diagnostic?: DiagnosticError;
           };
-          if (!result.ok || !result.content) throw new Error(result.error || 'Агент не сформировал итоговый отчёт.');
+          let result: ProjectAgentResponse | null = null;
+          let streamedResult: ProjectAgentResponse | null = null;
+          if ((resp.headers.get('content-type') ?? '').includes('text/event-stream')) {
+            if (!resp.body) throw new Error('Сервер агента не вернул поток ответа.');
+            const reader = resp.body.getReader();
+            const decoder = new TextDecoder();
+            let buffer = '';
+            let assistantText = '';
+            let streamError = '';
+            let firstDeltaAt: number | null = null;
+            let lastSpeedUpdateAt = 0;
+            const streamStartedAt = performance.now();
+            const consumeAgentEvent = (eventText: string) => {
+              const lines = eventText.split(/\r?\n/);
+              const eventName = lines.find((line) => line.startsWith('event:'))?.slice(6).trim();
+              const data = lines.filter((line) => line.startsWith('data:')).map((line) => line.slice(5).trimStart()).join('\n');
+              if (!eventName || !data) return;
+              const payload = JSON.parse(data) as ProjectAgentResponse & { delta?: string };
+              if (eventName === 'delta' && typeof payload.delta === 'string' && payload.delta) {
+                assistantText += payload.delta;
+                appendAssistantDelta(payload.delta);
+                const nowPerf = performance.now();
+                if (firstDeltaAt === null) firstDeltaAt = nowPerf;
+                if (nowPerf - lastSpeedUpdateAt >= 150) {
+                  lastSpeedUpdateAt = nowPerf;
+                  const generationSeconds = Math.max(0.15, (nowPerf - (firstDeltaAt ?? streamStartedAt)) / 1000);
+                  set({ tokensPerSec: Math.round((estimateTextTokens(assistantText) / generationSeconds) * 10) / 10 });
+                }
+              } else if (eventName === 'reset') {
+                assistantText = '';
+                firstDeltaAt = null;
+                clearAssistantStream();
+                set({ tokensPerSec: 0 });
+              } else if (eventName === 'result') {
+                streamedResult = payload;
+              } else if (eventName === 'error') {
+                responseDiagnostic = payload.diagnostic;
+                streamError = payload.error || 'Ошибка потокового выполнения агента.';
+              }
+            };
+            try {
+              let streamDone = false;
+              while (!streamDone) {
+                const { done, value } = await reader.read();
+                if (done) break;
+                buffer += decoder.decode(value, { stream: true });
+                const events = buffer.split(/\r?\n\r?\n/);
+                buffer = events.pop() ?? '';
+                for (const eventText of events) {
+                  consumeAgentEvent(eventText);
+                  if (streamError) {
+                    streamDone = true;
+                    break;
+                  }
+                }
+              }
+              buffer += decoder.decode();
+              if (buffer.trim()) consumeAgentEvent(buffer);
+            } finally {
+              reader.releaseLock();
+            }
+            if (streamError) throw new Error(streamError);
+            result = streamedResult;
+            if (!result) throw new Error('Поток агента завершился без итогового события.');
+          } else {
+            result = await resp.json() as ProjectAgentResponse;
+          }
+          if (!result || !result.ok || !result.content) throw new Error(result?.error || 'Агент не сформировал итоговый отчёт.');
           if (Array.isArray(result.createdSubagents) && result.createdSubagents.length > 0) {
             set((current) => {
               const existing = current.generalAgentConfig.customSubagents ?? [];

@@ -2446,6 +2446,8 @@ export async function executeGeneralAgentTask(input: {
   correlationId?: string;
   onToolCall?: (name: string, status: 'running' | 'completed' | 'failed' | 'cancelled', summary: string, trace: AgentTraceMetadata) => void;
   onTrace?: (trace: AgentTraceMetadata, status: 'running' | 'completed' | 'failed' | 'cancelled', summary: string) => void;
+  onContentDelta?: (delta: string) => void;
+  onContentReset?: () => void;
 }): Promise<{
   content: string;
   readFiles: string[];
@@ -2819,7 +2821,13 @@ export async function executeGeneralAgentTask(input: {
     };
   };
 
+  let streamedDraftVisible = false;
+
   for (let round = 0; round <= maxLoopIterations; round += 1) {
+    if (streamedDraftVisible) {
+      input.onContentReset?.();
+      streamedDraftVisible = false;
+    }
     if (input.signal?.aborted) throw new Error('Запрос отменён.');
     roundsExecuted = round + 1;
     const allowToolsThisRound = !forceFinalOnly && round < maxToolRounds;
@@ -2843,7 +2851,7 @@ export async function executeGeneralAgentTask(input: {
 
     const headers: Record<string, string> = {
       'Content-Type': 'application/json',
-      Accept: 'application/json',
+      Accept: input.onContentDelta ? 'text/event-stream' : 'application/json',
       'HTTP-Referer': 'https://github.com/alexpikman/OneCoreAI',
       'X-Title': 'ONE CORE AI',
     };
@@ -2899,12 +2907,116 @@ export async function executeGeneralAgentTask(input: {
           temperature: input.provider.temperature ?? 0.2,
           messages,
           ...(allowToolsThisRound ? { tools, tool_choice: 'auto' } : {}),
-          stream: false,
+          stream: Boolean(input.onContentDelta),
         }),
         signal: providerSignal,
       });
-      if (!response.ok) responseErrorText = (await response.text()).slice(0, 800);
-      else parsedPayload = await response.json() as AgentCompletionPayload;
+      if (!response.ok) {
+        responseErrorText = (await response.text()).slice(0, 800);
+      } else if ((response.headers.get('content-type') ?? '').includes('text/event-stream')) {
+        const reader = response.body?.getReader();
+        if (!reader) throw new Error('Провайдер вернул потоковый ответ без тела.');
+        const decoder = new TextDecoder();
+        let buffer = '';
+        let streamDone = false;
+        let streamContent = '';
+        let streamError = '';
+        let streamUsage: AgentCompletionPayload['usage'];
+        let streamTimings: AgentCompletionPayload['timings'];
+        const streamedToolCalls = new Map<number, {
+          id?: string;
+          type: 'function';
+          function: { name: string; arguments: string };
+        }>();
+        const consumeStreamEvent = (eventText: string) => {
+          const data = eventText.split(/\r?\n/).filter((line) => line.startsWith('data:')).map((line) => line.slice(5).trimStart()).join('\n').trim();
+          if (!data) return;
+          if (data === '[DONE]') {
+            streamDone = true;
+            return;
+          }
+          let chunk: {
+            choices?: Array<{
+              delta?: {
+                content?: string | null;
+                tool_calls?: Array<{
+                  index?: number;
+                  id?: string;
+                  type?: string;
+                  function?: { name?: string; arguments?: string };
+                }>;
+              };
+            }>;
+            usage?: AgentCompletionPayload['usage'];
+            timings?: AgentCompletionPayload['timings'];
+            error?: { message?: string };
+          };
+          try {
+            chunk = JSON.parse(data);
+          } catch {
+            return;
+          }
+          if (chunk.error?.message) streamError = chunk.error.message;
+          if (chunk.usage) streamUsage = chunk.usage;
+          if (chunk.timings) streamTimings = chunk.timings;
+          const delta = chunk.choices?.[0]?.delta;
+          if (typeof delta?.content === 'string' && delta.content) {
+            streamContent += delta.content;
+            streamedDraftVisible = true;
+            input.onContentDelta?.(delta.content);
+          }
+          for (const [fallbackIndex, toolCall] of (delta?.tool_calls ?? []).entries()) {
+            const index = Number.isInteger(toolCall.index) ? toolCall.index! : fallbackIndex;
+            const previous = streamedToolCalls.get(index);
+            streamedToolCalls.set(index, {
+              id: toolCall.id ?? previous?.id,
+              type: 'function',
+              function: {
+                name: (previous?.function.name ?? '') + (toolCall.function?.name ?? ''),
+                arguments: (previous?.function.arguments ?? '') + (toolCall.function?.arguments ?? ''),
+              },
+            });
+          }
+        };
+        try {
+          while (!streamDone) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            buffer += decoder.decode(value, { stream: true });
+            const events = buffer.split(/\r?\n\r?\n/);
+            buffer = events.pop() ?? '';
+            for (const eventText of events) {
+              consumeStreamEvent(eventText);
+              if (streamDone) break;
+            }
+          }
+          buffer += decoder.decode();
+          if (buffer.trim()) consumeStreamEvent(buffer);
+        } finally {
+          reader.releaseLock();
+        }
+        if (streamError) throw new Error(streamError);
+        parsedPayload = {
+          choices: [{
+            message: {
+              content: streamContent || null,
+              ...(streamedToolCalls.size > 0
+                ? {
+                    tool_calls: [...streamedToolCalls.entries()].sort(([a], [b]) => a - b).map(([index, toolCall]) => ({
+                      id: toolCall.id ?? 'stream-tool-call-' + index,
+                      type: 'function',
+                      function: toolCall.function,
+                    })),
+                  }
+                : {}),
+            },
+          }],
+          ...(streamUsage ? { usage: streamUsage } : {}),
+          ...(streamTimings ? { timings: streamTimings } : {}),
+        };
+      } else {
+        parsedPayload = await response.json() as AgentCompletionPayload;
+      }
     } catch (error) {
       if (providerTimeout) clearTimeout(providerTimeout);
       const requestTimedOut = providerController.signal.aborted && !input.signal?.aborted;
