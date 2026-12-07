@@ -2561,7 +2561,7 @@ export function createApiApp(
         res.status(400).json({ ok: false, code: 'invalid_target_group', error: 'Целевая группа недопустима' });
         return;
       }
-      if (typeof expectedRevisionValue !== 'string' || !/^(0|[1-9]\\d*)$/.test(expectedRevisionValue)) {
+      if (typeof expectedRevisionValue !== 'string' || !/^(0|[1-9]\d*)$/.test(expectedRevisionValue)) {
         res.status(400).json({ ok: false, code: 'invalid_expected_revision', error: 'expectedRevision должна быть строкой с номером ревизии' });
         return;
       }
