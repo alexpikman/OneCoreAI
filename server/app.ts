@@ -4521,13 +4521,23 @@ export function createApiApp(
     const headers: Record<string, string> = { Accept: 'application/json', 'User-Agent': 'ONECOREAI/1.0' };
     if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
 
+    const systemConfig = normalizeSystemConfig((await readAppSettings())?.settings.systemConfig);
+    const controller = new AbortController();
+    let timedOut = false;
+    const timeout = systemConfig.unlimited.providerRequestTimeoutMs
+      ? undefined
+      : setTimeout(() => {
+          timedOut = true;
+          controller.abort(new Error('Тайм-аут запроса списка моделей провайдера.'));
+        }, systemConfig.providerRequestTimeoutMs);
+    res.on('close', () => {
+      if (!res.writableEnded) controller.abort(new Error('Клиент отменил запрос списка моделей.'));
+    });
     try {
-      const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 7500);
       const response = await fetch(modelsEndpoint, { headers, signal: controller.signal });
-      clearTimeout(timeout);
 
       if (!response.ok) {
+        if (timeout) clearTimeout(timeout);
         res.status(response.status).json({
           ok: false,
           error: `Провайдер вернул HTTP ${response.status} на ${modelsEndpoint}`,
@@ -4539,6 +4549,7 @@ export function createApiApp(
       const data = (await response.json()) as {
         data?: Array<{ id?: string; pricing?: { prompt?: string; completion?: string } }>;
       };
+      if (timeout) clearTimeout(timeout);
       let list = (data.data ?? []).filter((m) => Boolean(m.id));
       if (kind === 'openrouter-free') {
         list = list.filter(
@@ -4548,8 +4559,10 @@ export function createApiApp(
       const modelIds = list.map((m) => m.id as string).filter(Boolean).slice(0, 60);
       res.json({ ok: true, count: modelIds.length, models: modelIds });
     } catch (err) {
+      if (timeout) clearTimeout(timeout);
+      if (res.destroyed) return;
       const msg = err instanceof Error ? err.message : 'Сервер провайдера недоступен';
-      res.status(502).json({
+      res.status(timedOut ? 504 : 502).json({
         ok: false,
         error:
           msg.includes('fetch failed') || msg.includes('ECONNREFUSED')
@@ -4588,11 +4601,21 @@ export function createApiApp(
       vision: { available: false, reason: 'Визуальный ввод не проверяется этим endpoint' },
     };
 
+    const systemConfig = normalizeSystemConfig((await readAppSettings())?.settings.systemConfig);
+    const controller = new AbortController();
+    let timedOut = false;
+    const timeout = systemConfig.unlimited.providerRequestTimeoutMs
+      ? undefined
+      : setTimeout(() => {
+          timedOut = true;
+          controller.abort(new Error('Тайм-аут проверки возможностей модели.'));
+        }, systemConfig.providerRequestTimeoutMs);
+    res.on('close', () => {
+      if (!res.writableEnded) controller.abort(new Error('Клиент отменил проверку возможностей модели.'));
+    });
     try {
       const headers: Record<string, string> = { 'Content-Type': 'application/json', Accept: 'application/json' };
       if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
-      const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 15000);
       const response = await fetch(`${baseUrl}/chat/completions`, {
         method: 'POST',
         headers,
@@ -4611,13 +4634,14 @@ export function createApiApp(
         }),
         signal: controller.signal,
       });
-      clearTimeout(timeout);
       if (!response.ok) {
+        if (timeout) clearTimeout(timeout);
         const detail = await response.text();
         res.status(response.status).json({ ok: false, error: detail.slice(0, 300) || `HTTP ${response.status}` });
         return;
       }
       const payload = (await response.json()) as { choices?: Array<{ message?: { content?: string } }> };
+      if (timeout) clearTimeout(timeout);
       const raw = payload.choices?.[0]?.message?.content ?? '';
       const candidate = raw.match(/\{[\s\S]*\}/)?.[0];
       let parsed: { contextWindowTokens?: number | null; capabilities?: Record<string, unknown>; notes?: string } = {};
@@ -4643,7 +4667,9 @@ export function createApiApp(
         },
       });
     } catch (err) {
-      res.status(502).json({ ok: false, error: err instanceof Error ? err.message : 'Не удалось проверить возможности модели' });
+      if (timeout) clearTimeout(timeout);
+      if (res.destroyed) return;
+      res.status(timedOut ? 504 : 502).json({ ok: false, error: err instanceof Error ? err.message : 'Не удалось проверить возможности модели' });
     }
   });
 
