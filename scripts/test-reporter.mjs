@@ -27,22 +27,49 @@ function pad(value, width) {
 
 function getFailureReason(error) {
   if (!error) return 'Причина не передана тестовым раннером';
-  const parts = [];
-  if (typeof error.message === 'string' && error.message.trim()) parts.push(error.message.trim());
-  if (typeof error.code === 'string' && error.code.trim()) parts.push(`Код: ${error.code.trim()}`);
-  if (typeof error.cause?.message === 'string' && error.cause.message.trim()) {
-    parts.push(`Причина: ${error.cause.message.trim()}`);
+
+  let source = error;
+  for (let depth = 0; depth < 3; depth += 1) {
+    if (source?.cause && typeof source.cause.message === 'string' && source.cause.message.trim()) {
+      source = source.cause;
+    } else {
+      break;
+    }
   }
-  if (parts.length) return parts.join(' | ').replace(/\s+/g, ' ');
-  if (typeof error === 'string') return error.replace(/\s+/g, ' ');
-  return 'Тест завершился с ошибкой без текстового описания';
+
+  let message = typeof source?.message === 'string' ? source.message : '';
+  if (!message && typeof error === 'string') message = error;
+  message = message
+    .replace(/\s+Input:[\s\S]*$/i, '')
+    .replace(/\s+Actual:[\s\S]*$/i, '')
+    .replace(/\s+Expected:[\s\S]*$/i, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  const code = typeof error?.code === 'string' && error.code !== 'ERR_TEST_FAILURE'
+    ? ` (${error.code})`
+    : '';
+  if (!message) return code ? `Ошибка теста${code}` : 'Тест завершился без текстового описания';
+
+  const maxLength = 220;
+  const concise = message.length > maxLength ? `${message.slice(0, maxLength - 1)}…` : message;
+  return `${concise}${code}`;
 }
 
 function wrapText(value, width) {
-  const words = String(value).split(/\s+/);
+  const words = String(value ?? '').trim().split(/\s+/).filter(Boolean);
   const lines = [];
   let line = '';
-  for (const word of words) {
+
+  for (let word of words) {
+    while (word.length > width) {
+      if (line) {
+        lines.push(line);
+        line = '';
+      }
+      lines.push(word.slice(0, width));
+      word = word.slice(width);
+    }
     if (!word) continue;
     if (line && line.length + word.length + 1 > width) {
       lines.push(line);
@@ -51,6 +78,7 @@ function wrapText(value, width) {
       line = line ? `${line} ${word}` : word;
     }
   }
+
   if (line) lines.push(line);
   return lines.length ? lines : ['Причина не указана'];
 }
@@ -66,7 +94,6 @@ export default class OneCoreTestReporter extends Transform {
   #tablePrinted = false;
   #summaryPrinted = false;
   #lastFileSummary = null;
-  #failedTestNumbers = [];
   #failedTests = [];
   #testNames = new Map(Object.entries({
   "diagnostic errors classify supported categories and preserve safe causal details": "Диагностика ошибок определяет категории и сохраняет безопасные детали",
@@ -323,28 +350,21 @@ export default class OneCoreTestReporter extends Transform {
 
 
     if (this.#failedTests.length) {
-      const numberWidth = 5;
-      const nameWidth = 48;
-      const reasonWidth = 88;
-      const line = (left, middle, right) =>
-        `${left}${'─'.repeat(numberWidth + 2)}${middle}${'─'.repeat(nameWidth + 2)}${middle}${'─'.repeat(reasonWidth + 2)}${right}\n`;
-
-      this.push('\nПРИЧИНЫ ПАДЕНИЯ\n');
-      this.push(line('┌', '┬', '┐'));
-      this.push(`│ ${pad('№', numberWidth)} │ ${pad('Тест', nameWidth)} │ ${pad('Причина', reasonWidth)} │\n`);
-      this.push(line('├', '┼', '┤'));
+      this.push(`\nПРИЧИНЫ ПАДЕНИЯ (${this.#failedTests.length})\n`);
+      this.push(`${'─'.repeat(24)}\n`);
 
       for (let failureIndex = 0; failureIndex < this.#failedTests.length; failureIndex += 1) {
         const failure = this.#failedTests[failureIndex];
-        const name = fitText(failure.name, nameWidth);
-        const reasonLines = wrapText(failure.reason, reasonWidth);
-        reasonLines.forEach((reason, index) => {
-          this.push(`│ ${pad(index === 0 ? failure.num : '', numberWidth)} │ ${pad(index === 0 ? name : '', nameWidth)} │ ${pad(reason, reasonWidth)} │\n`);
-        });
-        if (failureIndex < this.#failedTests.length - 1) this.push(line('├', '┼', '┤'));
-      }
+        const name = fitText(failure.name, NAME_WIDTH);
+        const reasonLines = wrapText(failure.reason, 96);
 
-      this.push(line('└', '┴', '┘'));
+        this.push(`${failure.num}  ${name}\n`);
+        this.push(`    Причина: ${reasonLines[0]}\n`);
+        for (const reasonLine of reasonLines.slice(1)) {
+          this.push(`             ${reasonLine}\n`);
+        }
+        if (failureIndex < this.#failedTests.length - 1) this.push('\n');
+      }
     }
 
     this.push('\n');
@@ -360,8 +380,7 @@ export default class OneCoreTestReporter extends Transform {
             this.#counter += 1;
             const name = data.name ?? `Unnamed test ${this.#counter}`;
             this.#activeTests.push({ num: this.#counter, name });
-            const label = this.#testNames.get(name) ?? `Проверка: ${name}`;
-            this.push(`▶ ${formatTestNumber(this.#counter)} | ${label}\n`);
+            this.push(`▶ ${formatTestNumber(this.#counter)}\n`);
           }
           break;
         }
@@ -392,7 +411,6 @@ export default class OneCoreTestReporter extends Transform {
               : 'FAIL';
             this.#printTestRow(num, data.name, status, formatDuration(data.details?.duration_ms));
             if (status === 'FAIL') {
-              this.#failedTestNumbers.push(formatTestNumber(num));
               this.#failedTests.push({
                 num: formatTestNumber(num),
                 name: this.#testNames.get(data.name) ?? data.name ?? `Тест ${num}`,
