@@ -315,8 +315,8 @@ export const AppNavigation: React.FC = () => {
                   setPopupGroupId(null);
                   window.dispatchEvent(new CustomEvent('onecore:open-model-switcher'));
                 }}
-                title="Настройки моделей"
-                aria-label="Открыть настройки моделей"
+                title="Настройки"
+                aria-label="Открыть настройки"
                 className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-zinc-200 text-zinc-600 transition-colors hover:bg-zinc-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/70 dark:border-zinc-800 dark:text-zinc-300 dark:hover:bg-zinc-800/70"
               >
                 <Settings className="h-4 w-4" />
