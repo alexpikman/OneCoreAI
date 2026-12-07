@@ -2513,9 +2513,29 @@ test('general agent executes real read-only project tools and returns their resu
             },
           }],
         }));
-      } else {
+      } else if (providerRequests.length === 3) {
         res.end(JSON.stringify({
           choices: [{ message: { content: 'Отчёт: README.md прочитан реальным инструментом.' } }],
+        }));
+      } else if (providerRequests.length === 4) {
+        res.end(JSON.stringify({
+          choices: [{
+            message: {
+              content: null,
+              tool_calls: [{
+                id: 'readme-followup-call',
+                type: 'function',
+                function: {
+                  name: 'read_project_file',
+                  arguments: JSON.stringify({ path: 'README.md' }),
+                },
+              }],
+            },
+          }],
+        }));
+      } else {
+        res.end(JSON.stringify({
+          choices: [{ message: { content: 'Повторное чтение README.md выполнено из кэша сессии.' } }],
         }));
       }
     });
@@ -2607,8 +2627,14 @@ test('general agent executes real read-only project tools and returns their resu
     });
     assert.equal(followup.status, 200);
     assert.equal(followup.data.ok, true);
-    assert.equal(followup.data.toolCalls, 0);
-    assert.match(providerRequests[3].messages[0].content ?? '', /This file was read by the tool runtime/);
+    assert.equal(followup.data.toolCalls, 1);
+    assert.deepEqual(followup.data.readFiles, ['README.md']);
+    assert.equal(providerRequests.length, 5);
+    const cachedToolResult = providerRequests[4].messages.find((message) => message.role === 'tool');
+    assert.ok(cachedToolResult);
+    const cachedFile = JSON.parse(cachedToolResult.content ?? '{}') as { content?: string; cacheHit?: boolean };
+    assert.match(cachedFile.content ?? '', /This file was read by the tool runtime/);
+    assert.equal(cachedFile.cacheHit, true);
 
     const sessionEvents = readAgentJournal(5000).filter(
       (event) => event.sessionId === 'general-agent-tools-session',
@@ -2645,11 +2671,21 @@ test('general agent rejects pseudo tool calls and retries with verified file con
     res.writeHead(200, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({
       choices: [{
-        message: {
-          content: providerCallCount === 1
-            ? '<<TOOLCALL>> read_file README.md'
-            : 'Отчёт сформирован по реально прочитанному README.md.',
-        },
+        message: providerCallCount === 1
+          ? { content: '<<TOOLCALL>> read_file README.md' }
+          : providerCallCount === 2
+            ? {
+                content: null,
+                tool_calls: [{
+                  id: 'verified-readme-call',
+                  type: 'function',
+                  function: {
+                    name: 'read_project_file',
+                    arguments: JSON.stringify({ path: 'README.md' }),
+                  },
+                }],
+              }
+            : { content: 'Отчёт сформирован по реально прочитанному README.md.' },
       }],
     }));
   });
@@ -2683,8 +2719,8 @@ test('general agent rejects pseudo tool calls and retries with verified file con
     assert.equal(result.data.ok, true);
     assert.match(result.data.content, /реально прочитанному README/);
     assert.deepEqual(result.data.readFiles, ['README.md']);
-    assert.equal(result.data.toolCalls, 0);
-    assert.equal(providerCallCount, 2);
+    assert.equal(result.data.toolCalls, 1);
+    assert.equal(providerCallCount, 3);
   } finally {
     await new Promise<void>((resolve, reject) =>
       providerServer.close((error) => (error ? reject(error) : resolve())),
@@ -6940,7 +6976,7 @@ test('System Tokens subpage, real-time 75/90/95% telemetry warnings, and Context
   assert.match(paneSrc, /isRed90/);
   assert.match(paneSrc, /isCritical95/);
   assert.match(paneSrc, /Сократить контекст/);
-  assert.match(paneSrc, /Увеличить лимит/);
+  assert.match(paneSrc, /Увеличить окно заранее/);
   assert.match(paneSrc, /История токенов/);
 
   assert.match(modalSrc, /type="range"/);
@@ -9485,7 +9521,7 @@ test('One Core Construct (OCC): navigation migration, registry refs, path sandbo
 test('Authority labels, OCC sidebar, pipeline/subagent provider resolution, OCC player scenarios, and live permission sync', () => {
   // 1. Display labels updated while internal IDs & control phrase preserved
   assert.equal(GOD_PRO_CONTROL_PHRASE, 'I understand that I could lose everything');
-  assert.equal(GENERAL_AGENT_AUTHORITY_META.standard.label, 'LITE (Безопасный)');
+  assert.equal(GENERAL_AGENT_AUTHORITY_META.standard.label, 'STANDARD (Безопасный)');
   assert.equal(GENERAL_AGENT_AUTHORITY_META.god.label, 'EXPERT (Опасный с подтверждением)');
   assert.equal(GENERAL_AGENT_AUTHORITY_META['god-pro'].label, 'PROFI (Максимум без ограничений)');
 
@@ -11891,7 +11927,7 @@ test('CenterAgentPane collapses agent actions by default and implements wheel-aw
   assert.match(paneSource, /open=\{Boolean\(expandedActivityIds\[msg\.id\]\)\}/);
   assert.match(paneSource, /export function groupAgentJournalEvents/);
   assert.match(paneSource, /Изучение проекта/);
-  assert.match(paneSource, /Технические события/);
+  assert.match(paneSource, /Действия агента/);
   assert.match(paneSource, /data-active-activity-indicator=\{msg\.id\}/);
   assert.match(paneSource, /scrollToMessageIndicator/);
   assert.match(paneSource, /userScrolledUpRef/);
