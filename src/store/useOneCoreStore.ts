@@ -13,7 +13,7 @@ import { apiFetch as fetch } from '../utils/apiFetch';
 import { createChatSession, selectChatForProject } from '../utils/projectChatSessions';
 import { grantScopedSideEffectClickApproval } from '../utils/sideEffectApproval';
 import { getProviderCategory } from '../utils/providerCategories';
-import { inferAgentMode, isPureConversationalGreeting, routeAgentPrompt } from '../utils/agentRouter';
+import { inferAgentMode, isClearlyGeneralChatPrompt, isPureConversationalGreeting, routeAgentPrompt } from '../utils/agentRouter';
 import {
   INITIAL_GITHUB_SETTINGS,
   INITIAL_SSH_HOSTS,
@@ -3081,12 +3081,24 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
       attachments.length === 0 &&
       !options?.forceGeneralAgent &&
       !options?.agentOverride;
+    const recentProjectRequest = (state.sessions.find((session) => session.id === sessionId)?.messages ?? [])
+      .slice(-6)
+      .some((message) => message.role === 'user' && routeAgentPrompt(message.content).kind === 'project');
+    const useDirectGeneralChat =
+      Boolean(activeProj) &&
+      route.kind === 'chat' &&
+      authorityMode !== 'god-pro' &&
+      attachments.length === 0 &&
+      !options?.forceGeneralAgent &&
+      !options?.agentOverride &&
+      !recentProjectRequest &&
+      isClearlyGeneralChatPrompt(trimmed);
     const useGeneralToolRuntime =
       !trimmed.startsWith('/') &&
       !pureGreeting &&
       route.kind !== 'browser' &&
       (
-        (Boolean(activeProj) && (route.kind === 'chat' || route.kind === 'project')) ||
+        (Boolean(activeProj) && (route.kind === 'project' || (route.kind === 'chat' && !useDirectGeneralChat))) ||
         (authorityMode === 'god-pro' && (!activeProj || route.kind !== 'terminal'))
       );
 
@@ -3110,7 +3122,7 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
               state.generalAgentConfig.behaviorSchema,
             ].join('\n\n'),
       state.directives.filter((directive) => directive.enabled).map((directive) => `## Правило: ${directive.title}\n${directive.instruction}`).join('\n\n'),
-      activeProj
+      activeProj && !useDirectGeneralChat
         ? [
             ...(useGeneralToolRuntime ? [] : [PROJECT_AGENT_INSTRUCTIONS]),
             `## Активный проект: ${activeProj.name}`,
@@ -3168,6 +3180,8 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
       ' Всегда отвечай строго на ПОСЛЕДНЕЕ сообщение пользователя; не возвращайся к более ранним прерванным или завершившимся с ошибкой запросам из истории, если пользователь прямо не попросил повторить или продолжить их.';
     const toolRuntimeInstruction = pureGreeting
       ? `${agentPersonaPrefix}. Пользователь прислал короткое приветствие или разговорную реплику.${latestMessageRule} Ответь коротко, естественно и по делу, без чтения файлов и без анализа репозитория.`
+      : useDirectGeneralChat
+        ? `${agentPersonaPrefix}. Пользователь задал самостоятельный общий вопрос, не относящийся к подключённому проекту. Отвечай напрямую по теме вопроса, не анализируй и не используй файлы подключённого проекта.${latestMessageRule}`
       : authorityMode === 'god-pro'
         ? `${agentPersonaPrefix} в максимальном неограниченном режиме PROFI (без навязанной роли). ${activeProj ? `Активный проект: «${activeProj.name}» (${activeProj.folderPath}).` : 'Можно работать даже без выбранного проекта.'} Используй реальные function tools (open_project_file, read_project_file, list_project_files, search_project_code, edit_project_file, write_project_file, delete_project_file, run_project_command, run_project_git, create_custom_subagent, delegate_subagent_task, list_directory, read_any_file, write_any_file, delete_any_file, exec_system_command). Для точечных правок существующих файлов предпочитай edit_project_file.${latestMessageRule}`
         : authorityMode === 'god'
@@ -3176,9 +3190,11 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
             ? `${agentPersonaPrefix} в режиме LITE (${mode.toUpperCase()}). Подключён проект «${activeProj?.name}». Используй реальные function tools (${mode === 'act' ? 'open_project_file, read_project_file, list_project_files, search_project_code, edit_project_file, write_project_file, create_custom_subagent, delegate_subagent_task, run_project_command, run_project_git в рамках Библиотеки разрешений' : 'list_project_files, read_project_file, search_project_code'}). В ACT для точечных правок используй edit_project_file, а новые файлы создавай через write_project_file или профильного субагента с write_file (readOnly: false). Дождись реальных результатов инструментов перед выводами.${latestMessageRule}`
             : `${agentPersonaPrefix}. В этой ветке нет подключённого проекта: не утверждай, что читал или изменял файлы и запускал команды. Если задача требует рабочего каталога или уточнения данных, задай пользователю конкретные вопросы.${latestMessageRule}`;
 
-    const inContextFilesTokens = state.files
-      .filter((file) => file.inContext)
-      .reduce((sum, file) => sum + file.tokensEstimate, 0);
+    const inContextFilesTokens = useDirectGeneralChat
+      ? 0
+      : state.files
+          .filter((file) => file.inContext)
+          .reduce((sum, file) => sum + file.tokensEstimate, 0);
     const autoInitialFileTokens =
       useGeneralToolRuntime && activeProj
         ? Math.ceil(effectiveTokenBudget.maxInitialContextChars / 3.2)

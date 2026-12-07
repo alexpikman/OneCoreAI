@@ -17,6 +17,18 @@ export function isPureConversationalGreeting(prompt: string): boolean {
   );
 }
 
+export function isClearlyGeneralChatPrompt(prompt: string): boolean {
+  const text = prompt.trim();
+  if (!text || text.length > 500) return false;
+
+  const hasProjectContext =
+    PROJECT_CONTEXT.test(text) ||
+    /(?:в\s+(?:нашем|моём|моем|этом|текущем)\s+(?:приложени\p{L}*|проект\p{L}*|репозитори\p{L}*|коде|сервисе|системе)|\b(?:onecoreai|one\s*core\s*ai)\b|\b(?:у\s+нас|в\s+нашем\s+коде|в\s+этой\s+системе)\b)/iu.test(text);
+  if (hasProjectContext || FILE_OR_PATH_HINT.test(text) || TERMINAL_INTENT.test(text)) return false;
+
+  return /^(?:(?:привет[,! ]*)?(?:расскажи|объясни)\s*,?\s*(?:как\s+(?:устроен|работает)|что\s+такое|кто\s+такой)|(?:что\s+такое|кто\s+такой|кто\s+такая|как\s+(?:устроен|работает)|почему)\s+|(?:переведи|перевод)\s+|(?:сколько\s+будет|посчитай|вычисли)\s+)/iu.test(text);
+}
+
 export function inferAgentMode(prompt: string, fallback: 'plan' | 'act' = 'act'): 'plan' | 'act' {
   const text = prompt.trim();
   const textWithoutChatDeliverables = text.replace(NON_FILE_OUTPUT_PHRASE, ' ');
