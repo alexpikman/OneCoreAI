@@ -270,7 +270,7 @@ export const AppNavigation: React.FC = () => {
           <div className={cn('mt-2 flex min-w-0 items-center justify-between gap-2 px-2 pt-1 lg:px-3', mobileExpanded ? 'flex' : 'hidden lg:flex')}>
             <div className="flex min-w-0 flex-1 items-center gap-1">
               {activeRole && showNav('brand.mascot') && showNav('brand.mascot.icon') && (
-                <div className="-ml-3">
+                <div className="-ml-4">
                 <ModelMascot
                   compact
                   avatarOnly
@@ -284,7 +284,7 @@ export const AppNavigation: React.FC = () => {
                   }}
                 /></div>
               )}
-              <div className="min-w-0 flex-1 flex-col gap-0.5 lg:flex">
+              <div className="min-w-0 flex-1 flex-col gap-1.0 lg:flex">
                 {showNav('brand.role') && (
                   <div className="flex min-w-0 items-center gap-1.5">
                     {showNav('brand.role.icon') && (
@@ -308,7 +308,7 @@ export const AppNavigation: React.FC = () => {
                 )}
               </div>
             </div>
-            <div className="flex shrink-0 items-center gap-2">
+            <div className="flex shrink-0 items-center gap-1">
               {showNav('nav.ai-settings') && showNav('nav.ai-settings.icon') && (
                 <button
                   type="button"
@@ -362,7 +362,7 @@ export const AppNavigation: React.FC = () => {
                   const popupOpen = popupGroupId === group.id;
 
                   return (
-                    <div key={group.id} className={cn("flex items-center gap-1", isDirectChatGroup && "rounded-xl border border-zinc-200/80 bg-white/70 p-0.5 dark:border-zinc-800 dark:bg-zinc-900/60")}>
+                    <div key={group.id} className={cn("flex items-center gap-1", isDirectChatGroup && "rounded-xl border border-zinc-200/80 bg-white/70 p-1.5 dark:border-zinc-800 dark:bg-zinc-900/60")}>
                     <button
                       type="button"
                       data-nav-group-trigger="true"
@@ -382,11 +382,11 @@ export const AppNavigation: React.FC = () => {
                       aria-haspopup={isDirectChatGroup ? undefined : 'menu'}
                       aria-expanded={isDirectChatGroup ? undefined : popupOpen}
                       className={cn(
-                        'h-8 px-2.5 lg:px-3 inline-flex items-center gap-2 rounded-xl text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/70 focus-visible:ring-offset-2 dark:focus-visible:ring-offset-zinc-950',
+                        'h-8.5 px-2.5 lg:px-3 inline-flex items-center gap-2 rounded-xl text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/70 focus-visible:ring-offset-2 dark:focus-visible:ring-offset-zinc-950',
                         isDirectChatGroup ? 'flex-1 rounded-lg' : 'w-full',
                         mobileExpanded ? 'justify-between' : 'justify-center lg:justify-between',
                         active || popupOpen
-                          ? 'bg-white text-blue-600 shadow-sm ring-1 ring-zinc-200/80 dark:bg-zinc-800 dark:text-blue-400 dark:ring-zinc-700'
+                          ? 'bg-white text-blue-600 shadow-sm ring-2 ring-zinc-200/80 dark:bg-zinc-800 dark:text-blue-400 dark:ring-zinc-700'
                           : 'text-zinc-600 hover:bg-white/70 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800/70 dark:hover:text-zinc-100',
                       )}
                     >
