@@ -1,6 +1,6 @@
 import fs from 'fs';
 import type { AgentMessage, ChatSession } from '../src/types/onecore';
-import { getChatHistoryPath } from './paths';
+import { getChatHistoryPath as getChatHistoryFilePath } from './paths';
 
 interface ChatHistoryManifest {
   version: 1;
@@ -16,7 +16,7 @@ const MAX_HISTORY_BYTES = 4 * 1024 * 1024;
 const INTERRUPTED_MESSAGE_SUFFIX = '\n\n[Генерация прервана при завершении приложения.]';
 
 function getChatHistoryPath(): string {
-  return getChatHistoryPath();
+  return getChatHistoryFilePath();
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
