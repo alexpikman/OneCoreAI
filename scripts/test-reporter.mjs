@@ -188,7 +188,7 @@ export default class OneCoreTestReporter extends Transform {
   "General Agent edit_project_file applies targeted replacement and search_project_code avoids per-file read event spam": "Общий агент точечно изменяет файлы и не дублирует события чтения",
   "General Agent recovers final report when model emits pseudo tool call on maxToolRounds boundary": "Общий агент восстанавливает итоговый отчёт после псевдовызова инструмента",
   "Error Registry: navigation migration, chat error capture, schema bindings, subagent remediation, and system management": "Реестр ошибок проверяет миграцию, чат, схемы и управление агентами",
-  "apiFetch buildSafeHeaders encodes non-ISO-8859-1 header values and server decodes them for diagnostics": "apiFetch кодирует заголовки и сервер корректно декодирует их",
+  "apiFetch buildSafeHeaders encodes non-ISO-8859-1 header values and server decodes them for diagnostics": "API-запросы кодируют заголовки, а сервер корректно их декодирует",
   "Error Registry: task executor model selection persists, routes live subagent, and links executionSessionId": "Реестр ошибок сохраняет выбор модели и связывает сессию агента",
   "Analytical architectural prompts skip file-write Verification Gate and infer plan mode cleanly": "Архитектурные запросы не запускают проверку записи файлов",
   "General Agent detects fabricated non-existent repository paths and retries with grounded project files": "Общий агент распознаёт выдуманные пути и повторяет поиск по репозиторию",
@@ -232,18 +232,24 @@ export default class OneCoreTestReporter extends Transform {
 
     const statusColor = status === 'PASS'
       ? '32'
-      : status === 'FAIL'
-        ? '31'
-        : status === 'CANCEL'
-          ? '33'
-          : '36';
-    const coloredStatus = this.#c(statusColor, pad(status, STATUS_WIDTH));
+      : status === 'CANCEL'
+        ? '33'
+        : '36';
+    const displayName = this.#testNames.get(name) ?? `Проверка: ${name}`;
+    const numberText = pad(formatTestNumber(num), 3);
+    const nameText = pad(fitText(displayName, NAME_WIDTH), NAME_WIDTH);
+    const statusText = pad(status, STATUS_WIDTH);
+    const durationText = pad(duration, DURATION_WIDTH);
+
+    if (status === 'FAIL') {
+      this.push(this.#c('31', `│ ${numberText} │ ${nameText} │ ${statusText} │ ${durationText} │\n`));
+      return;
+    }
 
     this.push(
-      `│ ${pad(formatTestNumber(num), 3)} │ ${pad(fitText(name, NAME_WIDTH), NAME_WIDTH)} │ ${coloredStatus} │ ${pad(duration, DURATION_WIDTH)} │\n`,
+      `│ ${numberText} │ ${nameText} │ ${this.#c(statusColor, statusText)} │ ${durationText} │\n`,
     );
   }
-
   #takeActiveTest(name) {
     for (let i = this.#activeTests.length - 1; i >= 0; i -= 1) {
       if (this.#activeTests[i].name === name) {
