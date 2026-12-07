@@ -268,8 +268,9 @@ export const AppNavigation: React.FC = () => {
             </div>
           )}
           <div className={cn('mt-2 flex min-w-0 items-center justify-between gap-2 px-2 pt-1 lg:px-3', mobileExpanded ? 'flex' : 'hidden lg:flex')}>
-            <div className="flex min-w-0 flex-1 items-center gap-2">
+            <div className="flex min-w-0 flex-1 items-center gap-1">
               {activeRole && showNav('brand.mascot') && showNav('brand.mascot.icon') && (
+                <div className="-ml-3">
                 <ModelMascot
                   compact
                   avatarOnly
@@ -281,7 +282,7 @@ export const AppNavigation: React.FC = () => {
                     setPopupGroupId(null);
                     setActiveTab('workstation');
                   }}
-                />
+                /></div>
               )}
               <div className="min-w-0 flex-1 flex-col gap-0.5 lg:flex">
                 {showNav('brand.role') && (
