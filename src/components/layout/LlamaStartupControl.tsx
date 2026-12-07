@@ -117,10 +117,14 @@ export const LlamaStartupControl: React.FC = () => {
   useEffect(() => {
     if (!hydrated || startupChecked.current) return;
     startupChecked.current = true;
-    if (appSettings.autoStartLlamaServer) {
+    if (
+      appSettings.autoStartLlamaServer &&
+      serverStatus !== 'ready' &&
+      serverStatus !== 'generating'
+    ) {
       scheduleLaunch(appSettings.llamaServerStartupDelaySeconds);
     }
-  }, [hydrated, appSettings.autoStartLlamaServer, appSettings.llamaServerStartupDelaySeconds, scheduleLaunch]);
+  }, [hydrated, appSettings.autoStartLlamaServer, appSettings.llamaServerStartupDelaySeconds, serverStatus, scheduleLaunch]);
 
   useEffect(() => () => {
     if (countdownTimer.current) clearInterval(countdownTimer.current);
