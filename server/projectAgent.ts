@@ -113,7 +113,9 @@ function withProjectFileLock<T>(projectId: string, action: () => T): T {
 export function deleteProjectActionLog(projectId: string): void {
   withProjectFileLock(projectId, () => {
     const logPath = getLogFilePath(projectId);
+    const checkpointPath = getCheckpointFilePath(projectId);
     if (fs.existsSync(logPath)) fs.unlinkSync(logPath);
+    if (fs.existsSync(checkpointPath)) fs.unlinkSync(checkpointPath);
   });
 }
 
