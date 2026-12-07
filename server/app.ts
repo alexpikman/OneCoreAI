@@ -4635,8 +4635,8 @@ export function createApiApp(
         signal: controller.signal,
       });
       if (!response.ok) {
-        if (timeout) clearTimeout(timeout);
         const detail = await response.text();
+        if (timeout) clearTimeout(timeout);
         res.status(response.status).json({ ok: false, error: detail.slice(0, 300) || `HTTP ${response.status}` });
         return;
       }
