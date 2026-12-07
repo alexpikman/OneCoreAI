@@ -125,7 +125,7 @@ import type {
 } from '../types/onecore';
 import { fetchLatestRelease } from '../utils/appUpdates';
 import { DEFAULT_NAVIGATION_VISIBILITY } from '../data/navigationVisibility';
-import { DEFAULT_SYSTEM_CONFIG, type SystemConfig } from '../data/systemConfig';
+import { DEFAULT_SYSTEM_CONFIG, normalizeSystemConfig, type SystemConfig } from '../data/systemConfig';
 import { DEFAULT_VOICE_CONFIG, normalizeVoiceConfig } from '../data/voiceModelsCatalog';
 import { DEFAULT_OCC_PRESENTATION } from '../data/occDefaults';
 import {
@@ -1863,7 +1863,7 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
             ? Math.max(0, Math.min(300, Math.round(saved.appSettings.llamaServerStartupDelaySeconds)))
             : 10,
         },
-        systemConfig: { ...DEFAULT_SYSTEM_CONFIG, ...(saved.systemConfig ?? {}) },
+        systemConfig: normalizeSystemConfig(saved.systemConfig),
         tokenBudget: normalizeTokenBudget(saved.tokenBudget),
         roles: saved.roles,
         generalAgentConfig: {

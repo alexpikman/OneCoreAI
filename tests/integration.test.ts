@@ -36,6 +36,7 @@ import { listKnowledgeDocuments, readApprovedKnowledgeDocument } from '../server
 import { deleteExternalReference, listExternalReferences, saveExternalReference } from '../server/externalReferences';
 import { listProjectFiles, readProjectFile, recordProjectMemory, safeResolveInside, searchProjectCode, writeProjectFile } from '../server/projectAgent';
 import { verifyCommandResult, verifyFileContent, verifyFileRemoved } from '../server/verificationGate';
+import { normalizeSystemConfig } from '../src/data/systemConfig';
 import { inferAgentMode, isPureConversationalGreeting, routeAgentPrompt } from '../src/utils/agentRouter';
 import { createChatSession, selectChatForProject } from '../src/utils/projectChatSessions';
 import { getActiveNavigationGroup, getActiveNavigationGroupId, isNavigationItemActive, NAV_GROUPS } from '../src/data/appNavigation';
@@ -1901,6 +1902,16 @@ test('settings can be saved and loaded from the local settings store', async () 
       modelFallbackAttempts: 5,
       maxToolRounds: 6,
       maxToolCalls: 12,
+      toolExecutionTimeoutMs: 30000,
+      unlimited: {
+        providerRequestTimeoutMs: false,
+        providerStreamIdleTimeoutMs: false,
+        agentOperationTimeoutMs: false,
+        modelFallbackAttempts: false,
+        maxToolRounds: false,
+        maxToolCalls: false,
+        toolExecutionTimeoutMs: false,
+      },
     },
     security: { cloudFallbackConfigured: false, githubTokenConfigured: false },
   });
@@ -1908,6 +1919,28 @@ test('settings can be saved and loaded from the local settings store', async () 
   const persistedFile = fs.readFileSync(path.join(tempOneCoreHome, 'SETTINGS', 'settings.json'), 'utf-8');
   assert.equal(persistedFile.includes(providerKey), false);
   assert.equal(persistedFile.includes(gatewayToken), false);
+});
+
+test('SystemConfig unlimited switches are independent and preserve their numeric values', () => {
+  const config = normalizeSystemConfig({
+    providerRequestTimeoutMs: 12000,
+    maxToolRounds: 4,
+    toolExecutionTimeoutMs: 90000,
+    unlimited: {
+      providerRequestTimeoutMs: true,
+      maxToolRounds: true,
+      toolExecutionTimeoutMs: true,
+    },
+  });
+
+  assert.equal(config.providerRequestTimeoutMs, 12000);
+  assert.equal(config.maxToolRounds, 4);
+  assert.equal(config.toolExecutionTimeoutMs, 90000);
+  assert.equal(config.unlimited.providerRequestTimeoutMs, true);
+  assert.equal(config.unlimited.maxToolRounds, true);
+  assert.equal(config.unlimited.toolExecutionTimeoutMs, true);
+  assert.equal(config.unlimited.maxToolCalls, false);
+  assert.equal(normalizeSystemConfig({}).unlimited.agentOperationTimeoutMs, false);
 });
 
 test('agent documentation diagnostics repair formatting but leave metadata problems untouched', async () => {
