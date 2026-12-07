@@ -476,7 +476,7 @@ export const ModelSwitcherModal: React.FC = () => {
       return <button key={choice.key} type="button" disabled={busy} onClick={() => { selectionLocked.current = true; setSelectedKey(choice.key); setConnectedKey(null); }} className={`flex w-full items-center gap-3 rounded-lg border px-3 py-2.5 text-left transition ${selected ? 'border-blue-400 bg-blue-50 dark:border-blue-500/60 dark:bg-blue-500/10' : 'border-zinc-200 hover:bg-zinc-50 dark:border-zinc-800 dark:hover:bg-zinc-800/60'}`}>
         <span className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full border ${selected ? 'border-blue-500 bg-blue-500 text-white' : 'border-zinc-300 dark:border-zinc-600'}`}>{selected && <Check className="h-3 w-3" />}</span>
         <span className="min-w-0 flex-1 truncate text-xs font-medium text-zinc-900 dark:text-zinc-100">{choice.label}</span>
-        {active && <span className="text-[10px] font-medium text-emerald-600 dark:text-emerald-400">Активна</span>}
+        {connectingKey === choice.key ? <span className="text-[10px] font-medium text-amber-600 dark:text-amber-400">Подключение…</span> : connectedKey === choice.key || active ? <span className="text-[10px] font-medium text-emerald-600 dark:text-emerald-400">Активная</span> : null}
       </button>;
     })}</div>;
   };
