@@ -351,11 +351,9 @@ export async function getLlamaCppInstallationStatus(configuredPath: string): Pro
       });
       const version = (result.stdout || result.stderr || '').trim().slice(0, 240);
       if (!version) continue;
-      const resolved = path.isAbsolute(candidate) ? path.resolve(candidate) : candidate;
-      const installedInRuntime = path.isAbsolute(resolved) && isInside(versionsDir, resolved);
       return {
-        installed: installedInRuntime || !path.isAbsolute(resolved) || !isInside(runtimeRoot, resolved),
-        downloaded,
+        installed: true,
+        downloaded: true,
         executablePath: candidate,
         version,
       };
