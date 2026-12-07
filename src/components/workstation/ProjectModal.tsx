@@ -38,6 +38,8 @@ export const ProjectModal: React.FC<ProjectModalProps> = ({ open, editingProject
   const [description, setDescription] = useState('');
   const [folderSource, setFolderSource] = useState<ProjectFolderSource>('local');
   const [folderPath, setFolderPath] = useState('');
+  const [folderPathinfo, setFolderPathinfo] = useState<string[]>([]);
+  const [folderPathinfoComments, setFolderPathinfoComments] = useState<Record<string, string>>({});
   const [allowedTools, setAllowedTools] = useState<string[]>([
     'read_file',
     'write_file',
@@ -94,6 +96,8 @@ export const ProjectModal: React.FC<ProjectModalProps> = ({ open, editingProject
       setDescription(editingProject.description || '');
       setFolderSource(editingProject.folderSource);
       setFolderPath(editingProject.folderPath);
+      setFolderPathinfo(editingProject.folderPathinfo ?? []);
+      setFolderPathinfoComments(editingProject.folderPathinfoComments ?? {});
       setAllowedTools(editingProject.allowedTools.map((tool) => tool === 'exec_command' ? 'run_command' : tool));
       setDefaultModelId(editingProject.defaultModelId || '');
       if (editingProject.sshConfig) {
@@ -115,6 +119,8 @@ export const ProjectModal: React.FC<ProjectModalProps> = ({ open, editingProject
       setDescription('');
       setFolderSource('local');
       setFolderPath('');
+      setFolderPathinfo([]);
+      setFolderPathinfoComments({});
       setAllowedTools(['read_file', 'write_file', 'search_code', 'run_command', 'git']);
       setDefaultModelId('');
       setSshHost('');
@@ -158,6 +164,37 @@ export const ProjectModal: React.FC<ProjectModalProps> = ({ open, editingProject
     }
   };
 
+  const handleAddInfoFolder = async () => {
+    setNativePickerNote(null);
+    try {
+      const res = await fetch('/api/fs/pick-native', { method: 'POST' });
+      const data = (await res.json()) as { supported?: boolean; path?: string; selectedPath?: string; cancelled?: boolean; reason?: string };
+      const selectedPath = data.selectedPath || data.path;
+      if (!data.supported || !selectedPath) {
+        if (!data.cancelled) setNativePickerNote(data.reason || 'Не удалось выбрать дополнительную папку.');
+        return;
+      }
+      const key = (value: string) => value.trim().replaceAll(String.fromCharCode(92), '/').replace(/\/+$/, '').toLowerCase();
+      if (key(selectedPath) === key(folderPath) || folderPathinfo.some((item) => key(item) === key(selectedPath))) return;
+      setFolderPathinfo((current) => [...current, selectedPath]);
+    } catch (err) {
+      setNativePickerNote(err instanceof Error ? err.message : 'Ошибка выбора дополнительной папки');
+    }
+  };
+
+  const makeInfoFolderWorking = (selectedPath: string) => {
+    setFolderPathinfo((current) => [...current.filter((item) => item !== selectedPath), folderPath].filter(Boolean));
+    setFolderPath(selectedPath);
+  };
+
+  const removeInfoFolder = (selectedPath: string) => {
+    setFolderPathinfo((current) => current.filter((item) => item !== selectedPath));
+    setFolderPathinfoComments((current) => {
+      const next = { ...current };
+      delete next[selectedPath];
+      return next;
+    });
+  };
   const handleTestSsh = async () => {
     setSshTesting(true);
     setSshTestStatus(null);
@@ -251,6 +288,8 @@ export const ProjectModal: React.FC<ProjectModalProps> = ({ open, editingProject
       description: description.trim(),
       folderSource,
       folderPath: folderPath.trim(),
+      folderPathinfo: folderSource === 'local' ? folderPathinfo : editingProject?.folderPathinfo ?? [],
+      folderPathinfoComments,
       allowedTools,
       defaultModelId,
     };
@@ -442,6 +481,33 @@ export const ProjectModal: React.FC<ProjectModalProps> = ({ open, editingProject
             </div>
             {nativePickerNote && <p className="mt-1 text-[11px] text-amber-600 dark:text-amber-400">{nativePickerNote}</p>}
           </div>
+
+          {folderSource === 'local' && (
+            <div className="space-y-2 rounded-xl border border-zinc-200 p-3 dark:border-zinc-800">
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <p className="text-xs font-medium text-zinc-800 dark:text-zinc-200">Дополнительные папки проекта</p>
+                  <p className="text-[10px] text-zinc-500">Агент читает их как контекст. Запись выполняется только в рабочую папку.</p>
+                </div>
+                <button type="button" onClick={() => void handleAddInfoFolder()} className="h-8 shrink-0 rounded-lg border border-zinc-200 px-2.5 text-xs font-medium text-zinc-700 hover:border-blue-500 dark:border-zinc-700 dark:text-zinc-200">Добавить папку</button>
+              </div>
+              {folderPathinfo.length === 0 ? <p className="text-[11px] text-zinc-500">Дополнительные папки не подключены.</p> : folderPathinfo.map((folder, index) => (
+                <div key={folder} className="space-y-1 rounded-lg bg-zinc-50 p-2 dark:bg-zinc-900/60">
+                  <div className="flex items-start gap-2">
+                    <div className="min-w-0 flex-1">
+                      <p className="text-[10px] font-medium text-zinc-500">Информационная папка {index + 1}</p>
+                      <p className="break-all font-mono text-[11px] text-zinc-800 dark:text-zinc-200">{folder}</p>
+                    </div>
+                    <div className="flex shrink-0 gap-1">
+                      <button type="button" onClick={() => makeInfoFolderWorking(folder)} className="rounded-md border border-zinc-200 px-2 py-1 text-[10px] text-zinc-700 hover:border-blue-500 dark:border-zinc-700 dark:text-zinc-300">Сделать рабочей</button>
+                      <button type="button" onClick={() => removeInfoFolder(folder)} aria-label="Отключить папку" className="rounded-md p-1 text-zinc-500 hover:bg-rose-500/10 hover:text-rose-500"><Trash2 className="h-3.5 w-3.5" /></button>
+                    </div>
+                  </div>
+                  <input type="text" value={folderPathinfoComments[folder] ?? ''} onChange={(event) => setFolderPathinfoComments((current) => ({ ...current, [folder]: event.target.value }))} placeholder="Комментарий для себя (агенту не передаётся)" className="h-7 w-full rounded-md border border-zinc-200 bg-white px-2 text-[10px] text-zinc-700 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-300" />
+                </div>
+              ))}
+            </div>
+          )}
 
           </>}
           {activeTab === 'files' && <>

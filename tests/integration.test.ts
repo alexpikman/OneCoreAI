@@ -34,7 +34,7 @@ import type { ModuleManifest } from '../modules/sdk';
 import { getSecret, setEncryptedVaultSecret } from '../server/vault';
 import { listKnowledgeDocuments, readApprovedKnowledgeDocument } from '../server/knowledgeManager';
 import { deleteExternalReference, listExternalReferences, saveExternalReference } from '../server/externalReferences';
-import { readProjectFile, recordProjectMemory, safeResolveInside } from '../server/projectAgent';
+import { listProjectFiles, readProjectFile, recordProjectMemory, safeResolveInside, writeProjectFile } from '../server/projectAgent';
 import { verifyCommandResult, verifyFileContent, verifyFileRemoved } from '../server/verificationGate';
 import { inferAgentMode, isPureConversationalGreeting, routeAgentPrompt } from '../src/utils/agentRouter';
 import { createChatSession, selectChatForProject } from '../src/utils/projectChatSessions';
@@ -5372,6 +5372,32 @@ test('Stage 5: file reads report missing paths, reject traversal and validate li
   }
 });
 
+
+test('Project folders: information roots are readable and remain read-only', async () => {
+  const workingDir = fs.mkdtempSync(path.join(os.tmpdir(), 'onecore-working-root-'));
+  const infoDir = fs.mkdtempSync(path.join(os.tmpdir(), 'onecore-info-root-'));
+  fs.writeFileSync(path.join(workingDir, 'same.ts'), 'working', 'utf-8');
+  fs.writeFileSync(path.join(infoDir, 'same.ts'), 'information', 'utf-8');
+  let projectId = '';
+  try {
+    const createRes = await jsonReq<{ ok: boolean; project: { id: string }; error?: string }>('/api/projects', {
+      method: 'POST',
+      body: JSON.stringify({ name: 'Multi Folder Readonly', folderSource: 'local', folderPath: workingDir, folderPathinfo: [infoDir], folderPathinfoComments: { [infoDir]: 'private user note' } }),
+    });
+    assert.equal(createRes.status, 201, createRes.data.error);
+    projectId = createRes.data.project.id;
+    const files = listProjectFiles(projectId);
+    assert.ok(files.some((file) => file.path === 'same.ts'));
+    assert.ok(files.some((file) => file.path === '@info-1/same.ts'));
+    assert.equal(readProjectFile(projectId, '@info-1/same.ts').content, 'information');
+    assert.throws(() => writeProjectFile(projectId, '@info-1/new.ts', 'blocked', 'test write', null), /только для чтения/i);
+    assert.equal(fs.existsSync(path.join(infoDir, 'new.ts')), false);
+  } finally {
+    if (projectId) await jsonReqApproved(`/api/projects/${encodeURIComponent(projectId)}`, 'project.delete', projectId, { method: 'DELETE', body: JSON.stringify({}) });
+    fs.rmSync(workingDir, { recursive: true, force: true });
+    fs.rmSync(infoDir, { recursive: true, force: true });
+  }
+});
 
 test('Stage 6: v1 public contracts validate without orchestration-internal fields', () => {
   const handoffSchema = JSON.parse(fs.readFileSync(

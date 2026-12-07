@@ -172,6 +172,8 @@ export interface SaveProjectPayload {
   description?: string;
   folderSource: ProjectFolderSource;
   folderPath?: string;
+  folderPathinfo?: string[];
+  folderPathinfoComments?: Record<string, string>;
   allowedTools?: string[];
   defaultModelId?: string;
   sshConfig?: {
@@ -3114,6 +3116,8 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
             `## Активный проект: ${activeProj.name}`,
             `Описание: ${activeProj.description || 'не задано'}`,
             `Рабочая папка: ${activeProj.folderPath}`,
+            ...(activeProj.folderPathinfo?.length ? [`Информационные папки (только чтение): ${activeProj.folderPathinfo.map((folder, index) => `@info-${index + 1} = ${folder}`).join('; ')}`] : []),
+            ...(activeProj.folderPathinfo?.length ? ['Чтение информационных папок: используй префиксы @info-1/, @info-2/ и далее в указанном выше порядке. Эти папки доступны только для чтения; любые изменения выполняй только в рабочей папке.'] : []),
             `Источник проекта: ${activeProj.folderSource}`,
             `Разрешённые инструменты проекта: ${activeProj.allowedTools?.join(', ') || 'read_file, write_file, run_command, git, search_code (наследуемые разрешения)'}`,
             `План: ${state.projectWorkspace.plan?.content ?? 'не создан'}`,

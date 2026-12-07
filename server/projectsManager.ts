@@ -34,6 +34,8 @@ export interface ProjectRecord {
   description: string;
   folderSource: ProjectFolderSource;
   folderPath: string;
+  folderPathinfo?: string[];
+  folderPathinfoComments?: Record<string, string>;
   allowedTools: string[];
   defaultModelId: string;
   sshConfig?: ProjectSshConfig;
@@ -49,6 +51,8 @@ export interface CreateOrUpdateProjectInput {
   description?: string;
   folderSource: ProjectFolderSource;
   folderPath?: string;
+  folderPathinfo?: string[];
+  folderPathinfoComments?: Record<string, string>;
   allowedTools?: string[];
   defaultModelId?: string;
   sshConfig?: {
@@ -318,6 +322,15 @@ export function updateProjectGithubConfig(
   return updated;
 }
 
+export function validateLocalInfoFolder(folderPath: string): { resolvedPath: string } {
+  const raw = folderPath?.trim();
+  if (!raw) throw new Error('Не выбрана информационная папка.');
+  const resolved = path.resolve(raw);
+  if (!fs.existsSync(resolved) || !fs.statSync(resolved).isDirectory()) throw new Error(`Информационная папка недоступна: ${resolved}`);
+  try { fs.accessSync(resolved, fs.constants.R_OK); } catch { throw new Error(`Нет прав чтения для информационной папки: ${resolved}`); }
+  return { resolvedPath: resolved };
+}
+
 export function validateLocalFolder(folderPath: string): { resolvedPath: string } {
   const raw = folderPath?.trim();
   if (!raw) {
@@ -577,12 +590,27 @@ export async function createOrUpdateProject(input: CreateOrUpdateProjectInput): 
   const now = new Date().toISOString();
   const existingIdx = manifest.projects.findIndex((p) => p.id === id);
 
+  const existingProject = existingIdx >= 0 ? manifest.projects[existingIdx] : undefined;
+  const folderPathinfo = input.folderSource === 'local'
+    ? (Array.isArray(input.folderPathinfo) ? input.folderPathinfo.map((folder) => validateLocalInfoFolder(folder).resolvedPath) : (existingProject?.folderPathinfo ?? []))
+        .filter((folder, index, folders) => {
+          const key = process.platform === 'win32' ? folder.toLowerCase() : folder;
+          const workingKey = process.platform === 'win32' ? resolvedFolderPath.toLowerCase() : resolvedFolderPath;
+          return key !== workingKey && folders.findIndex((candidate) => (process.platform === 'win32' ? candidate.toLowerCase() : candidate) === key) === index;
+        })
+    : (existingProject?.folderPathinfo ?? []);
+  const folderPathinfoComments = input.folderPathinfoComments && typeof input.folderPathinfoComments === 'object'
+    ? Object.fromEntries(Object.entries(input.folderPathinfoComments).filter(([folder, comment]) => folderPathinfo.includes(folder) && typeof comment === 'string').map(([folder, comment]) => [folder, comment.slice(0, 1000)]))
+    : existingProject?.folderPathinfoComments ?? {};
+
   const record: ProjectRecord = {
     id,
     name,
     description: (input.description ?? '').trim(),
     folderSource: input.folderSource,
     folderPath: resolvedFolderPath,
+    folderPathinfo,
+    folderPathinfoComments,
     allowedTools: Array.isArray(input.allowedTools)
       ? input.allowedTools
       : existingIdx >= 0

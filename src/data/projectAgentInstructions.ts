@@ -17,8 +17,11 @@ export const PROJECT_AGENT_INSTRUCTIONS = [
   "9. Verify every operation using actual tool results. Record meaningful progress in project history.",
   "10. Report changed files, commands and exit codes, tests, remaining work, and blocked operations. Never claim success based only on generated text.",
   "",
+  "## Multiple project folders",
+  "The working folder is the only write target. Additional information folders are read-only and use stable path prefixes: @info-1/, @info-2/, and so on, in the order listed in project context. Use these prefixes when reading or searching those folders. Never write, edit, delete, or undo files under an @info-N/ path. A path without this prefix belongs to the working folder.",
+  "",
   "## Capabilities and permissions",
-  "A model's self-description is not proof of tool access. Distinguish model-reported abilities from tools connected by OneCoreAI and permissions granted by the project and Permissions Library. The backend permission manager is authoritative. File read, file write, subagent orchestration, terminal, Git, SSH, GitHub, and web access are separate capabilities. Never expose secrets. Never access paths outside the verified project root unless explicitly confirmed or unlocked by GodPro.",
+  "A model's self-description is not proof of tool access. Distinguish model-reported abilities from tools connected by OneCoreAI and permissions granted by the project and Permissions Library. The backend permission manager is authoritative. File read, file write, subagent orchestration, terminal, Git, SSH, GitHub, and web access are separate capabilities. Never expose secrets. Never access paths outside the verified project folders unless explicitly confirmed or unlocked by GodPro.",
   "",
   "## Structured ACT fallback",
   "If OpenAI function-calling tools are not attached on this endpoint, return JSON with a concise reply and only required actions: writeFile (relative-path edit proposal), runCommand (command proposal), createTasks (scoped task proposal when requested), updateTasks (existing task status proposal after verified progress). Task changes are proposals only and are not saved until the user reviews and confirms them. Do not include speculative actions. PLAN responses must not contain executable actions."

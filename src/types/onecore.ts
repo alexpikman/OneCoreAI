@@ -352,6 +352,8 @@ export interface ProjectRecord {
   description: string;
   folderSource: ProjectFolderSource;
   folderPath: string;
+  folderPathinfo?: string[];
+  folderPathinfoComments?: Record<string, string>;
   allowedTools: string[];
   defaultModelId: string;
   sshConfig?: {

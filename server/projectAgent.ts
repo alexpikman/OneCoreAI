@@ -299,12 +299,31 @@ function requireLocalProject(projectId: string): ProjectRecord {
   return project;
 }
 
+function resolveProjectReadTarget(project: ProjectRecord, relPath: string): { fullPath: string; displayPath: string } {
+  const portablePath = relPath.replaceAll('\\', '/');
+  const infoMatch = /^@info-(\d+)\/(.+)$/i.exec(portablePath);
+  if (infoMatch) {
+    const folderIndex = Number(infoMatch[1]) - 1;
+    const infoRoot = project.folderPathinfo?.[folderIndex];
+    if (!infoRoot) throw new Error(`Информационная папка @info-${folderIndex + 1} не подключена`);
+    return { fullPath: safeResolveInside(infoRoot, infoMatch[2]), displayPath: `@info-${folderIndex + 1}/${infoMatch[2]}` };
+  }
+  if (/^@info-\d+(?:\/|$)/i.test(portablePath)) throw new Error(`Некорректный путь информационной папки: ${relPath}`);
+  const fullPath = safeResolveInside(project.folderPath, relPath);
+  return { fullPath, displayPath: path.relative(project.folderPath, fullPath).split(path.sep).join('/') };
+}
+
+function assertWritableProjectPath(relPath: string): void {
+  if (/^@info-\d+(?:\/|$)/i.test(relPath.replaceAll('\\', '/'))) {
+    throw new Error('Информационные папки доступны только для чтения. Запись разрешена только в рабочую папку проекта.');
+  }
+}
 export function listProjectFiles(projectId: string, maxFiles = 200): RealProjectFileInfo[] {
   const project = requireLocalProject(projectId);
-  const root = path.resolve(project.folderPath);
+  const roots = [{ root: path.resolve(project.folderPath), prefix: '' }, ...(project.folderPathinfo ?? []).map((folder, index) => ({ root: path.resolve(folder), prefix: `@info-${index + 1}/` }))];
   const results: RealProjectFileInfo[] = [];
 
-  function walk(dir: string): void {
+  function walk(root: string, dir: string, prefix: string): void {
     if (results.length >= maxFiles) return;
     let items: fs.Dirent[];
     try {
@@ -321,11 +340,12 @@ export function listProjectFiles(projectId: string, maxFiles = 200): RealProject
       if (results.length >= maxFiles) break;
       if (item.isDirectory()) {
         if (IGNORED_DIRS.has(item.name)) continue;
-        walk(path.join(dir, item.name));
+        walk(root, path.join(dir, item.name), prefix);
       } else if (item.isFile()) {
         const full = path.join(dir, item.name);
         const rel = path.relative(root, full).split(path.sep).join('/');
-        const folderRel = path.posix.dirname(rel);
+        const displayPath = `${prefix}${rel}`;
+        const folderRel = path.posix.dirname(displayPath);
         let sizeBytes = 0;
         try {
           sizeBytes = fs.statSync(full).size;
@@ -333,7 +353,7 @@ export function listProjectFiles(projectId: string, maxFiles = 200): RealProject
           sizeBytes = 0;
         }
         results.push({
-          path: rel,
+          path: displayPath,
           name: item.name,
           folder: folderRel === '.' ? '/' : folderRel,
           language: inferLanguage(item.name),
@@ -344,7 +364,10 @@ export function listProjectFiles(projectId: string, maxFiles = 200): RealProject
     }
   }
 
-  walk(root);
+  for (const entry of roots) {
+    if (results.length >= maxFiles) break;
+    walk(entry.root, entry.root, entry.prefix);
+  }
   return results;
 }
 
@@ -368,7 +391,8 @@ export function readProjectFile(projectId: string, relPath: string, signal?: Abo
   assertReadNotAborted(signal);
   const project = requireLocalProject(projectId);
   assertReadNotAborted(signal);
-  const full = safeResolveInside(project.folderPath, relPath);
+  const resolvedTarget = resolveProjectReadTarget(project, relPath);
+  const full = resolvedTarget.fullPath;
   let stat: fs.Stats;
   try {
     stat = fs.statSync(full);
@@ -388,7 +412,7 @@ export function readProjectFile(projectId: string, relPath: string, signal?: Abo
   }
   const content = fileBytes.toString('utf-8');
   assertReadNotAborted(signal);
-  const normalizedPath = path.relative(project.folderPath, full).split(path.sep).join('/');
+  const normalizedPath = resolvedTarget.displayPath;
   recordAgentEvent({
     category: 'project',
     level: 'info',
@@ -410,6 +434,7 @@ export function readProjectFile(projectId: string, relPath: string, signal?: Abo
 export function getProjectFileSha256(projectId: string, relPath: string): string | null {
   const project = requireLocalProject(projectId);
   assertProjectToolAllowed(projectId, 'write_file');
+  assertWritableProjectPath(relPath);
   const full = safeResolveInside(project.folderPath, relPath);
   try {
     const stats = fs.lstatSync(full);
@@ -430,6 +455,7 @@ export function writeProjectFile(
 ): { path: string; existedBefore: boolean; verification: VerificationReport; logEntry: ProjectActionLogEntry } {
   const project = requireLocalProject(projectId);
   assertProjectToolAllowed(projectId, 'write_file');
+  assertWritableProjectPath(relPath);
   return withProjectFileLock(projectId, () => {
     const full = safeResolveInside(project.folderPath, relPath);
     const normalizedRel = path.relative(path.resolve(project.folderPath), full).split(path.sep).join('/');
@@ -512,6 +538,7 @@ export function deleteProjectFile(
 ): { path: string; verification: VerificationReport } {
   const project = requireLocalProject(projectId);
   assertProjectToolAllowed(projectId, 'write_file');
+  assertWritableProjectPath(relPath);
   return withProjectFileLock(projectId, () => {
     const full = safeResolveInside(project.folderPath, relPath);
     const current = fs.readFileSync(full);
@@ -625,7 +652,7 @@ function readProjectFileTextForSearch(
 ): string {
   assertReadNotAborted(signal);
   const project = requireLocalProject(projectId);
-  const full = safeResolveInside(project.folderPath, relPath);
+  const full = resolveProjectReadTarget(project, relPath).fullPath;
   const stat = fs.statSync(full);
   if (!stat.isFile()) {
     throw new Error(`Указанный путь не является файлом проекта: ${relPath}`);
