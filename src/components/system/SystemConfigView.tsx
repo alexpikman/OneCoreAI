@@ -87,12 +87,13 @@ export const SystemConfigView: React.FC = () => {
         </div>
         <div className="mt-5 grid gap-4 md:grid-cols-2">
           {fields.map((field) => (
-            <label key={field.key} className="block min-w-0">
+            <div key={field.key} className="block min-w-0">
               <span className="text-xs font-medium text-zinc-800 dark:text-zinc-200">{field.label}</span>
               <span className="mt-1 block text-[11px] leading-4 text-zinc-500 dark:text-zinc-400">{field.description}</span>
               <span className="mt-2 flex items-center gap-2">
                 <input
                   type="number"
+                  aria-label={field.label}
                   min={field.min}
                   max={field.max}
                   step={field.step}
@@ -103,7 +104,7 @@ export const SystemConfigView: React.FC = () => {
                 />
                 <span className="w-14 shrink-0 text-xs text-zinc-500">{field.unit}</span>
               </span>
-              <span className="mt-2 flex items-center gap-2 text-[11px] text-zinc-500 dark:text-zinc-400">
+              <label className="mt-2 flex items-center gap-2 text-[11px] text-zinc-500 dark:text-zinc-400">
                 <input
                   type="checkbox"
                   checked={systemConfig.unlimited[field.key]}
@@ -113,13 +114,13 @@ export const SystemConfigView: React.FC = () => {
                   className="h-3.5 w-3.5 rounded border-zinc-300 text-blue-600 focus:ring-blue-500 dark:border-zinc-700"
                 />
                 Без ограничений
-              </span>
+              </label>
               <span className="mt-1 block text-[10px] text-zinc-400">
                 {systemConfig.unlimited[field.key]
                   ? 'Числовой лимит отключён'
                   : `Диапазон: ${field.min.toLocaleString('ru-RU')}–${field.max.toLocaleString('ru-RU')}`}
               </span>
-            </label>
+            </div>
           ))}
         </div>
       </section>
