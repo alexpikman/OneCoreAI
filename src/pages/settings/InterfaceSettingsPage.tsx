@@ -3,6 +3,7 @@ import { Check, ChevronDown, ChevronRight, Eye, Palette, RotateCcw } from 'lucid
 import { PageContent } from '../../components/layout/PageContent';
 import { PageHeader } from '../../components/layout/PageHeader';
 import { PageLayout } from '../../components/layout/StandardPageLayout';
+import { TemporaryNavigationEditor } from '../../components/layout/TemporaryNavigationEditor';
 import {
   NAVIGATION_VISIBILITY_GROUPS,
   isNavigationVisibilityEnabled,
@@ -346,6 +347,8 @@ export const InterfaceSettingsPage: React.FC = () => {
             <span>380 px</span>
           </div>
         </div>
+
+        <TemporaryNavigationEditor />
 
         <div className={cn('p-5 border space-y-4', tokens.cardRadius, tokens.cardBg, tokens.cardBorder)}>
           <div>
