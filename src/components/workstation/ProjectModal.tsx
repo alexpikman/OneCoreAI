@@ -144,9 +144,10 @@ export const ProjectModal: React.FC<ProjectModalProps> = ({ open, editingProject
     setNativePickerNote(null);
     try {
       const res = await fetch('/api/fs/pick-native', { method: 'POST' });
-      const data = (await res.json()) as { supported?: boolean; path?: string; reason?: string };
-      if (data.supported && data.path) {
-        setFolderPath(data.path);
+      const data = (await res.json()) as { supported?: boolean; path?: string; selectedPath?: string; cancelled?: boolean; reason?: string };
+      const selectedPath = data.selectedPath || data.path;
+      if (data.supported && selectedPath) {
+        setFolderPath(selectedPath);
       } else {
         setNativePickerNote(
           data.reason || 'Системный диалог недоступен в этом окружении; укажите путь к папке вручную.',
