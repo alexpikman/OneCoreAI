@@ -18,13 +18,14 @@ interface ModelMetrics {
   startedAt: string;
 }
 
-const fields: { key: keyof SystemConfig; label: string; description: string; min: number; max: number; step: number; unit: string }[] = [
+const fields: { key: Exclude<keyof SystemConfig, 'unlimited'>; label: string; description: string; min: number; max: number; step: number; unit: string }[] = [
   { key: 'providerRequestTimeoutMs', label: 'Тайм-аут ответа модели', description: 'Максимальное ожидание ответа от API до завершения запроса.', min: 1000, max: 300000, step: 1000, unit: 'мс' },
   { key: 'providerStreamIdleTimeoutMs', label: 'Тайм-аут потока', description: 'Максимальная пауза между фрагментами потокового ответа.', min: 1000, max: 300000, step: 1000, unit: 'мс' },
   { key: 'agentOperationTimeoutMs', label: 'Лимит времени операции агента', description: 'Общее время выполнения одной агентской операции.', min: 5000, max: 600000, step: 1000, unit: 'мс' },
   { key: 'modelFallbackAttempts', label: 'Попытки переключения модели', description: 'Максимум моделей одного провайдера в одной цепочке запроса, включая исходную.', min: 1, max: 10, step: 1, unit: 'мод.' },
   { key: 'maxToolRounds', label: 'Максимум циклов инструментов', description: 'Сколько раз агент может запросить новый цикл инструментов.', min: 1, max: 20, step: 1, unit: 'циклов' },
   { key: 'maxToolCalls', label: 'Максимум вызовов инструментов', description: 'Общий предел инструментальных вызовов за одну операцию.', min: 1, max: 100, step: 1, unit: 'вызовов' },
+  { key: 'toolExecutionTimeoutMs', label: 'Лимит времени выполнения инструмента', description: 'Максимальное время выполнения одной команды, запущенной агентом или из терминала.', min: 1000, max: 600000, step: 1000, unit: 'мс' },
 ];
 
 const Metric: React.FC<{ label: string; value: string | number }> = ({ label, value }) => (
@@ -96,12 +97,28 @@ export const SystemConfigView: React.FC = () => {
                   max={field.max}
                   step={field.step}
                   value={systemConfig[field.key]}
+                  disabled={systemConfig.unlimited[field.key]}
                   onChange={(event) => updateNumber(field.key, event.target.value)}
-                  className="h-9 w-full rounded-lg border border-zinc-200 bg-zinc-50 px-3 text-sm tabular-nums text-zinc-900 outline-none transition focus:border-blue-400 focus:ring-2 focus:ring-blue-100 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100 dark:focus:border-blue-500 dark:focus:ring-blue-950"
+                  className="h-9 w-full rounded-lg border border-zinc-200 bg-zinc-50 px-3 text-sm tabular-nums text-zinc-900 outline-none transition focus:border-blue-400 focus:ring-2 focus:ring-blue-100 disabled:cursor-not-allowed disabled:opacity-50 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100 dark:focus:border-blue-500 dark:focus:ring-blue-950"
                 />
                 <span className="w-14 shrink-0 text-xs text-zinc-500">{field.unit}</span>
               </span>
-              <span className="mt-1 block text-[10px] text-zinc-400">Диапазон: {field.min.toLocaleString('ru-RU')}–{field.max.toLocaleString('ru-RU')}</span>
+              <span className="mt-2 flex items-center gap-2 text-[11px] text-zinc-500 dark:text-zinc-400">
+                <input
+                  type="checkbox"
+                  checked={systemConfig.unlimited[field.key]}
+                  onChange={(event) => updateSystemConfig({
+                    unlimited: { ...systemConfig.unlimited, [field.key]: event.target.checked },
+                  })}
+                  className="h-3.5 w-3.5 rounded border-zinc-300 text-blue-600 focus:ring-blue-500 dark:border-zinc-700"
+                />
+                Без ограничений
+              </span>
+              <span className="mt-1 block text-[10px] text-zinc-400">
+                {systemConfig.unlimited[field.key]
+                  ? 'Числовой лимит отключён'
+                  : `Диапазон: ${field.min.toLocaleString('ru-RU')}–${field.max.toLocaleString('ru-RU')}`}
+              </span>
             </label>
           ))}
         </div>
