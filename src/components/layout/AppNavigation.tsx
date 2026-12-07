@@ -416,7 +416,6 @@ export const AppNavigation: React.FC = () => {
                 </div>
               </div>
             </div>
-          </div>
           );
         })()}
 
