@@ -898,22 +898,22 @@ export const CenterAgentPane: React.FC<CenterAgentPaneProps> = ({ onToggleInspec
               <Sliders className="h-3 w-3" />
               <span>Сократить контекст</span>
             </button>
-            {liveContextMetrics.isCritical95 && (
-              <button
-                type="button"
-                onClick={() => {
-                  const nextLimit = recommendContextSize(
-                    includedTokens + tokenBudget.responseReserveTokens,
-                  );
-                  void applyContextSizeAndRestartIfNeeded(
-                    Math.max(nextLimit, inferenceSettings.contextSize + 8192),
-                  );
-                }}
-                className="inline-flex h-7 items-center gap-1 rounded-md bg-rose-600 px-2.5 text-[11px] font-semibold text-white hover:bg-rose-500"
-              >
-                <span>Увеличить лимит</span>
-              </button>
-            )}
+            <button
+              type="button"
+              onClick={() => {
+                const neededLimit = recommendContextSize(
+                  includedTokens + tokenBudget.responseReserveTokens,
+                );
+                const nextLimit = Math.min(
+                  262144,
+                  Math.max(neededLimit, inferenceSettings.contextSize + 8192),
+                );
+                void applyContextSizeAndRestartIfNeeded(nextLimit);
+              }}
+              className="inline-flex h-7 items-center gap-1 rounded-md bg-rose-600 px-2.5 text-[11px] font-semibold text-white hover:bg-rose-500"
+            >
+              <span>Увеличить окно заранее</span>
+            </button>
             <button
               type="button"
               onClick={() => {
