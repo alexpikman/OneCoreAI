@@ -347,7 +347,7 @@ export const AppNavigation: React.FC = () => {
 
           return (
             <div className="-mt-2 shrink-0 pb-0">
-              <div className="border-t border-gray-200 flex items-center gap-1.5 rounded-x0 border-zinc-200/80 bg-white/70 p-2.5 dark:border-zinc-800 dark:bg-zinc-900/60">
+              <div className="border-t border-gray-200 flex items-center justify-center gap-1.5 rounded-x0 border-zinc-200/80 bg-white/70 p-2.5 dark:border-zinc-800 dark:bg-zinc-900/60 lg:justify-start">
                 <button
                   type="button"
                   data-nav-group-trigger="true"
@@ -357,9 +357,9 @@ export const AppNavigation: React.FC = () => {
                   }}
                   title={group.label}
                   aria-label={group.label}
-                  className="inline-flex h-9 w-30 items-center justify-center rounded-lg border border-zinc-200 text-zinc-600 transition-colors hover:bg-zinc-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/70 dark:border-zinc-800 dark:text-zinc-300 dark:hover:bg-zinc-800/70"
+                  className="inline-flex h-9 w-full items-center justify-center rounded-lg border border-zinc-200 lg:w-30 text-zinc-600 transition-colors hover:bg-zinc-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/70 dark:border-zinc-800 dark:text-zinc-300 dark:hover:bg-zinc-800/70"
                 >
-                  <span className={cn('inline-flex h-[20px] w-[56px] min-w-0 items-center gap-2 text-center font-bold text-[14px]', mobileExpanded ? 'justify-start' : 'justify-center lg:justify-start')}>
+                  <span className={cn('inline-flex h-[20px] w-full min-w-0 items-center justify-center gap-2 text-center font-bold text-[14px] lg:w-[56px] lg:justify-start', mobileExpanded && 'justify-start')}>
                     {showGroupIcon && (
                       <NavTablerIcon
                         name={group.icon}
@@ -373,7 +373,8 @@ export const AppNavigation: React.FC = () => {
                     )}
                   </span>
                 </button>
-                <CheckpointHistoryControl
+                <div className={cn('flex shrink-0 items-center gap-1', !mobileExpanded && 'hidden lg:flex')}>
+                  <CheckpointHistoryControl
                   className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-zinc-200 text-zinc-600 transition-colors hover:bg-zinc-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/70 dark:border-zinc-800 dark:text-zinc-300 dark:hover:bg-zinc-800/70"
                   />
                 <div className="flex shrink-0 items-center gap-1">
@@ -406,6 +407,7 @@ export const AppNavigation: React.FC = () => {
                   className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-zinc-200 text-zinc-600 transition-colors hover:bg-zinc-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/70 dark:border-zinc-800 dark:text-zinc-300 dark:hover:bg-zinc-800/70"
                 >
                   <MessageSquarePlus className="h-4 w-4" />
+</div>
                 </button>
               </div>
             </div>
