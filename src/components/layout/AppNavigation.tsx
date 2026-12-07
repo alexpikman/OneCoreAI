@@ -346,33 +346,38 @@ export const AppNavigation: React.FC = () => {
           const popupOpen = popupGroupId === group.id;
 
           return (
-            <div className="-mt-2 shrink-0 pb-0">
-              <div className={cn("border-t border-gray-200 flex items-center justify-center gap-1.5 rounded-x0 border-zinc-200/80 bg-white/70 p-2.5 dark:border-zinc-800 dark:bg-zinc-900/60 lg:justify-start", !mobileExpanded && "p-0 py-2.5 lg:p-2.5")}>
-                <button
-                  type="button"
-                  data-nav-group-trigger="true"
-                  onClick={() => {
-                    handleSelectNavItem(directChatItem);
-                    setPopupGroupId(null);
-                  }}
-                  title={group.label}
-                  aria-label={group.label}
-                  className="inline-flex h-9 w-full items-center justify-center rounded-lg border border-zinc-200 lg:w-30 text-zinc-600 transition-colors hover:bg-zinc-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/70 dark:border-zinc-800 dark:text-zinc-300 dark:hover:bg-zinc-800/70"
-                >
-                  <span className={cn('inline-flex h-[20px] w-full min-w-0 items-center justify-center gap-2 text-center font-bold text-[14px] lg:w-[56px] lg:justify-start', mobileExpanded && 'justify-start')}>
-                    {showGroupIcon && (
-                      <NavTablerIcon
-                        name={group.icon}
-                        className={cn('h-4 w-4 shrink-0', active || popupOpen ? 'text-blue-600 dark:text-blue-400' : 'text-zinc-400')}
-                      />
-                    )}
-                    {showGroupLabel && (
-                      <span className={cn('truncate', mobileExpanded ? 'inline' : 'hidden lg:inline')}>
-                        {group.label}
-                      </span>
-                    )}
-                  </span>
-                </button>
+                      <div className="-mt-2 shrink-0 pb-0">
+                        <div className={cn("border-t border-gray-200 flex items-center justify-center gap-1.5 rounded-x0 border-zinc-200/80 bg-white/70 p-2.5 dark:border-zinc-800 dark:bg-zinc-900/60 lg:justify-start", !mobileExpanded && "p-0 py-2.5 lg:p-2.5")}>
+                          <button
+                            type="button"
+                            data-nav-group-trigger="true"
+                            onClick={() => {
+                              handleSelectNavItem(directChatItem);
+                              setPopupGroupId(null);
+                            }}
+                            title={group.label}
+                            aria-label={group.label}
+                            className={cn(
+                              "inline-flex h-9 w-full items-center justify-center rounded-lg border border-zinc-200 lg:w-30 text-zinc-600 transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-blue-500/70 dark:border-zinc-800 dark:text-zinc-300",
+                              active || popupOpen
+                                ? "bg-zinc-200/80 shadow-inner dark:bg-zinc-800"
+                                : "hover:bg-zinc-100 dark:hover:bg-zinc-800/70",
+                            )}
+                          >
+                            <span className={cn('inline-flex h-[20px] w-full min-w-0 items-center justify-center gap-2 text-center font-bold text-[14px] lg:w-[56px] lg:justify-start', mobileExpanded && 'justify-start')}>
+                              {showGroupIcon && (
+                                <NavTablerIcon
+                                  name={group.icon}
+                                  className={cn('h-4.5 w-4.5 shrink-0', active || popupOpen ? 'text-blue-600 dark:text-blue-400' : 'text-zinc-400')}
+                                />
+                              )}
+                              {showGroupLabel && (
+                                <span className={cn('truncate', mobileExpanded ? 'inline' : 'hidden lg:inline')}>
+                                  {group.label}
+                                </span>
+                              )}
+                            </span>
+                          </button>
                 <div className={cn('flex shrink-0 items-center gap-1', !mobileExpanded && 'hidden lg:flex')}>
                   <CheckpointHistoryControl
                   className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-zinc-200 text-zinc-600 transition-colors hover:bg-zinc-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/70 dark:border-zinc-800 dark:text-zinc-300 dark:hover:bg-zinc-800/70"
