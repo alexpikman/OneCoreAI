@@ -27,7 +27,7 @@ interface LlamaCppLaunchOptions {
 }
 
 const DEFAULT_BASE_URL = 'http://127.0.0.1:8080/v1';
-const START_TIMEOUT_MS = 120_000;
+const START_TIMEOUT_MS = 10 * 60 * 1_000;
 const HEALTH_TIMEOUT_MS = 1_500;
 
 let child: ChildProcess | null = null;
@@ -290,7 +290,8 @@ async function startInternal(signal: AbortSignal, autoStart = false): Promise<Ll
   });
 
   try {
-    for (let elapsed = 0; elapsed < START_TIMEOUT_MS; elapsed += 500) {
+    const startupDeadline = Date.now() + START_TIMEOUT_MS;
+    while (Date.now() < startupDeadline) {
       if (signal.aborted) throw new Error('Запуск llama-server отменён.');
       if (spawnError) throw spawnError;
       if (spawned.exitCode !== null || spawned.signalCode !== null) {
@@ -301,7 +302,8 @@ async function startInternal(signal: AbortSignal, autoStart = false): Promise<Ll
         runtime = { ...runtime, status: 'ready', error: null };
         return getSnapshot();
       }
-      await delay(500);
+      const remainingMs = startupDeadline - Date.now();
+      if (remainingMs > 0) await delay(Math.min(500, remainingMs));
     }
     throw new Error(`llama-server не стал готов за ${Math.round(START_TIMEOUT_MS / 1000)} секунд.`);
   } catch (error) {
