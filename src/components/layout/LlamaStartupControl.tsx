@@ -206,7 +206,7 @@ export const LlamaStartupControl: React.FC = () => {
             role="dialog"
             aria-modal="true"
             aria-labelledby="llama-startup-title"
-            className="w-full max-w-md rounded-2xl border border-zinc-200 bg-white p-5 shadow-2xl dark:border-zinc-700 dark:bg-zinc-900"
+            className="flex h-[min(680px,calc(100vh-32px))] w-full max-w-2xl flex-col overflow-y-auto rounded-2xl border border-zinc-200 bg-white p-5 shadow-2xl dark:border-zinc-700 dark:bg-zinc-900"
           >
             <header className="mb-5 flex items-start justify-between gap-3">
               <div>
