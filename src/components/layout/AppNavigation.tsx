@@ -415,7 +415,10 @@ export const AppNavigation: React.FC = () => {
                     {isDirectChatGroup && (
                       <>
                         <CheckpointHistoryControl
-                          className="h-7 w-7 rounded-md text-zinc-500 hover:bg-white/70 hover:text-blue-600 dark:text-zinc-400 dark:hover:bg-zinc-800/70 dark:hover:text-blue-400"
+                          className={cn(
+                            'h-7 w-7 rounded-md text-zinc-500 hover:bg-white/70 hover:text-blue-600 dark:text-zinc-400 dark:hover:bg-zinc-800/70 dark:hover:text-blue-400',
+                            mobileExpanded ? 'inline-flex' : 'hidden lg:inline-flex',
+                          )}
                         />
                         <button
                           type="button"
