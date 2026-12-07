@@ -382,7 +382,8 @@ export const AppNavigation: React.FC = () => {
                       aria-haspopup={isDirectChatGroup ? undefined : 'menu'}
                       aria-expanded={isDirectChatGroup ? undefined : popupOpen}
                       className={cn(
-                        'w-full h-8 px-2.5 lg:px-3 inline-flex items-center gap-2 rounded-xl text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/70 focus-visible:ring-offset-2 dark:focus-visible:ring-offset-zinc-950',
+                        'h-8 px-2.5 lg:px-3 inline-flex items-center gap-2 rounded-xl text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/70 focus-visible:ring-offset-2 dark:focus-visible:ring-offset-zinc-950',
+                        isDirectChatGroup ? 'flex-1' : 'w-full',
                         mobileExpanded ? 'justify-between' : 'justify-center lg:justify-between',
                         active || popupOpen
                           ? 'bg-white text-blue-600 shadow-sm ring-1 ring-zinc-200/80 dark:bg-zinc-800 dark:text-blue-400 dark:ring-zinc-700'
