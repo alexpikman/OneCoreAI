@@ -25,6 +25,36 @@ function pad(value, width) {
   return String(value).padEnd(width, ' ');
 }
 
+function getFailureReason(error) {
+  if (!error) return 'Причина не передана тестовым раннером';
+  const parts = [];
+  if (typeof error.message === 'string' && error.message.trim()) parts.push(error.message.trim());
+  if (typeof error.code === 'string' && error.code.trim()) parts.push(\`Код: \${error.code.trim()}\`);
+  if (typeof error.cause?.message === 'string' && error.cause.message.trim()) {
+    parts.push(\`Причина: \${error.cause.message.trim()}\`);
+  }
+  if (parts.length) return parts.join(' | ').replace(/\\s+/g, ' ');
+  if (typeof error === 'string') return error.replace(/\\s+/g, ' ');
+  return 'Тест завершился с ошибкой без текстового описания';
+}
+
+function wrapText(value, width) {
+  const words = String(value).split(/\\s+/);
+  const lines = [];
+  let line = '';
+  for (const word of words) {
+    if (!word) continue;
+    if (line && line.length + word.length + 1 > width) {
+      lines.push(line);
+      line = word;
+    } else {
+      line = line ? \`\${line} \${word}\` : word;
+    }
+  }
+  if (line) lines.push(line);
+  return lines.length ? lines : ['Причина не указана'];
+}
+
 function border(left, middle, right) {
   return `${left}${'─'.repeat(5)}${middle}${'─'.repeat(NAME_WIDTH + 2)}${middle}${'─'.repeat(STATUS_WIDTH + 2)}${middle}${'─'.repeat(DURATION_WIDTH + 2)}${right}\n`;
 }
@@ -37,6 +67,7 @@ export default class OneCoreTestReporter extends Transform {
   #summaryPrinted = false;
   #lastFileSummary = null;
   #failedTestNumbers = [];
+  #failedTests = [];
   #testNames = new Map(Object.entries({
   "diagnostic errors classify supported categories and preserve safe causal details": "Диагностика ошибок определяет категории и сохраняет безопасные детали",
   "agent journal marks stale running events interrupted during recovery": "Журнал агента отмечает прерванные операции при восстановлении",
@@ -289,7 +320,35 @@ export default class OneCoreTestReporter extends Transform {
       `ВРЕМЯ: ${duration}`,
     ];
     this.push(`\n${summary.join('  │  ')}\n`);
-    this.push(`УПАВШИЕ ТЕСТЫ: ${this.#failedTestNumbers.length ? this.#failedTestNumbers.join(', ') : 'нет'}\n\n`);
+    this.push(\`УПАВШИЕ ТЕСТЫ: \${this.#failedTestNumbers.length ? this.#failedTestNumbers.join(', ') : 'нет'}\\n\`);
+
+    if (this.#failedTests.length) {
+      const numberWidth = 5;
+      const nameWidth = 48;
+      const reasonWidth = 88;
+      const line = (left, middle, right) =>
+        \`\${left}\${'─'.repeat(numberWidth + 2)}\${middle}\${'─'.repeat(nameWidth + 2)}\${middle}\${'─'.repeat(reasonWidth + 2)}\${right}\\n\`;
+
+      this.push('\\nПРИЧИНЫ ПАДЕНИЯ\\n');
+      this.push(line('┌', '┬', '┐'));
+      this.push(\`│ \${pad('№', numberWidth)} │ \${pad('Тест', nameWidth)} │ \${pad('Причина', reasonWidth)} │\\n\`);
+      this.push(line('├', '┼', '┤'));
+
+      for (let failureIndex = 0; failureIndex < this.#failedTests.length; failureIndex += 1) {
+        const failure = this.#failedTests[failureIndex];
+        const name = fitText(failure.name, nameWidth);
+        const reasonLines = wrapText(failure.reason, reasonWidth);
+        reasonLines.forEach((reason, index) => {
+          this.push(\`│ \${pad(index === 0 ? failure.num : '', numberWidth)} │ \${pad(index === 0 ? name : '', nameWidth)} │ \${pad(reason, reasonWidth)} │\\n\`);
+        });
+        if (failureIndex < this.#failedTests.length - 1) this.push(line('├', '┼', '┤'));
+      }
+
+      this.push(line('└', '┴', '┘'));
+    }
+
+    this.push('\\n');
+
   }
 
   _transform(event, _encoding, callback) {
@@ -333,7 +392,14 @@ export default class OneCoreTestReporter extends Transform {
               ? 'CANCEL'
               : 'FAIL';
             this.#printTestRow(num, data.name, status, formatDuration(data.details?.duration_ms));
-            if (status === 'FAIL') this.#failedTestNumbers.push(formatTestNumber(num));
+            if (status === 'FAIL') {
+              this.#failedTestNumbers.push(formatTestNumber(num));
+              this.#failedTests.push({
+                num: formatTestNumber(num),
+                name: this.#testNames.get(data.name) ?? data.name ?? \`Тест \${num}\`,
+                reason: getFailureReason(data.details?.error),
+              });
+            }
           } else if (data.details?.type === 'suite') {
             this.#takeActiveTest(data.name);
           }
