@@ -215,7 +215,8 @@ export function rollbackProjectCheckpoint(projectId: string, checkpointId: strin
       const fullPath = safeResolveInside(project.folderPath, relativePath);
       if (content === null) {
         if (fs.existsSync(fullPath)) fs.rmSync(fullPath, { force: true });
-        if (fs.existsSync(fullPath)) throw new Error(`Не удалось удалить созданный файл ${relativePath} при откате.`);
+        const removalVerification = verifyFileRemoved(fullPath);
+        if (!removalVerification.verified) throw new Error(`Не удалось удалить созданный файл ${relativePath} при откате.`);
         continue;
       }
       fs.mkdirSync(path.dirname(fullPath), { recursive: true });
