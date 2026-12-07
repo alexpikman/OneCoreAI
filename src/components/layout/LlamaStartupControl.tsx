@@ -20,6 +20,7 @@ export const LlamaStartupControl: React.FC = () => {
   const {
     hydrated,
     appSettings,
+    serverStatus,
     updateAppSettings,
     saveSettings,
   } = useOneCoreStore();
@@ -182,7 +183,7 @@ export const LlamaStartupControl: React.FC = () => {
         aria-label={buttonTitle}
         className={cn(
           'relative inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/70',
-          countdown !== null
+          countdown !== null || serverStatus === 'ready' || serverStatus === 'generating'
             ? 'border-emerald-500/50 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400'
             : 'border-zinc-200 dark:border-zinc-800 text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800/70',
         )}
