@@ -755,7 +755,7 @@ function readInitialProjectContext(
         `Файлов в проекте: ${files.length}. В начальный контекст включены только пути (${listedPaths.length}); содержимое файлов не читалось.`,
         'Это проверенный инвентарь. Не выдумывай пути. Сначала определи нужные файлы по задаче, затем прочитай только необходимые.',
         ...listedPaths,
-      ].join('\\n')
+      ].join('\n')
     : 'В подключённом проекте не найдено файлов.';
   return { context, readFiles: [] };
 }
@@ -2658,8 +2658,8 @@ export async function executeGeneralAgentTask(input: {
   const projectDiscoveryGuidance =
     projectId
       ? mode === 'act' && (authorityMode === 'god-pro' || permissions.subagentExec !== 'deny')
-        ? '\\n\\n## Обязательное обнаружение проекта перед чтением исходников\\nНачальный контекст содержит только проверенный список путей. Для незнакомой области проекта сначала создай read-only субагента-исследователя с capabilities ["list_files", "search_code", "read_file"] и поручением вернуть компактный file manifest: релевантные пути, причины выбора, связи импортов/вызовов и пробелы контекста. Делегируй ему поиск; не передавай ему задачу реализации. После результата самостоятельно прочитай только файлы, необходимые для критериев задачи. Если делегирование недоступно или не удалось, используй list_project_files/search_project_code и продолжай без массового чтения.'
-        : '\\n\\n## Обнаружение проекта\\nНачальный контекст содержит только список проверенных путей, а не содержимое исходников. Перед чтением определи минимальный набор файлов через list_project_files и search_project_code. Читай только релевантные файлы. Не имитируй делегирование: если субагентные инструменты недоступны в текущем режиме, выполняй точечное обнаружение самостоятельно.'
+        ? '\n\n## Обязательное обнаружение проекта перед чтением исходников\nНачальный контекст содержит только проверенный список путей. Для незнакомой области проекта сначала создай read-only субагента-исследователя с capabilities ["list_files", "search_code", "read_file"] и поручением вернуть компактный file manifest: релевантные пути, причины выбора, связи импортов/вызовов и пробелы контекста. Делегируй ему поиск; не передавай ему задачу реализации. После результата самостоятельно прочитай только файлы, необходимые для критериев задачи. Если делегирование недоступно или не удалось, используй list_project_files/search_project_code и продолжай без массового чтения.'
+        : '\n\n## Обнаружение проекта\nНачальный контекст содержит только список проверенных путей, а не содержимое исходников. Перед чтением определи минимальный набор файлов через list_project_files и search_project_code. Читай только релевантные файлы. Не имитируй делегирование: если субагентные инструменты недоступны в текущем режиме, выполняй точечное обнаружение самостоятельно.'
       : '';
 
   const authorityInstructions =
@@ -2668,8 +2668,8 @@ export async function executeGeneralAgentTask(input: {
       : authorityMode === 'god'
         ? `\n\n## Режим полномочий: EXPERT (Опасный с подтверждением)\nУ тебя нет жёсткой узкой роли — ты главный оркестратор. Ты можешь свободно открывать и читать файлы (open_project_file, read_project_file, list_project_files, search_project_code), создавать кастомных субагентов с точными правами и инструкциями (create_custom_subagent) и делегировать им задачи (delegate_subagent_task), а в ACT — сохранять файлы через write_project_file или через субагента с правом write_file.\nКРИТИЧЕСКОЕ ПРАВИЛО БЕЗОПАСНОСТИ EXPERT: при попытке любого действия с риском краха или необратимых изменений (удаление файлов, команды терминала, изменение .env/секретов/package.json/settings.json/server.ts, git commit/push/fetch/reset, выход за пределы папки проекта) инструмент поставит действие на паузу (requiresConfirmation: true) и будет ждать явного подтверждения пользователя. В этом случае НЕ пытайся обойти запрет — чётко сообщи пользователю, какое действие ждёт его подтверждения.${subagentExecutionGuidance}`
         : mode === 'act'
-          ? `\n\n## Режим: LITE ACT (Безопасный)\nУчитывается Библиотека разрешений (чтение: ${permissions.fsRead}, запись: ${permissions.fsWrite}, субагенты: ${permissions.subagentExec}, терминал: ${permissions.shellExec}, секреты: ${permissions.secEnv}).${subagentExecutionGuidance}`
-          : '\n\n## Режим: LITE PLAN (Безопасный)\nДоступны только инструменты чтения и исследования (read-only). Не утверждай о внесении изменений.';
+          ? `\n\n## Режим: STANDARD ACT (Безопасный)\nУчитывается Библиотека разрешений (чтение: ${permissions.fsRead}, запись: ${permissions.fsWrite}, субагенты: ${permissions.subagentExec}, терминал: ${permissions.shellExec}, секреты: ${permissions.secEnv}).${subagentExecutionGuidance}`
+          : '\n\n## Режим: STANDARD PLAN (Безопасный)\nДоступны только инструменты чтения и исследования (read-only). Не утверждай о внесении изменений.';
 
   const customSubagentsNotice =
     subagentsPool.length > 0
@@ -2863,6 +2863,7 @@ export async function executeGeneralAgentTask(input: {
         body: JSON.stringify({
           model,
           temperature: input.provider.temperature ?? 0.2,
+          max_tokens: tokenBudget.responseReserveTokens,
           messages,
           ...(allowToolsThisRound ? { tools, tool_choice: 'auto' } : {}),
           stream: Boolean(input.onContentDelta),
