@@ -347,7 +347,7 @@ export const AppNavigation: React.FC = () => {
 
           return (
             <div className="-mt-2 shrink-0 pb-0">
-              <div className="border-t border-gray-200 flex items-center justify-center gap-1.5 rounded-x0 border-zinc-200/80 bg-white/70 p-2.5 dark:border-zinc-800 dark:bg-zinc-900/60 lg:justify-start">
+              <div className={cn("border-t border-gray-200 flex items-center justify-center gap-1.5 rounded-x0 border-zinc-200/80 bg-white/70 p-2.5 dark:border-zinc-800 dark:bg-zinc-900/60 lg:justify-start", !mobileExpanded && "p-0 py-2.5 lg:p-2.5")}>
                 <button
                   type="button"
                   data-nav-group-trigger="true"
