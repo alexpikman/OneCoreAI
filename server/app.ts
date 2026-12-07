@@ -197,8 +197,8 @@ import {
 } from './module-system';
 import { BUILTIN_SERVER_MODULES, BUILTIN_UI_NAV_IDS } from '../modules/builtin';
 import type { BuiltinApprovalPreview } from '../modules/sdk';
-import { BUILTIN_NAVIGATION_ICON_IDS, getBuiltInComponentRegistry, validateBuiltInComponentRegistry } from '../shared/contracts/componentRegistry';
-import { createDefaultNavigationLayout, validateNavigationLayout } from '../shared/contracts/navigationLayout';
+import { BUILTIN_NAVIGATION_ICON_IDS, BUILTIN_NAVIGATION_REGISTRY, getBuiltInComponentRegistry, validateBuiltInComponentRegistry } from '../shared/contracts/componentRegistry';
+import { createDefaultNavigationLayout, validateNavigationLayout, type NavigationLayoutConfig } from '../shared/contracts/navigationLayout';
 import { validateDashboardLayout } from '../shared/contracts/dashboardLayout';
 import { createAppearanceStylesheet, DEFAULT_APPEARANCE_TOKENS, validateAppearanceTokens } from '../shared/contracts/appearanceTokens';
 import {
@@ -689,6 +689,29 @@ export function createApiApp(
       return {
         title: 'Отозвать API-ключ внешнего OpenAI-шлюза',
         details: [`Ключ ID: ${normalizeApprovalResource(gatewayRevokeMatch[1])}`],
+      };
+    }
+    if (req.path === '/api/designer/navigation/move-item') {
+      const itemId = typeof body.itemId === 'string' ? body.itemId : '';
+      const targetGroupId = typeof body.targetGroupId === 'string' ? body.targetGroupId : '';
+      const binding = BUILTIN_NAVIGATION_REGISTRY.find((item) => item.id === itemId);
+      const current = readConfigurationDocument({ type: 'global' });
+      const navigation = current?.config.navigation;
+      const layout = navigation === undefined
+        ? createDefaultNavigationLayout()
+        : navigation as NavigationLayoutConfig;
+      const sourceGroup = layout.groups.find((group) => group.items.some((item) => item.id === itemId));
+      const targetGroup = layout.groups.find((group) => group.id === targetGroupId);
+      const item = sourceGroup?.items.find((candidate) => candidate.id === itemId);
+      if (!binding || !sourceGroup || !targetGroup || !item) return undefined;
+      return {
+        title: 'Переместить страницу в другую группу',
+        details: [
+          `Страница: ${item.label} (${itemId})`,
+          `Группа: ${sourceGroup.label} → ${targetGroup.label}`,
+          `Позиция в целевой группе: ${targetGroup.items.length + 1}`,
+          `Ожидаемая ревизия: ${text('expectedRevision', 'не указана', 32)}`,
+        ],
       };
     }
     if (req.path === '/api/designer/configuration/apply') {
@@ -2505,6 +2528,207 @@ export function createApiApp(
       res.json({ ok: true, revisions: listConfigurationHistory(scope) });
     } catch (err) {
       res.status(400).json({ ok: false, error: err instanceof Error ? err.message : 'Не удалось прочитать историю конфигурации' });
+    }
+  });
+
+  app.post('/api/designer/navigation/move-item', async (req, res) => {
+    try {
+      const itemId = req.body?.itemId;
+      const targetGroupId = req.body?.targetGroupId;
+      const expectedRevisionValue = req.body?.expectedRevision;
+      const targetPosition = req.body?.targetPosition;
+      const allowedTargetGroupIds = [
+        'context',
+        'providers-group',
+        'models-group',
+        'ai-agents',
+        'settings',
+        'integrations',
+        'knowledge',
+        'logs',
+      ];
+
+      if (typeof itemId !== 'string' || !itemId.trim()) {
+        res.status(400).json({ ok: false, code: 'invalid_item_id', error: 'Требуется корректный itemId' });
+        return;
+      }
+      const navigationBinding = BUILTIN_NAVIGATION_REGISTRY.find((item) => item.id === itemId);
+      if (!navigationBinding) {
+        res.status(400).json({ ok: false, code: 'invalid_item_id', error: 'Пункт отсутствует в BUILTIN_NAVIGATION_REGISTRY' });
+        return;
+      }
+      if (typeof targetGroupId !== 'string' || !allowedTargetGroupIds.includes(targetGroupId)) {
+        res.status(400).json({ ok: false, code: 'invalid_target_group', error: 'Целевая группа недопустима' });
+        return;
+      }
+      if (typeof expectedRevisionValue !== 'string' || !/^(0|[1-9]\\d*)$/.test(expectedRevisionValue)) {
+        res.status(400).json({ ok: false, code: 'invalid_expected_revision', error: 'expectedRevision должна быть строкой с номером ревизии' });
+        return;
+      }
+      const expectedRevision = Number(expectedRevisionValue);
+      if (!Number.isSafeInteger(expectedRevision)) {
+        res.status(400).json({ ok: false, code: 'invalid_expected_revision', error: 'expectedRevision вне допустимого диапазона' });
+        return;
+      }
+      if (targetPosition !== undefined && (!Number.isSafeInteger(targetPosition) || targetPosition < 0)) {
+        res.status(400).json({ ok: false, code: 'invalid_target_position', error: 'targetPosition должна быть неотрицательным целым числом' });
+        return;
+      }
+
+      const component = getBuiltInComponentRegistry().components.find(
+        (candidate) => candidate.id === navigationBinding.componentId,
+      );
+      if (!component) {
+        res.status(404).json({ ok: false, code: 'component_not_found', error: 'Связанная страница не найдена в реестре компонентов' });
+        return;
+      }
+      if (component.protected) {
+        res.status(403).json({
+          ok: false,
+          code: 'protected_page',
+          error: component.protectedReason || 'Перемещение этой страницы запрещено',
+          protectedReason: component.protectedReason || 'Страница защищена от перемещения',
+        });
+        return;
+      }
+
+      const scope: ConfigurationScope = { type: 'global' };
+      const current = readConfigurationDocument(scope);
+      const currentRevision = current?.revision ?? 0;
+      if (currentRevision !== expectedRevision) {
+        res.status(409).json({
+          ok: false,
+          code: 'configuration_revision_conflict',
+          error: 'Конфигурация меню изменилась. Обновите её и повторите перенос.',
+          revision: currentRevision,
+        });
+        return;
+      }
+
+      const savedNavigation = current?.config.navigation;
+      const layout = savedNavigation === undefined
+        ? createDefaultNavigationLayout()
+        : savedNavigation as NavigationLayoutConfig;
+      const navigationValidation = validateNavigationLayout(layout);
+      if (!navigationValidation.valid) {
+        res.status(400).json({
+          ok: false,
+          code: 'invalid_navigation_layout',
+          error: navigationValidation.diagnostics.map((item) => item.message).join('; '),
+        });
+        return;
+      }
+
+      const sourceGroup = layout.groups.find((group) => group.items.some((item) => item.id === itemId));
+      if (!sourceGroup) {
+        res.status(404).json({ ok: false, code: 'navigation_item_not_found', error: 'Пункт не найден в текущей конфигурации меню' });
+        return;
+      }
+      const targetGroup = layout.groups.find((group) => group.id === targetGroupId);
+      if (!targetGroup) {
+        res.status(400).json({ ok: false, code: 'target_group_not_found', error: 'Целевая группа отсутствует в конфигурации меню' });
+        return;
+      }
+      if (sourceGroup.id === targetGroup.id) {
+        res.status(400).json({ ok: false, code: 'same_navigation_group', error: 'Пункт уже находится в выбранной группе' });
+        return;
+      }
+      if (targetPosition !== undefined && targetPosition !== targetGroup.items.length) {
+        res.status(400).json({
+          ok: false,
+          code: 'unsupported_target_position',
+          error: 'Перемещение поддерживает только добавление в конец целевой группы',
+        });
+        return;
+      }
+
+      // Текущие constraints описывают зависимости renderer/state, но не содержат правил допустимых групп.
+      // Точка проверки оставлена здесь; ограничений по целевой группе пока нет.
+      const groupConstraintDiagnostics: string[] = [];
+      if (groupConstraintDiagnostics.length > 0) {
+        res.status(400).json({ ok: false, code: 'navigation_constraint_violation', error: groupConstraintDiagnostics.join('; ') });
+        return;
+      }
+
+      const movedItem = sourceGroup.items.find((item) => item.id === itemId);
+      if (!movedItem) {
+        res.status(404).json({ ok: false, code: 'navigation_item_not_found', error: 'Пункт не найден в исходной группе' });
+        return;
+      }
+      const position = targetGroup.items.length + 1;
+      const diff = {
+        itemId,
+        label: movedItem.label,
+        fromGroup: { id: sourceGroup.id, label: sourceGroup.label },
+        toGroup: { id: targetGroup.id, label: targetGroup.label },
+        position,
+      };
+      const nextLayout: NavigationLayoutConfig = {
+        ...layout,
+        groups: layout.groups.map((group) => {
+          if (group.id === sourceGroup.id) {
+            return { ...group, items: group.items.filter((item) => item.id !== itemId) };
+          }
+          if (group.id === targetGroup.id) {
+            return { ...group, items: [...group.items, movedItem] };
+          }
+          return group;
+        }),
+      };
+      const base = createConfigurationDocument(
+        scope,
+        { ...(current?.config ?? {}), navigation: layout },
+        currentRevision,
+      );
+      const draft = createConfigurationDraft(base, { navigation: nextLayout });
+      const analysis = analyzeConfigurationDraft(draft);
+      if (!analysis.canApply) {
+        res.status(400).json({
+          ok: false,
+          code: 'configuration_validation_failed',
+          error: analysis.diagnostics.map((item) => item.message).join('; '),
+        });
+        return;
+      }
+
+      if (!requireSideEffectApproval(req, res, 'configuration.apply', 'designer-navigation-move')) return;
+
+      const latest = readConfigurationDocument(scope);
+      if ((latest?.revision ?? 0) !== expectedRevision) {
+        res.status(409).json({
+          ok: false,
+          code: 'configuration_revision_conflict',
+          error: 'Конфигурация меню изменилась после подтверждения. Перенос не применён.',
+          revision: latest?.revision ?? 0,
+        });
+        return;
+      }
+
+      const document = await applyConfigurationDraft(draft);
+      recordAgentEvent({
+        category: 'system',
+        level: 'info',
+        status: 'completed',
+        title: 'Страница перемещена между группами',
+        summary: `Пункт "${movedItem.label}" перемещён в группу "${targetGroup.label}"`,
+        source: 'configuration-manager',
+        details: { itemId, fromGroupId: sourceGroup.id, toGroupId: targetGroup.id, revision: document.revision },
+      });
+      res.json({
+        ok: true,
+        applied: true,
+        revisionId: String(document.revision),
+        revision: document.revision,
+        diff,
+        configuration: document,
+      });
+    } catch (err) {
+      const status = err instanceof ConfigurationRevisionConflictError ? 409 : 400;
+      res.status(status).json({
+        ok: false,
+        code: status === 409 ? 'configuration_revision_conflict' : 'navigation_move_failed',
+        error: err instanceof Error ? err.message : 'Не удалось переместить пункт меню',
+      });
     }
   });
 
