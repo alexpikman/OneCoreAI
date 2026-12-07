@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { Bell, Download, Monitor, Pause, Server, X } from 'lucide-react';
 import { useOneCoreStore } from '../../store/useOneCoreStore';
