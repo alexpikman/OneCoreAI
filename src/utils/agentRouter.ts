@@ -28,7 +28,7 @@ export function isClearlyGeneralChatPrompt(prompt: string): boolean {
     hasProjectContext ||
     FILE_OR_PATH_HINT.test(text) ||
     TERMINAL_INTENT.test(text) ||
-    /^(?:а\s+)?(?:почему|как)\s+(?:так|это|он|она|они|его|её|их|здесь|там)\b/iu.test(text)
+    /^(?:а\s+)?(?:почему|как)\s+(?:так|это|он|она|они|его|её|их|здесь|там)(?![\p{L}\p{N}_])/iu.test(text)
   ) {
     return false;
   }
