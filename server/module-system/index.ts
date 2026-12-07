@@ -13,6 +13,8 @@ import type {
 import { MODULE_REGISTRY_WRITE_TOKEN } from './moduleRegistryInternal';
 import {
   ModuleManager,
+  readModuleRegistryState,
+  writeModuleRegistryState,
   type DiscoveredModuleInventoryEntry,
   type ModuleManagerOptions,
   type ModuleManagerResult,
@@ -126,8 +128,14 @@ async function runCoordinatedInitialize(options: InitModuleSystemOptions): Promi
     const failedConfig = contributionSnapshot.config.some((c) => c.moduleId === id && c.status === 'failed');
     const failedServer = contributionSnapshot.server.some((s) => s.moduleId === id && s.status === 'failed');
     const failedUi = contributionSnapshot.ui.some((u) => u.moduleId === id && u.status === 'failed');
+    const failedTools = contributionSnapshot.tools.some(
+      (t) =>
+        t.moduleId === id &&
+        (t.status === 'failed' ||
+          (record.manifest.kind === 'builtin' && (t.status === 'pending-executor' || t.status === 'blocked'))),
+    );
 
-    if (failedConfig || failedServer || failedUi) {
+    if (failedConfig || failedServer || failedUi || failedTools) {
       const errorReasons = contributionSnapshot.diagnostics
         .filter((d) => d.moduleId === id)
         .map((d) => d.message);
@@ -209,6 +217,17 @@ export function markBuiltinModuleMountFailures(
   }
 }
 
+function persistModuleEnabledFallback(modulesDir: string, moduleId: string, enabled: boolean): void {
+  const statePath = path.join(path.resolve(modulesDir), 'registry', 'state.json');
+  const state = readModuleRegistryState(statePath);
+  const existing = state.modules[moduleId] ?? {};
+  state.modules[moduleId] = {
+    ...existing,
+    enabled,
+  };
+  writeModuleRegistryState(statePath, state);
+}
+
 export async function setModuleEnabledAndReload(
   moduleId: string,
   enabled: boolean,
@@ -216,19 +235,54 @@ export async function setModuleEnabledAndReload(
   if (!current) {
     throw new Error('Модульная система ещё не инициализирована.');
   }
+  const savedOptions = current.options;
+  const previousEntry = current.manager.getInventory().find((item) => item.manifest.id === moduleId);
+  const previousEnabled = previousEntry ? previousEntry.enabled : !enabled;
+
   current.manager.setModuleEnabled(moduleId, enabled);
-  try {
-    await initModuleSystem(current.options);
-  } catch (error) {
-    // Rollback persisted state if reinitialization throws unexpectedly
+
+  const rollbackToPrevious = async () => {
     try {
-      current.manager.setModuleEnabled(moduleId, !enabled);
-      await initModuleSystem(current.options);
+      persistModuleEnabledFallback(savedOptions.modulesDir, moduleId, previousEnabled);
+      await initModuleSystem(savedOptions);
     } catch {
       // Keep original error
     }
+  };
+
+  let nextInstance: ModuleSystemInstance;
+  try {
+    nextInstance = await initModuleSystem(savedOptions);
+  } catch (error) {
+    await rollbackToPrevious();
     throw error;
   }
+
+  const targetInv = nextInstance.manager.getInventory().find((item) => item.manifest.id === moduleId);
+  const targetReg = nextInstance.registry.getModule(moduleId);
+  const targetStatus = targetReg?.status ?? targetInv?.status;
+
+  if (enabled && (!targetInv || targetStatus !== 'active')) {
+    const diagnosticMessages = [
+      ...(targetInv?.errors ?? []),
+      ...(nextInstance.runtimeErrorsByModule.get(moduleId) ?? []),
+      ...(targetReg?.error ? [targetReg.error] : []),
+      ...nextInstance.result.diagnostics.filter((d) => d.moduleId === moduleId).map((d) => d.message),
+      ...nextInstance.contributionSnapshot.diagnostics.filter((d) => d.moduleId === moduleId).map((d) => d.message),
+      ...(targetInv?.warnings ?? []),
+    ].filter(Boolean);
+    const reason =
+      Array.from(new Set(diagnosticMessages)).join(' ') ||
+      `Модуль "${moduleId}" не перешёл в активное состояние (статус: ${targetStatus ?? 'неизвестно'}).`;
+    await rollbackToPrevious();
+    throw new Error(`Не удалось включить модуль "${moduleId}": ${reason}`);
+  }
+
+  if (!enabled && targetInv && targetStatus !== 'disabled') {
+    await rollbackToPrevious();
+    throw new Error(`Не удалось отключить модуль "${moduleId}": статус остался ${targetStatus}.`);
+  }
+
   return { ok: true, snapshot: getModuleSystemSnapshot() };
 }
 

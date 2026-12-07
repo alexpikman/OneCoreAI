@@ -83,6 +83,7 @@ export class ModuleContributionAdapters {
     const diagnostics: ModuleContributionDiagnostic[] = [];
     const builtinNavigationIds = new Set(BUILTIN_NAVIGATION_REGISTRY.map((item) => item.id));
     const claimedNavigationIds = new Set<string>();
+    const claimedToolNames = new Set<string>();
     const uiRoutes = new Set<string>();
     const serverRoutes = new Set<string>();
     const connectedUiNavIds = new Set(mergedOptions.connectedUiNavIds ?? []);
@@ -175,15 +176,29 @@ export class ModuleContributionAdapters {
           continue;
         }
         const hasToolPermissions = grants.has('agent.tools') && (!spec.permissionKey || grants.has(spec.permissionKey));
-        const status: ModuleContributionAdapterStatus = !hasToolPermissions
-          ? 'blocked'
-          : isBuiltin && connectedToolNames.has(spec.name)
-            ? 'connected'
-            : 'pending-executor';
-        tools.push({ moduleId, kind: record.manifest.kind, spec, contributionId, runtimeKey, status });
         if (!hasToolPermissions) {
           const missingPermission = !grants.has('agent.tools') ? 'agent.tools' : spec.permissionKey;
+          tools.push({ moduleId, kind: record.manifest.kind, spec, contributionId, runtimeKey, status: 'blocked' });
           addDiagnostic(record, 'tools', contributionId, 'PERMISSION_NOT_GRANTED', `Требуется разрешение ${missingPermission}.`);
+          continue;
+        }
+        if (claimedToolNames.has(spec.name)) {
+          tools.push({ moduleId, kind: record.manifest.kind, spec, contributionId, runtimeKey, status: 'failed' });
+          addDiagnostic(record, 'tools', contributionId, 'TOOL_NAME_CONFLICT', `Инструмент "${spec.name}" уже зарегистрирован другим модулем.`);
+          continue;
+        }
+        claimedToolNames.add(spec.name);
+        const status: ModuleContributionAdapterStatus =
+          isBuiltin && connectedToolNames.has(spec.name) ? 'connected' : 'pending-executor';
+        tools.push({ moduleId, kind: record.manifest.kind, spec, contributionId, runtimeKey, status });
+        if (isBuiltin && status === 'pending-executor') {
+          addDiagnostic(
+            record,
+            'tools',
+            contributionId,
+            'TOOL_EXECUTOR_NOT_CONNECTED',
+            `Инструмент "${spec.name}" встроенного модуля "${moduleId}" не подключён к исполнителю (pending-executor).`,
+          );
         }
       }
 

@@ -1,6 +1,9 @@
 import fs from 'fs';
 import path from 'path';
-import { lookup } from 'node:dns/promises';
+import http from 'node:http';
+import https from 'node:https';
+import zlib from 'node:zlib';
+import { lookup as dnsLookup } from 'node:dns/promises';
 import { isIP } from 'node:net';
 import type {
   BuiltinCoreServices,
@@ -20,11 +23,42 @@ const MAX_MODULE_STORAGE_BYTES = 2 * 1024 * 1024;
 const DEFAULT_NETWORK_TIMEOUT_MS = 12000;
 const DEFAULT_MAX_NETWORK_BYTES = 1024 * 1024;
 
+export interface PinnedAddress {
+  address: string;
+  family: 4 | 6;
+}
+
+export interface ValidatedModuleNetworkTarget {
+  url: URL;
+  hostname: string;
+  addresses: PinnedAddress[];
+}
+
+export type ModuleDnsLookup = (
+  hostname: string,
+  options: { all: true; verbatim: true },
+) => Promise<Array<{ address: string; family?: number }>>;
+
+export interface PinnedNetworkFetchOptions {
+  allowHttp?: boolean;
+  timeoutMs?: number;
+  maxBytes?: number;
+  signal?: AbortSignal;
+  accept?: string;
+  userAgent?: string;
+  lookupFn?: ModuleDnsLookup;
+}
+
 function assertSafeModuleId(moduleId: string): string {
   if (!/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(moduleId)) {
     throw new Error(`Некорректный идентификатор модуля "${moduleId}".`);
   }
   return moduleId;
+}
+
+function isInsideCanonicalDir(realRoot: string, realCandidate: string): boolean {
+  const rel = path.relative(realRoot, realCandidate);
+  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
 }
 
 function assertNoSymlinkInChain(rootDir: string, targetPath: string): void {
@@ -46,11 +80,21 @@ function assertNoSymlinkInChain(rootDir: string, targetPath: string): void {
 
   const segments = relative.split(path.sep).filter(Boolean);
   let current = resolvedRoot;
+  let deepestExisting = fs.existsSync(resolvedRoot) ? resolvedRoot : '';
   for (const segment of segments) {
     current = path.join(current, segment);
     if (!fs.existsSync(current)) continue;
     const stat = fs.lstatSync(current);
     if (stat.isSymbolicLink()) {
+      throw new Error('Символические ссылки внутри хранилища модуля запрещены.');
+    }
+    deepestExisting = current;
+  }
+
+  if (deepestExisting && fs.existsSync(resolvedRoot)) {
+    const realRoot = fs.realpathSync(resolvedRoot);
+    const realDeepest = fs.realpathSync(deepestExisting);
+    if (!isInsideCanonicalDir(realRoot, realDeepest)) {
       throw new Error('Символические ссылки внутри хранилища модуля запрещены.');
     }
   }
@@ -90,7 +134,7 @@ export function resolveModuleStoragePath(modulesDir: string, moduleId: string, r
   };
 }
 
-function isPrivateIpAddress(address: string): boolean {
+export function isPrivateIpAddress(address: string): boolean {
   const mappedIpv4 = address.toLowerCase().match(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/);
   if (mappedIpv4) return isPrivateIpAddress(mappedIpv4[1]);
 
@@ -124,10 +168,10 @@ function isPrivateIpAddress(address: string): boolean {
   );
 }
 
-export async function validateSafeModuleNetworkUrl(
+export async function validateAndResolveSafeModuleNetworkUrl(
   input: string,
-  options: { allowHttp?: boolean } = {},
-): Promise<URL> {
+  options: { allowHttp?: boolean; lookupFn?: ModuleDnsLookup } = {},
+): Promise<ValidatedModuleNetworkTarget> {
   let url: URL;
   try {
     url = new URL(input);
@@ -136,9 +180,16 @@ export async function validateSafeModuleNetworkUrl(
   }
 
   const allowedProtocols = options.allowHttp ? ['https:', 'http:'] : ['https:'];
+  if (!allowedProtocols.includes(url.protocol)) {
+    throw new Error(
+      options.allowHttp
+        ? 'Запрещённый протокол в сетевом запросе модуля.'
+        : 'Запрещённый протокол: разрешены только публичные HTTPS-адреса.',
+    );
+  }
+
   const host = url.hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '');
   if (
-    !allowedProtocols.includes(url.protocol) ||
     url.username ||
     url.password ||
     !host ||
@@ -150,38 +201,302 @@ export async function validateSafeModuleNetworkUrl(
     throw new Error('Запрещённый протокол или локальный узел в сетевом запросе модуля.');
   }
 
-  const addresses = isIP(host)
-    ? [{ address: host }]
-    : await lookup(host, { all: true, verbatim: true });
-  if (addresses.length === 0 || addresses.some(({ address }) => isPrivateIpAddress(address))) {
+  const resolvedResult = isIP(host)
+    ? [{ address: host, family: isIP(host) === 6 ? 6 : 4 }]
+    : options.lookupFn
+      ? await options.lookupFn(host, { all: true, verbatim: true })
+      : await dnsLookup(host, { all: true, verbatim: true });
+  const rawAddresses: Array<{ address: string; family?: number }> = Array.isArray(resolvedResult)
+    ? resolvedResult
+    : [resolvedResult];
+
+  if (rawAddresses.length === 0 || rawAddresses.some(({ address }) => isPrivateIpAddress(address))) {
     throw new Error('Сетевой адрес ведёт в локальную или приватную сеть и заблокирован.');
   }
 
-  return url;
+  const addresses: PinnedAddress[] = rawAddresses.map((entry) => {
+    const ipVersion = isIP(entry.address);
+    const family: 4 | 6 = entry.family === 6 || ipVersion === 6 ? 6 : 4;
+    return { address: entry.address, family };
+  });
+
+  return {
+    url,
+    hostname: host,
+    addresses,
+  };
 }
 
-async function readLimitedResponseText(response: Response, maxBytes: number): Promise<string> {
-  const length = Number(response.headers.get('content-length'));
-  if (Number.isFinite(length) && length > maxBytes) {
-    throw new Error('Ответ удалённого сервера превышает допустимый размер.');
-  }
-  if (!response.body) return '';
+export async function validateSafeModuleNetworkUrl(
+  input: string,
+  options: { allowHttp?: boolean; lookupFn?: ModuleDnsLookup } = {},
+): Promise<URL> {
+  const target = await validateAndResolveSafeModuleNetworkUrl(input, options);
+  return target.url;
+}
 
-  const reader = response.body.getReader();
-  const decoder = new TextDecoder();
-  let total = 0;
-  let body = '';
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    total += value.byteLength;
-    if (total > maxBytes) {
-      await reader.cancel();
-      throw new Error('Ответ удалённого сервера превышает допустимый размер.');
+export function createPinnedDnsLookup(addresses: readonly PinnedAddress[]) {
+  return (
+    _hostname: string,
+    optsOrCb:
+      | { all?: boolean; family?: number }
+      | ((err: NodeJS.ErrnoException | null, address?: string | PinnedAddress[], family?: number) => void),
+    maybeCb?: (err: NodeJS.ErrnoException | null, address?: string | PinnedAddress[], family?: number) => void,
+  ): void => {
+    const opts = typeof optsOrCb === 'function' ? {} : optsOrCb ?? {};
+    const cb = typeof optsOrCb === 'function' ? optsOrCb : maybeCb;
+    if (!cb) return;
+
+    const requestedFamily = opts.family === 4 || opts.family === 6 ? opts.family : undefined;
+    const candidates = requestedFamily ? addresses.filter((a) => a.family === requestedFamily) : [...addresses];
+    if (candidates.length === 0) {
+      const err = Object.assign(new Error('Нет разрешённого публичного IP-адреса заданного семейства.'), {
+        code: 'ENOTFOUND',
+      });
+      cb(err);
+      return;
     }
-    body += decoder.decode(value, { stream: true });
+    if (opts.all) {
+      cb(null, candidates);
+      return;
+    }
+    cb(null, candidates[0].address, candidates[0].family);
+  };
+}
+
+function readLimitedIncomingMessageText(
+  res: http.IncomingMessage,
+  maxBytes: number,
+  signal: AbortSignal,
+): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const lengthHeader = res.headers['content-length'];
+    const rawLength = Array.isArray(lengthHeader) ? Number(lengthHeader[0]) : Number(lengthHeader);
+    if (Number.isFinite(rawLength) && rawLength > maxBytes) {
+      res.destroy();
+      reject(new Error('Ответ удалённого сервера превышает допустимый размер.'));
+      return;
+    }
+
+    const encodingHeader = String(res.headers['content-encoding'] || '')
+      .trim()
+      .toLowerCase();
+    let stream: NodeJS.ReadableStream = res;
+    let compressedTotal = 0;
+
+    if (encodingHeader === 'gzip' || encodingHeader === 'x-gzip') {
+      const gunzip = zlib.createGunzip();
+      res.on('data', (chunk: Buffer) => {
+        compressedTotal += chunk.byteLength;
+        if (compressedTotal > maxBytes) {
+          res.destroy();
+          gunzip.destroy(new Error('Ответ удалённого сервера превышает допустимый размер.'));
+        }
+      });
+      res.on('error', (err) => gunzip.destroy(err));
+      stream = res.pipe(gunzip);
+    } else if (encodingHeader === 'deflate') {
+      const inflate = zlib.createInflate();
+      res.on('data', (chunk: Buffer) => {
+        compressedTotal += chunk.byteLength;
+        if (compressedTotal > maxBytes) {
+          res.destroy();
+          inflate.destroy(new Error('Ответ удалённого сервера превышает допустимый размер.'));
+        }
+      });
+      res.on('error', (err) => inflate.destroy(err));
+      stream = res.pipe(inflate);
+    } else if (encodingHeader === 'br') {
+      const brotli = zlib.createBrotliDecompress();
+      res.on('data', (chunk: Buffer) => {
+        compressedTotal += chunk.byteLength;
+        if (compressedTotal > maxBytes) {
+          res.destroy();
+          brotli.destroy(new Error('Ответ удалённого сервера превышает допустимый размер.'));
+        }
+      });
+      res.on('error', (err) => brotli.destroy(err));
+      stream = res.pipe(brotli);
+    }
+
+    const chunks: Buffer[] = [];
+    let total = 0;
+    let settled = false;
+
+    const finishError = (err: Error) => {
+      if (settled) return;
+      settled = true;
+      signal.removeEventListener('abort', onAbort);
+      res.destroy();
+      reject(err);
+    };
+
+    const onAbort = () => {
+      const reason = signal.reason instanceof Error ? signal.reason : new Error('Сетевой запрос отменён.');
+      finishError(reason);
+    };
+
+    if (signal.aborted) {
+      onAbort();
+      return;
+    }
+    signal.addEventListener('abort', onAbort, { once: true });
+
+    stream.on('data', (chunk: Buffer | string) => {
+      const buf = typeof chunk === 'string' ? Buffer.from(chunk, 'utf8') : chunk;
+      total += buf.byteLength;
+      if (total > maxBytes) {
+        finishError(new Error('Ответ удалённого сервера превышает допустимый размер.'));
+        return;
+      }
+      chunks.push(buf);
+    });
+
+    stream.on('end', () => {
+      if (settled) return;
+      settled = true;
+      signal.removeEventListener('abort', onAbort);
+      resolve(Buffer.concat(chunks).toString('utf8'));
+    });
+
+    stream.on('error', (err) => {
+      finishError(err instanceof Error ? err : new Error(String(err)));
+    });
+  });
+}
+
+function sendPinnedHttpGet(
+  target: ValidatedModuleNetworkTarget,
+  headers: Record<string, string>,
+  signal: AbortSignal,
+): Promise<{ status: number; headers: http.IncomingHttpHeaders; response: http.IncomingMessage }> {
+  return new Promise((resolve, reject) => {
+    const isHttps = target.url.protocol === 'https:';
+    const transport = isHttps ? https : http;
+    const pinnedLookup = createPinnedDnsLookup(target.addresses);
+
+    const requestOptions: https.RequestOptions = {
+      protocol: target.url.protocol,
+      hostname: target.hostname,
+      port: target.url.port ? Number(target.url.port) : isHttps ? 443 : 80,
+      path: `${target.url.pathname}${target.url.search}` || '/',
+      method: 'GET',
+      agent: false,
+      headers,
+      lookup: pinnedLookup as unknown as http.RequestOptions['lookup'],
+      ...(isHttps
+        ? {
+            servername: isIP(target.hostname) ? undefined : target.hostname,
+            rejectUnauthorized: true,
+          }
+        : {}),
+    };
+
+    let settled = false;
+    const cleanup = () => {
+      signal.removeEventListener('abort', onAbort);
+    };
+
+    const req = transport.request(requestOptions, (res) => {
+      if (settled) {
+        res.resume();
+        return;
+      }
+      settled = true;
+      cleanup();
+      resolve({
+        status: res.statusCode ?? 0,
+        headers: res.headers,
+        response: res,
+      });
+    });
+
+    req.on('socket', (socket) => {
+      socket.on('connect', () => {
+        if (socket.remoteAddress && isPrivateIpAddress(socket.remoteAddress)) {
+          req.destroy(new Error('Сетевой адрес ведёт в локальную или приватную сеть и заблокирован.'));
+        }
+      });
+    });
+
+    req.on('error', (err) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(err instanceof Error ? err : new Error(String(err)));
+    });
+
+    const onAbort = () => {
+      const reason = signal.reason instanceof Error ? signal.reason : new Error('Сетевой запрос отменён.');
+      req.destroy(reason);
+    };
+
+    if (signal.aborted) {
+      onAbort();
+      return;
+    }
+    signal.addEventListener('abort', onAbort, { once: true });
+    req.end();
+  });
+}
+
+export async function fetchPinnedModuleNetworkUrl(
+  input: string,
+  fetchOptions: PinnedNetworkFetchOptions = {},
+): Promise<BuiltinModuleNetworkResponse> {
+  const allowHttp = fetchOptions.allowHttp === true;
+  const timeoutMs = Math.max(1000, Math.min(60000, fetchOptions.timeoutMs ?? DEFAULT_NETWORK_TIMEOUT_MS));
+  const maxBytes = Math.max(1024, Math.min(5 * 1024 * 1024, fetchOptions.maxBytes ?? DEFAULT_MAX_NETWORK_BYTES));
+  let target = await validateAndResolveSafeModuleNetworkUrl(input, {
+    allowHttp,
+    lookupFn: fetchOptions.lookupFn,
+  });
+
+  for (let redirects = 0; redirects <= 3; redirects += 1) {
+    const timeoutController = new AbortController();
+    const combinedSignal = fetchOptions.signal
+      ? AbortSignal.any([fetchOptions.signal, timeoutController.signal])
+      : timeoutController.signal;
+    const timer = setTimeout(() => timeoutController.abort(new Error('Тайм-аут сетевого запроса модуля.')), timeoutMs);
+    try {
+      const { status, headers, response } = await sendPinnedHttpGet(
+        target,
+        {
+          Accept: fetchOptions.accept ?? 'text/html,application/json,text/plain;q=0.9,*/*;q=0.1',
+          'Accept-Encoding': 'gzip, deflate, br',
+          'User-Agent': fetchOptions.userAgent ?? 'OneCoreAI-Module/1.0',
+        },
+        combinedSignal,
+      );
+
+      if (status >= 300 && status < 400) {
+        const rawLocation = headers.location;
+        const location = Array.isArray(rawLocation) ? rawLocation[0] : rawLocation;
+        response.resume();
+        if (!location || redirects === 3) {
+          throw new Error('Слишком много перенаправлений в сетевом запросе модуля.');
+        }
+        target = await validateAndResolveSafeModuleNetworkUrl(new URL(location, target.url).toString(), {
+          allowHttp,
+          lookupFn: fetchOptions.lookupFn,
+        });
+        continue;
+      }
+
+      const body = await readLimitedIncomingMessageText(response, maxBytes, combinedSignal);
+      const rawContentType = headers['content-type'];
+      const contentType = Array.isArray(rawContentType) ? rawContentType[0] || '' : rawContentType || '';
+      return {
+        url: target.url.toString(),
+        status,
+        contentType,
+        body,
+      };
+    } finally {
+      clearTimeout(timer);
+    }
   }
-  return body + decoder.decode();
+  throw new Error('Не удалось выполнить сетевой запрос модуля.');
 }
 
 export interface ModuleCapabilityOptions {
@@ -319,60 +634,33 @@ export function createBuiltinCoreServices(options: ModuleCapabilityOptions): Bui
 
     fetchText: async (input, fetchOptions = {}): Promise<BuiltinModuleNetworkResponse> => {
       assertActiveAndGranted('network.http');
-      const allowHttp = fetchOptions.allowHttp === true;
-      const timeoutMs = Math.max(1000, Math.min(60000, fetchOptions.timeoutMs ?? DEFAULT_NETWORK_TIMEOUT_MS));
-      const maxBytes = Math.max(1024, Math.min(5 * 1024 * 1024, fetchOptions.maxBytes ?? DEFAULT_MAX_NETWORK_BYTES));
-      let url = await validateSafeModuleNetworkUrl(input, { allowHttp });
-
-      for (let redirects = 0; redirects <= 3; redirects += 1) {
-        const timeoutController = new AbortController();
-        const combinedSignal = fetchOptions.signal
-          ? AbortSignal.any([fetchOptions.signal, timeoutController.signal])
-          : timeoutController.signal;
-        const timer = setTimeout(() => timeoutController.abort(new Error('Тайм-аут сетевого запроса модуля.')), timeoutMs);
-        try {
-          const response = await fetch(url, {
-            redirect: 'manual',
-            signal: combinedSignal,
-            headers: {
-              Accept: fetchOptions.accept ?? 'text/html,application/json,text/plain;q=0.9,*/*;q=0.1',
-              'User-Agent': fetchOptions.userAgent ?? `OneCoreAI-Module/${safeId}`,
-            },
-          });
-          if (response.status >= 300 && response.status < 400) {
-            const location = response.headers.get('location');
-            await response.body?.cancel();
-            if (!location || redirects === 3) {
-              throw new Error('Слишком много перенаправлений в сетевом запросе модуля.');
-            }
-            url = await validateSafeModuleNetworkUrl(new URL(location, url).toString(), { allowHttp });
-            continue;
-          }
-          const body = await readLimitedResponseText(response, maxBytes);
-          logCapabilityOperation('info', `Модуль ${safeId} · HTTP ${response.status}`, url.origin, {
-            capability: 'network.http',
-            host: url.hostname,
-            status: response.status,
-          });
-          return {
-            url: url.toString(),
-            status: response.status,
-            contentType: response.headers.get('content-type') || '',
-            body,
-          };
-        } catch (error) {
-          logCapabilityOperation(
-            'warning',
-            `Модуль ${safeId} · ошибка сети`,
-            error instanceof Error ? error.message : String(error),
-            { capability: 'network.http', host: url.hostname },
-          );
-          throw error;
-        } finally {
-          clearTimeout(timer);
-        }
+      let targetHost = '';
+      try {
+        targetHost = new URL(input).hostname;
+      } catch {
+        targetHost = '';
       }
-      throw new Error('Не удалось выполнить сетевой запрос модуля.');
+      try {
+        const result = await fetchPinnedModuleNetworkUrl(input, {
+          ...fetchOptions,
+          userAgent: fetchOptions.userAgent ?? `OneCoreAI-Module/${safeId}`,
+        });
+        const finalUrl = new URL(result.url);
+        logCapabilityOperation('info', `Модуль ${safeId} · HTTP ${result.status}`, finalUrl.origin, {
+          capability: 'network.http',
+          host: finalUrl.hostname,
+          status: result.status,
+        });
+        return result;
+      } catch (error) {
+        logCapabilityOperation(
+          'warning',
+          `Модуль ${safeId} · ошибка сети`,
+          error instanceof Error ? error.message : String(error),
+          { capability: 'network.http', host: targetHost },
+        );
+        throw error;
+      }
     },
   };
 

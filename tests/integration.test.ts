@@ -28,7 +28,9 @@ import { flushAgentJournal, readAgentJournal, recordAgentEvent, recoverAgentJour
 import { cancelOperation, finishOperation, getOperation, getOperationSignal, initializeOperationRegistry, listOperations, startOperation } from '../server/operationRegistry';
 import { ensureOneCoreDirs, expandUserPath, getDefaultModelsDir, getOneCoreHome, getVaultPath, saveStorageConfiguration } from '../server/paths';
 import {
+  createPinnedDnsLookup,
   executeRegisteredBuiltinModuleTool,
+  fetchPinnedModuleNetworkUrl,
   getActiveBuiltinAgentTools,
   getBuiltinModuleServices,
   getModuleSystemSnapshot,
@@ -36,8 +38,10 @@ import {
   listBuiltinServerKeys,
   markBuiltinModuleMountFailures,
   mountBuiltinModuleRoutes,
+  setModuleEnabledAndReload,
+  validateAndResolveSafeModuleNetworkUrl,
 } from '../server/module-system';
-import { ModuleManager } from '../server/module-system/moduleManager';
+import { ModuleManager, readModuleRegistryState, writeModuleRegistryState } from '../server/module-system/moduleManager';
 import { ModuleRegistry } from '../server/module-system/moduleRegistry';
 import { ModuleContributionAdapters } from '../server/module-system/moduleContributionAdapters';
 import { validateModuleManifest } from '../server/module-system/manifestValidator';
@@ -12265,21 +12269,47 @@ test('built-in core services enforce module storage confinement, symlink rejecti
     /запрещён|escapes/i,
   );
 
-  // Symlink escape blocked inside module data dir
+  // Symlink / junction escape blocked inside module data dir (cross-platform including unprivileged Windows)
   const moduleDataRoot = path.join(ensureOneCoreDirs().modulesDir, 'data', 'notes');
   fs.mkdirSync(moduleDataRoot, { recursive: true });
   const outsideFile = path.join(os.tmpdir(), `onecore-outside-${Date.now()}.txt`);
+  const outsideDir = fs.mkdtempSync(path.join(os.tmpdir(), 'onecore-outside-dir-'));
   fs.writeFileSync(outsideFile, 'secret', 'utf8');
+  fs.writeFileSync(path.join(outsideDir, 'secret.txt'), 'secret-dir', 'utf8');
   const symlinkPath = path.join(moduleDataRoot, 'evil-link.json');
+  const junctionPath = path.join(moduleDataRoot, 'evil-junction');
   try {
-    fs.symlinkSync(outsideFile, symlinkPath);
-    assert.throws(
-      () => services.storage.readText('evil-link.json'),
-      /символическ|symlink/i,
-    );
+    let createdFileSymlink = false;
+    try {
+      fs.symlinkSync(outsideFile, symlinkPath);
+      createdFileSymlink = true;
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException)?.code;
+      if (code !== 'EPERM' && code !== 'ENOTSUP') {
+        throw err;
+      }
+    }
+    if (createdFileSymlink) {
+      assert.throws(
+        () => services.storage.readText('evil-link.json'),
+        /символическ|symlink/i,
+      );
+    } else {
+      fs.symlinkSync(outsideDir, junctionPath, 'junction');
+      assert.throws(
+        () => services.storage.readText('evil-junction/secret.txt'),
+        /символическ|symlink/i,
+      );
+      assert.throws(
+        () => services.storage.writeText('evil-junction/injected.txt', 'bad'),
+        /символическ|symlink/i,
+      );
+    }
   } finally {
     fs.rmSync(symlinkPath, { force: true });
+    fs.rmSync(junctionPath, { recursive: true, force: true });
     fs.rmSync(outsideFile, { force: true });
+    fs.rmSync(outsideDir, { recursive: true, force: true });
   }
 
   // Module without storage.module.write permission is blocked from writing storage
@@ -12567,6 +12597,145 @@ test('uiRegistry lifecycle filtering and Designer NavigationLayoutConfig preserv
 
   clearBuiltinModulePages();
 });
+
+test('lifecycle coordinator isolates failed/pending-executor tools contributions and setModuleEnabledAndReload rolls back state on silent init failure', async () => {
+  const customModulesDir = fs.mkdtempSync(path.join(os.tmpdir(), 'onecore-mod-tools-rollback-'));
+  try {
+    const unwiredToolModule = {
+      manifest: {
+        id: 'unwired-tools-mod',
+        name: 'Unwired Tools Module',
+        version: '1.0.0',
+        kind: 'builtin' as const,
+        compatibility: { runtimeApiVersion: '1.0.0' },
+        permissions: [
+          { id: 'agent.tools' as const, required: true },
+        ],
+        contributions: {
+          tools: [
+            {
+              name: 'unwired_missing_executor_tool',
+              description: 'Tool without server handler',
+              inputSchema: { type: 'object', properties: {}, required: [], additionalProperties: false },
+            },
+          ],
+        },
+      },
+      // Intentionally omit `tools` implementation so tool stays pending-executor
+    };
+
+    const allModules = [...BUILTIN_SERVER_MODULES, unwiredToolModule];
+    await initModuleSystem({
+      modulesDir: customModulesDir,
+      builtinModules: allModules,
+      connectedUiNavIds: BUILTIN_UI_NAV_IDS,
+      connectedServerKeys: listBuiltinServerKeys(BUILTIN_SERVER_MODULES),
+    });
+
+    const initialSnapshot = getModuleSystemSnapshot();
+    const unwiredToolEntry = initialSnapshot.contributions.tools.find((t) => t.moduleId === 'unwired-tools-mod');
+    assert.equal(unwiredToolEntry?.status, 'pending-executor');
+
+    const unwiredModuleState = initialSnapshot.modules.find((m) => m.id === 'unwired-tools-mod');
+    assert.equal(unwiredModuleState?.status, 'failed');
+    assert.ok(unwiredModuleState?.errors.some((msg) => /pending-executor|не подключён/i.test(msg)));
+
+    // Now persist enabled: false, reload cleanly into disabled, and verify setModuleEnabledAndReload rolls back on failure
+    const statePath = path.join(customModulesDir, 'registry', 'state.json');
+    const persisted = readModuleRegistryState(statePath);
+    persisted.modules['unwired-tools-mod'] = { enabled: false };
+    writeModuleRegistryState(statePath, persisted);
+
+    await initModuleSystem({
+      modulesDir: customModulesDir,
+      builtinModules: allModules,
+      connectedUiNavIds: BUILTIN_UI_NAV_IDS,
+      connectedServerKeys: listBuiltinServerKeys(BUILTIN_SERVER_MODULES),
+    });
+    assert.equal(
+      getModuleSystemSnapshot().modules.find((m) => m.id === 'unwired-tools-mod')?.status,
+      'disabled',
+    );
+
+    await assert.rejects(
+      () => setModuleEnabledAndReload('unwired-tools-mod', true),
+      /Не удалось включить модуль "unwired-tools-mod"/,
+    );
+
+    // State on disk and in memory must both be rolled back to enabled: false / status: disabled
+    const afterRollbackDisk = readModuleRegistryState(statePath);
+    assert.equal(afterRollbackDisk.modules['unwired-tools-mod']?.enabled, false);
+    const afterRollbackSnapshot = getModuleSystemSnapshot();
+    const afterRollbackModule = afterRollbackSnapshot.modules.find((m) => m.id === 'unwired-tools-mod');
+    assert.equal(afterRollbackModule?.enabled, false);
+    assert.equal(afterRollbackModule?.status, 'disabled');
+    assert.equal(afterRollbackSnapshot.modules.find((m) => m.id === 'notes')?.status, 'active');
+  } finally {
+    fs.rmSync(customModulesDir, { recursive: true, force: true });
+    await initModuleSystem({
+      modulesDir: ensureOneCoreDirs().modulesDir,
+      builtinModules: BUILTIN_SERVER_MODULES,
+      connectedUiNavIds: BUILTIN_UI_NAV_IDS,
+      connectedServerKeys: listBuiltinServerKeys(BUILTIN_SERVER_MODULES),
+    });
+  }
+});
+
+test('pinned network lookup binds pre-validated IPs to sockets without duplicate DNS resolution and blocks rebinding', async () => {
+  // 1. Mixed public + private DNS response is rejected immediately
+  await assert.rejects(
+    () =>
+      validateAndResolveSafeModuleNetworkUrl('https://rebind.example.org/data', {
+        lookupFn: async () => [
+          { address: '93.184.216.34', family: 4 },
+          { address: '127.0.0.1', family: 4 },
+        ],
+      }),
+    /локальн|приватн/i,
+  );
+
+  // 2. Valid public resolution is captured once and bound via createPinnedDnsLookup (both single and all:true calls)
+  let resolveCalls = 0;
+  const resolved = await validateAndResolveSafeModuleNetworkUrl('https://example.org/api', {
+    lookupFn: async () => {
+      resolveCalls += 1;
+      if (resolveCalls > 1) {
+        return [{ address: '127.0.0.1', family: 4 }];
+      }
+      return [{ address: '93.184.216.34', family: 4 }];
+    },
+  });
+  assert.equal(resolveCalls, 1);
+  assert.deepEqual(resolved.addresses, [{ address: '93.184.216.34', family: 4 }]);
+
+  const pinnedLookup = createPinnedDnsLookup(resolved.addresses);
+  const singleResult = await new Promise<{ address: string; family: number }>((resolve, reject) => {
+    pinnedLookup('example.org', {}, (err, address, family) => {
+      if (err) reject(err);
+      else resolve({ address: String(address), family: Number(family) });
+    });
+  });
+  assert.deepEqual(singleResult, { address: '93.184.216.34', family: 4 });
+
+  const allResult = await new Promise<Array<{ address: string; family: number }>>((resolve, reject) => {
+    pinnedLookup('example.org', { all: true }, (err, addresses) => {
+      if (err) reject(err);
+      else resolve(addresses as Array<{ address: string; family: number }>);
+    });
+  });
+  assert.deepEqual(allResult, [{ address: '93.184.216.34', family: 4 }]);
+  assert.equal(resolveCalls, 1);
+
+  // 3. Rebinding attempt on fetchPinnedModuleNetworkUrl where DNS switches to 127.0.0.1 is blocked before socket connect
+  await assert.rejects(
+    () =>
+      fetchPinnedModuleNetworkUrl('https://evil-rebind.example.org/secret', {
+        lookupFn: async () => [{ address: '127.0.0.1', family: 4 }],
+      }),
+    /локальн|приватн/i,
+  );
+});
+
 
 
 

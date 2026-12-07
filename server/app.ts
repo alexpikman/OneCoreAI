@@ -1502,7 +1502,11 @@ export function createApiApp(
       const statusCode =
         message.includes('не найден')
           ? 404
-          : message.includes('зависит') || message.includes('зависимость') || message.includes('сторонн')
+          : message.includes('зависит') ||
+              message.includes('зависимость') ||
+              message.includes('сторонн') ||
+              message.includes('Не удалось включить') ||
+              message.includes('Не удалось отключить')
             ? 409
             : 400;
       res.status(statusCode).json({ ok: false, error: message });
