@@ -1148,14 +1148,17 @@ export const CenterAgentPane: React.FC<CenterAgentPaneProps> = ({ onToggleInspec
                 (agentActivity !== 'idle' &&
                   (msg.diff?.status === 'pending' || msg.command?.status === 'running')),
             );
-            const activityTimestamps = messageActivityEvents
-              .map((event) => Date.parse(event.timestamp))
-              .filter(Number.isFinite);
-            const activityStartedAt = activityTimestamps.length ? Math.min(...activityTimestamps) : null;
-            const activityFinishedAt = activityTimestamps.length ? Math.max(...activityTimestamps) : null;
-            const activityDurationMs = activityStartedAt === null
-              ? 0
-              : Math.max(0, (isMessageActive ? Date.now() : activityFinishedAt ?? activityStartedAt) - activityStartedAt);
+            const activityStartedAt = messageActivityEvents.reduce((earliest, event) => {
+              const timestamp = Date.parse(event.timestamp);
+              return Number.isFinite(timestamp) ? Math.min(earliest, timestamp - (event.durationMs ?? 0)) : earliest;
+            }, Number.POSITIVE_INFINITY);
+            const activityFinishedAt = messageActivityEvents.reduce((latest, event) => {
+              const timestamp = Date.parse(event.timestamp);
+              return Number.isFinite(timestamp) ? Math.max(latest, timestamp) : latest;
+            }, 0);
+            const activityDurationMs = Number.isFinite(activityStartedAt)
+              ? Math.max(0, (isMessageActive ? Date.now() : activityFinishedAt) - activityStartedAt)
+              : 0;
             return (
               <div
                 key={msg.id}
@@ -1262,26 +1265,26 @@ export const CenterAgentPane: React.FC<CenterAgentPaneProps> = ({ onToggleInspec
                       <Activity className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400" />
                       <span className="font-semibold">Действия агента</span>
                       <span className="text-zinc-500">{messageActivityGroups.length}</span>
-                      <span className="ml-auto inline-flex items-center gap-1 font-mono tabular-nums text-[10px] text-zinc-500">
+                      <span title="Время выполнения ответа" className="ml-auto inline-flex items-center gap-1 font-mono tabular-nums text-[10px] text-zinc-500">
                         <Clock3 className="h-3 w-3" />
                         {formatActivityDuration(activityDurationMs)}
                       </span>
                       {isMessageActive &&
                         !messageActivityGroups.some((group) => group.status === 'failed' || group.status === 'cancelled') &&
                         messageActivityGroups.some((group) => group.status === 'running') && (
-                        <span className="ml-auto inline-flex items-center gap-1 text-blue-600 dark:text-blue-400">
+                        <span className="inline-flex items-center gap-1 text-blue-600 dark:text-blue-400">
                           <Radio className="h-3 w-3 animate-pulse" />
                           Выполняется
                         </span>
                       )}
                       {messageActivityEvents.some((event) => event.status === 'failed') && (
-                        <span className="ml-auto inline-flex items-center gap-1 text-red-600 dark:text-red-400">
+                        <span className="inline-flex items-center gap-1 text-red-600 dark:text-red-400">
                           <AlertCircle className="h-3 w-3" />
                           Есть ошибка
                         </span>
                       )}
                       {messageActivityEvents.some((event) => event.status === 'cancelled') && (
-                        <span className="ml-auto inline-flex items-center gap-1 text-zinc-500">
+                        <span className="inline-flex items-center gap-1 text-zinc-500">
                           <Square className="h-3 w-3" />
                           Отменено
                         </span>
