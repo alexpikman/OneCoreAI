@@ -25,7 +25,7 @@ const fields: { key: Exclude<keyof SystemConfig, 'unlimited'>; label: string; de
   { key: 'modelFallbackAttempts', label: 'Попытки переключения модели', description: 'Максимум моделей одного провайдера в одной цепочке запроса, включая исходную.', min: 1, max: 10, step: 1, unit: 'мод.' },
   { key: 'maxToolRounds', label: 'Максимум циклов инструментов', description: 'Сколько раз агент может запросить новый цикл инструментов.', min: 1, max: 20, step: 1, unit: 'циклов' },
   { key: 'maxToolCalls', label: 'Максимум вызовов инструментов', description: 'Общий предел инструментальных вызовов за одну операцию.', min: 1, max: 100, step: 1, unit: 'вызовов' },
-  { key: 'toolExecutionTimeoutMs', label: 'Лимит времени выполнения инструмента', description: 'Максимальное время выполнения одной команды, запущенной агентом или из терминала.', min: 1000, max: 600000, step: 1000, unit: 'мс' },
+  { key: 'toolExecutionTimeoutMs', label: 'Лимит времени выполнения инструмента', description: 'Максимальное время выполнения команды терминала или Git-операции, запущенной агентом или из панели проекта.', min: 1000, max: 600000, step: 1000, unit: 'мс' },
 ];
 
 const Metric: React.FC<{ label: string; value: string | number }> = ({ label, value }) => (
