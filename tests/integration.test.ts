@@ -1861,6 +1861,7 @@ test('agent router distinguishes chat from browser, project, and terminal work',
   assert.equal(isClearlyGeneralChatPrompt('Что такое DNS в нашем приложении?'), false);
   assert.equal(isClearlyGeneralChatPrompt('Как работает авторизация в проекте?'), false);
   assert.equal(isClearlyGeneralChatPrompt('А почему так происходит?'), false);
+  assert.equal(isClearlyGeneralChatPrompt('Почему так происходит?'), false);
   assert.deepEqual(routeAgentPrompt('Найди в интернете свежие новости о TypeScript'), {
     kind: 'browser',
     browserAction: 'search',
