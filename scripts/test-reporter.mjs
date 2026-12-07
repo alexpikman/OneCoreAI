@@ -320,7 +320,7 @@ export default class OneCoreTestReporter extends Transform {
       `ВРЕМЯ: ${duration}`,
     ];
     this.push(`\n${summary.join('  │  ')}\n`);
-    this.push(`УПАВШИЕ ТЕСТЫ: ${this.#failedTestNumbers.length ? this.#failedTestNumbers.join(', ') : 'нет}\n`);
+
 
     if (this.#failedTests.length) {
       const numberWidth = 5;
