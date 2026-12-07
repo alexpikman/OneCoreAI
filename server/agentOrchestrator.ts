@@ -2807,6 +2807,14 @@ export async function executeGeneralAgentTask(input: {
         compactedAnyRound = true;
       }
     }
+    const preflightPromptTokens = estimateChatMessagesTokens(messages, activeToolTokens);
+    if (preflightPromptTokens > promptBudgetTokens) {
+      throw new ContextSizeExceededError(
+        `После автоматического сжатия запрос всё ещё превышает безопасный бюджет: ${preflightPromptTokens} оценочных токенов при бюджете ${promptBudgetTokens} и окне ${configuredContextSize}. Увеличьте окно модели или сократите контекст.`,
+        preflightPromptTokens,
+        configuredContextSize,
+      );
+    }
 
     const headers: Record<string, string> = {
       'Content-Type': 'application/json',
