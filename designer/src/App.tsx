@@ -45,7 +45,6 @@ function normalizeApiUrl(value: string): string {
 
 export default function App() {
   const [apiBaseUrl, setApiBaseUrl] = useState('http://127.0.0.1:3000');
-  const [pairingCode, setPairingCode] = useState('');
   const [connection, setConnection] = useState<Connection | null>(null);
   const [configuration, setConfiguration] = useState<ConfigurationDocument | null>(null);
   const [history, setHistory] = useState<ConfigurationDocument[]>([]);
@@ -195,13 +194,9 @@ export default function App() {
     setNotice('');
     try {
       const normalizedUrl = normalizeApiUrl(apiBaseUrl);
-      if (!/^\d{8}$/.test(pairingCode.trim())) {
-        throw new Error('Введите восьмизначный код подключения');
-      }
       const response = await fetch(new URL('/api/designer/session', normalizedUrl), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ code: pairingCode.trim() }),
       });
       const data = await readApiResponse(response);
       if (!response.ok || !data.ok || !data.token) {
@@ -210,7 +205,6 @@ export default function App() {
       const nextConnection = { apiBaseUrl: normalizedUrl, token: data.token };
       await loadConfiguration(nextConnection);
       setConnection(nextConnection);
-      setPairingCode('');
       setNotice('Designer подключён к OneCoreAI. Сессия хранится только в памяти приложения.');
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Ошибка подключения');
@@ -482,7 +476,7 @@ export default function App() {
           <section className="max-w-xl rounded-2xl border border-zinc-200 bg-white p-6 shadow-sm dark:border-zinc-800 dark:bg-zinc-900">
             <h2 className="text-lg font-semibold">Подключение к OneCoreAI</h2>
             <p className="mt-2 text-sm leading-6 text-zinc-600 dark:text-zinc-400">
-              В OneCoreAI откройте «Безопасность» → «OneCore Designer» и создайте одноразовый код. Код действует две минуты и используется один раз.
+              Укажите адрес локального API OneCoreAI и подключитесь напрямую.
             </p>
             <form className="mt-6 space-y-4" onSubmit={connect}>
               <label className="block space-y-2">
@@ -495,21 +489,9 @@ export default function App() {
                   spellCheck={false}
                 />
               </label>
-              <label className="block space-y-2">
-                <span className="text-xs font-medium text-zinc-600 dark:text-zinc-400">Одноразовый код</span>
-                <input
-                  className="h-12 w-full rounded-lg border border-zinc-300 bg-white px-3 font-mono text-xl tracking-[0.3em] outline-none focus:border-blue-500 dark:border-zinc-700 dark:bg-zinc-950"
-                  value={pairingCode}
-                  onChange={(event) => setPairingCode(event.target.value.replace(/\D/g, '').slice(0, 8))}
-                  inputMode="numeric"
-                  autoComplete="one-time-code"
-                  placeholder="00000000"
-                  maxLength={8}
-                />
-              </label>
-              <button
+Designer code input              <button
                 type="submit"
-                disabled={busy || pairingCode.length !== 8}
+                disabled={busy}
                 className="h-10 rounded-lg bg-blue-600 px-4 text-sm font-medium text-white hover:bg-blue-500 disabled:cursor-not-allowed disabled:opacity-50"
               >
                 {busy ? 'Подключение…' : 'Подключить Designer'}

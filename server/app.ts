@@ -345,11 +345,7 @@ export function createApiApp(
   const designerDevOrigins = new Set(['http://127.0.0.1:4174']);
   const loopbackHosts = new Set(['localhost', '127.0.0.1', '::1']);
   const apiSessions = new Map<string, { expiresAt: number; scope: 'full' | 'designer' }>();
-  const designerPairingCodes = new Map<string, number>();
-  const designerPairingAttempts = new Map<string, { count: number; resetAt: number }>();
   const API_SESSION_TTL_MS = 12 * 60 * 60 * 1000;
-  const DESIGNER_PAIRING_TTL_MS = 2 * 60 * 1000;
-  const DESIGNER_PAIRING_MAX_ATTEMPTS = 5;
   const configuredApiToken = process.env.ONECORE_API_TOKEN?.trim() || undefined;
   const approvalTickets = createApprovalTicketRegistry();
   const hashApprovalAction = (req: express.Request): string => {
@@ -691,12 +687,6 @@ export function createApiApp(
       return {
         title: 'Отозвать API-ключ внешнего OpenAI-шлюза',
         details: [`Ключ ID: ${normalizeApprovalResource(gatewayRevokeMatch[1])}`],
-      };
-    }
-    if (req.path === '/api/designer/pairing') {
-      return {
-        title: 'Подключить OneCore Designer',
-        details: ['Будет создан одноразовый код подключения с ограниченным сроком действия'],
       };
     }
     if (req.path === '/api/designer/configuration/apply') {
@@ -1153,30 +1143,8 @@ export function createApiApp(
       return;
     }
 
-    const clientKey = req.ip || req.socket.remoteAddress || 'unknown';
-    const now = Date.now();
-    const attempts = designerPairingAttempts.get(clientKey);
-    if (attempts && attempts.resetAt > now && attempts.count >= DESIGNER_PAIRING_MAX_ATTEMPTS) {
-      res.status(429).json({ ok: false, error: 'Превышен лимит попыток подключения Designer' });
-      return;
-    }
-
-    const code = typeof req.body?.code === 'string' ? req.body.code.trim() : '';
-    const codeHash = /^\d{8}$/.test(code) ? hashApiSession(code) : '';
-    const expiresAt = codeHash ? designerPairingCodes.get(codeHash) : undefined;
-    if (!expiresAt || expiresAt <= now) {
-      if (codeHash) designerPairingCodes.delete(codeHash);
-      const nextAttempts = attempts && attempts.resetAt > now
-        ? { count: attempts.count + 1, resetAt: attempts.resetAt }
-        : { count: 1, resetAt: now + DESIGNER_PAIRING_TTL_MS };
-      designerPairingAttempts.set(clientKey, nextAttempts);
-      res.status(401).json({ ok: false, error: 'Код подключения недействителен или истёк' });
-      return;
-    }
-
-    designerPairingCodes.delete(codeHash);
-    designerPairingAttempts.delete(clientKey);
     const token = crypto.randomBytes(32).toString('base64url');
+    const now = Date.now();
     const sessionExpiresAt = now + API_SESSION_TTL_MS;
     apiSessions.set(hashApiSession(token), { expiresAt: sessionExpiresAt, scope: 'designer' });
     while (apiSessions.size > 256) {
@@ -2458,31 +2426,6 @@ export function createApiApp(
     }
     throw new Error('Укажите область global либо project с projectId');
   };
-
-  app.post('/api/designer/pairing', (req, res) => {
-    if (!requireSideEffectApproval(req, res, 'configuration.pair', 'designer-pairing')) return;
-    const now = Date.now();
-    for (const [codeHash, expiresAt] of designerPairingCodes) {
-      if (expiresAt <= now) designerPairingCodes.delete(codeHash);
-    }
-
-    let code = '';
-    let codeHash = '';
-    do {
-      code = crypto.randomInt(0, 100000000).toString().padStart(8, '0');
-      codeHash = hashApiSession(code);
-    } while (designerPairingCodes.has(codeHash));
-
-    const expiresAt = now + DESIGNER_PAIRING_TTL_MS;
-    designerPairingCodes.set(codeHash, expiresAt);
-    res.setHeader('Cache-Control', 'no-store');
-    res.json({
-      ok: true,
-      code,
-      apiBaseUrl: `http://127.0.0.1:${req.socket.localPort}`,
-      expiresAt: new Date(expiresAt).toISOString(),
-    });
-  });
 
   app.get('/api/designer/registry', (_req, res) => {
     const registryValidation = validateBuiltInComponentRegistry();

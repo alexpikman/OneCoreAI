@@ -1703,31 +1703,9 @@ test('local API accepts only the native configured token when one is set', async
     });
     assert.equal(validToken.status, 200);
 
-    const pairingTicket = await prepareApprovalTicket('/api/designer/pairing', {
-      method: 'POST',
-      body: JSON.stringify({}),
-    }, {
-      baseUrl,
-      token,
-      origin: new URL(baseUrl).origin,
-    });
-    const pairingResponse = await fetch(`${baseUrl}/api/designer/pairing`, {
-      method: 'POST',
-      headers: {
-        Origin: new URL(baseUrl).origin,
-        Authorization: `Bearer ${token}`,
-        'Content-Type': 'application/json',
-        'X-OneCore-Approval-Ticket': pairingTicket,
-      },
-      body: JSON.stringify({}),
-    });
-    assert.equal(pairingResponse.status, 200);
-    const pairing = await pairingResponse.json() as { code: string };
-
     const designerSessionResponse = await fetch(`${baseUrl}/api/designer/session`, {
       method: 'POST',
       headers: { Origin: 'tauri://localhost', 'Content-Type': 'application/json' },
-      body: JSON.stringify({ code: pairing.code }),
     });
     assert.equal(designerSessionResponse.status, 200);
     const designerSession = await designerSessionResponse.json() as { token: string };
@@ -4566,40 +4544,21 @@ test('Designer configuration API requires approval and exposes revision history 
 });
 
 
-test('Designer pairing issues a one-time desktop session only after explicit approval', async () => {
-  const denied = await jsonReq<{ ok: boolean }>('/api/designer/pairing', { method: 'POST', body: JSON.stringify({}) });
-  assert.equal(denied.status, 403);
-
-  const pairing = await jsonReqApproved<{
-    ok: boolean;
-    code: string;
-    apiBaseUrl: string;
-    expiresAt: string;
-  }>('/api/designer/pairing', 'configuration.pair', 'designer-pairing', {
-    method: 'POST',
-    body: JSON.stringify({}),
-  });
-  assert.equal(pairing.status, 200);
-  assert.match(pairing.data.code, /^\d{8}$/);
-  assert.match(pairing.data.apiBaseUrl, /^http:\/\/127\.0\.0\.1:\d+$/);
-  assert.ok(Date.parse(pairing.data.expiresAt) > Date.now());
-
-  const invalid = await fetch(`${apiBaseUrl}/api/designer/session`, {
-    method: 'POST',
-    headers: { Origin: 'tauri://localhost', 'Content-Type': 'application/json' },
-    body: JSON.stringify({ code: 'not-a-code' }),
-  });
-  assert.equal(invalid.status, 401);
-
+test('Designer creates a scoped desktop session without a pairing code', async () => {
   const connected = await fetch(`${apiBaseUrl}/api/designer/session`, {
     method: 'POST',
     headers: { Origin: 'tauri://localhost', 'Content-Type': 'application/json' },
-    body: JSON.stringify({ code: pairing.data.code }),
   });
   assert.equal(connected.status, 200);
   const session = await connected.json() as { ok: boolean; token: string; expiresAt: string };
   assert.equal(session.ok, true);
   assert.ok(session.token.length >= 40);
+
+  const untrustedConnection = await fetch(`${apiBaseUrl}/api/designer/session`, {
+    method: 'POST',
+    headers: { Origin: 'https://attacker.example', 'Content-Type': 'application/json' },
+  });
+  assert.equal(untrustedConnection.status, 403);
 
   const authenticated = await fetch(`${apiBaseUrl}/api/designer/configuration?scope=global`, {
     headers: { Origin: 'tauri://localhost', Authorization: `Bearer ${session.token}` },
@@ -4751,22 +4710,7 @@ test('Designer pairing issues a one-time desktop session only after explicit app
   });
   assert.equal(outsideDesigner.status, 403);
 
-  const cannotCreatePairing = await fetch(`${apiBaseUrl}/api/designer/pairing`, {
-    method: 'POST',
-    headers: {
-      Origin: 'tauri://localhost',
-      Authorization: `Bearer ${session.token}`,
-    },
-    body: JSON.stringify({}),
-  });
-  assert.equal(cannotCreatePairing.status, 403);
 
-  const reused = await fetch(`${apiBaseUrl}/api/designer/session`, {
-    method: 'POST',
-    headers: { Origin: 'tauri://localhost', 'Content-Type': 'application/json' },
-    body: JSON.stringify({ code: pairing.data.code }),
-  });
-  assert.equal(reused.status, 401);
 });
 
 
@@ -12161,19 +12105,12 @@ test('built-in modules HTTP API handles lifecycle enable/disable, 503 route gate
     assert.equal(restoredNotes.data.ok, true);
 
     // Designer scope token CANNOT access /api/modules*
-    const pairingRes = await jsonReqApproved<{ ok: boolean; code: string }>(
-      '/api/designer/pairing',
-      'configuration.pair',
-      'designer-pairing',
-      { method: 'POST', body: JSON.stringify({}) },
-    );
-    assert.equal(pairingRes.status, 200);
     const designerSessRes = await fetch(`${apiBaseUrl}/api/designer/session`, {
       method: 'POST',
       headers: { Origin: 'tauri://localhost', 'Content-Type': 'application/json' },
-      body: JSON.stringify({ code: pairingRes.data.code }),
     });
     const designerSess = (await designerSessRes.json()) as { token: string };
+
     assert.equal(designerSessRes.status, 200);
 
     const designerModulesRes = await jsonReqWithOptions<{ ok: boolean }>(
