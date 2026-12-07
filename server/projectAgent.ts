@@ -201,13 +201,16 @@ export function rollbackProjectCheckpoint(projectId: string, checkpointId: strin
     for (const file of listProjectFiles(projectId)) {
       if (file.path.startsWith('@info-') || snapshotPaths.has(file.path) || file.sizeBytes > 2 * 1024 * 1024) continue;
       const fullPath = safeResolveInside(project.folderPath, file.path);
+      let bytes: Buffer;
       try {
-        const bytes = fs.readFileSync(fullPath);
-        if (!bytes.includes(0) && Buffer.from(bytes.toString('utf-8'), 'utf-8').equals(bytes)) {
-          fs.unlinkSync(fullPath);
-        }
+        bytes = fs.readFileSync(fullPath);
       } catch {
-        // Preserve files that cannot be safely inspected or removed.
+        continue;
+      }
+      if (!bytes.includes(0) && Buffer.from(bytes.toString('utf-8'), 'utf-8').equals(bytes)) {
+        fs.unlinkSync(fullPath);
+        const removalVerification = verifyFileRemoved(fullPath);
+        if (!removalVerification.verified) throw new Error(`Не удалось удалить файл ${file.path} при восстановлении контрольной точки.`);
       }
     }
     for (const [relativePath, content] of Object.entries(checkpoint.filesSnapshot)) {
