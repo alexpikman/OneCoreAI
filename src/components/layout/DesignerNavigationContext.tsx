@@ -1,6 +1,12 @@
-import { createContext, useContext, useEffect, useState, type ReactNode } from 'react';
-import { NAV_GROUPS, type NavigationGroup, type NavigationItem } from '../../data/appNavigation';
+import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
+import {
+  filterDisabledModuleNavigationGroups,
+  NAV_GROUPS,
+  type NavigationGroup,
+  type NavigationItem,
+} from '../../data/appNavigation';
 import { migrateNavigationLayout, resolveNavigationLayout } from '../../data/navigationLayout';
+import { useModuleSystemStatus } from '../../modules/moduleStatusClient';
 import { apiFetch } from '../../utils/apiFetch';
 
 const NavigationGroupsContext = createContext<readonly NavigationGroup[]>(NAV_GROUPS);
@@ -40,7 +46,8 @@ function resolveNavigationGroups(layout: unknown): NavigationGroup[] {
 }
 
 export function DesignerNavigationProvider({ children }: { children: ReactNode }) {
-  const [groups, setGroups] = useState<readonly NavigationGroup[]>(NAV_GROUPS);
+  const [baseGroups, setBaseGroups] = useState<readonly NavigationGroup[]>(NAV_GROUPS);
+  const moduleStatus = useModuleSystemStatus();
 
   useEffect(() => {
     let active = true;
@@ -66,17 +73,17 @@ export function DesignerNavigationProvider({ children }: { children: ReactNode }
           const layout = data.configuration?.config?.navigation;
           const nextGroups = layout ? resolveNavigationGroups(layout) : NAV_GROUPS;
           if (active && sequence === requestSequence) {
-            setGroups(nextGroups);
+            setBaseGroups(nextGroups);
             hasLoadedConfiguration = true;
           }
         } catch {
-          if (active && sequence === requestSequence && !hasLoadedConfiguration) setGroups(NAV_GROUPS);
+          if (active && sequence === requestSequence && !hasLoadedConfiguration) setBaseGroups(NAV_GROUPS);
         }
       } else if (!hasLoadedConfiguration) {
-        setGroups(NAV_GROUPS);
+        setBaseGroups(NAV_GROUPS);
       }
 
-      if (themeResult.status !== 'fulfilled' || !themeResult.value.ok && themeResult.value.status !== 204) return;
+      if (themeResult.status !== 'fulfilled' || (!themeResult.value.ok && themeResult.value.status !== 204)) return;
       if (themeResult.value.status === 204) {
         themeLink?.remove();
         themeLink = null;
@@ -117,6 +124,11 @@ export function DesignerNavigationProvider({ children }: { children: ReactNode }
       if (themeObjectUrl) URL.revokeObjectURL(themeObjectUrl);
     };
   }, []);
+
+  const groups = useMemo(
+    () => filterDisabledModuleNavigationGroups(baseGroups, moduleStatus.disabledNavIds),
+    [baseGroups, moduleStatus.disabledNavIds],
+  );
 
   return (
     <NavigationGroupsContext.Provider value={groups}>

@@ -1,6 +1,10 @@
 import type {
-  ConfigContributionSpec, ModuleContributionAdapterEntry, ModuleContributionDiagnostic,
-  ModuleContributionAdapterStatus, ModulePermission, RegisteredModuleRecord,
+  ConfigContributionSpec,
+  ModuleContributionAdapterEntry,
+  ModuleContributionAdapterStatus,
+  ModuleContributionDiagnostic,
+  ModulePermission,
+  RegisteredModuleRecord,
 } from '../../modules/sdk';
 import type { ConfigurationDocument, ConfigurationObject, ConfigurationScope } from '../configurationEngine';
 import { applyModuleConfiguration, ensureModuleConfiguration, readModuleConfiguration } from '../configurationManager';
@@ -23,15 +27,43 @@ export interface ModuleContributionAdaptersOptions {
   connectedUiNavIds?: Iterable<string>;
   connectedServerKeys?: Iterable<string>;
   connectedToolNames?: Iterable<string>;
+  failedModuleIds?: Iterable<string>;
 }
 
 function moduleConfigScope(moduleId: string, namespace: string, namespaceVersion: number): ConfigurationScope {
   return { type: 'module', moduleId, namespace, namespaceVersion };
 }
 
+function validateConfigChangesAgainstSpec(spec: ConfigContributionSpec, changes: ConfigurationObject): void {
+  if (!changes || typeof changes !== 'object' || Array.isArray(changes)) {
+    throw new Error('Изменения конфигурации модуля должны быть JSON-объектом.');
+  }
+  const defaults = spec.defaults;
+  if (!defaults || typeof defaults !== 'object' || Array.isArray(defaults)) return;
+  for (const [key, value] of Object.entries(changes)) {
+    if (!(key in defaults)) {
+      throw new Error(`Поле конфигурации "${key}" не объявлено в схеме пространства "${spec.namespace}".`);
+    }
+    const defaultVal = defaults[key];
+    if (defaultVal !== null && defaultVal !== undefined && value !== null && value !== undefined) {
+      const expectedType = Array.isArray(defaultVal) ? 'array' : typeof defaultVal;
+      const actualType = Array.isArray(value) ? 'array' : typeof value;
+      if (expectedType !== actualType) {
+        throw new Error(
+          `Поле конфигурации "${key}" ожидает тип ${expectedType}, получено ${actualType}.`,
+        );
+      }
+    }
+  }
+}
+
 export class ModuleContributionAdapters {
   private snapshot: ModuleContributionAdapterSnapshot = {
-    ui: [], server: [], tools: [], config: [], diagnostics: [],
+    ui: [],
+    server: [],
+    tools: [],
+    config: [],
+    diagnostics: [],
   };
 
   constructor(
@@ -39,7 +71,11 @@ export class ModuleContributionAdapters {
     private readonly options: ModuleContributionAdaptersOptions = {},
   ) {}
 
-  async initialize(): Promise<ModuleContributionAdapterSnapshot> {
+  async initialize(overrideOptions?: Partial<ModuleContributionAdaptersOptions>): Promise<ModuleContributionAdapterSnapshot> {
+    const mergedOptions: ModuleContributionAdaptersOptions = {
+      ...this.options,
+      ...overrideOptions,
+    };
     const ui: ModuleContributionAdapterSnapshot['ui'] = [];
     const server: ModuleContributionAdapterSnapshot['server'] = [];
     const tools: ModuleContributionAdapterSnapshot['tools'] = [];
@@ -49,9 +85,10 @@ export class ModuleContributionAdapters {
     const claimedNavigationIds = new Set<string>();
     const uiRoutes = new Set<string>();
     const serverRoutes = new Set<string>();
-    const connectedUiNavIds = new Set(this.options.connectedUiNavIds ?? []);
-    const connectedServerKeys = new Set(this.options.connectedServerKeys ?? []);
-    const connectedToolNames = new Set(this.options.connectedToolNames ?? []);
+    const connectedUiNavIds = new Set(mergedOptions.connectedUiNavIds ?? []);
+    const connectedServerKeys = new Set(mergedOptions.connectedServerKeys ?? []);
+    const connectedToolNames = new Set(mergedOptions.connectedToolNames ?? []);
+    const failedModuleIds = new Set(mergedOptions.failedModuleIds ?? []);
 
     const addDiagnostic = (
       record: RegisteredModuleRecord,
@@ -64,11 +101,16 @@ export class ModuleContributionAdapters {
     for (const record of this.registry.listModules()) {
       const moduleId = record.manifest.id;
       const isBuiltin = record.manifest.kind === 'builtin';
+      const moduleFailed = record.status === 'failed' || failedModuleIds.has(moduleId);
       const grants = new Set<ModulePermission>(record.grantedPermissions ?? []);
 
       for (const spec of record.manifest.contributions.ui ?? []) {
         const contributionId = spec.id;
         const runtimeKey = `${moduleId}.${spec.id}`;
+        if (moduleFailed) {
+          ui.push({ moduleId, kind: record.manifest.kind, spec, contributionId, runtimeKey, status: 'failed' });
+          continue;
+        }
         if (!grants.has('ui.navigation')) {
           ui.push({ moduleId, kind: record.manifest.kind, spec, contributionId, runtimeKey, status: 'blocked' });
           addDiagnostic(record, 'ui', contributionId, 'PERMISSION_NOT_GRANTED', 'Требуется разрешение ui.navigation.');
@@ -96,6 +138,10 @@ export class ModuleContributionAdapters {
       for (const spec of record.manifest.contributions.server ?? []) {
         const contributionId = spec.id;
         const runtimeKey = `${moduleId}.${spec.id}`;
+        if (moduleFailed) {
+          server.push({ moduleId, kind: record.manifest.kind, spec, contributionId, runtimeKey, status: 'failed' });
+          continue;
+        }
         if (!grants.has('server.routes')) {
           server.push({ moduleId, kind: record.manifest.kind, spec, contributionId, runtimeKey, status: 'blocked' });
           addDiagnostic(record, 'server', contributionId, 'PERMISSION_NOT_GRANTED', 'Требуется разрешение server.routes.');
@@ -104,7 +150,13 @@ export class ModuleContributionAdapters {
         const conflicts = spec.methods.filter((method) => serverRoutes.has(`${method}:${spec.basePath}`));
         if (conflicts.length > 0) {
           server.push({ moduleId, kind: record.manifest.kind, spec, contributionId, runtimeKey, status: 'failed' });
-          addDiagnostic(record, 'server', contributionId, 'SERVER_ROUTE_CONFLICT', `Маршрут ${spec.basePath} конфликтует по методам: ${conflicts.join(', ')}.`);
+          addDiagnostic(
+            record,
+            'server',
+            contributionId,
+            'SERVER_ROUTE_CONFLICT',
+            `Маршрут ${spec.basePath} конфликтует по методам: ${conflicts.join(', ')}.`,
+          );
           continue;
         }
         for (const method of spec.methods) serverRoutes.add(`${method}:${spec.basePath}`);
@@ -118,6 +170,10 @@ export class ModuleContributionAdapters {
       for (const spec of record.manifest.contributions.tools ?? []) {
         const contributionId = spec.name;
         const runtimeKey = `${moduleId}.${spec.name}`;
+        if (moduleFailed) {
+          tools.push({ moduleId, kind: record.manifest.kind, spec, contributionId, runtimeKey, status: 'failed' });
+          continue;
+        }
         const hasToolPermissions = grants.has('agent.tools') && (!spec.permissionKey || grants.has(spec.permissionKey));
         const status: ModuleContributionAdapterStatus = !hasToolPermissions
           ? 'blocked'
@@ -134,9 +190,19 @@ export class ModuleContributionAdapters {
       for (const spec of record.manifest.contributions.config ?? []) {
         const contributionId = spec.namespace;
         const runtimeKey = `${moduleId}:${spec.namespace}`;
+        if (moduleFailed) {
+          config.push({ moduleId, kind: record.manifest.kind, spec, contributionId, runtimeKey, status: 'failed' });
+          continue;
+        }
         if (!grants.has('configuration.read')) {
           config.push({ moduleId, kind: record.manifest.kind, spec, contributionId, runtimeKey, status: 'blocked' });
-          addDiagnostic(record, 'config', contributionId, 'PERMISSION_NOT_GRANTED', 'Для доступа к пространству конфигурации требуется configuration.read.');
+          addDiagnostic(
+            record,
+            'config',
+            contributionId,
+            'PERMISSION_NOT_GRANTED',
+            'Для доступа к пространству конфигурации требуется configuration.read.',
+          );
           continue;
         }
         try {
@@ -147,7 +213,13 @@ export class ModuleContributionAdapters {
           config.push({ moduleId, kind: record.manifest.kind, spec, contributionId, runtimeKey, status: 'connected' });
         } catch (error) {
           config.push({ moduleId, kind: record.manifest.kind, spec, contributionId, runtimeKey, status: 'failed' });
-          addDiagnostic(record, 'config', contributionId, 'CONFIGURATION_INITIALIZATION_FAILED', error instanceof Error ? error.message : String(error));
+          addDiagnostic(
+            record,
+            'config',
+            contributionId,
+            'CONFIGURATION_INITIALIZATION_FAILED',
+            error instanceof Error ? error.message : String(error),
+          );
         }
       }
     }
@@ -168,7 +240,9 @@ export class ModuleContributionAdapters {
 
   readConfiguration(moduleId: string, namespace: string): ConfigurationDocument | null {
     const record = this.registry.getModule(moduleId);
-    if (!record) throw new Error(`Модуль "${moduleId}" не зарегистрирован`);
+    if (!record || (record.status !== 'active' && record.status !== 'registered')) {
+      throw new Error(`Модуль "${moduleId}" не активен или отключён`);
+    }
     if (!(record.grantedPermissions ?? []).includes('configuration.read')) {
       throw new Error('Модулю не выдано разрешение configuration.read');
     }
@@ -184,7 +258,9 @@ export class ModuleContributionAdapters {
     expectedRevision: number,
   ): Promise<ConfigurationDocument> {
     const record = this.registry.getModule(moduleId);
-    if (!record) throw new Error(`Модуль "${moduleId}" не зарегистрирован`);
+    if (!record || (record.status !== 'active' && record.status !== 'registered')) {
+      throw new Error(`Модуль "${moduleId}" не активен или отключён`);
+    }
     if (!(record.grantedPermissions ?? []).includes('configuration.write')) {
       throw new Error('Модулю не выдано разрешение configuration.write');
     }
@@ -193,6 +269,7 @@ export class ModuleContributionAdapters {
     }
     const spec = this.assertConfigNamespace(record, namespace);
     this.assertConfigConnected(moduleId, namespace);
+    validateConfigChangesAgainstSpec(spec, changes);
     return applyModuleConfiguration(moduleConfigScope(moduleId, namespace, spec.schemaVersion), changes, expectedRevision);
   }
 

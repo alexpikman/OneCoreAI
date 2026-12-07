@@ -9,6 +9,7 @@ export interface RegisteredModuleRecord {
   rootDir: string;
   status: ModuleStatus;
   grantedPermissions?: ModulePermission[];
+  initializedAt?: string;
   error?: string;
 }
 export interface ContributionEntry<TSpec> {

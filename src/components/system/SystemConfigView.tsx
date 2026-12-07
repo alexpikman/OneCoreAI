@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { Activity, RefreshCw, RotateCcw } from 'lucide-react';
 import { DEFAULT_SYSTEM_CONFIG, type SystemConfig } from '../../data/systemConfig';
-import { useOneCoreStore } from '../../store/useOneCoreStore';
+import { useSystemFacade } from '../../store/facades';
 import { apiFetch } from '../../utils/apiFetch';
 
 interface ModelMetrics {
@@ -36,8 +36,7 @@ const Metric: React.FC<{ label: string; value: string | number }> = ({ label, va
 );
 
 export const SystemConfigView: React.FC = () => {
-  const systemConfig = useOneCoreStore((state) => state.systemConfig);
-  const updateSystemConfig = useOneCoreStore((state) => state.updateSystemConfig);
+  const { systemConfig, updateSystemConfig } = useSystemFacade();
   const [metrics, setMetrics] = useState<ModelMetrics | null>(null);
   const [metricsError, setMetricsError] = useState('');
   const [metricsLoading, setMetricsLoading] = useState(false);

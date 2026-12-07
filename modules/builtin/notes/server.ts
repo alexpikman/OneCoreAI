@@ -1,3 +1,4 @@
+import type { BuiltinModuleToolDefinition } from '../../sdk';
 import type { ServerModuleRouteContext } from '../../../server/module-system/moduleRouteAdapter';
 import { createNote, deleteNote, listNotes, updateNote } from '../../../server/notesManager';
 
@@ -46,3 +47,34 @@ export function registerNotesRoutes(ctx: ServerModuleRouteContext): void {
     }
   });
 }
+
+export const notesModuleTools: BuiltinModuleToolDefinition[] = [
+  {
+    name: 'notes_list',
+    readOnly: true,
+    execute: (args) => {
+      const rawLimit = typeof args.limit === 'number' ? args.limit : 25;
+      const limit = Math.max(1, Math.min(100, Math.floor(rawLimit)));
+      const notes = listNotes()
+        .slice(0, limit)
+        .map((note) => ({
+          id: note.id,
+          title: note.title,
+          updatedAt: note.updatedAt,
+          preview: note.content.slice(0, 400),
+        }));
+      return { ok: true, count: notes.length, notes };
+    },
+  },
+  {
+    name: 'notes_create',
+    readOnly: false,
+    execute: (args) => {
+      const note = createNote({
+        title: typeof args.title === 'string' ? args.title : '',
+        content: typeof args.content === 'string' ? args.content : '',
+      });
+      return { ok: true, note };
+    },
+  },
+];

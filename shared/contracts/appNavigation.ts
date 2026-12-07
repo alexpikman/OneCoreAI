@@ -242,6 +242,7 @@ export const NAV_GROUPS: NavigationGroup[] = [
           { id: 'sub-system-install', label: 'Установка приложения', icon: 'download', tab: 'system', systemSection: 'installation' },
           { id: 'sub-system-ai', label: 'AI и диагностика', icon: 'cpu', tab: 'system', systemSection: 'ai-config' },
           { id: 'sub-system-tokens', label: 'Токены и контекст', icon: 'clipboard', tab: 'system', systemSection: 'tokens' },
+          { id: 'sub-system-modules', label: 'Модули', icon: 'puzzle', tab: 'system', systemSection: 'modules' },
         ],
       },
       { id: 'updates', label: 'Обновления', icon: 'refresh', tab: 'settings', section: 'updates' },
@@ -367,6 +368,29 @@ export const NAV_GROUPS: NavigationGroup[] = [
     ],
   },
 ];
+
+export const BUILTIN_MODULE_NAV_BINDINGS: ReadonlyArray<{ moduleId: string; navId: string }> = [
+  { moduleId: 'terminal', navId: 'terminal' },
+  { moduleId: 'browser', navId: 'browser' },
+  { moduleId: 'notes', navId: 'notes' },
+];
+
+export function filterDisabledModuleNavigationGroups(
+  groups: readonly NavigationGroup[],
+  disabledNavIds: ReadonlySet<string>,
+): NavigationGroup[] {
+  if (disabledNavIds.size === 0) {
+    return groups.map((group) => ({ ...group, items: [...group.items] }));
+  }
+  const result: NavigationGroup[] = [];
+  for (const group of groups) {
+    const items = group.items.filter((item) => !disabledNavIds.has(item.id));
+    if (items.length > 0) {
+      result.push({ ...group, items });
+    }
+  }
+  return result;
+}
 
 export function getActiveNavigationGroupId(
   activeTab: AppTab,

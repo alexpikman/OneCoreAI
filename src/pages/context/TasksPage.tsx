@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Check, ListTodo, Pencil, Plus, Search, Trash2, X } from 'lucide-react';
-import { useOneCoreStore } from '../../store/useOneCoreStore';
+import { useProjectsFacade } from '../../store/facades';
 import type { ProjectTask, ProjectTaskStatus } from '../../types/onecore';
 import { apiFetch } from '../../utils/apiFetch';
 import { cn } from '../../utils/cn';
@@ -36,7 +36,7 @@ export const TasksPage: React.FC<TasksPageProps> = ({
   onProjectFilterChange,
   onProjectCountChange,
 }) => {
-  const { projects, activeProjectId, projectsLoading } = useOneCoreStore();
+  const { projects, activeProjectId, projectsLoading } = useProjectsFacade();
   const [tasks, setTasks] = useState<TaskWithProject[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);

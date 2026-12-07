@@ -1,3 +1,4 @@
+import type { BuiltinModuleToolDefinition } from '../../sdk';
 import { readPublicWebPage, searchPublicWeb } from '../../../server/browserTools';
 import type { ServerModuleRouteContext } from '../../../server/module-system/moduleRouteAdapter';
 
@@ -178,3 +179,37 @@ export function registerBrowserRoutes(ctx: ServerModuleRouteContext): void {
     }
   });
 }
+
+export const browserModuleTools: BuiltinModuleToolDefinition[] = [
+  {
+    name: 'browser_search',
+    readOnly: true,
+    requiresConfirmation: true,
+    approvalRuleId: 'browser.network',
+    approvalRuleTitleRu: 'Браузер: публичный веб-поиск',
+    approvalRuleTitleEn: 'Browser: public web search',
+    approvalDescriptionRu: 'Выполнение публичного поискового запроса в интернете требует подтверждения.',
+    approvalDescriptionEn: 'Public web search requires explicit user confirmation.',
+    execute: async (args) => {
+      const query = typeof args.query === 'string' ? args.query : '';
+      const results = await searchPublicWeb(query);
+      return { ok: true, count: results.length, results };
+    },
+  },
+  {
+    name: 'browser_read',
+    readOnly: true,
+    requiresConfirmation: true,
+    approvalRuleId: 'browser.network',
+    approvalRuleTitleRu: 'Браузер: чтение публичной страницы',
+    approvalRuleTitleEn: 'Browser: read public webpage',
+    approvalDescriptionRu: 'Загрузка содержимого публичной HTTPS-страницы требует подтверждения.',
+    approvalDescriptionEn: 'Reading a public HTTPS webpage requires explicit user confirmation.',
+    execute: async (args, context) => {
+      const url = typeof args.url === 'string' ? args.url : '';
+      await context.services.network.validateUrl(url);
+      const page = await readPublicWebPage(url);
+      return { ok: true, page };
+    },
+  },
+];

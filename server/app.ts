@@ -182,8 +182,18 @@ import {
 import { applyOccRecommendation, runOccDiagnostics } from './occ/occDiagnostics';
 import type { CustomSubagentBlueprint } from '../src/types/onecore';
 import { ensureOneCoreDirs, getStorageConfiguration, saveStorageConfiguration } from './paths';
-import { getModuleSystemSnapshot, mountBuiltinModuleRoutes } from './module-system';
-import { BUILTIN_SERVER_MODULES } from '../modules/builtin';
+import {
+  ensureModuleSystemReady,
+  getBuiltinModuleServices,
+  getModuleContributionAdapters,
+  getModuleSystemSnapshot,
+  isBuiltinModuleActive,
+  listBuiltinServerKeys,
+  markBuiltinModuleMountFailures,
+  mountBuiltinModuleRoutes,
+  setModuleEnabledAndReload,
+} from './module-system';
+import { BUILTIN_SERVER_MODULES, BUILTIN_UI_NAV_IDS } from '../modules/builtin';
 import type { BuiltinApprovalPreview } from '../modules/sdk';
 import { BUILTIN_NAVIGATION_ICON_IDS, getBuiltInComponentRegistry, validateBuiltInComponentRegistry } from '../shared/contracts/componentRegistry';
 import { createDefaultNavigationLayout, validateNavigationLayout } from '../shared/contracts/navigationLayout';
@@ -194,6 +204,7 @@ import {
   createConfigurationDocument,
   createConfigurationDraft,
   type ConfigurationDraft,
+  type ConfigurationObject,
   type ConfigurationScope,
 } from './configurationEngine';
 import {
@@ -313,6 +324,15 @@ export function createApiApp(
     process.env.NODE_ENV !== 'production' &&
     !browserDevBootstrapDisabled;
   const app = express();
+  const moduleInitPromise = ensureModuleSystemReady({
+    modulesDir: ensureOneCoreDirs().modulesDir,
+    builtinModules: BUILTIN_SERVER_MODULES,
+    connectedUiNavIds: BUILTIN_UI_NAV_IDS,
+    connectedServerKeys: listBuiltinServerKeys(BUILTIN_SERVER_MODULES),
+  }).catch((error) => {
+    console.error('[ModuleSystem] Failed to initialize module system:', error);
+    return undefined;
+  });
   recordAgentEvent({
     category: 'system',
     level: 'info',
@@ -843,6 +863,30 @@ export function createApiApp(
       return {
         title: 'Выполнить откат изменения One Core Construct',
         details: [`Запись истории ID: ${normalizeApprovalResource(occRollbackMatch[1])}`],
+      };
+    }
+    const moduleToggleMatch = req.path.match(/^\/api\/modules\/([^/]+)\/(enable|disable)$/);
+    if (moduleToggleMatch) {
+      const targetModuleId = normalizeApprovalResource(decodeURIComponent(moduleToggleMatch[1]));
+      const enableTarget = moduleToggleMatch[2] === 'enable';
+      return {
+        title: enableTarget ? 'Включить встроенный модуль' : 'Отключить встроенный модуль',
+        details: [
+          `Модуль: ${targetModuleId}`,
+          enableTarget
+            ? 'Будут активированы UI, серверные маршруты, инструменты и конфигурация модуля'
+            : 'UI, серверные маршруты и инструменты модуля будут отключены без удаления пользовательских данных',
+        ],
+      };
+    }
+    const moduleConfigMatch = req.path.match(/^\/api\/modules\/([^/]+)\/config\/([^/]+)$/);
+    if (moduleConfigMatch && req.method === 'PATCH') {
+      return {
+        title: 'Изменить конфигурацию модуля',
+        details: [
+          `Модуль: ${normalizeApprovalResource(decodeURIComponent(moduleConfigMatch[1]))}`,
+          `Пространство настроек: ${normalizeApprovalResource(decodeURIComponent(moduleConfigMatch[2]))}`,
+        ],
       };
     }
     for (const previewHandler of moduleApprovalPreviewHandlers) {
@@ -1424,13 +1468,124 @@ export function createApiApp(
     }
   });
 
-  app.get('/api/modules', (_req, res) => {
+  app.get('/api/modules', async (_req, res) => {
+    await moduleInitPromise;
     res.setHeader('Cache-Control', 'no-store');
     res.json({ ok: true, ...getModuleSystemSnapshot() });
   });
 
-  app.get('/api/tools/registry', (_req, res) => {
+  const handleModuleToggle = async (req: express.Request, res: express.Response, enabled: boolean) => {
+    const moduleId = String(req.params.id ?? '').trim();
+    if (!moduleId || !/^[a-z0-9][a-z0-9._-]{0,63}$/i.test(moduleId)) {
+      res.status(400).json({ ok: false, error: 'Некорректный идентификатор модуля.' });
+      return;
+    }
+    if (!requireSideEffectApproval(req, res, 'module.manage', `module:${moduleId}:${enabled ? 'enable' : 'disable'}`)) {
+      return;
+    }
     try {
+      await moduleInitPromise;
+      const result = await setModuleEnabledAndReload(moduleId, enabled);
+      recordAgentEvent({
+        category: 'system',
+        level: 'info',
+        status: 'completed',
+        title: enabled ? `Модуль «${moduleId}» включён` : `Модуль «${moduleId}» отключён`,
+        summary: `Состояние модуля "${moduleId}" изменено на ${enabled ? 'active' : 'disabled'}`,
+        source: 'module-system',
+        details: { moduleId, enabled },
+      });
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({ ok: true, ...result.snapshot });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Не удалось изменить состояние модуля.';
+      const statusCode =
+        message.includes('не найден')
+          ? 404
+          : message.includes('зависит') || message.includes('зависимость') || message.includes('сторонн')
+            ? 409
+            : 400;
+      res.status(statusCode).json({ ok: false, error: message });
+    }
+  };
+
+  app.post('/api/modules/:id/enable', (req, res) => {
+    void handleModuleToggle(req, res, true);
+  });
+
+  app.post('/api/modules/:id/disable', (req, res) => {
+    void handleModuleToggle(req, res, false);
+  });
+
+  app.get('/api/modules/:id/config/:namespace', async (req, res) => {
+    await moduleInitPromise;
+    const moduleId = String(req.params.id ?? '').trim();
+    const namespace = String(req.params.namespace ?? '').trim();
+    const adapters = getModuleContributionAdapters();
+    if (!adapters) {
+      res.status(503).json({ ok: false, error: 'Адаптеры модульной конфигурации не инициализированы.' });
+      return;
+    }
+    try {
+      const configuration = adapters.readConfiguration(moduleId, namespace);
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({ ok: true, moduleId, namespace, configuration });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Не удалось прочитать конфигурацию модуля.';
+      const statusCode = message.includes('не активен') || message.includes('отключён') ? 409 : 400;
+      res.status(statusCode).json({ ok: false, error: message });
+    }
+  });
+
+  app.patch('/api/modules/:id/config/:namespace', async (req, res) => {
+    await moduleInitPromise;
+    const moduleId = String(req.params.id ?? '').trim();
+    const namespace = String(req.params.namespace ?? '').trim();
+    if (!requireSideEffectApproval(req, res, 'module.manage', `module-config:${moduleId}:${namespace}`)) {
+      return;
+    }
+    const adapters = getModuleContributionAdapters();
+    if (!adapters) {
+      res.status(503).json({ ok: false, error: 'Адаптеры модульной конфигурации не инициализированы.' });
+      return;
+    }
+    const changes = req.body?.changes;
+    const expectedRevision = req.body?.expectedRevision;
+    if (!changes || typeof changes !== 'object' || Array.isArray(changes)) {
+      res.status(400).json({ ok: false, error: 'Поле changes должно быть объектом.' });
+      return;
+    }
+    if (typeof expectedRevision !== 'number' || !Number.isInteger(expectedRevision) || expectedRevision < 1) {
+      res.status(400).json({ ok: false, error: 'Укажите корректный expectedRevision (целое число >= 1).' });
+      return;
+    }
+    try {
+      const configuration = await adapters.writeConfiguration(
+        moduleId,
+        namespace,
+        changes as ConfigurationObject,
+        expectedRevision,
+      );
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({ ok: true, moduleId, namespace, configuration });
+    } catch (error) {
+      if (error instanceof ConfigurationRevisionConflictError) {
+        res.status(409).json({
+          ok: false,
+          code: 'revision_conflict',
+          error: error.message,
+        });
+        return;
+      }
+      const message = error instanceof Error ? error.message : 'Не удалось обновить конфигурацию модуля.';
+      const statusCode = message.includes('не активен') || message.includes('отключён') ? 409 : 400;
+      res.status(statusCode).json({ ok: false, error: message });
+    }
+  });
+
+  app.get('/api/tools/registry', async (_req, res) => {
+    try {
+      await moduleInitPromise;
       const registry = buildAgentToolsRegistry(rootDir);
       res.setHeader('Cache-Control', 'no-store');
       res.json({ ok: true, ...registry });
@@ -2255,7 +2410,7 @@ export function createApiApp(
     }
   });
 
-  mountBuiltinModuleRoutes(BUILTIN_SERVER_MODULES, {
+  const moduleMountResult = mountBuiltinModuleRoutes(BUILTIN_SERVER_MODULES, {
     app,
     rootDir,
     requireSideEffectApproval,
@@ -2267,6 +2422,13 @@ export function createApiApp(
     recordAgentEvent,
     computeCanonicalHash,
     scrubTraceString,
+    isModuleActive: isBuiltinModuleActive,
+    getModuleServices: getBuiltinModuleServices,
+  });
+  void moduleInitPromise.then(() => {
+    if (moduleMountResult.failedModules.length > 0) {
+      markBuiltinModuleMountFailures(moduleMountResult.failedModules);
+    }
   });
 
   app.get('/api/system/metrics', (_req, res) => {

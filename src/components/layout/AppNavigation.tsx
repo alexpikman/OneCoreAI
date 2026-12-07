@@ -9,7 +9,14 @@ import {
   ListTodo,
   Settings,
 } from 'lucide-react';
-import { useOneCoreStore } from '../../store/useOneCoreStore';
+import {
+  useAgentsFacade,
+  useChatFacade,
+  useNavigationFacade,
+  useProjectsFacade,
+  useProvidersFacade,
+  useSystemFacade,
+} from '../../store/facades';
 import {
   getActiveNavigationGroupId,
   isNavigationItemActive,
@@ -38,25 +45,8 @@ export const AppNavigation: React.FC = () => {
     navigationVisibility,
     settingsSection,
     setSettingsSection,
-    setAiSettingsCategory,
-    aiSettingsCategory,
     sshGithubSection,
     setSshGithubSection,
-    agentMode,
-    setAgentMode,
-    debugMode,
-    toggleDebugMode,
-    roles,
-    activeRoleId,
-    enabledRoleIds,
-    serverStatus,
-    agentActivity,
-    createNewSession,
-    projects,
-    activeProjectId,
-    files,
-    projectWorkspace,
-    projectLogs,
     agentTeamSection,
     setAgentTeamSection,
     generalAgentTab,
@@ -89,11 +79,15 @@ export const AppNavigation: React.FC = () => {
     setSystemSection,
     occSubPage,
     setOccSubPage,
-    occPresentation,
     errorRegistrySection,
     setErrorRegistrySection,
     setErrorRegistryTaskFilterErrorId,
-  } = useOneCoreStore();
+  } = useNavigationFacade();
+  const { setAiSettingsCategory, aiSettingsCategory, serverStatus } = useProvidersFacade();
+  const { roles, activeRoleId, enabledRoleIds } = useAgentsFacade();
+  const { agentMode, setAgentMode, debugMode, toggleDebugMode, agentActivity, createNewSession } = useChatFacade();
+  const { projects, activeProjectId, files, projectWorkspace, projectLogs } = useProjectsFacade();
+  const { occPresentation } = useSystemFacade();
 
   const [mobileExpanded, setMobileExpanded] = useState(false);
   const [activeNavGroup, setActiveNavGroup] = useState('chat-group');

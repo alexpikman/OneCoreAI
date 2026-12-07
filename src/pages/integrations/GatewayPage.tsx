@@ -4,22 +4,20 @@ import { PageContent } from '../../components/layout/PageContent';
 import { PageHeader } from '../../components/layout/PageHeader';
 import { PageLayout } from '../../components/layout/StandardPageLayout';
 import { buildGatewayStartScript } from '../../data/oneCoreSeed';
-import { useOneCoreStore } from '../../store/useOneCoreStore';
+import { useIntegrationsFacade, useNavigationFacade, useProvidersFacade } from '../../store/facades';
 import { cn } from '../../utils/cn';
 import { getPageUiTokens } from '../../utils/uiStyle';
 
 export const GatewayPage: React.FC = () => {
   const {
     uiStyle,
-    freeProviders,
-    activeProviderId,
     executionEnv,
     gateways,
     updateGateway,
     verifyTelegramGateway,
-    gatewayPlatform,
-    setGatewayPlatform,
-  } = useOneCoreStore();
+  } = useIntegrationsFacade();
+  const { freeProviders, activeProviderId } = useProvidersFacade();
+  const { gatewayPlatform, setGatewayPlatform } = useNavigationFacade();
 
   const tokens = getPageUiTokens(uiStyle);
   const activeProvider = freeProviders.find((p) => p.id === activeProviderId) ?? freeProviders[0];

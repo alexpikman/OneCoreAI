@@ -1,10 +1,10 @@
 import React, { useState } from 'react';
-import { useOneCoreStore } from '../../store/useOneCoreStore';
+import { useNavigationFacade } from '../../store/facades';
 import { CenterAgentPane } from '../../components/workstation/CenterAgentPane';
 import { RightInspectorPane } from '../../components/workstation/RightInspectorPane';
 
 export const WorkstationPage: React.FC = () => {
-  const { chatVisibility } = useOneCoreStore();
+  const { chatVisibility } = useNavigationFacade();
   const [mobileInspectorOpen, setMobileInspectorOpen] = useState(false);
 
   const toggleInspector = () => {

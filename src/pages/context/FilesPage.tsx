@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { FileCode2, FilePlus2, FolderOpen, RotateCcw, Save, Search } from 'lucide-react';
-import { useOneCoreStore } from '../../store/useOneCoreStore';
+import { useProjectsFacade } from '../../store/facades';
 import { apiFetch } from '../../utils/apiFetch';
 import { cn } from '../../utils/cn';
 import { PageContent } from '../../components/layout/PageContent';
@@ -23,7 +23,7 @@ export const FilesPage: React.FC = () => {
     selectFile,
     createOrWriteProjectFile,
     undoLastProjectAction,
-  } = useOneCoreStore();
+  } = useProjectsFacade();
 
   const activeProject = projects.find((project) => project.id === activeProjectId) ?? null;
   const currentFile = files.find((item) => item.path === selectedFilePath) ?? null;

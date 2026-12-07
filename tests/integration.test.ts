@@ -8,6 +8,7 @@ import path from 'node:path';
 import { execFile, spawn } from 'node:child_process';
 import { after, before, test } from 'node:test';
 import { promisify } from 'node:util';
+import express from 'express';
 
 // Isolate ONECORE_HOME in a temporary directory so tests never pollute the real user profile
 const tempOneCoreHome = fs.mkdtempSync(path.join(os.tmpdir(), 'onecore-test-home-'));
@@ -25,17 +26,38 @@ import { listLlamaRequestHistory, recordLlamaRequest } from '../server/llamaRequ
 import { recommendModelForHardware, type HardwareProfile } from '../server/hardware';
 import { flushAgentJournal, readAgentJournal, recordAgentEvent, recoverAgentJournal, runWithAgentOperationContext } from '../server/agentJournal';
 import { cancelOperation, finishOperation, getOperation, getOperationSignal, initializeOperationRegistry, listOperations, startOperation } from '../server/operationRegistry';
-import { expandUserPath, getDefaultModelsDir, getOneCoreHome, getVaultPath, saveStorageConfiguration } from '../server/paths';
+import { ensureOneCoreDirs, expandUserPath, getDefaultModelsDir, getOneCoreHome, getVaultPath, saveStorageConfiguration } from '../server/paths';
+import {
+  executeRegisteredBuiltinModuleTool,
+  getActiveBuiltinAgentTools,
+  getBuiltinModuleServices,
+  getModuleSystemSnapshot,
+  initModuleSystem,
+  listBuiltinServerKeys,
+  markBuiltinModuleMountFailures,
+  mountBuiltinModuleRoutes,
+} from '../server/module-system';
 import { ModuleManager } from '../server/module-system/moduleManager';
 import { ModuleRegistry } from '../server/module-system/moduleRegistry';
 import { ModuleContributionAdapters } from '../server/module-system/moduleContributionAdapters';
 import { validateModuleManifest } from '../server/module-system/manifestValidator';
-import { listBuiltinServerKeys } from '../server/module-system/moduleRouteAdapter';
 import { BUILTIN_SERVER_MODULES, BUILTIN_UI_NAV_IDS } from '../modules/builtin';
 import type { ModuleManifest } from '../modules/sdk';
-import { registerBuiltinModulePage, resolveBuiltinModulePage } from '../src/modules/uiRegistry';
+import {
+  clearBuiltinModulePages,
+  registerBuiltinModulePage,
+  resolveBuiltinModuleMatch,
+  resolveBuiltinModulePage,
+  setBuiltinModuleLifecycleState,
+  unregisterBuiltinModulePage,
+} from '../src/modules/uiRegistry';
 import { BUILTIN_COMPONENT_REGISTRY as SHARED_COMPONENT_REGISTRY } from '../shared/contracts/componentRegistry';
 import { validateDashboardLayout as sharedValidateDashboardLayout } from '../shared/contracts/dashboardLayout';
+import {
+  createDefaultNavigationLayout as sharedCreateDefaultNavigationLayout,
+  resolveModuleAwareNavigationLayout,
+  validateNavigationLayout as sharedValidateNavigationLayout,
+} from '../shared/contracts/navigationLayout';
 import { getSecret, setEncryptedVaultSecret } from '../server/vault';
 import { listKnowledgeDocuments, readApprovedKnowledgeDocument } from '../server/knowledgeManager';
 import { deleteExternalReference, listExternalReferences, saveExternalReference } from '../server/externalReferences';
@@ -44,7 +66,13 @@ import { verifyCommandResult, verifyFileContent, verifyFileRemoved } from '../se
 import { normalizeSystemConfig } from '../src/data/systemConfig';
 import { inferAgentMode, isPureConversationalGreeting, routeAgentPrompt } from '../src/utils/agentRouter';
 import { createChatSession, selectChatForProject } from '../src/utils/projectChatSessions';
-import { getActiveNavigationGroup, getActiveNavigationGroupId, isNavigationItemActive, NAV_GROUPS } from '../src/data/appNavigation';
+import {
+  filterDisabledModuleNavigationGroups,
+  getActiveNavigationGroup,
+  getActiveNavigationGroupId,
+  isNavigationItemActive,
+  NAV_GROUPS,
+} from '../src/data/appNavigation';
 import { LEFT_MENU_VISIBILITY, type VisibilityElement } from '../src/data/navigationVisibility';
 import { validateAgentHandoff, validateWorkerResult } from '../server/orchestration/contractValidator';
 import {
@@ -11898,7 +11926,648 @@ test('uiRegistry resolves registered built-in pages cleanly without affecting un
   });
   assert.equal(resolveBuiltinModulePage({ tab: 'notes' }), 'probe-notes-rendered');
   assert.equal(resolveBuiltinModulePage({ tab: 'dashboard' }), null);
+  assert.equal(unregisterBuiltinModulePage('test-probe', 'probe-page'), 1);
+  assert.equal(resolveBuiltinModulePage({ tab: 'notes' }), null);
 });
+
+test('module system isolates broken built-in modules, guards duplicate mounts, and preserves active modules', async () => {
+  const customModulesDir = fs.mkdtempSync(path.join(os.tmpdir(), 'onecore-mod-isolation-'));
+  try {
+    const brokenCrashModule = {
+      manifest: {
+        id: 'broken-crash',
+        name: 'Broken Crash',
+        version: '1.0.0',
+        kind: 'builtin' as const,
+        compatibility: { runtimeApiVersion: '1.0.0' },
+        permissions: [
+          { id: 'server.routes' as const, required: true },
+        ],
+        contributions: {
+          server: [{ id: 'broken-api', basePath: '/api/broken-crash', methods: ['GET' as const], authRequired: true }],
+        },
+      },
+      registerRoutes() {
+        throw new Error('Simulated route initialization failure');
+      },
+    };
+    const conflictNotesModule = {
+      manifest: {
+        id: 'conflict-notes',
+        name: 'Conflict Notes',
+        version: '1.0.0',
+        kind: 'builtin' as const,
+        compatibility: { runtimeApiVersion: '1.0.0' },
+        permissions: [{ id: 'server.routes' as const, required: true }],
+        contributions: {
+          server: [{ id: 'dup-notes', basePath: '/api/notes', methods: ['GET' as const], authRequired: true }],
+        },
+      },
+      registerRoutes() {
+        // Never called due to SERVER_ROUTE_CONFLICT
+      },
+    };
+
+    const allTestModules = [...BUILTIN_SERVER_MODULES, brokenCrashModule, conflictNotesModule];
+    await initModuleSystem({
+      modulesDir: customModulesDir,
+      builtinModules: allTestModules,
+      connectedUiNavIds: BUILTIN_UI_NAV_IDS,
+      connectedServerKeys: listBuiltinServerKeys(BUILTIN_SERVER_MODULES),
+    });
+
+    const isolatedApp = express();
+    const firstMount = mountBuiltinModuleRoutes(allTestModules, {
+      app: isolatedApp,
+      rootDir: process.cwd(),
+      requireSideEffectApproval: () => true,
+      registerApprovalPreview: () => {},
+      normalizeApprovalResource: (v) => v,
+      recordDecisionTraceEvent: () => ({} as never),
+      recordAgentEvent: () => ({} as never),
+      computeCanonicalHash: () => 'hash-test',
+      scrubTraceString: (s) => s,
+    });
+    assert.ok(firstMount.mountedModuleIds.includes('notes'));
+    assert.ok(firstMount.mountedModuleIds.includes('browser'));
+    assert.ok(firstMount.mountedModuleIds.includes('terminal'));
+    assert.equal(firstMount.failedModules.find((f) => f.moduleId === 'broken-crash')?.code, 'SERVER_MOUNT_FAILED');
+    assert.equal(firstMount.failedModules.find((f) => f.moduleId === 'conflict-notes')?.code, 'SERVER_ROUTE_CONFLICT');
+
+    markBuiltinModuleMountFailures(firstMount.failedModules);
+    const snapshot = getModuleSystemSnapshot();
+    assert.equal(snapshot.modules.find((m) => m.id === 'notes')?.status, 'active');
+    assert.equal(snapshot.modules.find((m) => m.id === 'browser')?.status, 'active');
+    assert.equal(snapshot.modules.find((m) => m.id === 'terminal')?.status, 'active');
+    assert.equal(snapshot.modules.find((m) => m.id === 'broken-crash')?.status, 'failed');
+    assert.equal(snapshot.modules.find((m) => m.id === 'conflict-notes')?.status, 'failed');
+
+    // Duplicate mount guard keeps already mounted routes single-mounted
+    const secondMount = mountBuiltinModuleRoutes(BUILTIN_SERVER_MODULES, {
+      app: isolatedApp,
+      rootDir: process.cwd(),
+      requireSideEffectApproval: () => true,
+      registerApprovalPreview: () => {},
+      normalizeApprovalResource: (v) => v,
+      recordDecisionTraceEvent: () => ({} as never),
+      recordAgentEvent: () => ({} as never),
+      computeCanonicalHash: () => 'hash-test',
+      scrubTraceString: (s) => s,
+    });
+    assert.equal(secondMount.failedModules.length, 0);
+    assert.ok(secondMount.mountedModuleIds.includes('notes'));
+  } finally {
+    fs.rmSync(customModulesDir, { recursive: true, force: true });
+    await initModuleSystem({
+      modulesDir: ensureOneCoreDirs().modulesDir,
+      builtinModules: BUILTIN_SERVER_MODULES,
+      connectedUiNavIds: BUILTIN_UI_NAV_IDS,
+      connectedServerKeys: listBuiltinServerKeys(BUILTIN_SERVER_MODULES),
+    });
+  }
+});
+
+test('built-in modules HTTP API handles lifecycle enable/disable, 503 route gate, config revision/schema, and Designer isolation', async () => {
+  try {
+    const listRes = await jsonReq<{
+      ok: boolean;
+      modules: Array<{ id: string; status: string; enabled: boolean; initializedAt?: string; source: string }>;
+    }>('/api/modules');
+    assert.equal(listRes.status, 200);
+    assert.equal(listRes.data.ok, true);
+    const notesMod = listRes.data.modules.find((m) => m.id === 'notes');
+    const browserMod = listRes.data.modules.find((m) => m.id === 'browser');
+    const terminalMod = listRes.data.modules.find((m) => m.id === 'terminal');
+    assert.equal(notesMod?.status, 'active');
+    assert.equal(browserMod?.status, 'active');
+    assert.equal(terminalMod?.status, 'active');
+    assert.ok(notesMod?.initializedAt);
+
+    // Module tools are present in /api/tools/registry
+    const toolsBefore = await jsonReq<{ ok: boolean; tools: Array<{ toolId: string }> }>('/api/tools/registry');
+    assert.equal(toolsBefore.status, 200);
+    assert.ok(toolsBefore.data.tools.some((t) => t.toolId === 'notes_list'));
+    assert.ok(toolsBefore.data.tools.some((t) => t.toolId === 'notes_create'));
+    assert.ok(toolsBefore.data.tools.some((t) => t.toolId === 'browser_search'));
+    assert.ok(toolsBefore.data.tools.some((t) => t.toolId === 'browser_read'));
+
+    // Module configuration read/write + optimistic locking + validation
+    const cfgGet = await jsonReq<{
+      ok: boolean;
+      configuration: { revision: number; config: { defaultSort: string; maxNotesHint: number } };
+    }>('/api/modules/notes/config/notes.settings');
+    assert.equal(cfgGet.status, 200);
+    assert.equal(cfgGet.data.configuration.config.defaultSort, 'updatedAt');
+
+    const badCfg = await jsonReqApproved<{ ok: boolean; error?: string }>(
+      '/api/modules/notes/config/notes.settings',
+      'module.manage',
+      'module-config:notes:notes.settings',
+      {
+        method: 'PATCH',
+        body: JSON.stringify({
+          changes: { unknownField: true },
+          expectedRevision: cfgGet.data.configuration.revision,
+        }),
+      },
+    );
+    assert.equal(badCfg.status, 400);
+
+    const cfgPatch = await jsonReqApproved<{
+      ok: boolean;
+      configuration: { revision: number; config: { defaultSort: string; maxNotesHint: number } };
+    }>(
+      '/api/modules/notes/config/notes.settings',
+      'module.manage',
+      'module-config:notes:notes.settings',
+      {
+        method: 'PATCH',
+        body: JSON.stringify({
+          changes: { maxNotesHint: 250 },
+          expectedRevision: cfgGet.data.configuration.revision,
+        }),
+      },
+    );
+    assert.equal(cfgPatch.status, 200);
+    assert.equal(cfgPatch.data.configuration.config.maxNotesHint, 250);
+    assert.equal(cfgPatch.data.configuration.revision, cfgGet.data.configuration.revision + 1);
+
+    // Stale revision fails with 409
+    const staleCfg = await jsonReqApproved<{ ok: boolean; code?: string }>(
+      '/api/modules/notes/config/notes.settings',
+      'module.manage',
+      'module-config:notes:notes.settings',
+      {
+        method: 'PATCH',
+        body: JSON.stringify({
+          changes: { maxNotesHint: 300 },
+          expectedRevision: cfgGet.data.configuration.revision,
+        }),
+      },
+    );
+    assert.equal(staleCfg.status, 409);
+    assert.equal(staleCfg.data.code, 'revision_conflict');
+
+    // Disable notes module via approved endpoint
+    const disableRes = await jsonReqApproved<{
+      ok: boolean;
+      modules: Array<{ id: string; status: string; enabled: boolean }>;
+    }>('/api/modules/notes/disable', 'module.manage', 'module:notes:disable', {
+      method: 'POST',
+      body: JSON.stringify({}),
+    });
+    assert.equal(disableRes.status, 200);
+    assert.equal(disableRes.data.modules.find((m) => m.id === 'notes')?.status, 'disabled');
+    assert.equal(disableRes.data.modules.find((m) => m.id === 'notes')?.enabled, false);
+
+    // State persisted in DATA/MODULES/registry/state.json
+    const stateFilePath = path.join(ensureOneCoreDirs().modulesDir, 'registry', 'state.json');
+    const persistedState = JSON.parse(fs.readFileSync(stateFilePath, 'utf-8')) as {
+      modules: Record<string, { enabled?: boolean }>;
+    };
+    assert.equal(persistedState.modules.notes?.enabled, false);
+
+    // Disabled module server route returns 503 module_disabled
+    const blockedRoute = await jsonReq<{ ok: boolean; code?: string }>('/api/notes');
+    assert.equal(blockedRoute.status, 503);
+    assert.equal(blockedRoute.data.code, 'module_disabled');
+
+    // Disabled module config is inaccessible (409)
+    const blockedCfg = await jsonReq<{ ok: boolean }>('/api/modules/notes/config/notes.settings');
+    assert.equal(blockedCfg.status, 409);
+
+    // Disabled module tools disappear from /api/tools/registry
+    const toolsDisabled = await jsonReq<{ ok: boolean; tools: Array<{ toolId: string }> }>('/api/tools/registry');
+    assert.equal(toolsDisabled.data.tools.some((t) => t.toolId === 'notes_list'), false);
+    assert.ok(toolsDisabled.data.tools.some((t) => t.toolId === 'browser_search'));
+
+    // Re-enable notes module cleanly restores routes, tools, and config
+    const enableRes = await jsonReqApproved<{
+      ok: boolean;
+      modules: Array<{ id: string; status: string; enabled: boolean }>;
+    }>('/api/modules/notes/enable', 'module.manage', 'module:notes:enable', {
+      method: 'POST',
+      body: JSON.stringify({}),
+    });
+    assert.equal(enableRes.status, 200);
+    assert.equal(enableRes.data.modules.find((m) => m.id === 'notes')?.status, 'active');
+
+    const restoredNotes = await jsonReq<{ ok: boolean; notes: unknown[] }>('/api/notes');
+    assert.equal(restoredNotes.status, 200);
+    assert.equal(restoredNotes.data.ok, true);
+
+    // Designer scope token CANNOT access /api/modules*
+    const pairingRes = await jsonReqApproved<{ ok: boolean; code: string }>(
+      '/api/designer/pairing',
+      'configuration.pair',
+      'designer-pairing',
+      { method: 'POST', body: JSON.stringify({}) },
+    );
+    assert.equal(pairingRes.status, 200);
+    const designerSessRes = await fetch(`${apiBaseUrl}/api/designer/session`, {
+      method: 'POST',
+      headers: { Origin: 'tauri://localhost', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ code: pairingRes.data.code }),
+    });
+    const designerSess = (await designerSessRes.json()) as { token: string };
+    assert.equal(designerSessRes.status, 200);
+
+    const designerModulesRes = await jsonReqWithOptions<{ ok: boolean }>(
+      '/api/modules',
+      undefined,
+      { token: designerSess.token, origin: 'tauri://localhost' },
+    );
+    assert.equal(designerModulesRes.status, 403);
+  } finally {
+    // Always ensure notes is re-enabled after test
+    const snapshot = getModuleSystemSnapshot();
+    const notes = snapshot.modules.find((m) => m.id === 'notes');
+    if (notes && !notes.enabled) {
+      await jsonReqApproved(
+        '/api/modules/notes/enable',
+        'module.manage',
+        'module:notes:enable',
+        { method: 'POST', body: JSON.stringify({}) },
+      );
+    }
+  }
+});
+
+test('module dependency checks block disabling depended-upon module and non-active dependency enablement', () => {
+  const customModulesDir = fs.mkdtempSync(path.join(os.tmpdir(), 'onecore-mod-deps-'));
+  try {
+    const baseMod = {
+      manifest: {
+        id: 'dep-base',
+        name: 'Base',
+        version: '1.2.0',
+        kind: 'builtin' as const,
+        compatibility: { runtimeApiVersion: '1.0.0' },
+        contributions: {},
+      },
+    };
+    const childMod = {
+      manifest: {
+        id: 'dep-child',
+        name: 'Child',
+        version: '1.0.0',
+        kind: 'builtin' as const,
+        compatibility: { runtimeApiVersion: '1.0.0' },
+        dependencies: { 'dep-base': '^1.0.0' },
+        contributions: {},
+      },
+    };
+    const registry = new ModuleRegistry();
+    const manager = new ModuleManager(registry, {
+      modulesDir: customModulesDir,
+      builtinModules: [baseMod, childMod],
+    });
+    manager.initialize();
+
+    assert.throws(
+      () => manager.setModuleEnabled('dep-base', false),
+      /от него зависят/i,
+    );
+    manager.setModuleEnabled('dep-child', false);
+    manager.setModuleEnabled('dep-base', false);
+
+    const registry2 = new ModuleRegistry();
+    const manager2 = new ModuleManager(registry2, {
+      modulesDir: customModulesDir,
+      builtinModules: [baseMod, childMod],
+    });
+    manager2.initialize();
+    assert.throws(
+      () => manager2.setModuleEnabled('dep-child', true),
+      /зависимость "dep-base"/,
+    );
+  } finally {
+    fs.rmSync(customModulesDir, { recursive: true, force: true });
+  }
+});
+
+test('built-in core services enforce module storage confinement, symlink rejection, and SSRF protection', async () => {
+  const services = getBuiltinModuleServices('notes');
+  assert.ok(services);
+  assert.equal(services.moduleId, 'notes');
+
+  // Safe text read/write inside DATA/MODULES/data/notes
+  const written = services.storage.writeText('prefs/view.json', JSON.stringify({ compact: true }));
+  assert.equal(written.relativePath, 'prefs/view.json');
+  const loaded = JSON.parse(services.storage.readText('prefs/view.json')) as { compact: boolean };
+  assert.equal(loaded.compact, true);
+  assert.ok(services.storage.listFiles('prefs').includes('prefs/view.json'));
+  assert.equal(services.storage.deleteFile('prefs/view.json'), true);
+
+  // Path escape blocked
+  assert.throws(
+    () => services.storage.writeText('../../escaped.json', JSON.stringify({ bad: true })),
+    /запрещён|escapes/i,
+  );
+
+  // Symlink escape blocked inside module data dir
+  const moduleDataRoot = path.join(ensureOneCoreDirs().modulesDir, 'data', 'notes');
+  fs.mkdirSync(moduleDataRoot, { recursive: true });
+  const outsideFile = path.join(os.tmpdir(), `onecore-outside-${Date.now()}.txt`);
+  fs.writeFileSync(outsideFile, 'secret', 'utf8');
+  const symlinkPath = path.join(moduleDataRoot, 'evil-link.json');
+  try {
+    fs.symlinkSync(outsideFile, symlinkPath);
+    assert.throws(
+      () => services.storage.readText('evil-link.json'),
+      /символическ|symlink/i,
+    );
+  } finally {
+    fs.rmSync(symlinkPath, { force: true });
+    fs.rmSync(outsideFile, { force: true });
+  }
+
+  // Module without storage.module.write permission is blocked from writing storage
+  const terminalServices = getBuiltinModuleServices('terminal');
+  assert.ok(terminalServices);
+  assert.throws(
+    () => terminalServices.storage.writeText('denied.json', JSON.stringify({ nope: true })),
+    /storage\.module\.write/i,
+  );
+
+  // SSRF blocks localhost, loopback, metadata IP, and private LAN on browser network capability
+  const browserServices = getBuiltinModuleServices('browser');
+  assert.ok(browserServices);
+  for (const unsafeUrl of [
+    'http://localhost:3000/api/health',
+    'http://127.0.0.1:8080/',
+    'http://169.254.169.254/latest/meta-data',
+    'http://10.0.0.1/admin',
+    'http://[::1]:3000/',
+    'file:///etc/passwd',
+  ]) {
+    await assert.rejects(
+      () => browserServices.network.validateUrl(unsafeUrl),
+      /запрещ|протокол|локальн|внутренн/i,
+      `Expected SSRF rejection for ${unsafeUrl}`,
+    );
+  }
+});
+
+test('built-in module tool adapter enforces permissions, PLAN/ACT guard, confirmation gate, timeout, audit, and General Agent execution', async () => {
+  // 1. OpenAI tool defs available in ACT mode
+  const actTools = getActiveBuiltinAgentTools({ mode: 'act', authorityMode: 'standard' });
+  assert.ok(actTools.some((t) => t.function.name === 'notes_list'));
+  assert.ok(actTools.some((t) => t.function.name === 'notes_create'));
+  assert.ok(actTools.some((t) => t.function.name === 'browser_search'));
+
+  // 2. PLAN mode rejects mutating notes_create
+  await assert.rejects(
+    () =>
+      executeRegisteredBuiltinModuleTool({
+        toolName: 'notes_create',
+        rawArgs: { title: 'Blocked in plan', content: 'test' },
+        projectId: '__global__',
+        mode: 'plan',
+        authorityMode: 'standard',
+        timeoutMs: 5000,
+        rootDir: process.cwd(),
+      }),
+    /режиме ACT/i,
+  );
+
+  // 3. Schema validation rejects unknown arguments
+  await assert.rejects(
+    () =>
+      executeRegisteredBuiltinModuleTool({
+        toolName: 'notes_list',
+        rawArgs: { extraField: 'nope' },
+        projectId: '__global__',
+        mode: 'act',
+        authorityMode: 'standard',
+        timeoutMs: 5000,
+        rootDir: process.cwd(),
+      }),
+    /Неподдерживаемый параметр/i,
+  );
+
+  // 4. Confirmation-gated browser_search pauses with pendingConfirmation in standard ACT mode
+  const pendingConfirmations: Array<{ id: string; ruleId: string; toolName: string }> = [];
+  const gateResult = await executeRegisteredBuiltinModuleTool({
+    toolName: 'browser_search',
+    rawArgs: { query: 'TypeScript 5' },
+    projectId: '__global__',
+    mode: 'act',
+    authorityMode: 'standard',
+    timeoutMs: 5000,
+    rootDir: process.cwd(),
+    pendingConfirmations: pendingConfirmations as never,
+  });
+  assert.equal((gateResult.data as { requiresConfirmation?: boolean }).requiresConfirmation, true);
+  assert.equal(pendingConfirmations.length, 1);
+
+  // 5. ACT mode executes notes_create -> readable via notes_list -> recorded in agentJournal & decisionTrace
+  const attemptId = `module-tool-e2e-${Date.now()}`;
+  const uniqueTitle = `Module Tool Note ${Date.now()}`;
+  const createRes = await executeRegisteredBuiltinModuleTool({
+    toolName: 'notes_create',
+    rawArgs: { title: uniqueTitle, content: 'Created through modular adapter' },
+    projectId: '__global__',
+    mode: 'act',
+    authorityMode: 'standard',
+    timeoutMs: 5000,
+    operationId: attemptId,
+    rootDir: process.cwd(),
+  });
+  const createdNote = (createRes.data as { note?: { id: string; title: string } }).note;
+  assert.ok(createdNote?.id);
+  assert.equal(createdNote.title, uniqueTitle);
+
+  const listRes = await executeRegisteredBuiltinModuleTool({
+    toolName: 'notes_list',
+    rawArgs: { limit: 100 },
+    projectId: '__global__',
+    mode: 'act',
+    authorityMode: 'standard',
+    timeoutMs: 5000,
+    operationId: attemptId,
+    rootDir: process.cwd(),
+  });
+  assert.ok((listRes.data as { notes?: Array<{ title: string }> }).notes?.some((n) => n.title === uniqueTitle));
+
+  const journalEvents = readAgentJournal(500).filter((e) => e.operationId === attemptId);
+  assert.ok(journalEvents.some((e) => e.source === 'module:notes'));
+  const trace = getDecisionTraceByAttempt(attemptId);
+  assert.ok(trace.some((t) => t.tool_operation?.tool_id === 'module.notes.notes_create'));
+
+  // Clean up created note
+  await jsonReq(`/api/notes/${encodeURIComponent(createdNote.id)}`, {
+    method: 'DELETE',
+  });
+
+  // 6. AbortSignal immediately cancels tool execution cleanly
+  const abortCtrl = new AbortController();
+  abortCtrl.abort(new Error('Client aborted test signal'));
+  await assert.rejects(
+    () =>
+      executeRegisteredBuiltinModuleTool({
+        toolName: 'notes_list',
+        rawArgs: {},
+        projectId: '__global__',
+        mode: 'act',
+        authorityMode: 'standard',
+        signal: abortCtrl.signal,
+        timeoutMs: 5000,
+        rootDir: process.cwd(),
+      }),
+    /отменено|aborted/i,
+  );
+
+  // 7. End-to-end General Agent orchestration executes notes_list in ACT mode against mock local LLM
+  const projectDir = fs.mkdtempSync(path.join(os.tmpdir(), 'onecore-mod-agent-tools-'));
+  const projectRes = await jsonReq<{ ok: boolean; project: { id: string } }>('/api/projects', {
+    method: 'POST',
+    body: JSON.stringify({
+      name: 'Module Agent Tool Test',
+      folderSource: 'local',
+      folderPath: projectDir,
+    }),
+  });
+  assert.equal(projectRes.status, 201);
+  const projectId = projectRes.data.project.id;
+
+  const providerRequests: Array<{ tools?: Array<{ function: { name: string } }> }> = [];
+  const providerServer = http.createServer((req, res) => {
+    const chunks: Buffer[] = [];
+    req.on('data', (chunk: Buffer) => chunks.push(chunk));
+    req.on('end', () => {
+      const payload = JSON.parse(Buffer.concat(chunks).toString('utf8')) as {
+        messages: Array<{ role: string; content?: string }>;
+        tools?: Array<{ function: { name: string } }>;
+      };
+      providerRequests.push({ tools: payload.tools });
+      res.setHeader('Content-Type', 'application/json');
+      if (providerRequests.length === 1) {
+        res.end(
+          JSON.stringify({
+            choices: [
+              {
+                message: {
+                  role: 'assistant',
+                  content: null,
+                  tool_calls: [
+                    {
+                      id: 'call_mod_notes_1',
+                      type: 'function',
+                      function: { name: 'notes_list', arguments: '{}' },
+                    },
+                  ],
+                },
+              },
+            ],
+            usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 },
+          }),
+        );
+        return;
+      }
+      res.end(
+        JSON.stringify({
+          choices: [
+            {
+              message: {
+                role: 'assistant',
+                content: 'Список заметок проверен через встроенный модульный инструмент notes_list.',
+              },
+            },
+          ],
+          usage: { prompt_tokens: 12, completion_tokens: 8, total_tokens: 20 },
+        }),
+      );
+    });
+  });
+
+  await new Promise<void>((resolve) => providerServer.listen(0, '127.0.0.1', resolve));
+  const port = (providerServer.address() as { port: number }).port;
+  await configureTestProvider('module-tools-agent-test', `http://127.0.0.1:${port}/v1`, '', ['mock-mod-model']);
+
+  try {
+    const agentRes = await jsonReq<{ ok: boolean; content: string; toolCalls: number }>('/api/agents/chat', {
+      method: 'POST',
+      body: JSON.stringify({
+        mode: 'act',
+        projectId,
+        provider: { providerId: 'module-tools-agent-test', model: 'mock-mod-model' },
+        messages: [
+          { role: 'system', content: 'Check notes using tools.' },
+          { role: 'user', content: 'List current workspace notes.' },
+        ],
+      }),
+    });
+    assert.equal(agentRes.status, 200);
+    assert.equal(agentRes.data.ok, true);
+    assert.equal(agentRes.data.toolCalls, 1);
+    assert.ok(providerRequests[0].tools?.some((t) => t.function.name === 'notes_list'));
+    assert.match(agentRes.data.content, /notes_list/);
+  } finally {
+    await new Promise<void>((resolve, reject) =>
+      providerServer.close((error) => (error ? reject(error) : resolve())),
+    );
+    await jsonReq(`/api/projects/${encodeURIComponent(projectId)}`, { method: 'DELETE' }).catch(() => undefined);
+    fs.rmSync(projectDir, { recursive: true, force: true });
+  }
+});
+
+test('uiRegistry lifecycle filtering and Designer NavigationLayoutConfig preserve user customizations across module toggle', () => {
+  clearBuiltinModulePages();
+  setBuiltinModuleLifecycleState({ disabledIds: [], failedModules: {} });
+
+  registerBuiltinModulePage({
+    moduleId: 'notes',
+    contributionId: 'notes-page',
+    navId: 'notes',
+    match: ({ tab }) => tab === 'notes',
+    render: () => 'notes-rendered',
+  });
+  assert.equal(resolveBuiltinModulePage({ tab: 'notes' }), 'notes-rendered');
+
+  setBuiltinModuleLifecycleState({ disabledIds: ['notes'], failedModules: {} });
+  assert.equal(resolveBuiltinModulePage({ tab: 'notes' }), null);
+  assert.equal(resolveBuiltinModuleMatch({ tab: 'notes' })?.status, 'disabled');
+
+  setBuiltinModuleLifecycleState({ disabledIds: [], failedModules: { notes: 'Simulated UI failure' } });
+  assert.equal(resolveBuiltinModuleMatch({ tab: 'notes' })?.status, 'failed');
+
+  setBuiltinModuleLifecycleState({ disabledIds: [], failedModules: {} });
+  assert.equal(resolveBuiltinModulePage({ tab: 'notes' }), 'notes-rendered');
+
+  // NavigationLayoutConfig validation remains intact while runtime filtering hides disabled items & preserves custom labels
+  const customLayout = createDefaultNavigationLayout();
+  const integrationsGroup = customLayout.groups.find((g) => g.id === 'integrations');
+  assert.ok(integrationsGroup);
+  integrationsGroup.label = 'Мои инструменты';
+  const notesLayoutItem = integrationsGroup.items.find((i) => i.id === 'notes');
+  assert.ok(notesLayoutItem);
+  notesLayoutItem.label = 'Личные заметки';
+  assert.equal(sharedValidateNavigationLayout(customLayout).valid, true);
+
+  const disabledSet = new Set(['notes']);
+  const filteredLayout = resolveModuleAwareNavigationLayout(customLayout, disabledSet);
+  const filteredIntegrations = filteredLayout.find((g) => g.id === 'integrations');
+  assert.ok(filteredIntegrations);
+  assert.equal(filteredIntegrations.label, 'Мои инструменты');
+  assert.equal(filteredIntegrations.items.some((i) => i.id === 'notes'), false);
+  assert.ok(filteredIntegrations.items.some((i) => i.id === 'browser'));
+
+  const restoredLayout = resolveModuleAwareNavigationLayout(customLayout, new Set());
+  const restoredNotes = restoredLayout.find((g) => g.id === 'integrations')?.items.find((i) => i.id === 'notes');
+  assert.equal(restoredNotes?.label, 'Личные заметки');
+
+  const navFiltered = filterDisabledModuleNavigationGroups(NAV_GROUPS, new Set(['notes', 'browser', 'terminal']));
+  const integrationsNav = navFiltered.find((g) => g.id === 'integrations');
+  assert.ok(integrationsNav);
+  assert.equal(integrationsNav.items.some((i) => i.id === 'notes'), false);
+  assert.equal(integrationsNav.items.some((i) => i.id === 'browser'), false);
+  assert.equal(integrationsNav.items.some((i) => i.id === 'terminal'), false);
+  assert.ok(integrationsNav.items.some((i) => i.id === 'mcp'));
+
+  clearBuiltinModulePages();
+});
+
 
 
 

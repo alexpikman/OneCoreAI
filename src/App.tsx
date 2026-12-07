@@ -49,8 +49,16 @@ import { TerminalPage } from './pages/workspace/TerminalPage';
 import { WorkstationPage } from './pages/workspace/WorkstationPage';
 import { DebugFlowPage } from './pages/context/DebugFlowPage';
 import { useOneCoreStore } from './store/useOneCoreStore';
+import {
+  useChatFacade,
+  useNavigationFacade,
+  useProvidersFacade,
+  useSystemFacade,
+} from './store/facades';
 import { ensureBuiltinUiModulesRegistered } from './modules/builtinRegistry';
-import { resolveBuiltinModulePage } from './modules/uiRegistry';
+import { BuiltinModulePageOutlet } from './modules/BuiltinModulePageOutlet';
+import { refreshModuleSystemStatus, useModuleSystemStatus } from './modules/moduleStatusClient';
+import { resolveBuiltinModuleMatch } from './modules/uiRegistry';
 import { cn } from './utils/cn';
 import { getUiTokens } from './utils/uiStyle';
 
@@ -62,16 +70,15 @@ export default function App() {
     settingsSection,
     setActiveTab,
     setSettingsSection,
-    checkpoints,
-    rollbackToCheckpoint,
+    setSystemSection,
     theme,
     uiStyle,
     hydrated,
-    hydrateFromServer,
-    chatHistoryLoaded,
-    checkForUpdates,
-    refreshHardwareProfile,
-  } = useOneCoreStore();
+  } = useNavigationFacade();
+  const { checkpoints, rollbackToCheckpoint, chatHistoryLoaded } = useChatFacade();
+  const { refreshHardwareProfile } = useProvidersFacade();
+  const { hydrateFromServer, checkForUpdates } = useSystemFacade();
+  useModuleSystemStatus();
 
   const tokens = getUiTokens(uiStyle);
   const [projectPlanModalOpen, setProjectPlanModalOpen] = useState(false);
@@ -86,6 +93,7 @@ export default function App() {
     if (hydrated) {
       void checkForUpdates();
       void refreshHardwareProfile();
+      void refreshModuleSystemStatus();
     }
   }, [hydrated, checkForUpdates, refreshHardwareProfile]);
 
@@ -217,9 +225,17 @@ export default function App() {
   };
 
   const renderActivePage = () => {
-    const modularPage = resolveBuiltinModulePage({ tab: activeTab, section: settingsSection });
-    if (modularPage) {
-      return modularPage;
+    const modularMatch = resolveBuiltinModuleMatch({ tab: activeTab, section: settingsSection });
+    if (modularMatch) {
+      return (
+        <BuiltinModulePageOutlet
+          context={{ tab: activeTab, section: settingsSection }}
+          onOpenModules={() => {
+            setSystemSection('modules');
+            setActiveTab('system');
+          }}
+        />
+      );
     }
 
     switch (activeTab) {

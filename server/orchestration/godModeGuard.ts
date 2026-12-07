@@ -287,6 +287,25 @@ export async function executeConfirmedCriticalAction(input: {
     throw new Error('Сохранённый запрос на подтверждение повреждён.');
   }
 
+  const moduleSystem = await import('../module-system');
+  if (moduleSystem.hasRegisteredBuiltinModuleTool(toolName)) {
+    const res = await moduleSystem.executeRegisteredBuiltinModuleTool({
+      toolName,
+      rawArgs: toolArgs as Record<string, unknown>,
+      projectId: projectId === '__global__' ? '' : projectId,
+      mode: 'act',
+      authorityMode: 'god-pro',
+      signal: input.signal,
+      timeoutMs: 30000,
+      rootDir: process.cwd(),
+      bypassConfirmation: true,
+    });
+    return {
+      ok: true,
+      output: res.content,
+    };
+  }
+
   const project = getProjectById(projectId);
   if (!project || !project.folderPath || !fs.existsSync(project.folderPath)) {
     throw new Error(`Проект ${projectId} или его папка недоступны.`);

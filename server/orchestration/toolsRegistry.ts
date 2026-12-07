@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { listKnowledgeDocuments, type KnowledgeDocumentSummary } from '../knowledgeManager';
+import { getConnectedBuiltinModuleToolsInfo } from '../module-system';
 import { ROLE_CONTRACTS, type ModelTier } from './roleContracts';
 
 export type AgentToolCategory =
@@ -1630,6 +1631,68 @@ export function buildAgentToolsRegistry(rootDir: string): AgentToolsRegistryPayl
       },
     }),
   ];
+
+  const connectedModuleTools = getConnectedBuiltinModuleToolsInfo();
+  for (const modTool of connectedModuleTools) {
+    if (tools.some((t) => t.toolId === modTool.toolName)) continue;
+    const props = (modTool.inputSchema as { properties?: Record<string, { type?: string; description?: string }> })?.properties ?? {};
+    const formattedInputSchema: Record<string, string> = {};
+    for (const [key, prop] of Object.entries(props)) {
+      formattedInputSchema[key] = `${prop?.type ?? 'unknown'}${prop?.description ? ` (${prop.description})` : ''}`;
+    }
+    tools.push(
+      makeEntry({
+        toolId: modTool.toolName,
+        capabilityKey: modTool.permissionKey ?? 'agent.tools',
+        title: `Модуль «${modTool.moduleId}»: ${modTool.toolName}`,
+        subtitle: modTool.description,
+        category: modTool.permissionKey === 'network.http' ? 'web-external' : modTool.readOnly ? 'filesystem' : 'mutation',
+        enforcementStatus: modTool.requiresConfirmation ? 'approval-required' : 'runtime-enforced',
+        projectPermissionGate: null,
+        generalAgentAccess: {
+          allowed: true,
+          modeConstraint: modTool.readOnly ? 'ACT, EXPERT и PROFI (read-only)' : 'ACT, EXPERT и PROFI',
+          mechanism: `Module Tool Adapter (${modTool.moduleId}) -> executeRegisteredBuiltinModuleTool()`,
+        },
+        subagentAccessNote: 'Управляется жизненным циклом и правами встроенного модуля.',
+        interactionSchema: {
+          operationId: `module.${modTool.moduleId}.${modTool.toolName}`,
+          protocol: 'ModuleManifest Tool Contract -> BuiltinModuleToolAdapter',
+          inputSchema: formattedInputSchema,
+          outputSchema: {
+            ok: 'boolean',
+          },
+          effects: [modTool.permissionKey ?? 'agent.tools'],
+          authorizationAndGuardrails: [
+            `Модуль "${modTool.moduleId}" должен быть активен`,
+            `Требуется разрешение agent.tools${modTool.permissionKey ? ` и ${modTool.permissionKey}` : ''}`,
+            'Схема аргументов проверяется перед выполнением',
+          ],
+          confirmationPolicy: modTool.requiresConfirmation ? 'approval-required (кроме PROFI)' : 'none',
+          flowSteps: [
+            `1. Агент вызывает ${modTool.toolName}`,
+            `2. BuiltinModuleToolAdapter проверяет активность модуля "${modTool.moduleId}", права и схему аргументов`,
+            '3. Выполняется обработчик модуля с контролем тайм-аута, отмены и записью в журнал',
+          ],
+          documentSpecs: [
+            {
+              title: 'Module System Architecture',
+              path: 'docs/architecture/MODULE_SYSTEM.md',
+              section: 'Tools & Lifecycle',
+            },
+          ],
+          entityBindings: [
+            {
+              entityType: 'Module',
+              name: `modules/builtin/${modTool.moduleId}`,
+              path: 'server/module-system/moduleToolAdapter.ts',
+              note: `Встроенный инструмент ${modTool.toolName}`,
+            },
+          ],
+        },
+      }),
+    );
+  }
 
   const verifiedDocumentsCount = new Set(
     tools.flatMap((t) =>

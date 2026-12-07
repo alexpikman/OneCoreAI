@@ -53,6 +53,7 @@ export const SIDE_EFFECT_PERMISSION_SCOPES = [
   'agent.skill-manage',
   'configuration.apply',
   'configuration.pair',
+  'module.manage',
   'voice.model-download',
   'voice.model-manage',
   'voice.server-manage',

@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { CalendarClock, FileText, FolderKanban, Pencil, Plus, Wrench } from 'lucide-react';
-import { useOneCoreStore } from '../../store/useOneCoreStore';
+import { useNavigationFacade, useProjectsFacade } from '../../store/facades';
 import type { ProjectRecord, ProjectsSectionId } from '../../types/onecore';
 import { cn } from '../../utils/cn';
 import { PageContent } from '../../components/layout/PageContent';
@@ -36,10 +36,12 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ planModalOpen, onClo
     projectsWorkspaceLoading,
     projectWorkspace,
     projectWorkspaceError,
+  } = useProjectsFacade();
+  const {
     projectsSection,
     setProjectsSection,
     setActiveNavSubItemId,
-  } = useOneCoreStore();
+  } = useNavigationFacade();
 
   const [projectModalOpen, setProjectModalOpen] = useState(false);
   const [editingProject, setEditingProject] = useState<ProjectRecord | null>(null);

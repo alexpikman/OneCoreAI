@@ -24,7 +24,7 @@ import { PageHeader } from '../../components/layout/PageHeader';
 import { SecondaryTabBar } from '../../components/layout/SecondaryTabBar';
 import { PageLayout } from '../../components/layout/StandardPageLayout';
 import { buildSshConfigText, buildWindowsSshGithubScript } from '../../data/sshGithubSeed';
-import { useOneCoreStore } from '../../store/useOneCoreStore';
+import { useIntegrationsFacade, useNavigationFacade } from '../../store/facades';
 import type { GitHubAuthMethod, SshAlgorithm, SshGithubSectionId } from '../../types/onecore';
 import { cn } from '../../utils/cn';
 import { requestDeleteWarning } from '../../utils/deleteWarning';
@@ -38,8 +38,6 @@ export const SshGithubPage: React.FC = () => {
     sshHosts,
     sshSettings,
     githubAccess,
-    sshGithubSection,
-    setSshGithubSection,
     setActiveSshKey,
     addSshKey,
     toggleSshKeyInAgent,
@@ -50,7 +48,8 @@ export const SshGithubPage: React.FC = () => {
     updateSshSettings,
     updateGitHubAccess,
     verifyGitHubAccess,
-  } = useOneCoreStore();
+  } = useIntegrationsFacade();
+  const { sshGithubSection, setSshGithubSection } = useNavigationFacade();
 
   const activeKey = sshKeys.find((k) => k.id === activeSshKeyId) ?? sshKeys[0];
 

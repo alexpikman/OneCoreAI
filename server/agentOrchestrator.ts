@@ -37,6 +37,12 @@ import { getProjectById } from './projectsManager';
 import { verifyFileRemoved } from './verificationGate';
 import { recordTokenUsage } from './tokenHistory';
 import {
+  executeRegisteredBuiltinModuleTool,
+  getActiveBuiltinAgentTools,
+  hasRegisteredBuiltinModuleTool,
+  isReadOnlyBuiltinModuleTool,
+} from './module-system';
+import {
   estimateChatMessagesTokens,
   estimateTextTokens,
   normalizeTokenBudget,
@@ -113,8 +119,8 @@ type AgentProvider = {
 };
 
 type ToolSchemaProperty = {
-  type: 'string' | 'integer' | 'boolean' | 'array';
-  description: string;
+  type: 'string' | 'integer' | 'number' | 'boolean' | 'array';
+  description?: string;
   items?: { type: 'string' };
 };
 
@@ -125,9 +131,9 @@ type AgentTool = {
     description: string;
     parameters: {
       type: 'object';
-      properties: Record<string, ToolSchemaProperty>;
+      properties: Record<string, unknown>;
       required: string[];
-      additionalProperties: false;
+      additionalProperties: boolean;
     };
   };
 };
@@ -540,6 +546,13 @@ function buildTools(options: {
         },
       },
     );
+  }
+
+  const moduleTools = getActiveBuiltinAgentTools({ mode, authorityMode });
+  for (const modTool of moduleTools) {
+    if (!tools.some((t) => t.function.name === modTool.function.name)) {
+      tools.push(modTool);
+    }
   }
 
   return tools;
@@ -2303,6 +2316,27 @@ async function executeTool(options: {
     }
   }
 
+  if (hasRegisteredBuiltinModuleTool(name)) {
+    const result = await executeRegisteredBuiltinModuleTool({
+      toolName: name,
+      rawArgs: args,
+      projectId,
+      mode,
+      authorityMode,
+      signal,
+      timeoutMs: systemConfig.unlimited.toolExecutionTimeoutMs ? 120000 : systemConfig.toolExecutionTimeoutMs,
+      operationId,
+      rootDir: process.cwd(),
+      pendingConfirmations,
+    });
+    return {
+      content: result.content,
+      readFiles: [],
+      openedFiles: [],
+      searchedFiles: [],
+    };
+  }
+
   throw new Error(`Неизвестный инструмент: ${name}`);
 }
 
@@ -3185,7 +3219,7 @@ export async function executeGeneralAgentTask(input: {
       input.onToolCall?.(toolName, 'running', `Выполняется инструмент ${toolName}`, toolTrace);
 
       let dedupeKey: string | null = null;
-      if (readOnlyToolNames.has(toolName)) {
+      if (readOnlyToolNames.has(toolName) || isReadOnlyBuiltinModuleTool(toolName)) {
         try {
           const parsed = parseArguments(call.function.arguments);
           const sortedEntries = Object.entries(parsed).sort(([a], [b]) => a.localeCompare(b));

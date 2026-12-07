@@ -13,7 +13,14 @@ import {
   Server,
   Workflow,
 } from 'lucide-react';
-import { useOneCoreStore } from '../../store/useOneCoreStore';
+import {
+  useAgentsFacade,
+  useChatFacade,
+  useIntegrationsFacade,
+  useNavigationFacade,
+  useProjectsFacade,
+  useProvidersFacade,
+} from '../../store/facades';
 import { PageContent } from '../../components/layout/PageContent';
 import { PageHeader } from '../../components/layout/PageHeader';
 import { PageLayout } from '../../components/layout/StandardPageLayout';
@@ -173,25 +180,22 @@ export const DashboardPage: React.FC = () => {
     return () => controller.abort();
   }, []);
 
-  const hardware = useOneCoreStore((state) => state.hardwareProfile);
-  const hardwareError = useOneCoreStore((state) => state.hardwareError);
-  const hardwareLoading = useOneCoreStore((state) => state.hardwareLoading);
-  const localModels = useOneCoreStore((state) => state.localModels);
-  const localModelsError = useOneCoreStore((state) => state.localModelsError);
-  const activeModelId = useOneCoreStore((state) => state.activeModelId);
-  const serverStatus = useOneCoreStore((state) => state.serverStatus);
-  const freeProviders = useOneCoreStore((state) => state.freeProviders);
-  const activeProviderId = useOneCoreStore((state) => state.activeProviderId);
-  const projects = useOneCoreStore((state) => state.projects);
-  const projectWorkspace = useOneCoreStore((state) => state.projectWorkspace);
-  const subagentRuns = useOneCoreStore((state) => state.subagentRuns);
-  const agentActivity = useOneCoreStore((state) => state.agentActivity);
-  const sshHosts = useOneCoreStore((state) => state.sshHosts);
-  const gateways = useOneCoreStore((state) => state.gateways);
-  const githubAccess = useOneCoreStore((state) => state.githubAccess);
-  const setActiveTab = useOneCoreStore((state) => state.setActiveTab);
-  const setSettingsSection = useOneCoreStore((state) => state.setSettingsSection);
-  const setSshGithubSection = useOneCoreStore((state) => state.setSshGithubSection);
+  const {
+    hardwareProfile: hardware,
+    hardwareError,
+    hardwareLoading,
+    localModels,
+    localModelsError,
+    activeModelId,
+    serverStatus,
+    freeProviders,
+    activeProviderId,
+  } = useProvidersFacade();
+  const { projects, projectWorkspace } = useProjectsFacade();
+  const { subagentRuns } = useAgentsFacade();
+  const { agentActivity } = useChatFacade();
+  const { sshHosts, gateways, githubAccess } = useIntegrationsFacade();
+  const { setActiveTab, setSettingsSection, setSshGithubSection } = useNavigationFacade();
 
   const readyModels = localModels.filter((model) => model.status === 'ready').length;
   const activeModel = localModels.find((model) => model.id === activeModelId);

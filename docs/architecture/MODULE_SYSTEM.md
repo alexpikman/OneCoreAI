@@ -1,58 +1,42 @@
-# Module-system foundation
+# Internal Modular Architecture (OneCoreAI Module System)
 
-## Status
+## Architectural Decisions
 
-Stage 1 established metadata-only discovery and registration. Stage 2A connected contribution declarations to safe adapter registries and the revisioned Configuration Manager. Stage 2B/3 introduces decoupled shared contracts (`shared/contracts/`), domain store facades (`src/store/facades/`), the built-in Express route adapter (`server/module-system/moduleRouteAdapter.ts`), and the built-in UI page registry (`src/modules/uiRegistry.ts`) with `notes` and `browser` extracted as built-in pilot modules. External module code execution remains disabled (`pending-renderer`, `pending-handler`, `pending-executor`).
+- **Built-in Modules (`MIXED`)**: Built-in modules (`notes`, `browser`, `terminal`) bundle UI pages (`client.tsx`), server routes (`server.ts`), agent tools, config contributions, and navigation bindings while relying on Core services through explicit `BuiltinCoreServices` contracts (`storage`, `network`, `config`, `diagnostics`).
+- **Third-Party / External Modules (`HYBRID`)**: External manifests placed in `<modulesDir>/external/<module-id>/module.manifest.json` undergo discovery, semantic/compatibility/dependency validation, and metadata-only registration. External code execution remains strictly disabled (`pending-renderer`, `pending-handler`, `pending-executor`).
+- **Designer (`EXTERNAL`)**: `designer/` remains an independent application with its own Vite build (`npm run designer:build`), token-scoped `/api/designer/*` API access, and framework-agnostic shared contracts in `shared/contracts/`.
 
-## Source layout
+## Core vs Module Boundaries (8 Domains)
 
-- `shared/contracts/`: UI-framework-independent navigation, component registry, dashboard layout, and appearance token contracts shared by frontend, backend, and Designer.
-- `modules/sdk/manifest.ts`: module manifest and contribution contracts.
-- `modules/sdk/contributions.ts`: contribution entries and lifecycle records.
-- `modules/sdk/builtin.ts`: runtime-agnostic built-in module descriptor interfaces.
-- `modules/builtin/`: built-in app-bundled modules (`notes`, `browser`), separated into manifest/server (`index.ts`) and React UI (`client.tsx`).
-- `src/store/facades/`: domain-scoped selector facade hooks delegating to `useOneCoreStore`.
-- `src/modules/`: client-side UI page registry (`uiRegistry.ts`) and built-in registration bootstrap (`builtinRegistry.ts`).
-- `server/module-system/manifestValidator.ts`: manifest, version, compatibility, permission, contribution, and path validation.
-- `server/module-system/moduleRegistry.ts`: in-memory source of truth for registered module metadata and contributions.
-- `server/module-system/moduleManager.ts`: built-in and external manifest discovery, dependency/permission checks, and registry writes.
-- `server/module-system/moduleRouteAdapter.ts`: mounts validated built-in Express routes inside the authenticated `/api` middleware chain.
+1. **Chat & Workstation (Core)**: `WorkstationPage`, `CenterAgentPane`, `RightInspectorPane`, `chatHistoryManager`, and `useChatFacade` remain part of Core.
+2. **Projects (Core)**: `ProjectsPage`, `TasksPage`, `FilesPage`, `ProcessesPage`, `ProjectHistoryPage`, `projectsManager`, `projectAgent`, and `useProjectsFacade` remain part of Core.
+3. **AI Providers & Models (Core)**: `ProvidersPage`, `ModelHubView`, `LlamaServerModelsPage`, `LlamaServerSettingsPage`, `modelsManager`, `modelRouter`, `llamaCppRuntime`, and `useProvidersFacade` remain part of Core.
+4. **AI Agents & Orchestration (Core)**: `AgentTeamPage`, `SubAgentsPage`, `OneCoreConstructPage`, `agentOrchestrator`, `teamOrchestrator`, `godModeGuard`, `permissionManager`, `toolsRegistry`, and `useAgentsFacade` remain part of Core (orchestrating built-in module tools through `BuiltinModuleToolAdapter`).
+5. **Integrations (Core + Built-in Modules)**: Core retains `SshGithubPage`, `GatewayPage`, `ExecutionEnvPage`, `ToolsHooksPage`, `McpPage`, and `useIntegrationsFacade`. Built-in workspace integrations (`notes`, `browser`, `terminal`) run as MIXED built-in modules.
+6. **Voice (Core)**: `VoiceSettingsPage`, `voiceRuntime`, `voiceModelsManager`, `voiceServerRuntime`, and `useVoiceFacade` remain part of Core.
+7. **Workspace Tools (Built-in Modules)**:
+   - `notes` (`modules/builtin/notes/`): Notes UI (`/api/notes*`), `notes.settings` configuration namespace, and `notes_list` / `notes_create` tools preserving `DATA/DATABASE/notes.json`.
+   - `browser` (`modules/builtin/browser/`): Web Browser UI (`/api/browser/*`), `browser.settings` configuration namespace, and SSRF-protected `browser_search` / `browser_read` tools.
+   - `terminal` (`modules/builtin/terminal/`): Terminal UI (`navId: 'terminal'`) and `terminal.settings` configuration namespace; command execution security stays strictly in Core (`server/projectAgent.ts`).
+8. **System & Diagnostics (Core)**: `SystemPage`, `SystemConfigView`, `SystemTokensView`, `SystemModulesView`, `StorageSettingsPage`, `SecurityPage`, `ErrorRegistryPage`, `OperationsLogPage`, `agentJournal`, `errorRegistryManager`, and `useSystemFacade` remain in Core.
 
-## Storage
+## Unified Lifecycle & Runtime Coordination
 
-The module storage root is `modulesDir` in the existing storage configuration. It defaults to `<dataRoot>/MODULES`; `overrides.modulesDir` takes precedence.
+`server/module-system/index.ts` coordinates:
+1. `ModuleManager.initialize()`: validates manifests, checks compatibility & dependencies (`enabled`, version range), checks permission grants, and builds the complete module inventory (active, disabled, failed).
+2. `ModuleContributionAdapters.initialize()`: resolves UI, server, tool, and configuration contributions (`DATA/MODULES/configuration`), validates schemas, detects collisions, and reports adapter statuses (`connected`, `pending-*`, `blocked`, `failed`).
+3. Built-in promotion & error isolation: valid built-in modules move to `active` (`initializedAt` recorded via token-gated `ModuleRegistry.updateModuleStatus`); broken optional built-in modules transition to `failed` and are isolated without halting Core startup or other modules.
+4. Live Enable / Disable (`POST /api/modules/:id/enable` & `POST /api/modules/:id/disable`): gated by `module.manage` side-effect approval ticket, checks forward & reverse dependencies (`409` on conflict), persists `DATA/MODULES/registry/state.json` atomically (`0o600`, symlink check), and reloads adapters with automatic rollback on failure.
 
-```text
-DATA/
-└── MODULES/
-    ├── external/
-    │   └── <module-id>/
-    │       ├── module.manifest.json
-    │       └── ...
-    └── registry/
-        └── state.json
-```
+## Capabilities, Security & Route/UI Isolation
 
-The state file stores each module's enabled flag and granted permission IDs. Missing external state defaults to enabled with no grants. A required permission without a matching grant leaves an external module disabled.
+- **Storage Capability (`storage.module.read` / `storage.module.write`)**: Confined to `<modulesDir>/data/<moduleId>` with `path.resolve`, boundary separator check, ancestor/target symlink rejection, size cap, and `0o600` atomic writes.
+- **Network Capability (`network.http`)**: SSRF guard blocking `localhost`, `.local`, `.internal`, loopback/private/link-local IPv4 & IPv6 literals, DNS-resolved private IPs, manual redirect verification (max 3 hops), response byte caps, and abort timeouts.
+- **Server Route Adapter (`moduleRouteAdapter.ts`)**: Mounts each module into its own `express.Router()` with `SERVER_ROUTE_CONFLICT` detection, duplicate-mount guard, runtime active-state gate (`HTTP 503` `module_disabled` when disabled), scoped approval previews, and per-module Express error handler.
+- **Built-in Tool Adapter (`moduleToolAdapter.ts`)**: Enforces module active status, permissions, JSON-schema input validation, `mode === 'act'` checks for mutating tools, confirmation hooks via `godModeGuard` when `requiresConfirmation: true`, `AbortSignal` timeouts, and `agentJournal` + `decisionTrace` logging.
+- **UI Registry & Navigation (`src/modules/`)**: `uiRegistry.ts` tracks active/disabled/failed module states and supports `unregisterBuiltinModulePage` / `clearBuiltinModulePages`. `BuiltinModulePageOutlet.tsx` isolates runtime crashes via React `ModuleErrorBoundary` and shows a non-destructive disabled/error state. `DesignerNavigationContext.tsx` filters disabled module navigation IDs after resolving user Designer `NavigationLayoutConfig`, preserving all user customizations when modules are toggled.
+- **Designer Scope Isolation**: `designer`-scoped sessions remain strictly limited to `/api/designer/*` and `/api/approvals/tickets` and receive HTTP `403` on `/api/modules*`.
 
-## Validation and lifecycle
+## Execution Boundary for External Modules
 
-The validator checks module IDs, semantic versions, runtime API and minimum app compatibility, dependency range syntax, the permission allowlist, UI/server/tool/config contribution shapes, and safe relative entry paths. Built-in modules (`kind: 'builtin'`) may declare canonical built-in routes (with `/api/` required for server routes); external modules (`kind: 'external'`) remain strictly restricted to `/modules/<module-id>` and `/api/modules/<module-id>`. The manager verifies external folder/manifest ID equality, rejects symbolic-link module directories and manifest/state files, checks installed dependency versions, and enforces required grants.
-
-## Contribution adapters & built-in runtime
-
-The server initializes a contribution adapter snapshot after metadata registration:
-
-- Built-in UI contributions registered in `src/modules/builtinRegistry.ts` and built-in server routes mounted via `mountBuiltinModuleRoutes()` report status `connected`. External UI and server contributions remain `pending-renderer` / `pending-handler` and collide-checked against core navigation IDs.
-- Server route declarations for built-ins mount after loopback, CORS, CSRF, authentication, and Designer scope checks via `ServerModuleRouteContext` (including modular side-effect approval previews).
-- External agent tool names are namespaced as `<module-id>.<tool-name>` and remain `pending-executor`; they are not added to model function-calling schemas and cannot be invoked.
-- Configuration namespaces use the existing revisioned Configuration Manager, stored under `MODULES/configuration`, with a module scope (`moduleId` + `namespace`).
-- Module API declarations cannot disable authentication.
-
-The authenticated `GET /api/modules` endpoint exposes module metadata, contribution adapter statuses, and diagnostics without exposing module filesystem roots or configuration values.
-
-## Execution boundary
-
-For `external` modules, `entry.client` and `entry.server` remain declarations only. No external module JavaScript is imported, evaluated, spawned, or executed. The adapter statuses `pending-renderer`, `pending-handler`, and `pending-executor` are explicit gaps, not active runtime capabilities.
-
-This foundation is not a sandbox and is not approval to execute external code. A later runtime stage must define isolated execution, constrained RPC, permission enforcement at each call, and revocation before external module code can run.
+External manifests in `DATA/MODULES/external/` never execute code: `entry.client` and `entry.server` are validated as safe relative metadata paths only, contributions stay `pending-renderer` / `pending-handler` / `pending-executor`, and external modules cannot be toggled active or executed.

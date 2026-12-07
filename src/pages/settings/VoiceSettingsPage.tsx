@@ -38,7 +38,12 @@ import {
   EXPRESSIVE_VOICE_PROFILES,
   OPEN_VOICE_MODELS_CATALOG,
 } from '../../data/voiceModelsCatalog';
-import { useOneCoreStore } from '../../store/useOneCoreStore';
+import {
+  useNavigationFacade,
+  useProjectsFacade,
+  useSystemFacade,
+  useVoiceFacade,
+} from '../../store/facades';
 import type {
   LocalVoiceModel,
   VoiceCatalogModel,
@@ -127,9 +132,6 @@ function formatEta(seconds?: number | null): string {
 
 export const VoiceSettingsPage: React.FC<{ view?: VoiceSettingsViewMode }> = ({ view = 'settings' }) => {
   const {
-    uiStyle,
-    projects,
-    activeProjectId,
     voiceConfig,
     localVoiceModels,
     voiceModelsError,
@@ -140,9 +142,7 @@ export const VoiceSettingsPage: React.FC<{ view?: VoiceSettingsViewMode }> = ({ 
     voiceServerBusy,
     voiceState,
     voiceError,
-    settingsSaveStatus,
     updateVoiceConfig,
-    saveSettings,
     refreshVoiceModels,
     refreshVoiceRuntimeProbe,
     refreshVoiceServerStatus,
@@ -160,10 +160,15 @@ export const VoiceSettingsPage: React.FC<{ view?: VoiceSettingsViewMode }> = ({ 
     clearVoiceSecret,
     speakText,
     stopSpeaking,
+  } = useVoiceFacade();
+  const { projects, activeProjectId } = useProjectsFacade();
+  const { settingsSaveStatus, saveSettings } = useSystemFacade();
+  const {
+    uiStyle,
     setActiveTab: setAppTab,
     setSettingsSection,
     setActiveNavSubItemId,
-  } = useOneCoreStore();
+  } = useNavigationFacade();
 
   const tokens = getPageUiTokens(uiStyle);
   const [modelsTab, setModelsTab] = useState<VoiceModelsTabId>('catalog');

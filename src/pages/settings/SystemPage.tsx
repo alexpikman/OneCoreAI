@@ -1,20 +1,23 @@
 import React from 'react';
-import { Activity, Cpu, Download, Settings2 } from 'lucide-react';
+import { Activity, Blocks, Cpu, Download, Settings2 } from 'lucide-react';
 import { PageContent } from '../../components/layout/PageContent';
 import { PageHeader } from '../../components/layout/PageHeader';
 import { SecondaryTabBar } from '../../components/layout/SecondaryTabBar';
 import { PageLayout } from '../../components/layout/StandardPageLayout';
 import { GitHubInstallView } from '../../components/system/GitHubInstallView';
 import { SystemConfigView } from '../../components/system/SystemConfigView';
+import { SystemModulesView } from '../../components/system/SystemModulesView';
 import { SystemTokensView } from '../../components/system/SystemTokensView';
-import { useOneCoreStore } from '../../store/useOneCoreStore';
+import { useSystemFacade } from '../../store/facades';
 import type { SystemSectionId } from '../../types/onecore';
 
 export const SystemPage: React.FC = () => {
-  const systemSection = useOneCoreStore((state) => state.systemSection);
-  const setSystemSection = useOneCoreStore((state) => state.setSystemSection);
+  const { systemSection, setSystemSection } = useSystemFacade();
   const activeSection: SystemSectionId =
-    systemSection === 'installation' || systemSection === 'tokens' || systemSection === 'ai-config'
+    systemSection === 'installation' ||
+    systemSection === 'tokens' ||
+    systemSection === 'ai-config' ||
+    systemSection === 'modules'
       ? systemSection
       : 'installation';
 
@@ -35,6 +38,7 @@ export const SystemPage: React.FC = () => {
             { id: 'installation', label: 'Установка приложения', icon: <Download className="h-3.5 w-3.5" /> },
             { id: 'ai-config', label: 'AI и диагностика', icon: <Activity className="h-3.5 w-3.5" /> },
             { id: 'tokens', label: 'Токены и контекст', icon: <Cpu className="h-3.5 w-3.5" /> },
+            { id: 'modules', label: 'Модули', icon: <Blocks className="h-3.5 w-3.5" /> },
           ]}
           selectedId={activeSection}
           onSelect={(id) => setSystemSection(id as SystemSectionId)}
@@ -44,6 +48,8 @@ export const SystemPage: React.FC = () => {
           <GitHubInstallView />
         ) : activeSection === 'tokens' ? (
           <SystemTokensView />
+        ) : activeSection === 'modules' ? (
+          <SystemModulesView />
         ) : (
           <SystemConfigView />
         )}

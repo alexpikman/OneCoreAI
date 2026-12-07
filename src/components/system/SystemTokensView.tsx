@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { AlertCircle, AlertTriangle, CheckCircle2, Cpu, Gauge, History, RefreshCw, RotateCcw, Trash2 } from 'lucide-react';
-import { useOneCoreStore } from '../../store/useOneCoreStore';
+import { useChatFacade, useProvidersFacade, useSystemFacade } from '../../store/facades';
 import { cn } from '../../utils/cn';
 import { CONTEXT_WINDOW_PRESETS, DEFAULT_TOKEN_BUDGET } from '../../utils/tokenEstimator';
 
@@ -15,19 +15,17 @@ const formatPresetLabel = (tokens: number) =>
   tokens >= 1024 ? `${Math.round(tokens / 1024)}K` : String(tokens);
 
 export const SystemTokensView: React.FC = () => {
+  const { inferenceSettings, modelSource, serverStatus, tokensPerSec } = useProvidersFacade();
   const {
-    inferenceSettings,
     tokenBudget,
     updateTokenBudget,
     tokenUsageHistory,
     refreshTokenUsageHistory,
     clearTokenUsageHistory,
     applyContextSizeAndRestartIfNeeded,
-    tokensPerSec,
     lastTokenUsage,
-    modelSource,
-    serverStatus,
-  } = useOneCoreStore();
+  } = useChatFacade();
+  useSystemFacade();
 
   const [draftContextSize, setDraftContextSize] = useState(inferenceSettings.contextSize);
   const [applying, setApplying] = useState(false);

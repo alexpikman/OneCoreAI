@@ -1,0 +1,45 @@
+import { useShallow } from 'zustand/react/shallow';
+import { useOneCoreStore } from '../useOneCoreStore';
+
+export function useSystemFacade() {
+  return useOneCoreStore(
+    useShallow((s) => ({
+      hydrated: s.hydrated,
+      appSettings: s.appSettings,
+      systemConfig: s.systemConfig,
+      inferenceSettings: s.inferenceSettings,
+      tokenBudget: s.tokenBudget,
+      tokenUsageHistory: s.tokenUsageHistory,
+      tokensPerSec: s.tokensPerSec,
+      lastTokenUsage: s.lastTokenUsage,
+      modelSource: s.modelSource,
+      serverStatus: s.serverStatus,
+      notifications: s.notifications,
+      latestUpdate: s.latestUpdate,
+      updateCheckStatus: s.updateCheckStatus,
+      updateCheckError: s.updateCheckError,
+      settingsSavedAt: s.settingsSavedAt,
+      settingsSaveStatus: s.settingsSaveStatus,
+      settingsError: s.settingsError,
+      systemSection: s.systemSection,
+      occSubPage: s.occSubPage,
+      occState: s.occState,
+      occPresentation: s.occPresentation,
+      hydrateFromServer: s.hydrateFromServer,
+      saveSettings: s.saveSettings,
+      refreshSettings: s.refreshSettings,
+      updateAppSettings: s.updateAppSettings,
+      updateSystemConfig: s.updateSystemConfig,
+      updateTokenBudget: s.updateTokenBudget,
+      refreshTokenUsageHistory: s.refreshTokenUsageHistory,
+      clearTokenUsageHistory: s.clearTokenUsageHistory,
+      applyContextSizeAndRestartIfNeeded: s.applyContextSizeAndRestartIfNeeded,
+      markAllNotificationsRead: s.markAllNotificationsRead,
+      checkForUpdates: s.checkForUpdates,
+      setSystemSection: s.setSystemSection,
+      setOccSubPage: s.setOccSubPage,
+      setOccState: s.setOccState,
+      refreshOccState: s.refreshOccState,
+    })),
+  );
+}

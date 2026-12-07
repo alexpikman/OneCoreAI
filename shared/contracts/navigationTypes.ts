@@ -57,7 +57,7 @@ export type SettingsSectionId =
   | 'voice-providers'
   | 'voice-models';
 
-export type SystemSectionId = 'installation' | 'ai-config' | 'tokens';
+export type SystemSectionId = 'installation' | 'ai-config' | 'tokens' | 'modules';
 export type ErrorRegistrySectionId = 'errors' | 'tasks';
 export type GeneralAgentTabId = 'permissions' | 'directives' | 'instructions' | 'roles' | 'tools';
 export type SubAgentsTabId = 'delegation' | 'team-execution' | 'registry';

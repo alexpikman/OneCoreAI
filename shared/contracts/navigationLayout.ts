@@ -454,3 +454,17 @@ export function resolveNavigationLayout(value: unknown): ResolvedNavigationLayou
       })),
   }));
 }
+
+export function resolveModuleAwareNavigationLayout(
+  value: unknown,
+  disabledNavIds: ReadonlySet<string>,
+): ResolvedNavigationLayoutGroup[] {
+  const resolved = resolveNavigationLayout(value);
+  if (disabledNavIds.size === 0) return resolved;
+  return resolved
+    .map((group) => ({
+      ...group,
+      items: group.items.filter((item) => !disabledNavIds.has(item.id)),
+    }))
+    .filter((group) => group.items.length > 0);
+}
