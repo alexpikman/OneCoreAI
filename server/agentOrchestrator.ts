@@ -2715,7 +2715,8 @@ export async function executeGeneralAgentTask(input: {
   const maxToolRounds = systemConfig.unlimited.maxToolRounds ? Number.POSITIVE_INFINITY : bypassProjectGate ? Math.max(systemConfig.maxToolRounds, 12) : systemConfig.maxToolRounds;
   const maxToolCalls = systemConfig.unlimited.maxToolCalls ? Number.POSITIVE_INFINITY : bypassProjectGate ? Math.max(systemConfig.maxToolCalls, 30) : systemConfig.maxToolCalls;
   const toolSchemaTokens = estimateTextTokens(JSON.stringify(tools));
-  const responseReserve = Math.min(tokenBudget.responseReserveTokens, Math.floor(configuredContextSize * 0.3));\n  const promptBudgetTokens = Math.max(1024, Math.floor((configuredContextSize - responseReserve) * 0.85));
+  const responseReserve = Math.min(tokenBudget.responseReserveTokens, Math.floor(configuredContextSize * 0.3));
+  const promptBudgetTokens = Math.max(1024, Math.floor((configuredContextSize - responseReserve) * 0.85));
   let totalToolCalls = 0;
   let forceFinalOnly = false;
   let finalNoticeInjected = false;
