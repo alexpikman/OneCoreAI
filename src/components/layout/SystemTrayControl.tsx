@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Bell, Download, Monitor, Pause, Server } from 'lucide-react';
+import { Bell, Download, Monitor, Pause, Server, X } from 'lucide-react';
 import { useOneCoreStore } from '../../store/useOneCoreStore';
 import { cn } from '../../utils/cn';
 
@@ -22,7 +22,6 @@ export const SystemTrayControl: React.FC = () => {
   } = useOneCoreStore();
   const anchorRef = useRef<HTMLButtonElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
-  const [position, setPosition] = useState({ top: 16, left: 16 });
   const unreadCount = notifications.filter((notification) => !notification.read).length;
   const activeDownloads = localModels.filter((model) => model.status === 'downloading');
   const activeModel = localModels.find((model) => model.id === activeModelId);
@@ -30,33 +29,11 @@ export const SystemTrayControl: React.FC = () => {
 
   useEffect(() => {
     if (!trayOpen) return;
-    const updatePosition = () => {
-      const rect = anchorRef.current?.getBoundingClientRect();
-      if (!rect) return;
-      const panelWidth = Math.min(320, window.innerWidth - 24);
-      setPosition({
-        top: Math.max(12, Math.min(rect.top, window.innerHeight - 520)),
-        left: Math.max(12, Math.min(rect.right + 8, window.innerWidth - panelWidth - 12)),
-      });
-    };
-    updatePosition();
-    window.addEventListener('resize', updatePosition);
-    window.addEventListener('scroll', updatePosition, true);
-    const onOutsideClick = (event: MouseEvent) => {
-      const target = event.target as Node;
-      if (!anchorRef.current?.contains(target) && !panelRef.current?.contains(target)) setTrayOpen(false);
-    };
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') setTrayOpen(false);
     };
-    document.addEventListener('mousedown', onOutsideClick);
     document.addEventListener('keydown', onKeyDown);
-    return () => {
-      window.removeEventListener('resize', updatePosition);
-      window.removeEventListener('scroll', updatePosition, true);
-      document.removeEventListener('mousedown', onOutsideClick);
-      document.removeEventListener('keydown', onKeyDown);
-    };
+    return () => document.removeEventListener('keydown', onKeyDown);
   }, [trayOpen, setTrayOpen]);
 
   return (
@@ -85,10 +62,22 @@ export const SystemTrayControl: React.FC = () => {
 
       {trayOpen && createPortal(
         <div
-          ref={panelRef}
-          className="fixed z-[160] w-[min(320px,calc(100vw-24px))] rounded-xl border border-zinc-200 bg-white/95 p-4 shadow-2xl backdrop-blur-md dark:border-zinc-800 dark:bg-[#141418]/95"
-          style={{ top: position.top, left: position.left }}
+          className="fixed inset-0 z-[300] flex items-center justify-center bg-black/55 p-4 backdrop-blur-sm"
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget) setTrayOpen(false);
+          }}
         >
+          <section
+            ref={panelRef}
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="system-tray-title"
+            className="flex h-[min(680px,calc(100vh-32px))] w-full max-w-2xl flex-col overflow-y-auto rounded-2xl border border-zinc-200 bg-white p-5 shadow-2xl dark:border-zinc-700 dark:bg-zinc-900"
+          >
+          <header className="mb-5 flex items-center justify-between gap-3 border-b border-zinc-200 pb-3 dark:border-zinc-800">
+            <h2 id="system-tray-title" className="text-base font-semibold text-zinc-900 dark:text-zinc-100">Монитор</h2>
+            <button type="button" onClick={() => setTrayOpen(false)} aria-label="Закрыть монитор" className="rounded-lg p-1.5 text-zinc-500 hover:bg-zinc-100 dark:hover:bg-zinc-800"><X className="h-4 w-4" /></button>
+          </header>
           <div className="space-y-3">
             <div className="flex items-center justify-between gap-3">
               <span className="inline-flex items-center gap-2 text-xs font-medium text-zinc-900 dark:text-zinc-100">
@@ -195,6 +184,7 @@ export const SystemTrayControl: React.FC = () => {
               </button>
             )}
           </div>
+          </section>
         </div>,
         document.body,
       )}
