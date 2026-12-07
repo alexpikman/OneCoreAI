@@ -147,7 +147,6 @@ export const BUILTIN_CAPABILITY_CONTRACTS: CapabilityContractDefinition[] = [
           additionalProperties: true,
           properties: {
             projectId: { type: 'string', minLength: 1 },
-            limit: { type: 'integer', minimum: 1, maximum: 2000 },
           },
         },
         output_schema: {

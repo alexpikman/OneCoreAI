@@ -948,8 +948,7 @@ export async function executeThroughControlLayer(
       exitStatus = customOut.exitStatus ?? 0;
     } else if (operation.operation_id === 'fs.project.list_files') {
       const pid = String(input.args.projectId ?? input.projectId ?? '');
-      const limit = typeof input.args.limit === 'number' ? input.args.limit : 40;
-      const files = listProjectFiles(pid, limit);
+      const files = listProjectFiles(pid);
       rawData = { files };
       observedEffects = [{ type: 'filesystem.read', scope: 'project_workspace' }];
     } else if (operation.operation_id === 'fs.project.read_file') {

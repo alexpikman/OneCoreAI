@@ -240,7 +240,7 @@ export async function runTeamExecution(input: {
 
   // Deterministic Discovery stage (never spend LLM tokens scanning filesystem)
   const canRead = isProjectToolAllowed(projectId, 'read_file');
-  const projectFiles = canRead && !cancelled ? listProjectFiles(projectId, 200) : [];
+  const projectFiles = canRead && !cancelled ? listProjectFiles(projectId) : [];
   const rankedFiles = rankFilesForObjective(projectFiles, objective);
   const workspaceData = cancelled ? { tasks: [], plan: null } : getProjectWorkspaceData(projectId);
 
