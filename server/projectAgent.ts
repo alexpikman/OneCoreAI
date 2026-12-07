@@ -188,8 +188,11 @@ function createCheckpointLocked(projectId: string, filePath: string, previousCon
 
 export function listProjectCheckpoints(projectId: string): Checkpoint[] {
   requireLocalProject(projectId);
-  return readCheckpoints(projectId).map(({ filesSnapshot: _filesSnapshot, ...checkpoint }) => ({
-    ...checkpoint,
+  return readCheckpoints(projectId).map((checkpoint) => ({
+    id: checkpoint.id,
+    label: checkpoint.label,
+    timestamp: checkpoint.timestamp,
+    actionSummary: checkpoint.actionSummary,
     filesSnapshot: {},
   }));
 }
