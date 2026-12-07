@@ -1335,6 +1335,7 @@ async function runScopedSubagentTurn(input: {
               content,
               summary,
               getProjectFileSha256(projectId, normPath),
+              true,
             );
             subWrittenFiles.add(writeRes.path);
             subReadFiles.add(writeRes.path);
@@ -1755,6 +1756,7 @@ async function executeTool(options: {
       content,
       summary,
       getProjectFileSha256(projectId, normPath),
+      true,
     );
     invalidateSessionFileCache(sessionId, `project:${projectId}`, res.path, projectId);
     return {
@@ -1908,6 +1910,7 @@ async function executeTool(options: {
       updatedContent,
       summary,
       expectedSha256,
+      true,
     );
     invalidateSessionFileCache(sessionId, `project:${projectId}`, res.path, projectId);
     return {
