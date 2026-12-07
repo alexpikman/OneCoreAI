@@ -21,6 +21,8 @@ import {
   execProjectCommand,
   executeProjectTask,
   listProjectFiles,
+  listProjectCheckpoints,
+  rollbackProjectCheckpoint,
   readProjectActionLog,
   readProjectFile,
   ProjectFileConflictError,
@@ -3711,7 +3713,7 @@ export function createApiApp(
       const content = typeof req.body?.content === 'string' ? req.body.content : '';
       const summary = typeof req.body?.summary === 'string' ? req.body.summary : undefined;
       await runLifecycleHooks({ event: 'pre_file_write', projectId: req.params.id, signal: res.locals.operationSignal as AbortSignal | undefined });
-      const result = writeProjectFile(req.params.id, filePath, content, summary, req.body.expectedSha256);
+      const result = writeProjectFile(req.params.id, filePath, content, summary, req.body.expectedSha256, req.body.agentChange === true);
       const hookOutcomes = await runLifecycleHooks({ event: 'post_file_write', projectId: req.params.id, signal: res.locals.operationSignal as AbortSignal | undefined });
       res.json({ ok: true, ...result, ...(hookOutcomes.length > 0 ? { hookOutcomes } : {}) });
     } catch (err) {
@@ -3957,6 +3959,33 @@ export function createApiApp(
     } catch (err) {
       if (res.destroyed) return;
       res.status(400).json({ ok: false, error: err instanceof Error ? err.message : 'Ошибка git' });
+    }
+  });
+
+  app.get('/api/projects/:id/checkpoints', (req, res) => {
+    try {
+      res.json({ ok: true, checkpoints: listProjectCheckpoints(req.params.id) });
+    } catch (err) {
+      res.status(400).json({ ok: false, error: err instanceof Error ? err.message : 'Ошибка чтения контрольных точек' });
+    }
+  });
+
+  app.post('/api/projects/:id/checkpoints/:checkpointId/rollback', (req, res) => {
+    if (!requireSideEffectApproval(req, res, 'project.undo', req.params.id)) return;
+    if (!isProjectToolAllowed(req.params.id, 'write_file')) {
+      res.status(403).json({ ok: false, error: 'Откат файлов отключён в разрешениях проекта' });
+      return;
+    }
+    try {
+      const result = rollbackProjectCheckpoint(req.params.id, req.params.checkpointId);
+      res.json(result);
+    } catch (err) {
+      const conflict = err instanceof ProjectFileConflictError || err instanceof ProjectFileLockError;
+      res.status(conflict ? 409 : 400).json({
+        ok: false,
+        ...(conflict ? { code: err instanceof ProjectFileLockError ? 'file_lock_conflict' : 'file_version_conflict' } : {}),
+        message: err instanceof Error ? err.message : 'Ошибка восстановления контрольной точки',
+      });
     }
   });
 
