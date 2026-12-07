@@ -274,10 +274,10 @@ export const AppNavigation: React.FC = () => {
               </span>
             </div>
           )}
-          <div className={cn('mt-2 flex min-w-0 items-center justify-between gap-2 px-2 pt-1 lg:px-3', mobileExpanded ? 'flex' : 'hidden lg:flex')}>
-            <div className="flex min-w-0 flex-1 items-center gap-1">
+          <div className={cn('mt-3 flex min-w-0 items-center justify-between gap-2 px-2 pt-0 lg:px-3', mobileExpanded ? 'flex' : 'hidden lg:flex')}>
+            <div className="flex min-w-0 flex-1 items-center gap-2">
               {activeRole && showNav('brand.mascot') && showNav('brand.mascot.icon') && (
-                <div className="-ml-4">
+                <div className="-ml-2">
                 <ModelMascot
                   compact
                   avatarOnly
@@ -315,23 +315,11 @@ export const AppNavigation: React.FC = () => {
                 )}
               </div>
             </div>
-            <div className="flex shrink-0 items-center gap-1">
-              {showNav('nav.ai-settings') && showNav('nav.ai-settings.icon') && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setPopupGroupId(null);
-                    window.dispatchEvent(new CustomEvent('onecore:open-model-switcher'));
-                  }}
-                  title="Настройки"
-                  aria-label="Открыть настройки"
-                  className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-zinc-200 text-zinc-600 transition-colors hover:bg-zinc-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/70 dark:border-zinc-800 dark:text-zinc-300 dark:hover:bg-zinc-800/70"
-                >
-                  <Settings className="h-4 w-4" />
-                </button>
-              )}
-              <LlamaStartupControl />
-            </div>
+
+
+            <LlamaStartupControl
+            />
+
           </div>
         </div>
 
@@ -358,8 +346,8 @@ export const AppNavigation: React.FC = () => {
           const popupOpen = popupGroupId === group.id;
 
           return (
-            <div className="shrink-0 pb-2">
-              <div className="flex items-center gap-1 rounded-xl border-0 border-zinc-200/80 bg-white/70 p-1.5 dark:border-zinc-800 dark:bg-zinc-900/60">
+            <div className="-mt-2 shrink-0 pb-0">
+              <div className="flex items-center gap-1.5 rounded-xl border-0 border-zinc-200/80 bg-white/70 p-2.5 dark:border-zinc-800 dark:bg-zinc-900/60">
                 <button
                   type="button"
                   data-nav-group-trigger="true"
@@ -369,14 +357,7 @@ export const AppNavigation: React.FC = () => {
                   }}
                   title={group.label}
                   aria-label={group.label}
-                  className={cn(
-                    'h-[30px] w-[100px] pl-[21px] pr-0 pt-0 ml-0 inline-flex items-center gap-2 rounded-xl text-[12px] text-center font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/70 focus-visible:ring-offset-2 dark:focus-visible:ring-offset-zinc-950',
-                    'rounded-lg border-none',
-                    mobileExpanded ? 'justify-between' : 'justify-center lg:justify-between',
-                    active || popupOpen
-                      ? 'bg-white text-blue-600 shadow-sm ring-2 ring-zinc-200/80 dark:bg-zinc-800 dark:text-blue-400 dark:ring-zinc-700'
-                      : 'text-zinc-600 hover:bg-white/70 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800/70 dark:hover:text-zinc-100',
-                  )}
+                  className="inline-flex h-9 w-30 items-center justify-center rounded-lg border border-zinc-200 text-zinc-600 transition-colors hover:bg-zinc-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/70 dark:border-zinc-800 dark:text-zinc-300 dark:hover:bg-zinc-800/70"
                 >
                   <span className={cn('inline-flex h-[20px] w-[56px] min-w-0 items-center gap-2 text-center font-bold text-[14px]', mobileExpanded ? 'justify-start' : 'justify-center lg:justify-start')}>
                     {showGroupIcon && (
@@ -393,11 +374,26 @@ export const AppNavigation: React.FC = () => {
                   </span>
                 </button>
                 <CheckpointHistoryControl
-                  className={cn(
-                    'h-7 w-7 rounded-md text-zinc-500 hover:bg-white/70 hover:text-blue-600 dark:text-zinc-400 dark:hover:bg-zinc-800/70 dark:hover:text-blue-400',
-                    mobileExpanded ? 'inline-flex' : 'hidden lg:inline-flex',
-                  )}
-                />
+                  className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-zinc-200 text-zinc-600 transition-colors hover:bg-zinc-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/70 dark:border-zinc-800 dark:text-zinc-300 dark:hover:bg-zinc-800/70"
+                  />
+                <div className="flex shrink-0 items-center gap-1">
+                  {showNav('nav.ai-settings') && showNav('nav.ai-settings.icon') && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPopupGroupId(null);
+                        window.dispatchEvent(new CustomEvent('onecore:open-model-switcher'));
+                      }}
+                      title="Настройки"
+                      aria-label="Открыть настройки"
+                      className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-zinc-200 text-zinc-600 transition-colors hover:bg-zinc-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/70 dark:border-zinc-800 dark:text-zinc-300 dark:hover:bg-zinc-800/70"
+                    >
+                      <Settings className="h-4 w-4" />
+                    </button>
+                  )}</div>
+
+
+
                 <button
                   type="button"
                   onClick={() => {
@@ -407,7 +403,7 @@ export const AppNavigation: React.FC = () => {
                   }}
                   title="Новый чат"
                   aria-label="Создать новый чат"
-                  className={cn('h-7 w-7 shrink-0 items-center justify-center rounded-md text-zinc-500 transition-colors hover:bg-white/70 hover:text-blue-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/70 dark:text-zinc-400 dark:hover:bg-zinc-800/70 dark:hover:text-blue-400', mobileExpanded ? 'inline-flex' : 'hidden lg:inline-flex')}
+                  className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-zinc-200 text-zinc-600 transition-colors hover:bg-zinc-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/70 dark:border-zinc-800 dark:text-zinc-300 dark:hover:bg-zinc-800/70"
                 >
                   <MessageSquarePlus className="h-4 w-4" />
                 </button>
