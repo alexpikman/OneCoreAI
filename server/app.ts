@@ -3869,7 +3869,15 @@ export function createApiApp(
       if (['commit', 'fetch', 'push', 'init'].includes(action) && !requireSideEffectApproval(req, res, 'project.git.mutate', req.params.id)) return;
       assertProjectToolAllowed(req.params.id, 'git');
       const commitMessage = typeof req.body?.message === 'string' ? req.body.message : undefined;
-      const result = await runProjectGit(req.params.id, action as 'status' | 'diff' | 'log' | 'commit' | 'fetch' | 'push' | 'init', commitMessage);
+      const systemConfig = normalizeSystemConfig((await readAppSettings())?.settings.systemConfig);
+      const signal = res.locals.operationSignal as AbortSignal | undefined;
+      const result = await runProjectGit(
+        req.params.id,
+        action as 'status' | 'diff' | 'log' | 'commit' | 'fetch' | 'push' | 'init',
+        commitMessage,
+        systemConfig.unlimited.toolExecutionTimeoutMs ? null : systemConfig.toolExecutionTimeoutMs,
+        signal,
+      );
       res.json({ ok: result.exitCode === 0, ...result });
     } catch (err) {
       res.status(400).json({ ok: false, error: err instanceof Error ? err.message : 'Ошибка git' });
@@ -4047,6 +4055,8 @@ export function createApiApp(
           signal: requestSignal,
           providerRequestTimeoutMs: systemConfig.providerRequestTimeoutMs,
           providerRequestTimeoutUnlimited: systemConfig.unlimited.providerRequestTimeoutMs,
+          toolExecutionTimeoutMs: systemConfig.toolExecutionTimeoutMs,
+          toolExecutionTimeoutUnlimited: systemConfig.unlimited.toolExecutionTimeoutMs,
         });
         if (!res.destroyed) res.json({ ok: true, ...result });
       } finally {
