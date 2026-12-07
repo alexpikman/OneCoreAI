@@ -2836,7 +2836,7 @@ export async function executeGeneralAgentTask(input: {
       actorType: 'model',
       actorId: model,
       modelId: model,
-      inputSummary: `Сообщений: ${messages.length}; оценка prompt: ~${estimateChatMessagesTokens(messages, activeToolTokens)} токенов; окно: ${configuredContextSize}; резерв ответа: ${responseReserve}; max_tokens: ${tokenBudget.responseReserveTokens}; бюджет prompt: ${promptBudgetTokens}; схемы инструментов: ${activeToolTokens}; доступно инструментов: ${allowToolsThisRound ? tools.length : 0}`,
+      inputSummary: `Сообщений: ${messages.length}; оценка prompt: ~${estimateChatMessagesTokens(messages, activeToolTokens)} токенов; окно: ${configuredContextSize}; резерв ответа: ${responseReserve}; max_tokens: ${responseReserve}; бюджет prompt: ${promptBudgetTokens}; схемы инструментов: ${activeToolTokens}; доступно инструментов: ${allowToolsThisRound ? tools.length : 0}`,
     };
     input.onTrace?.(providerTrace, 'running', 'Запрос отправлен провайдеру');
     const roundStartedAt = Date.now();
@@ -2872,7 +2872,7 @@ export async function executeGeneralAgentTask(input: {
         body: JSON.stringify({
           model,
           temperature: input.provider.temperature ?? 0.2,
-          max_tokens: tokenBudget.responseReserveTokens,
+          max_tokens: responseReserve,
           messages,
           ...(allowToolsThisRound ? { tools, tool_choice: 'auto' } : {}),
           stream: Boolean(input.onContentDelta),
