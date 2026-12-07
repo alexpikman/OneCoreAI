@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertCircle, Check, CheckCircle2, Cloud, Cpu, Download, Loader2, PackageCheck, PlayCircle, Server, X } from 'lucide-react';
 import { useOneCoreStore } from '../../store/useOneCoreStore';
 import type { FreeProviderProfile, LocalModel } from '../../types/onecore';
@@ -39,6 +39,7 @@ export const ModelSwitcherModal: React.FC = () => {
     freeProviders,
     activeProviderId,
     activeModelId,
+    serverStatus,
     fetchProviderModels,
     updateFreeProvider,
     setActiveProvider,
@@ -53,6 +54,9 @@ export const ModelSwitcherModal: React.FC = () => {
   const [open, setOpen] = useState(false);
   const [page, setPage] = useState<'llama' | 'ollama' | 'lmstudio' | 'cloud'>('llama');
   const [selectedKey, setSelectedKey] = useState('');
+  const [connectingKey, setConnectingKey] = useState<string | null>(null);
+  const [connectedKey, setConnectedKey] = useState<string | null>(null);
+  const selectionLocked = useRef(false);
   const [expandedProviderId, setExpandedProviderId] = useState('');
   const [busy, setBusy] = useState(false);
   const [stage, setStage] = useState('');
@@ -241,13 +245,28 @@ export const ModelSwitcherModal: React.FC = () => {
       setOpen(true);
       setError('');
       setPage('llama');
-      const providersToCheck = useOneCoreStore.getState().freeProviders.filter(
+      selectionLocked.current = false;
+      setConnectedKey(null);
+      const current = useOneCoreStore.getState();
+      const providersToCheck = current.freeProviders.filter(
         (provider) => provider.kind !== 'llama-cpp' && provider.enabled !== false
           && (provider.isLocal || provider.status === 'connected'),
       );
       void Promise.all(providersToCheck.map((provider) => fetchProviderModels(provider.id)));
-      void inspectLlamaServer();
-      void inspectLocalAiApps();
+      if (current.serverStatus === 'ready' || current.serverStatus === 'generating') {
+        setLlamaChecks({ downloaded: true, installed: true, running: true, version: null, executablePath: null });
+        setCheckSteps([
+          { label: 'Сервер уже запущен', state: 'success', detail: 'Повторная проверка не требуется.' },
+          { label: 'Исполняемый файл доступен', state: 'success' },
+          { label: 'Компоненты llama-server доступны', state: 'success' },
+          { label: 'Сервер отвечает', state: 'success' },
+          { label: 'Автоматический запуск не требуется', state: 'success' },
+        ]);
+        setChecksFinished(true);
+      } else {
+        void inspectLlamaServer();
+        void inspectLocalAiApps();
+      }
     };
     window.addEventListener('onecore:open-model-switcher', show);
     return () => window.removeEventListener('onecore:open-model-switcher', show);
@@ -294,14 +313,14 @@ export const ModelSwitcherModal: React.FC = () => {
   }, [choices, freeProviders]);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open || selectionLocked.current || busy) return;
     const active = choices.find((choice) =>
       choice.kind === 'gguf'
         ? choice.model.id === activeModelId && activeProviderId === freeProviders.find((provider) => provider.kind === 'llama-cpp')?.id
         : choice.provider.id === activeProviderId && choice.modelName === choice.provider.selectedModel,
     );
     setSelectedKey(active?.key ?? choices[0]?.key ?? '');
-  }, [open, choices, activeModelId, activeProviderId]);
+  }, [open, choices, activeModelId, activeProviderId, busy]);
 
   useEffect(() => {
     if (!open || !providerGroups.length) return;
@@ -339,6 +358,10 @@ export const ModelSwitcherModal: React.FC = () => {
     const previousLlamaWasReady = before.serverStatus === 'ready' && previousProvider?.kind === 'llama-cpp';
     const llamaProvider = before.freeProviders.find((provider) => provider.kind === 'llama-cpp');
 
+    selectionLocked.current = true;
+    setSelectedKey(choice.key);
+    setConnectingKey(choice.key);
+    setConnectedKey(null);
     setBusy(true);
     setError('');
     try {
@@ -389,7 +412,7 @@ export const ModelSwitcherModal: React.FC = () => {
       }
 
       notify('Модель изменена', `${previousModelName} → ${choice.label}`);
-      setOpen(false);
+      setConnectedKey(choice.key);
     } catch (cause) {
       const message = cause instanceof Error ? cause.message : 'Не удалось подключить модель.';
       setError(message);
@@ -421,6 +444,7 @@ export const ModelSwitcherModal: React.FC = () => {
       notify('Не удалось подключить модель', message);
     } finally {
       setBusy(false);
+      setConnectingKey(null);
       setStage('');
     }
   };
@@ -462,10 +486,10 @@ export const ModelSwitcherModal: React.FC = () => {
               const active = choice.kind === 'gguf'
                 ? choice.model.id === activeModelId && activeProviderId === 'prov-llama-cpp'
                 : choice.provider.id === activeProviderId && choice.modelName === choice.provider.selectedModel;
-              return <button key={choice.key} type="button" disabled={busy} onClick={() => setSelectedKey(choice.key)} className={`flex w-full items-center gap-3 rounded-lg border px-3 py-2.5 text-left transition ${selected ? 'border-blue-400 bg-blue-50 dark:border-blue-500/60 dark:bg-blue-500/10' : 'border-transparent hover:bg-zinc-50 dark:hover:bg-zinc-800/60'}`}>
+              return <button key={choice.key} type="button" disabled={busy} onClick={() => { selectionLocked.current = true; setSelectedKey(choice.key); setConnectedKey(null); }} className={`flex w-full items-center gap-3 rounded-lg border px-3 py-2.5 text-left transition ${selected ? 'border-blue-400 bg-blue-50 dark:border-blue-500/60 dark:bg-blue-500/10' : 'border-transparent hover:bg-zinc-50 dark:hover:bg-zinc-800/60'}`}>
                 <span className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full border ${selected ? 'border-blue-500 bg-blue-500 text-white' : 'border-zinc-300 dark:border-zinc-600'}`}>{selected && <Check className="h-3 w-3" />}</span>
                 <span className="min-w-0 flex-1 truncate text-xs font-medium text-zinc-900 dark:text-zinc-100">{choice.label}</span>
-                {active && <span className="text-[10px] font-medium text-emerald-600 dark:text-emerald-400">Активна</span>}
+                {connectingKey === choice.key ? <span className="text-[10px] font-medium text-amber-600 dark:text-amber-400">Подключение…</span> : connectedKey === choice.key || active ? <span className="text-[10px] font-medium text-emerald-600 dark:text-emerald-400">Активная</span> : null}
               </button>;
             })}
         </div>}
@@ -481,7 +505,7 @@ export const ModelSwitcherModal: React.FC = () => {
       const active = choice.kind === 'gguf'
         ? choice.model.id === activeModelId && activeProviderId === 'prov-llama-cpp'
         : choice.provider.id === activeProviderId && choice.modelName === choice.provider.selectedModel;
-      return <button key={choice.key} type="button" disabled={busy} onClick={() => setSelectedKey(choice.key)} className={`flex w-full items-center gap-3 rounded-lg border px-3 py-2.5 text-left transition ${selected ? 'border-blue-400 bg-blue-50 dark:border-blue-500/60 dark:bg-blue-500/10' : 'border-zinc-200 hover:bg-zinc-50 dark:border-zinc-800 dark:hover:bg-zinc-800/60'}`}>
+      return <button key={choice.key} type="button" disabled={busy} onClick={() => { selectionLocked.current = true; setSelectedKey(choice.key); setConnectedKey(null); }} className={`flex w-full items-center gap-3 rounded-lg border px-3 py-2.5 text-left transition ${selected ? 'border-blue-400 bg-blue-50 dark:border-blue-500/60 dark:bg-blue-500/10' : 'border-zinc-200 hover:bg-zinc-50 dark:border-zinc-800 dark:hover:bg-zinc-800/60'}`}>
         <span className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full border ${selected ? 'border-blue-500 bg-blue-500 text-white' : 'border-zinc-300 dark:border-zinc-600'}`}>{selected && <Check className="h-3 w-3" />}</span>
         <span className="min-w-0 flex-1 truncate text-xs font-medium text-zinc-900 dark:text-zinc-100">{choice.label}</span>
         {active && <span className="text-[10px] font-medium text-emerald-600 dark:text-emerald-400">Активна</span>}
@@ -542,7 +566,7 @@ export const ModelSwitcherModal: React.FC = () => {
           </div>
         </header>
         {page === 'llama' && <div className="border-b border-zinc-200 px-4 py-3 dark:border-zinc-800">
-                    <div className="mb-3 flex min-h-5 items-center gap-2 text-[10px]" role="status" aria-live="polite">
+                    <div className="mb-3 flex min-h-5 items-center justify-between gap-2 text-[10px]" role="status" aria-live="polite">
             {!checksFinished ? (
               <>
                 <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-amber-500" />
@@ -561,6 +585,9 @@ export const ModelSwitcherModal: React.FC = () => {
                 <span className="text-emerald-600 dark:text-emerald-400">Статус проверки: Проверка завершена</span>
               </>
             )}
+            <button type="button" onClick={() => { void inspectLlamaServer(); void inspectLocalAiApps(); }} disabled={busy || checkSteps.some((step) => step.state === 'checking')} className="shrink-0 rounded-lg border border-zinc-200 px-2.5 py-1.5 font-semibold text-zinc-600 transition hover:border-blue-400 hover:text-blue-600 disabled:opacity-50 dark:border-zinc-700 dark:text-zinc-300 dark:hover:text-blue-400">
+              Проверить или Обновить
+            </button>
           </div>
           <div className="mb-3 grid grid-cols-3 gap-2">
             {([
