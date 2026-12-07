@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { ArrowDown, ArrowUp, RefreshCw, Save } from 'lucide-react';
 import {
   createDefaultNavigationLayout,
@@ -64,7 +64,7 @@ export const TemporaryNavigationEditor: React.FC = () => {
   const [error, setError] = useState('');
   const [message, setMessage] = useState('');
 
-  const loadLayout = async () => {
+  const loadLayout = useCallback(async () => {
     setLoading(true);
     setError('');
     setMessage('');
@@ -91,11 +91,11 @@ export const TemporaryNavigationEditor: React.FC = () => {
     } finally {
       setLoading(false);
     }
-  };
+  }, []);
 
   useEffect(() => {
     void loadLayout();
-  }, []);
+  }, [loadLayout]);
 
   const updateGroup = (groupId: string, update: (group: NavigationLayoutGroup) => NavigationLayoutGroup) => {
     setLayout((current) => current
