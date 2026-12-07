@@ -3840,7 +3840,10 @@ export function createApiApp(
     try {
       assertProjectToolAllowed(req.params.id, 'run_command');
       const command = typeof req.body?.command === 'string' ? req.body.command : '';
-      const timeoutMs = typeof req.body?.timeoutMs === 'number' ? req.body.timeoutMs : 30000;
+      const systemConfig = normalizeSystemConfig((await readAppSettings())?.settings.systemConfig);
+      const timeoutMs = typeof req.body?.timeoutMs === 'number'
+        ? req.body.timeoutMs
+        : systemConfig.unlimited.toolExecutionTimeoutMs ? null : systemConfig.toolExecutionTimeoutMs;
       const signal = res.locals.operationSignal as AbortSignal | undefined;
       await runLifecycleHooks({ event: 'pre_command', projectId: req.params.id, signal });
       const result = await execProjectCommand(req.params.id, command, timeoutMs, signal);
@@ -3916,10 +3919,12 @@ export function createApiApp(
         const controller = new AbortController();
         const operationSignal = res.locals.operationSignal as AbortSignal | undefined;
         const requestSignal = operationSignal ? AbortSignal.any([controller.signal, operationSignal]) : controller.signal;
-        const timeout = setTimeout(
-          () => controller.abort(new Error('Превышено время анализа проекта.')),
-          systemConfig.agentOperationTimeoutMs,
-        );
+        const timeout = systemConfig.unlimited.agentOperationTimeoutMs
+          ? undefined
+          : setTimeout(
+              () => controller.abort(new Error('Превышено время анализа проекта.')),
+              systemConfig.agentOperationTimeoutMs,
+            );
         res.on('close', () => {
           if (!res.writableEnded) controller.abort(new Error('Клиент отменил анализ проекта.'));
         });
@@ -3984,12 +3989,13 @@ export function createApiApp(
             : err instanceof Error
               ? err.message
               : 'Ошибка анализа проекта';
+          const timedOut = requestSignal.aborted || /Тайм-аут ожидания ответа провайдера модели/.test(errorMessage);
           const agentNameHeader =
             (typeof req.body?.agentName === 'string' ? req.body.agentName.trim() : '') ||
             decodeHeaderValue(req.header('X-OneCore-Agent-Name')) ||
             'Агент проекта';
           const diagnostic = createDiagnosticError(err instanceof Error ? err : new Error(errorMessage), {
-            category: requestSignal.aborted ? 'TIMEOUT' : undefined,
+            category: timedOut ? 'TIMEOUT' : undefined,
             component: 'Project Agent',
             agentName: agentNameHeader,
             model: typeof provider?.model === 'string' ? provider.model : null,
@@ -4012,29 +4018,51 @@ export function createApiApp(
             diagnostic,
             details: { errorId: diagnostic.errorId, role: agentNameHeader, model: provider?.model, provider: provider?.providerId },
           });
-          res.status(requestSignal.aborted ? 504 : 502).json({ ok: false, error: errorMessage, diagnostic });
+          res.status(timedOut ? 504 : 502).json({ ok: false, error: errorMessage, diagnostic });
         } finally {
-          clearTimeout(timeout);
+          if (timeout) clearTimeout(timeout);
         }
         return;
       }
 
-      const result = await executeProjectTask({
+      const systemConfig = normalizeSystemConfig((await readAppSettings())?.settings.systemConfig);
+      const controller = new AbortController();
+      const operationSignal = res.locals.operationSignal as AbortSignal | undefined;
+      const requestSignal = operationSignal ? AbortSignal.any([controller.signal, operationSignal]) : controller.signal;
+      const timeout = systemConfig.unlimited.agentOperationTimeoutMs
+        ? undefined
+        : setTimeout(
+            () => controller.abort(new Error('Превышено общее время выполнения агентской операции.')),
+            systemConfig.agentOperationTimeoutMs,
+          );
+      res.on('close', () => {
+        if (!res.writableEnded) controller.abort(new Error('Клиент отменил агентскую операцию.'));
+      });
+      try {
+        const result = await executeProjectTask({
         projectId: req.params.id,
         prompt,
         mode,
         provider,
-        signal: res.locals.operationSignal as AbortSignal | undefined,
+        signal: requestSignal,
+        providerRequestTimeoutMs: systemConfig.providerRequestTimeoutMs,
+        providerRequestTimeoutUnlimited: systemConfig.unlimited.providerRequestTimeoutMs,
       });
-      res.json({ ok: true, ...result });
+      if (!res.destroyed) res.json({ ok: true, ...result });
+      } finally {
+        if (timeout) clearTimeout(timeout);
+      }
     } catch (err) {
+      if (res.destroyed) return;
       const conflict = err instanceof ProjectFileConflictError || err instanceof ProjectFileLockError;
       const errorMessage = err instanceof Error ? err.message : 'Ошибка выполнения задачи';
+      const timedOut = /Превышено общее время выполнения агентской операции|Тайм-аут ожидания ответа провайдера/.test(errorMessage);
       const agentNameHeader =
         (typeof req.body?.agentName === 'string' ? req.body.agentName.trim() : '') ||
         decodeHeaderValue(req.header('X-OneCore-Agent-Name')) ||
         'Агент проекта';
       const diagnostic = createDiagnosticError(err instanceof Error ? err : new Error(errorMessage), {
+        category: timedOut ? 'TIMEOUT' : undefined,
         component: 'Project Agent',
         agentName: agentNameHeader,
         model: typeof req.body?.provider?.model === 'string' ? req.body.provider.model : null,
@@ -4042,7 +4070,7 @@ export function createApiApp(
         operationId: String(res.locals.operationId ?? '') || null,
         parentOperationId: String(res.locals.parentOperationId ?? '') || null,
         correlationId: String(res.locals.correlationId ?? '') || null,
-        executionStage: 'project-task-execution',
+        executionStage: timedOut ? 'project-task-timeout' : 'project-task-execution',
       });
       recordAgentEvent({
         category: 'project',
@@ -4057,7 +4085,7 @@ export function createApiApp(
         diagnostic,
         details: { errorId: diagnostic.errorId, role: agentNameHeader },
       });
-      res.status(conflict ? 409 : 400).json({
+      res.status(conflict ? 409 : timedOut ? 504 : 400).json({
         ok: false,
         ...(conflict ? { code: err instanceof ProjectFileLockError ? 'file_lock_conflict' : 'file_version_conflict' } : {}),
         error: errorMessage,
@@ -4740,10 +4768,12 @@ export function createApiApp(
     const operationSignal = res.locals.operationSignal as AbortSignal | undefined;
     const requestSignal = operationSignal ? AbortSignal.any([controller.signal, operationSignal]) : controller.signal;
     let timedOut = false;
-    const timeout = setTimeout(() => {
-      timedOut = true;
-      controller.abort(new Error('Превышено общее время выполнения агентской операции.'));
-    }, systemConfig.agentOperationTimeoutMs);
+    const timeout = systemConfig.unlimited.agentOperationTimeoutMs
+      ? undefined
+      : setTimeout(() => {
+          timedOut = true;
+          controller.abort(new Error('Превышено общее время выполнения агентской операции.'));
+        }, systemConfig.agentOperationTimeoutMs);
     res.on('close', () => {
       if (!res.writableEnded) controller.abort(new Error('Клиент отменил агентскую операцию.'));
     });
@@ -4800,6 +4830,7 @@ export function createApiApp(
     } catch (err) {
       if (res.destroyed) return;
       const durationMs = Math.max(0, Date.now() - operationStartedAt);
+      const providerTimedOut = err instanceof Error && /Тайм-аут ожидания ответа провайдера модели/.test(err.message);
       const effectiveError = timedOut && requestSignal.reason instanceof Error ? requestSignal.reason : err;
       const contextError = err instanceof ContextSizeExceededError ? err : null;
       const loopError = err instanceof ToolLoopLimitError ? err : null;
@@ -4808,14 +4839,14 @@ export function createApiApp(
         decodeHeaderValue(req.header('X-OneCore-Agent-Name')) ||
         'General Agent';
       const diagnostic = createDiagnosticError(effectiveError, {
-        category: timedOut ? 'TIMEOUT' : contextError ? 'CONTEXT_OVERFLOW' : loopError ? 'AGENT_ERROR' : undefined,
+        category: timedOut || providerTimedOut ? 'TIMEOUT' : contextError ? 'CONTEXT_OVERFLOW' : loopError ? 'AGENT_ERROR' : undefined,
         component: 'General Agent', agentName: agentChatName,
         model: typeof provider.model === 'string' ? provider.model : null,
         provider: typeof provider.providerId === 'string' ? provider.providerId : null,
         operationId: String(res.locals.operationId ?? '') || null,
         parentOperationId: String(res.locals.parentOperationId ?? '') || null,
         correlationId: String(res.locals.correlationId ?? '') || null,
-        executionStage: timedOut ? 'agent-operation-timeout' : contextError ? 'model-context-validation' : loopError ? 'agent-tool-loop-limit' : 'agent-execution',
+        executionStage: timedOut ? 'agent-operation-timeout' : providerTimedOut ? 'provider-request-timeout' : contextError ? 'model-context-validation' : loopError ? 'agent-tool-loop-limit' : 'agent-execution',
         durationMs,
         rootCause: timedOut
           ? 'Сработал общий timeout агентской операции, значение которого взято из systemConfig.agentOperationTimeoutMs.'
@@ -4855,14 +4886,14 @@ export function createApiApp(
         correlationId: diagnostic.correlationId ?? undefined,
         diagnostic, details: { errorId: diagnostic.errorId, category: diagnostic.category, durationMs, role: agentChatName },
       });
-      res.status(contextError ? 400 : timedOut ? 504 : 502).json({
+      res.status(contextError ? 400 : timedOut || providerTimedOut ? 504 : 502).json({
         ok: false,
         ...(contextError ? { code: contextError.code, nPromptTokens: contextError.nPromptTokens, nCtx: contextError.nCtx } : {}),
         error: diagnostic.technicalMessage,
         diagnostic,
       });
     } finally {
-      clearTimeout(timeout);
+      if (timeout) clearTimeout(timeout);
     }
   });
 
@@ -4885,10 +4916,12 @@ export function createApiApp(
     const operationSignal = res.locals.operationSignal as AbortSignal | undefined;
     const requestSignal = operationSignal ? AbortSignal.any([controller.signal, operationSignal]) : controller.signal;
     let timedOut = false;
-    const timeout = setTimeout(() => {
-      timedOut = true;
-      controller.abort(new Error('Превышено время командного выполнения.'));
-    }, systemConfig.agentOperationTimeoutMs);
+    const timeout = systemConfig.unlimited.agentOperationTimeoutMs
+      ? undefined
+      : setTimeout(() => {
+          timedOut = true;
+          controller.abort(new Error('Превышено время командного выполнения.'));
+        }, systemConfig.agentOperationTimeoutMs);
     res.on('close', () => {
       if (!res.writableEnded) controller.abort(new Error('Клиент отменил командный запуск.'));
     });
@@ -4925,7 +4958,7 @@ export function createApiApp(
       });
       res.status(timedOut ? 504 : 400).json({ ok: false, error: diagnostic.technicalMessage, diagnostic });
     } finally {
-      clearTimeout(timeout);
+      if (timeout) clearTimeout(timeout);
     }
   });
 
@@ -5091,12 +5124,15 @@ export function createApiApp(
     let timeout: ReturnType<typeof setTimeout> | undefined;
     let timeoutMessage = 'Тайм-аут ожидания ответа провайдера';
 
-    const armTimeout = (message: string, delayMs: number) => {
+    const armTimeout = (message: string, delayMs: number, unlimited = false) => {
       if (timeout) clearTimeout(timeout);
+      timeout = undefined;
       timeoutMessage = message;
-      timeout = setTimeout(() => {
-        controller.abort(new Error(message));
-      }, delayMs);
+      if (!unlimited) {
+        timeout = setTimeout(() => {
+          controller.abort(new Error(message));
+        }, delayMs);
+      }
     };
     const clearRequestTimeout = () => {
       if (timeout) clearTimeout(timeout);
@@ -5186,14 +5222,14 @@ export function createApiApp(
     });
 
     try {
-      armTimeout('Провайдер не ответил за установленное время', systemConfig.providerRequestTimeoutMs);
+      armTimeout('Провайдер не ответил за установленное время', systemConfig.providerRequestTimeoutMs, systemConfig.unlimited.providerRequestTimeoutMs);
       let activeModel = model;
       let response: Response;
       let responseErrorText = '';
       let fallbackReason = '';
       const attemptedModels = new Set([model]);
       while (true) {
-        armTimeout('Провайдер не ответил за установленное время', systemConfig.providerRequestTimeoutMs);
+        armTimeout('Провайдер не ответил за установленное время', systemConfig.providerRequestTimeoutMs, systemConfig.unlimited.providerRequestTimeoutMs);
         response = await fetch(`${cleanBase}/chat/completions`, {
           method: 'POST',
           headers,
@@ -5202,7 +5238,7 @@ export function createApiApp(
         });
         if (response.ok || response.status !== 429) break;
 
-        armTimeout('Провайдер не завершил тело ошибки за установленное время', systemConfig.providerRequestTimeoutMs);
+        armTimeout('Провайдер не завершил тело ошибки за установленное время', systemConfig.providerRequestTimeoutMs, systemConfig.unlimited.providerRequestTimeoutMs);
         responseErrorText = await response.text();
         clearRequestTimeout();
 
@@ -5242,7 +5278,7 @@ export function createApiApp(
           !attemptedModels.has(candidate) &&
           (!isOpenRouterFree || candidate.endsWith(':free')),
         );
-        if (!nextModel || attemptedModels.size >= systemConfig.modelFallbackAttempts) break;
+        if (!nextModel || (!systemConfig.unlimited.modelFallbackAttempts && attemptedModels.size >= systemConfig.modelFallbackAttempts)) break;
 
         attemptedModels.add(nextModel);
         fallbackReason = 'Провайдер вернул HTTP 429: лимит запросов выбранной модели исчерпан.';
@@ -5250,7 +5286,7 @@ export function createApiApp(
       }
 
       if (!response.ok) {
-        armTimeout('Провайдер не завершил тело ошибки за установленное время', systemConfig.providerRequestTimeoutMs);
+        armTimeout('Провайдер не завершил тело ошибки за установленное время', systemConfig.providerRequestTimeoutMs, systemConfig.unlimited.providerRequestTimeoutMs);
         const text = responseErrorText || await response.text();
         clearRequestTimeout();
         let upstreamMessage = '';
@@ -5422,7 +5458,7 @@ export function createApiApp(
         };
         try {
           while (true) {
-            armTimeout('Поток провайдера не прислал следующий фрагмент за установленное время', systemConfig.providerStreamIdleTimeoutMs);
+            armTimeout('Поток провайдера не прислал следующий фрагмент за установленное время', systemConfig.providerStreamIdleTimeoutMs, systemConfig.unlimited.providerStreamIdleTimeoutMs);
             const { done, value } = await reader.read();
             if (done) break;
             if (res.destroyed) {
@@ -5479,7 +5515,7 @@ export function createApiApp(
         return;
       }
 
-      armTimeout('Провайдер не завершил ответ за установленное время', systemConfig.providerRequestTimeoutMs);
+      armTimeout('Провайдер не завершил ответ за установленное время', systemConfig.providerRequestTimeoutMs, systemConfig.unlimited.providerRequestTimeoutMs);
       const json = (await response.json()) as {
         choices?: Array<{ message?: { content?: string } }>;
         model?: string;
