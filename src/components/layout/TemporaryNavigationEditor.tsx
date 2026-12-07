@@ -156,7 +156,25 @@ export const TemporaryNavigationEditor: React.FC = () => {
         if (!validation.valid) {
           throw new Error(validation.diagnostics.map((item) => item.message).join('; '));
         }
-        setLayout(savedLayout as NavigationLayoutConfig);
+        setLayout((current) => {
+          if (!current) return savedLayout as NavigationLayoutConfig;
+          const currentSource = current.groups.find((group) => group.items.some((item) => item.id === itemId));
+          const currentTarget = current.groups.find((group) => group.id === targetGroupId);
+          const currentItem = currentSource?.items.find((item) => item.id === itemId);
+          if (!currentSource || !currentTarget || !currentItem) return savedLayout as NavigationLayoutConfig;
+          return {
+            ...current,
+            groups: current.groups.map((group) => {
+              if (group.id === currentSource.id) {
+                return { ...group, items: group.items.filter((item) => item.id !== itemId) };
+              }
+              if (group.id === currentTarget.id) {
+                return { ...group, items: [...group.items, currentItem] };
+              }
+              return group;
+            }),
+          };
+        });
       }
       const nextRevision = payload.configuration.revision ?? (Number(payload.revisionId) || revision + 1);
       setRevision(nextRevision);
