@@ -3850,6 +3850,7 @@ export function createApiApp(
       const hookOutcomes = await runLifecycleHooks({ event: 'post_command', projectId: req.params.id, signal });
       res.json({ ok: result.exitCode === 0, ...result, ...(hookOutcomes.length > 0 ? { hookOutcomes } : {}) });
     } catch (err) {
+      if (res.destroyed) return;
       res.status(400).json({ ok: false, error: err instanceof Error ? err.message : 'Ошибка выполнения команды' });
     }
   });
@@ -3880,6 +3881,7 @@ export function createApiApp(
       );
       res.json({ ok: result.exitCode === 0, ...result });
     } catch (err) {
+      if (res.destroyed) return;
       res.status(400).json({ ok: false, error: err instanceof Error ? err.message : 'Ошибка git' });
     }
   });
