@@ -42,7 +42,7 @@ function resolveDistPath(appRoot: string): string {
 async function startServer() {
   const storageDirectories = ensureOneCoreDirs();
   initializeOperationRegistry();
-  const moduleSystem = initModuleSystem({ modulesDir: storageDirectories.modulesDir });
+  const moduleSystem = await initModuleSystem({ modulesDir: storageDirectories.modulesDir });
   for (const diagnostic of moduleSystem.result.diagnostics) {
     if (diagnostic.status === 'failed' || diagnostic.status === 'disabled') console.warn('[ModuleSystem]', diagnostic.code, diagnostic.message);
   }
