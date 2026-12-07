@@ -310,7 +310,6 @@ export default class OneCoreTestReporter extends Transform {
             const num = active ? active.num : ++this.#counter;
             const status = data.skip !== undefined ? 'SKIP' : data.todo !== undefined ? 'TODO' : 'PASS';
             this.#printTestRow(num, data.name, status, formatDuration(data.details?.duration_ms));
-            if (status === 'FAIL') this.#failedTestNumbers.push(formatTestNumber(num));
           } else if (data.details?.type === 'suite') {
             this.#takeActiveTest(data.name);
           }
@@ -328,6 +327,7 @@ export default class OneCoreTestReporter extends Transform {
               ? 'CANCEL'
               : 'FAIL';
             this.#printTestRow(num, data.name, status, formatDuration(data.details?.duration_ms));
+            if (status === 'FAIL') this.#failedTestNumbers.push(formatTestNumber(num));
           } else if (data.details?.type === 'suite') {
             this.#takeActiveTest(data.name);
           }
