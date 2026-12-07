@@ -753,7 +753,7 @@ export function buildSanitizedChildEnv(sourceEnv: NodeJS.ProcessEnv = process.en
 export async function execProjectCommand(
   projectId: string,
   commandInput: string,
-  timeoutMs = 30000,
+  timeoutMs: number | null = 30000,
   signal?: AbortSignal,
 ): Promise<ExecCommandResult> {
   const project = requireLocalProject(projectId);
@@ -826,7 +826,7 @@ export async function execProjectCommand(
     };
     signal?.addEventListener('abort', onAbort, { once: true });
 
-    const timer = setTimeout(() => {
+    const timer = timeoutMs === null ? undefined : setTimeout(() => {
       timedOut = true;
       terminateProcessTree();
     }, timeoutMs);
@@ -844,7 +844,7 @@ export async function execProjectCommand(
     });
 
     child.on('error', (err) => {
-      clearTimeout(timer);
+      if (timer) clearTimeout(timer);
       if (escalationTimer) clearTimeout(escalationTimer);
       signal?.removeEventListener('abort', onAbort);
       const result: ExecCommandResult = {
@@ -876,7 +876,7 @@ export async function execProjectCommand(
     });
 
     child.on('close', (code) => {
-      clearTimeout(timer);
+      if (timer) clearTimeout(timer);
       if (escalationTimer) clearTimeout(escalationTimer);
       signal?.removeEventListener('abort', onAbort);
       const exitCode = timedOut ? 124 : cancelled ? 130 : code ?? 1;
@@ -974,6 +974,8 @@ export async function executeProjectTask(input: {
   prompt: string;
   mode: 'plan' | 'act';
   signal?: AbortSignal;
+  providerRequestTimeoutMs?: number;
+  providerRequestTimeoutUnlimited?: boolean;
   provider?: {
     baseUrl: string;
     apiKey?: string;
@@ -1105,9 +1107,15 @@ export async function executeProjectTask(input: {
       .filter(Boolean)
       .join('\n\n');
 
+    const ctrl = new AbortController();
+    const requestSignal = input.signal ? AbortSignal.any([ctrl.signal, input.signal]) : ctrl.signal;
+    const timer = input.providerRequestTimeoutUnlimited
+      ? undefined
+      : setTimeout(
+          () => ctrl.abort(new Error('Тайм-аут ожидания ответа провайдера.')),
+          input.providerRequestTimeoutMs ?? 25000,
+        );
     try {
-      const ctrl = new AbortController();
-      const timer = setTimeout(() => ctrl.abort(), 25000);
       const headers: Record<string, string> = {
         'Content-Type': 'application/json',
         Accept: 'application/json',
@@ -1128,15 +1136,15 @@ export async function executeProjectTask(input: {
           ],
           stream: false,
         }),
-        signal: ctrl.signal,
+        signal: requestSignal,
       });
-      clearTimeout(timer);
 
       if (resp.ok) {
         const json = (await resp.json()) as {
           choices?: Array<{ message?: { content?: string } }>;
           usage?: { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number };
         };
+        if (timer) clearTimeout(timer);
         const rawContent = json.choices?.[0]?.message?.content?.trim() || '';
         if (rawContent) {
           // Check if LLM returned structured onecore-action
@@ -1245,7 +1253,13 @@ export async function executeProjectTask(input: {
           };
         }
       }
-    } catch {
+      if (timer) clearTimeout(timer);
+    } catch (error) {
+      if (timer) clearTimeout(timer);
+      if (requestSignal.aborted) {
+        const reason = requestSignal.reason;
+        throw reason instanceof Error ? reason : new Error('Запрос к провайдеру был прерван.');
+      }
       // Fall through to deterministic local inspection report (honest reporting, no fake LLM output)
     }
   }
