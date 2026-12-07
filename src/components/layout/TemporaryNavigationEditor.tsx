@@ -158,7 +158,7 @@ export const TemporaryNavigationEditor: React.FC = () => {
         }
         setLayout(savedLayout as NavigationLayoutConfig);
       }
-      const nextRevision = payload.configuration.revision ?? Number(payload.revisionId) ?? revision + 1;
+      const nextRevision = payload.configuration.revision ?? (Number(payload.revisionId) || revision + 1);
       setRevision(nextRevision);
       setMessage(`Пункт перемещён. Ревизия ${nextRevision}.`);
       window.dispatchEvent(new Event('focus'));
