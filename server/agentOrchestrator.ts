@@ -17,7 +17,7 @@ import {
 import { assertProjectToolAllowed, isProjectToolAllowed } from './permissionManager';
 import { listKnowledgeDocuments, readApprovedKnowledgeDocument } from './knowledgeManager';
 import { readAppSettings } from './settingsManager';
-import { normalizeSystemConfig } from '../src/data/systemConfig';
+import { normalizeSystemConfig, type SystemConfig } from '../src/data/systemConfig';
 import { recordAgentEvent, type AgentTraceMetadata } from './agentJournal';
 import { createDiagnosticError } from './errorDiagnostics';
 import {
@@ -831,7 +831,7 @@ function parseArguments(raw: string): Record<string, unknown> {
 export async function execSystemCommandDirect(
   command: string,
   cwdInput?: string,
-  timeoutMs = 30000,
+  timeoutMs: number | null = 30000,
   signal?: AbortSignal,
 ): Promise<{ command: string; cwd: string; stdout: string; stderr: string; exitCode: number }> {
   const raw = command.trim();
@@ -861,9 +861,10 @@ export async function execSystemCommandDirect(
     let cancelled = false;
     let escalationTimer: NodeJS.Timeout | undefined;
     let forceResolveTimer: NodeJS.Timeout | undefined;
+    let timer: NodeJS.Timeout | undefined;
 
     const cleanupTimers = () => {
-      clearTimeout(timer);
+      if (timer) clearTimeout(timer);
       if (escalationTimer) {
         clearTimeout(escalationTimer);
         escalationTimer = undefined;
@@ -933,7 +934,7 @@ export async function execSystemCommandDirect(
     };
     signal?.addEventListener('abort', onAbort, { once: true });
 
-    const timer = setTimeout(() => {
+    timer = timeoutMs === null ? undefined : setTimeout(() => {
       timedOut = true;
       terminateProcessTree(false);
     }, timeoutMs);
@@ -971,6 +972,7 @@ async function runScopedSubagentTurn(input: {
   pendingConfirmations: CriticalActionConfirmationRequest[];
   operationId?: string;
   signal?: AbortSignal;
+  systemConfig: SystemConfig;
 }): Promise<{
   summary: string;
   readFiles: string[];
@@ -990,6 +992,7 @@ async function runScopedSubagentTurn(input: {
     pendingConfirmations,
     operationId,
     signal,
+    systemConfig,
   } = input;
   const subOpId = `subagent-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
   recordAgentEvent({
@@ -1048,7 +1051,14 @@ async function runScopedSubagentTurn(input: {
     const subWrittenFiles = new Set<string>();
     const subSearchedFiles = new Set<string>();
 
-    for (let round = 0; round <= 5; round += 1) {
+    const maxToolRounds = systemConfig.unlimited.maxToolRounds ? Number.POSITIVE_INFINITY : systemConfig.maxToolRounds;
+    const maxToolCalls = systemConfig.unlimited.maxToolCalls ? Number.POSITIVE_INFINITY : systemConfig.maxToolCalls;
+    let toolCallsUsed = 0;
+    let forceFinalOnly = false;
+    let previousCallSignature = '';
+    let duplicateCallRounds = 0;
+
+    for (let round = 0; round <= maxToolRounds; round += 1) {
       if (signal?.aborted) throw new Error('Задача субагента отменена.');
       const headers: Record<string, string> = {
         'Content-Type': 'application/json',
@@ -1056,23 +1066,15 @@ async function runScopedSubagentTurn(input: {
       };
       if (provider.apiKey?.trim()) headers.Authorization = `Bearer ${provider.apiKey.trim()}`;
 
-      const resp = await fetch(`${baseUrl}/chat/completions`, {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({
-          model: provider.model,
-          temperature: provider.temperature ?? 0.2,
-          messages: subMessages,
-          ...(round < 5 && subTools.length > 0 ? { tools: subTools, tool_choice: 'auto' } : {}),
-          stream: false,
-        }),
-        signal,
-      });
-
-      if (!resp.ok) {
-        throw new Error(`HTTP ${resp.status} при запуске субагента ${blueprint.name}`);
-      }
-      const payload = (await resp.json()) as {
+      const providerController = new AbortController();
+      const requestSignal = signal ? AbortSignal.any([signal, providerController.signal]) : providerController.signal;
+      const providerTimeout = systemConfig.unlimited.providerRequestTimeoutMs
+        ? undefined
+        : setTimeout(
+            () => providerController.abort(new Error('Тайм-аут ожидания ответа провайдера субагента.')),
+            systemConfig.providerRequestTimeoutMs,
+          );
+      let payload: {
         choices?: Array<{
           message?: {
             content?: string | null;
@@ -1080,9 +1082,29 @@ async function runScopedSubagentTurn(input: {
           };
         }>;
       };
+      try {
+        const resp = await fetch(`${baseUrl}/chat/completions`, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            model: provider.model,
+            temperature: provider.temperature ?? 0.2,
+            messages: subMessages,
+            ...(!forceFinalOnly && round < maxToolRounds && toolCallsUsed < maxToolCalls && subTools.length > 0 ? { tools: subTools, tool_choice: 'auto' } : {}),
+            stream: false,
+          }),
+          signal: requestSignal,
+        });
+        if (!resp.ok) {
+          throw new Error(`HTTP ${resp.status} при запуске субагента ${blueprint.name}`);
+        }
+        payload = (await resp.json()) as typeof payload;
+      } finally {
+        if (providerTimeout) clearTimeout(providerTimeout);
+      }
       const msg = payload.choices?.[0]?.message;
       const calls = Array.isArray(msg?.tool_calls) ? msg.tool_calls : [];
-      if (calls.length === 0 || round === 5) {
+      if (calls.length === 0 || round >= maxToolRounds || toolCallsUsed >= maxToolCalls || forceFinalOnly) {
         const finalSummary = (typeof msg?.content === 'string' && msg.content.trim())
           ? msg.content.trim()
           : `Субагент «${blueprint.name}» завершил работу (прочитано файлов: ${subReadFiles.size}, записано файлов: ${subWrittenFiles.size}).`;
@@ -1116,10 +1138,25 @@ async function runScopedSubagentTurn(input: {
           function: { name: c.function?.name ?? '', arguments: c.function?.arguments ?? '{}' },
         })),
       });
+      const callSignature = calls.map((call) => `${call.function?.name ?? ''}:${call.function?.arguments ?? '{}'}`).join('\n');
+      if (callSignature === previousCallSignature) duplicateCallRounds += 1;
+      else {
+        previousCallSignature = callSignature;
+        duplicateCallRounds = 0;
+      }
+      if (duplicateCallRounds >= 2) {
+        forceFinalOnly = true;
+        subMessages.push({ role: 'user', content: 'Повторяются одинаковые вызовы инструментов. Не вызывай инструменты повторно, сформируй итог по уже полученным результатам.' });
+      }
 
       for (let idx = 0; idx < calls.length; idx += 1) {
         const c = calls[idx];
         const callId = c.id || `subcall-${round}-${idx}`;
+        if (toolCallsUsed >= maxToolCalls) {
+          subMessages.push({ role: 'tool', tool_call_id: callId, content: JSON.stringify({ ok: false, error: 'Достигнут лимит вызовов инструментов субагента.' }) });
+          continue;
+        }
+        toolCallsUsed += 1;
         const toolName = c.function?.name ?? '';
         const args = parseArguments(c.function?.arguments ?? '{}');
         try {
@@ -1372,6 +1409,7 @@ async function executeTool(options: {
   pendingConfirmations: CriticalActionConfirmationRequest[];
   operationId?: string;
   sessionId?: string;
+  systemConfig: SystemConfig;
 }): Promise<{ content: string; readFiles: string[]; openedFiles: string[]; searchedFiles: string[]; writtenFiles?: string[] }> {
   const {
     projectId,
@@ -1390,6 +1428,7 @@ async function executeTool(options: {
     pendingConfirmations,
     operationId,
     sessionId,
+    systemConfig,
   } = options;
 
   if (signal?.aborted) throw new Error('Запрос отменён.');
@@ -1954,7 +1993,7 @@ async function executeTool(options: {
       };
     }
 
-    const res = await execProjectCommand(projectId, command, 30000, signal);
+    const res = await execProjectCommand(projectId, command, systemConfig.unlimited.toolExecutionTimeoutMs ? null : systemConfig.toolExecutionTimeoutMs, signal);
     invalidateSessionFileCache(sessionId);
     return {
       content: JSON.stringify({
@@ -2102,6 +2141,7 @@ async function executeTool(options: {
       pendingConfirmations,
       operationId,
       signal,
+      systemConfig,
     });
     blueprint.lastTaskPrompt = objective;
     blueprint.lastResultSummary = turnResult.summary.slice(0, 1200);
@@ -2240,7 +2280,7 @@ async function executeTool(options: {
       const command = typeof args.command === 'string' ? args.command.trim() : '';
       const project = projectId ? getProjectById(projectId) : null;
       const cwd = typeof args.cwd === 'string' && args.cwd.trim() ? args.cwd.trim() : project?.folderPath || os.homedir();
-      const res = await execSystemCommandDirect(command, cwd, 30000, signal);
+      const res = await execSystemCommandDirect(command, cwd, systemConfig.unlimited.toolExecutionTimeoutMs ? null : systemConfig.toolExecutionTimeoutMs, signal);
       invalidateSessionFileCache(sessionId);
       return {
         content: JSON.stringify({
@@ -2670,8 +2710,8 @@ export async function executeGeneralAgentTask(input: {
   }
 
   const systemConfig = normalizeSystemConfig(settingsManifest?.settings.systemConfig);
-  const maxToolRounds = bypassProjectGate ? Math.max(systemConfig.maxToolRounds, 12) : systemConfig.maxToolRounds;
-  const maxToolCalls = bypassProjectGate ? Math.max(systemConfig.maxToolCalls, 30) : systemConfig.maxToolCalls;
+  const maxToolRounds = systemConfig.unlimited.maxToolRounds ? Number.POSITIVE_INFINITY : bypassProjectGate ? Math.max(systemConfig.maxToolRounds, 12) : systemConfig.maxToolRounds;
+  const maxToolCalls = systemConfig.unlimited.maxToolCalls ? Number.POSITIVE_INFINITY : bypassProjectGate ? Math.max(systemConfig.maxToolCalls, 30) : systemConfig.maxToolCalls;
   const toolSchemaTokens = estimateTextTokens(JSON.stringify(tools));
   const promptBudgetTokens = Math.max(1536, configuredContextSize - tokenBudget.responseReserveTokens);
   let totalToolCalls = 0;
@@ -3163,6 +3203,7 @@ export async function executeGeneralAgentTask(input: {
           createdSubagents,
           pendingConfirmations,
           operationId: input.operationId,
+          systemConfig,
         });
         result.readFiles.forEach((file) => readFiles.add(file));
         result.openedFiles.forEach((file) => openedFiles.add(file));
