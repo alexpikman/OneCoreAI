@@ -318,13 +318,12 @@ function assertWritableProjectPath(relPath: string): void {
     throw new Error('Информационные папки доступны только для чтения. Запись разрешена только в рабочую папку проекта.');
   }
 }
-export function listProjectFiles(projectId: string, maxFiles = 200): RealProjectFileInfo[] {
+export function listProjectFiles(projectId: string): RealProjectFileInfo[] {
   const project = requireLocalProject(projectId);
   const roots = [{ root: path.resolve(project.folderPath), prefix: '' }, ...(project.folderPathinfo ?? []).map((folder, index) => ({ root: path.resolve(folder), prefix: `@info-${index + 1}::` }))];
   const results: RealProjectFileInfo[] = [];
 
   function walk(root: string, dir: string, prefix: string): void {
-    if (results.length >= maxFiles) return;
     let items: fs.Dirent[];
     try {
       items = fs.readdirSync(dir, { withFileTypes: true });
@@ -337,7 +336,6 @@ export function listProjectFiles(projectId: string, maxFiles = 200): RealProject
     });
 
     for (const item of items) {
-      if (results.length >= maxFiles) break;
       if (item.isDirectory()) {
         if (IGNORED_DIRS.has(item.name)) continue;
         walk(root, path.join(dir, item.name), prefix);
@@ -365,7 +363,6 @@ export function listProjectFiles(projectId: string, maxFiles = 200): RealProject
   }
 
   for (const entry of roots) {
-    if (results.length >= maxFiles) break;
     walk(entry.root, entry.root, entry.prefix);
   }
   return results;
@@ -673,7 +670,7 @@ export function searchProjectCode(
   if (!q) return [];
   if (signal?.aborted) throw new Error('Поиск файлов отменён.');
   assertProjectToolAllowed(projectId, 'search_code');
-  const files = listProjectFiles(projectId, 1000);
+  const files = listProjectFiles(projectId);
   const matches: Array<{ path: string; line: number; text: string }> = [];
   const qLower = q.toLowerCase();
 
@@ -1015,7 +1012,7 @@ export async function executeProjectTask(input: {
 
   const workspace = getProjectWorkspaceData(project.id);
   const canReadProjectFiles = isProjectToolAllowed(project.id, 'read_file');
-  const projectFiles = canReadProjectFiles ? listProjectFiles(project.id, 60) : [];
+  const projectFiles = canReadProjectFiles ? listProjectFiles(project.id) : [];
   const promptTerms = prompt.toLowerCase().match(/[a-zа-я0-9_./-]{3,}/gi) ?? [];
   const projectFilesForContext = [...projectFiles].sort((left, right) => {
     const score = (file: RealProjectFileInfo) => {

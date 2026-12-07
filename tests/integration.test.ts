@@ -34,7 +34,7 @@ import type { ModuleManifest } from '../modules/sdk';
 import { getSecret, setEncryptedVaultSecret } from '../server/vault';
 import { listKnowledgeDocuments, readApprovedKnowledgeDocument } from '../server/knowledgeManager';
 import { deleteExternalReference, listExternalReferences, saveExternalReference } from '../server/externalReferences';
-import { listProjectFiles, readProjectFile, recordProjectMemory, safeResolveInside, writeProjectFile } from '../server/projectAgent';
+import { listProjectFiles, readProjectFile, recordProjectMemory, safeResolveInside, searchProjectCode, writeProjectFile } from '../server/projectAgent';
 import { verifyCommandResult, verifyFileContent, verifyFileRemoved } from '../server/verificationGate';
 import { inferAgentMode, isPureConversationalGreeting, routeAgentPrompt } from '../src/utils/agentRouter';
 import { createChatSession, selectChatForProject } from '../src/utils/projectChatSessions';
@@ -5396,6 +5396,44 @@ test('Project folders: information roots are readable and remain read-only', asy
     if (projectId) await jsonReqApproved(`/api/projects/${encodeURIComponent(projectId)}`, 'project.delete', projectId, { method: 'DELETE', body: JSON.stringify({}) });
     fs.rmSync(workingDir, { recursive: true, force: true });
     fs.rmSync(infoDir, { recursive: true, force: true });
+  }
+});
+
+test('Project file listing and search scan beyond the former 2000-file ceiling', async () => {
+  const projectDir = fs.mkdtempSync(path.join(os.tmpdir(), 'onecore-large-project-'));
+  let projectId = '';
+  try {
+    const totalFiles = 2005;
+    for (let index = 0; index < totalFiles; index += 1) {
+      const filename = `file-${String(index).padStart(4, '0')}.txt`;
+      const content = index === totalFiles - 1 ? 'unique-search-marker-beyond-old-limit' : `file ${index}`;
+      fs.writeFileSync(path.join(projectDir, filename), content, 'utf-8');
+    }
+
+    const createRes = await jsonReq<{ ok: boolean; project: { id: string }; error?: string }>('/api/projects', {
+      method: 'POST',
+      body: JSON.stringify({ name: 'Large Project File Scan', folderSource: 'local', folderPath: projectDir }),
+    });
+    assert.equal(createRes.status, 201, createRes.data.error);
+    projectId = createRes.data.project.id;
+
+    const listed = await jsonReq<{ ok: boolean; files: Array<{ path: string }> }>(
+      `/api/projects/${encodeURIComponent(projectId)}/files`,
+    );
+    assert.equal(listed.status, 200);
+    assert.equal(listed.data.files.length, totalFiles);
+    assert.ok(listed.data.files.some((file) => file.path === 'file-2004.txt'));
+
+    const matches = searchProjectCode(projectId, 'unique-search-marker-beyond-old-limit');
+    assert.ok(matches.some((match) => match.path === 'file-2004.txt'));
+  } finally {
+    if (projectId) {
+      await jsonReqApproved(`/api/projects/${encodeURIComponent(projectId)}`, 'project.delete', projectId, {
+        method: 'DELETE',
+        body: JSON.stringify({}),
+      });
+    }
+    fs.rmSync(projectDir, { recursive: true, force: true });
   }
 });
 

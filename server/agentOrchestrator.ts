@@ -563,7 +563,7 @@ function normalizeProjectRelPathCandidate(projectId: string, rawPath: string): s
   }
 
   // If the model passed only a filename (e.g. "App.tsx") or slight path mismatch, resolve unique basename match inside the project.
-  const files = listProjectFiles(projectId, 1000);
+  const files = listProjectFiles(projectId);
   const lower = trimmed.toLowerCase();
   const exactInsensitive = files.find((f) => f.path.toLowerCase() === lower);
   if (exactInsensitive) return exactInsensitive.path;
@@ -722,7 +722,7 @@ function readInitialProjectContext(
     assertProjectToolAllowed(projectId, 'read_file');
   }
   if (signal?.aborted) throw new Error('Подготовка контекста отменена.');
-  const files = listProjectFiles(projectId, 250);
+  const files = listProjectFiles(projectId);
   const promptLower = prompt.toLowerCase();
   const terms = promptLower.match(/[a-zа-я0-9_./-]{3,}/gi) ?? [];
   const priority = [
@@ -1125,7 +1125,7 @@ async function runScopedSubagentTurn(input: {
         try {
           if (toolName === 'list_project_files' && projectId && (allowedSet.has('list_files') || allowedSet.has('read_file'))) {
             if (authorityMode === 'standard') assertProjectToolAllowed(projectId, 'read_file');
-            const files = listProjectFiles(projectId, 200);
+            const files = listProjectFiles(projectId);
             subMessages.push({
               role: 'tool',
               tool_call_id: callId,
@@ -1431,7 +1431,7 @@ async function executeTool(options: {
       if (permissions.fsRead === 'deny') throw new Error('Чтение файлов запрещено Библиотекой разрешений.');
       assertProjectToolAllowed(projectId, 'read_file');
     }
-    const files = listProjectFiles(projectId, 1000);
+    const files = listProjectFiles(projectId);
     return {
       content: JSON.stringify(files.map(({ path: p, language, sizeBytes }) => ({ path: p, language, sizeBytes }))),
       readFiles: [],
@@ -2478,7 +2478,7 @@ export async function executeGeneralAgentTask(input: {
     const normalized = normalizeEvidencePath(filePath);
     return process.platform === 'win32' ? normalized.toLocaleLowerCase('en-US') : normalized;
   };
-  const projectListedFiles = projectId ? listProjectFiles(projectId, 2000) : [];
+  const projectListedFiles = projectId ? listProjectFiles(projectId) : [];
   const getUnsupportedReadClaims = (content: string): string[] => {
     const verifiedReadPaths = new Set([...readFiles, ...openedFiles].map(normalizeReadPath));
     const readClaimPattern =
