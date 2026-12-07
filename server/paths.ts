@@ -21,7 +21,8 @@ export type StorageDirectoryKey =
   | 'binDir'
   | 'cacheDir'
   | 'tempDir'
-  | 'chatsDir';
+  | 'chatsDir'
+  | 'modulesDir';
 
 interface StorageConfig {
   version: 1;
@@ -50,6 +51,7 @@ const STORAGE_DIRECTORY_KEYS: StorageDirectoryKey[] = [
   'cacheDir',
   'tempDir',
   'chatsDir',
+  'modulesDir',
 ];
 
 let runtimeStorageConfig: StorageConfig | null = null;
@@ -148,6 +150,7 @@ function resolveStorageDirectories(config: StorageConfig): {
   cacheDir: string;
   tempDir: string;
   chatsDir: string;
+  modulesDir: string;
 } {
   const home = expandUserPath(config.dataRoot || getDefaultDataRoot());
   const overrides = config.overrides;
@@ -173,6 +176,7 @@ function resolveStorageDirectories(config: StorageConfig): {
   const cacheDir = resolve('cacheDir', home, 'CACHE');
   const tempDir = resolve('tempDir', home, 'TEMP');
   const chatsDir = resolve('chatsDir', home, 'CHATS');
+  const modulesDir = resolve('modulesDir', home, 'MODULES');
 
   return {
     home,
@@ -195,6 +199,7 @@ function resolveStorageDirectories(config: StorageConfig): {
     cacheDir,
     tempDir,
     chatsDir,
+    modulesDir,
   };
 }
 

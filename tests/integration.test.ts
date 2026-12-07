@@ -25,7 +25,11 @@ import { listLlamaRequestHistory, recordLlamaRequest } from '../server/llamaRequ
 import { recommendModelForHardware, type HardwareProfile } from '../server/hardware';
 import { flushAgentJournal, readAgentJournal, recordAgentEvent, recoverAgentJournal, runWithAgentOperationContext } from '../server/agentJournal';
 import { cancelOperation, finishOperation, getOperation, getOperationSignal, initializeOperationRegistry, listOperations, startOperation } from '../server/operationRegistry';
-import { expandUserPath, getDefaultModelsDir, getOneCoreHome, getVaultPath } from '../server/paths';
+import { expandUserPath, getDefaultModelsDir, getOneCoreHome, getVaultPath, saveStorageConfiguration } from '../server/paths';
+import { ModuleManager } from '../server/module-system/moduleManager';
+import { ModuleRegistry } from '../server/module-system/moduleRegistry';
+import { validateModuleManifest } from '../server/module-system/manifestValidator';
+import type { ModuleManifest } from '../modules/sdk';
 import { getSecret, setEncryptedVaultSecret } from '../server/vault';
 import { listKnowledgeDocuments, readApprovedKnowledgeDocument } from '../server/knowledgeManager';
 import { deleteExternalReference, listExternalReferences, saveExternalReference } from '../server/externalReferences';
@@ -273,6 +277,47 @@ test('fresh application data defaults to a DATA directory beside each project co
     if (configuredAppRoot === undefined) delete process.env.ONECORE_APP_ROOT;
     else process.env.ONECORE_APP_ROOT = configuredAppRoot;
   }
+});
+
+test('module manifest validation accepts safe declarations and rejects unsafe paths and incompatible versions',()=>{
+ const manifest:ModuleManifest={id:'sample-module',name:'Sample Module',version:'1.2.0',kind:'external',compatibility:{runtimeApiVersion:'1.0.0',minAppVersion:'1.0.0'},permissions:[],contributions:{ui:[{id:'sample-page',route:'/extensions/sample',title:'Sample'}],server:[{id:'sample-api',basePath:'/extensions/sample',methods:['GET'],authRequired:true}],tools:[{name:'sample.lookup',description:'Read sample data',inputSchema:{type:'object'}}],config:[{namespace:'sample.settings',schemaVersion:1,defaults:{enabled:true}}]},entry:{server:'dist/server.js'}};
+ assert.equal(validateModuleManifest(manifest,{moduleRoot:path.join(tempOneCoreHome,'sample-module')}).valid,true);
+ const unsafe=validateModuleManifest({...manifest,id:'../escape',entry:{server:'../outside.js'}},{moduleRoot:path.join(tempOneCoreHome,'sample-module')});
+ assert.equal(unsafe.valid,false);
+ if(!unsafe.valid){assert.ok(unsafe.errors.some((e)=>e.includes('id')));assert.ok(unsafe.errors.some((e)=>e.includes('entry.server')));}
+ assert.equal(validateModuleManifest({...manifest,compatibility:{runtimeApiVersion:'2.0.0'}}).valid,false);
+});
+
+test('module registry starts empty, blocks direct writes and duplicates, and never executes declared entry code',()=>{
+ const modulesDir=fs.mkdtempSync(path.join(os.tmpdir(),'onecore-module-registry-'));
+ const registry=new ModuleRegistry(),manager=new ModuleManager(registry,{modulesDir});
+ assert.equal(manager.initialize().modules.length,0);assert.deepEqual(registry.listModules(),[]);
+ const moduleDir=path.join(modulesDir,'external','sample-module');fs.mkdirSync(path.join(moduleDir,'dist'),{recursive:true});
+ const sideEffect=path.join(modulesDir,'module-code-was-executed.txt');
+ fs.writeFileSync(path.join(moduleDir,'dist','server.js'),`require('fs').writeFileSync(${JSON.stringify(sideEffect)},'executed');`,'utf8');
+ const manifest:ModuleManifest={id:'sample-module',name:'Sample Module',version:'1.0.0',kind:'external',compatibility:{runtimeApiVersion:'1.0.0'},permissions:[],contributions:{ui:[{id:'sample-page',title:'Sample'}]},entry:{server:'dist/server.js'}};
+ fs.writeFileSync(path.join(moduleDir,'module.manifest.json'),JSON.stringify(manifest,null,2),'utf8');
+ const loaded=manager.initialize();assert.equal(loaded.modules.length,1);assert.equal(loaded.modules[0]?.status,'registered');
+ assert.equal(loaded.modules[0]?.manifest.id,'sample-module');assert.equal(registry.getUiContributions().length,1);assert.equal(fs.existsSync(sideEffect),false);
+ const unauthorized=registry.registerModule(Symbol('forged-token'),loaded.modules[0]!);assert.equal(unauthorized.ok,false);
+ if(!unauthorized.ok)assert.equal(unauthorized.code,'INVALID_STATE');
+ const duplicate=manager.initialize();assert.ok(duplicate.diagnostics.some((d)=>d.code==='DUPLICATE_MODULE_ID'));assert.equal(registry.listModules().length,1);
+ fs.rmSync(modulesDir,{recursive:true,force:true});
+});
+
+test('modulesDir resolves from dataRoot and supports a per-directory override',()=>{
+ const previous=process.env.ONECORE_STORAGE_CONFIG,config=path.join(tempOneCoreHome,'module-storage-config.json');
+ const dataRoot=path.join(tempOneCoreHome,'module-data-root'),override=path.join(tempOneCoreHome,'custom-module-storage');
+ try{
+  process.env.ONECORE_STORAGE_CONFIG=config;
+  const configured=saveStorageConfiguration({dataRoot,overrides:{modulesDir:override}});
+  assert.equal(configured.dataRoot,path.resolve(dataRoot));assert.equal(configured.paths.modulesDir,path.resolve(override));assert.equal(fs.statSync(override).isDirectory(),true);
+  const defaulted=saveStorageConfiguration({dataRoot,overrides:{modulesDir:null}});
+  assert.equal(defaulted.paths.modulesDir,path.join(path.resolve(dataRoot),'MODULES'));
+ }finally{
+  if(previous===undefined)delete process.env.ONECORE_STORAGE_CONFIG;else process.env.ONECORE_STORAGE_CONFIG=previous;
+  fs.rmSync(config,{force:true});fs.rmSync(dataRoot,{recursive:true,force:true});fs.rmSync(override,{recursive:true,force:true});
+ }
 });
 
 test('llama.cpp runtime builds an explicit loopback command and validates inference limits', () => {

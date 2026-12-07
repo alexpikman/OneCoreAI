@@ -7,6 +7,8 @@ import { flushAgentJournal, recoverAgentJournal } from './server/agentJournal';
 import { autoStartLlamaCppServer, stopLlamaCppServer } from './server/llamaCppRuntime';
 import { stopVoiceServer } from './server/voiceServerRuntime';
 import { initializeOperationRegistry } from './server/operationRegistry';
+import { ensureOneCoreDirs } from './server/paths';
+import { initModuleSystem } from './server/module-system';
 
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
 
@@ -38,7 +40,12 @@ function resolveDistPath(appRoot: string): string {
 }
 
 async function startServer() {
+  const storageDirectories = ensureOneCoreDirs();
   initializeOperationRegistry();
+  const moduleSystem = initModuleSystem({ modulesDir: storageDirectories.modulesDir });
+  for (const diagnostic of moduleSystem.result.diagnostics) {
+    if (diagnostic.status === 'failed' || diagnostic.status === 'disabled') console.warn('[ModuleSystem]', diagnostic.code, diagnostic.message);
+  }
   recoverAgentJournal();
   const appRoot = process.env.ONECORE_APP_ROOT?.trim() || process.cwd();
   const isBundledBackend =

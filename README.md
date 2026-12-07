@@ -66,20 +66,20 @@ npm run build
 
 ## Пользовательские данные
 
-По умолчанию OneCoreAI использует отдельный каталог профиля:
+По умолчанию для каждой копии OneCoreAI выбирается отдельный каталог данных `DATA`: обычно рядом с папкой проекта, а для проекта `OneCoreAI`, расположенного непосредственно в домашнем каталоге, используется `OneCore_AI/DATA`. Корневой каталог можно переопределить переменной окружения `ONECORE_DATA_DIR` (или совместимой переменной `ONECORE_HOME`). Пути отдельных каталогов настраиваются через файл `.onecoreai-storage.json` в корне приложения; в нём сохраняются `dataRoot` и индивидуальные `overrides`.
 
-- Windows: `%USERPROFILE%\.onecoreai`
-- Модели GGUF: `%USERPROFILE%\.onecoreai\models`
-- Настройки, история чатов, проекты, заметки и хранилище секретов: файлы внутри `%USERPROFILE%\.onecoreai`
-- Runtime `llama.cpp`: `%LOCALAPPDATA%\OneCoreAI\runtimes\llama.cpp`
+Модульная инфраструктура использует `DATA/MODULES`:
+- `MODULES/external/<module-id>/module.manifest.json` — манифест внешнего модуля.
+- `MODULES/registry/state.json` — состояние модулей и выданных разрешений.
+- Путь `modulesDir` поддерживает общий `dataRoot` и отдельный пользовательский override.
 
-При первом запуске создаётся чистый профиль с настройками приложения по умолчанию. Данные из других каталогов автоматически не обнаруживаются, не импортируются и не удаляются. Файлы `settings.json`, `chat-history.json`, `projects.json`, `models.json` и `notes.json` можно перенести вручную. Файл `vault.enc.json` и сохранённые в системном хранилище учётные данные не переносятся: API-ключи и токены нужно ввести заново. Переменная окружения `ONECORE_HOME` позволяет задать другой корневой каталог профиля.
+Каталог `modules/builtin` зарезервирован для исходников встроенных модулей; они не копируются в `DATA`. На первом этапе система обнаруживает внешние манифесты, проверяет их и регистрирует метаданные и декларации вкладов. JavaScript модулей не загружается и не исполняется, а UI, API-маршруты, инструменты агента и конфигурации не подключаются к существующим подсистемам.
 
 ## Documentation
 
 - [Руководство пользователя](docs/USER_GUIDE.ru.md) — установка, подключение моделей, работа с проектом, обновления и ограничения безопасности.
 - [Documentation index](docs/README.md) — canonical map of governance, project records, architecture, and agent knowledge.
-- [Architecture index](docs/architecture/README.md) — system map, operation lifecycle, security/approvals, implementation status, and test map.
+- [Architecture index](docs/architecture/README.md) — system map, module-system foundation, operation lifecycle, security/approvals, implementation status, and test map.
 - [Knowledge base](docs/knowledge/README.md) — versioned roles, procedures, protocols, and schemas.
 
 ### Runtime lifecycle and context protocols

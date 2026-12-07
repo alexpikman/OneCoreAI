@@ -10,6 +10,7 @@ The documents are deliberately technology-aligned with the current application. 
 ## Reading order
 
 - [System map](SYSTEM_MAP.md) — runtime boundaries, major modules, and data flow.
+- [Module-system foundation](MODULE_SYSTEM.md) — Stage 1 SDK contracts, manifest validation, metadata registry, storage layout, and runtime limitations.
 - [AI providers, model runtime, and external API](AI_PROVIDER_AND_SERVER_ARCHITECTURE.md) — normative provider-agnostic architecture, local/remote/cloud runtimes, per-agent routing, and the API exposed to external clients.
 - [Documentation-first knowledge architecture](DOCUMENTATION_FIRST_KNOWLEDGE.md) — documents as canonical reusable definitions, «Справочники» as their catalog, project/agent references, runtime loading, and the boundary between documents and live data.
 - [Agent registry, skills, memory, and per-turn context](AGENT_REGISTRY_AND_CONTEXT.md) — target contract for configurable agents and roles, route/procedure/skill relationships, scoped memory, instruction precedence, Context Builder, and turn-level traceability.
