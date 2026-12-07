@@ -395,7 +395,7 @@ export default class OneCoreTestReporter extends Transform {
               this.#failedTestNumbers.push(formatTestNumber(num));
               this.#failedTests.push({
                 num: formatTestNumber(num),
-                name: this.#testNames.get(data.name) ?? data.name ?? \`Тест \${num}\`,
+                name: this.#testNames.get(data.name) ?? data.name ?? `Тест ${num}`,
                 reason: getFailureReason(data.details?.error),
               });
             }
