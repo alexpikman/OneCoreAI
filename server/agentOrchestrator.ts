@@ -1099,6 +1099,12 @@ async function runScopedSubagentTurn(input: {
           throw new Error(`HTTP ${resp.status} при запуске субагента ${blueprint.name}`);
         }
         payload = (await resp.json()) as typeof payload;
+      } catch (error) {
+        if (providerController.signal.aborted && !signal?.aborted) {
+          const reason = providerController.signal.reason;
+          throw reason instanceof Error ? reason : error;
+        }
+        throw error;
       } finally {
         if (providerTimeout) clearTimeout(providerTimeout);
       }
