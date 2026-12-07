@@ -5,6 +5,16 @@ export interface SystemConfig {
   modelFallbackAttempts: number;
   maxToolRounds: number;
   maxToolCalls: number;
+  toolExecutionTimeoutMs: number;
+  unlimited: {
+    providerRequestTimeoutMs: boolean;
+    providerStreamIdleTimeoutMs: boolean;
+    agentOperationTimeoutMs: boolean;
+    modelFallbackAttempts: boolean;
+    maxToolRounds: boolean;
+    maxToolCalls: boolean;
+    toolExecutionTimeoutMs: boolean;
+  };
 }
 
 export const DEFAULT_SYSTEM_CONFIG: SystemConfig = {
@@ -14,6 +24,16 @@ export const DEFAULT_SYSTEM_CONFIG: SystemConfig = {
   modelFallbackAttempts: 5,
   maxToolRounds: 6,
   maxToolCalls: 12,
+  toolExecutionTimeoutMs: 30000,
+  unlimited: {
+    providerRequestTimeoutMs: false,
+    providerStreamIdleTimeoutMs: false,
+    agentOperationTimeoutMs: false,
+    modelFallbackAttempts: false,
+    maxToolRounds: false,
+    maxToolCalls: false,
+    toolExecutionTimeoutMs: false,
+  },
 };
 
 export function normalizeSystemConfig(value: unknown): SystemConfig {
@@ -29,5 +49,15 @@ export function normalizeSystemConfig(value: unknown): SystemConfig {
     modelFallbackAttempts: bounded(input.modelFallbackAttempts, DEFAULT_SYSTEM_CONFIG.modelFallbackAttempts, 1, 10),
     maxToolRounds: bounded(input.maxToolRounds, DEFAULT_SYSTEM_CONFIG.maxToolRounds, 1, 20),
     maxToolCalls: bounded(input.maxToolCalls, DEFAULT_SYSTEM_CONFIG.maxToolCalls, 1, 100),
+    toolExecutionTimeoutMs: bounded(input.toolExecutionTimeoutMs, DEFAULT_SYSTEM_CONFIG.toolExecutionTimeoutMs, 1000, 600000),
+    unlimited: {
+      providerRequestTimeoutMs: input.unlimited?.providerRequestTimeoutMs === true,
+      providerStreamIdleTimeoutMs: input.unlimited?.providerStreamIdleTimeoutMs === true,
+      agentOperationTimeoutMs: input.unlimited?.agentOperationTimeoutMs === true,
+      modelFallbackAttempts: input.unlimited?.modelFallbackAttempts === true,
+      maxToolRounds: input.unlimited?.maxToolRounds === true,
+      maxToolCalls: input.unlimited?.maxToolCalls === true,
+      toolExecutionTimeoutMs: input.unlimited?.toolExecutionTimeoutMs === true,
+    },
   };
 }
