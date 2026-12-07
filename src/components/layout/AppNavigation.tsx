@@ -359,7 +359,7 @@ export const AppNavigation: React.FC = () => {
 
           return (
             <div className="shrink-0 pb-2">
-              <div className="flex items-center gap-1 rounded-xl border border-zinc-200/80 bg-white/70 p-1.5 dark:border-zinc-800 dark:bg-zinc-900/60">
+              <div className="flex items-center gap-1 rounded-xl border-0 border-zinc-200/80 bg-white/70 p-1.5 dark:border-zinc-800 dark:bg-zinc-900/60">
                 <button
                   type="button"
                   data-nav-group-trigger="true"
@@ -370,15 +370,15 @@ export const AppNavigation: React.FC = () => {
                   title={group.label}
                   aria-label={group.label}
                   className={cn(
-                    'h-8.5 px-2.5 lg:px-3 inline-flex items-center gap-2 rounded-xl text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/70 focus-visible:ring-offset-2 dark:focus-visible:ring-offset-zinc-950',
-                    'flex-1 rounded-lg',
+                    'h-[30px] w-[100px] pl-[21px] pr-0 pt-0 ml-0 inline-flex items-center gap-2 rounded-xl text-[12px] text-center font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/70 focus-visible:ring-offset-2 dark:focus-visible:ring-offset-zinc-950',
+                    'rounded-lg border-none',
                     mobileExpanded ? 'justify-between' : 'justify-center lg:justify-between',
                     active || popupOpen
                       ? 'bg-white text-blue-600 shadow-sm ring-2 ring-zinc-200/80 dark:bg-zinc-800 dark:text-blue-400 dark:ring-zinc-700'
                       : 'text-zinc-600 hover:bg-white/70 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800/70 dark:hover:text-zinc-100',
                   )}
                 >
-                  <span className={cn('inline-flex min-w-0 items-center gap-2', mobileExpanded ? 'justify-start' : 'justify-center lg:justify-start')}>
+                  <span className={cn('inline-flex h-[20px] w-[56px] min-w-0 items-center gap-2 text-center font-bold text-[14px]', mobileExpanded ? 'justify-start' : 'justify-center lg:justify-start')}>
                     {showGroupIcon && (
                       <NavTablerIcon
                         name={group.icon}
