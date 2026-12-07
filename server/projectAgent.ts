@@ -682,13 +682,12 @@ export function searchProjectCode(
       if (signal?.aborted) throw new Error('Поиск файлов отменён.');
       const lines = content.split(/\r?\n/);
       for (let i = 0; i < lines.length; i++) {
-        if (lines[i].toLowerCase().includes(qLower)) {
+        if (matches.length < 60 && lines[i].toLowerCase().includes(qLower)) {
           matches.push({
             path: file.path,
             line: i + 1,
             text: lines[i].trim().slice(0, 180),
           });
-          if (matches.length >= 60) return matches;
         }
       }
     } catch (error) {
