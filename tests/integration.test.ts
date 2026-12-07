@@ -3022,10 +3022,24 @@ before(async () => {
 });
 
 after(async () => {
+  console.log('[ЗАВЕРШЕНИЕ] Закрываю API-сервер...');
   await new Promise<void>((resolve) => apiServer.close(() => resolve()));
+
+  console.log('[ЗАВЕРШЕНИЕ] Закрываю сервер загрузок...');
   await new Promise<void>((resolve) => rangeServer.close(() => resolve()));
+
+  console.log('[ЗАВЕРШЕНИЕ] Сохраняю журнал агента...');
   await flushAgentJournal();
+
+  console.log('[ЗАВЕРШЕНИЕ] Удаляю временные данные...');
   fs.rmSync(tempOneCoreHome, { recursive: true, force: true });
+
+  const activeResources = process.getActiveResourcesInfo();
+  console.log(
+    activeResources.length
+      ? `[ЗАВЕРШЕНИЕ] Очистка выполнена. Активные ресурсы Node.js: ${activeResources.join(', ')}`
+      : '[ЗАВЕРШЕНИЕ] Очистка выполнена. Активных ресурсов Node.js не осталось.',
+  );
 });
 
 test('live system map and external reference API keep runtime knowledge isolated', async () => {
