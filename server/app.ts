@@ -3963,6 +3963,10 @@ export function createApiApp(
   });
 
   app.get('/api/projects/:id/checkpoints', (req, res) => {
+    if (!isProjectToolAllowed(req.params.id, 'read_file')) {
+      res.status(403).json({ ok: false, error: 'Чтение файлов отключено в разрешениях проекта' });
+      return;
+    }
     try {
       res.json({ ok: true, checkpoints: listProjectCheckpoints(req.params.id) });
     } catch (err) {
