@@ -2561,15 +2561,6 @@ export function createApiApp(
         res.status(400).json({ ok: false, code: 'invalid_target_group', error: 'Целевая группа недопустима' });
         return;
       }
-      if (typeof expectedRevisionValue !== 'string' || !/^(0|[1-9]\d*)$/.test(expectedRevisionValue)) {
-        res.status(400).json({ ok: false, code: 'invalid_expected_revision', error: 'expectedRevision должна быть строкой с номером ревизии' });
-        return;
-      }
-      const expectedRevision = Number(expectedRevisionValue);
-      if (!Number.isSafeInteger(expectedRevision)) {
-        res.status(400).json({ ok: false, code: 'invalid_expected_revision', error: 'expectedRevision вне допустимого диапазона' });
-        return;
-      }
       if (targetPosition !== undefined && (!Number.isSafeInteger(targetPosition) || targetPosition < 0)) {
         res.status(400).json({ ok: false, code: 'invalid_target_position', error: 'targetPosition должна быть неотрицательным целым числом' });
         return;
@@ -2592,6 +2583,15 @@ export function createApiApp(
         return;
       }
 
+      if (typeof expectedRevisionValue !== 'string' || !/^(0|[1-9]\d*)$/.test(expectedRevisionValue)) {
+        res.status(400).json({ ok: false, code: 'invalid_expected_revision', error: 'expectedRevision должна быть строкой с номером ревизии' });
+        return;
+      }
+      const expectedRevision = Number(expectedRevisionValue);
+      if (!Number.isSafeInteger(expectedRevision)) {
+        res.status(400).json({ ok: false, code: 'invalid_expected_revision', error: 'expectedRevision вне допустимого диапазона' });
+        return;
+      }
       const scope: ConfigurationScope = { type: 'global' };
       const current = readConfigurationDocument(scope);
       const currentRevision = current?.revision ?? 0;
