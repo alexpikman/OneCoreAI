@@ -1144,10 +1144,7 @@ async function runScopedSubagentTurn(input: {
         previousCallSignature = callSignature;
         duplicateCallRounds = 0;
       }
-      if (duplicateCallRounds >= 2) {
-        forceFinalOnly = true;
-        subMessages.push({ role: 'user', content: 'Повторяются одинаковые вызовы инструментов. Не вызывай инструменты повторно, сформируй итог по уже полученным результатам.' });
-      }
+      if (duplicateCallRounds >= 2) forceFinalOnly = true;
 
       for (let idx = 0; idx < calls.length; idx += 1) {
         const c = calls[idx];
@@ -1360,6 +1357,9 @@ async function runScopedSubagentTurn(input: {
           });
         }
       }
+      if (forceFinalOnly) {
+        subMessages.push({ role: 'user', content: 'Повторяются одинаковые вызовы инструментов. Не вызывай инструменты повторно, сформируй итог по уже полученным результатам.' });
+      }
     }
 
     return {
@@ -1370,10 +1370,11 @@ async function runScopedSubagentTurn(input: {
       status: 'completed',
     };
   } catch (err) {
+    const providerTimedOut = err instanceof Error && /Тайм-аут ожидания ответа провайдера субагента/.test(err.message);
     const diagnostic = createDiagnosticError(err, {
-      category: 'SUBAGENT_ERROR', component: 'Subagent', agentName: blueprint.name,
+      category: providerTimedOut ? 'TIMEOUT' : 'SUBAGENT_ERROR', component: 'Subagent', agentName: blueprint.name,
       subagentId: subOpId, operationId: subOpId, parentOperationId: operationId,
-      correlationId: operationId, executionStage: 'subagent-execution',
+      correlationId: operationId, executionStage: providerTimedOut ? 'subagent-provider-timeout' : 'subagent-execution',
     });
     recordAgentEvent({
       category: 'subagent', level: 'error', status: 'failed',
