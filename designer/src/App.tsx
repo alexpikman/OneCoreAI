@@ -489,7 +489,7 @@ export default function App() {
                   spellCheck={false}
                 />
               </label>
-Designer code input              <button
+              <button
                 type="submit"
                 disabled={busy}
                 className="h-10 rounded-lg bg-blue-600 px-4 text-sm font-medium text-white hover:bg-blue-500 disabled:cursor-not-allowed disabled:opacity-50"
