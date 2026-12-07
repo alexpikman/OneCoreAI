@@ -2831,9 +2831,7 @@ export async function executeGeneralAgentTask(input: {
           () => providerController.abort(new Error('Тайм-аут ожидания ответа провайдера модели.')),
           systemConfig.providerRequestTimeoutMs,
         );
-    let response: Response;
-    let responseErrorText = '';
-    let parsedPayload: {
+    type AgentCompletionPayload = {
       choices?: Array<{
         message?: {
           content?: string | null;
@@ -2846,7 +2844,10 @@ export async function executeGeneralAgentTask(input: {
       }>;
       usage?: { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number };
       timings?: { predicted_per_second?: number; prompt_n?: number; predicted_n?: number };
-    } | null = null;
+    };
+    let response: Response;
+    let responseErrorText = '';
+    let parsedPayload: AgentCompletionPayload | null = null;
     try {
       response = await fetch(`${baseUrl}/chat/completions`, {
         method: 'POST',
@@ -2861,7 +2862,7 @@ export async function executeGeneralAgentTask(input: {
         signal: providerSignal,
       });
       if (!response.ok) responseErrorText = (await response.text()).slice(0, 800);
-      else parsedPayload = await response.json() as typeof parsedPayload;
+      else parsedPayload = await response.json() as AgentCompletionPayload;
     } catch (error) {
       if (providerTimeout) clearTimeout(providerTimeout);
       const requestTimedOut = providerController.signal.aborted && !input.signal?.aborted;
@@ -2878,7 +2879,7 @@ export async function executeGeneralAgentTask(input: {
         durationMs: Math.max(0, Date.now() - roundStartedAt),
         configuredLimits: {
           providerRequestTimeoutMs: systemConfig.providerRequestTimeoutMs,
-          unlimited: systemConfig.unlimited.providerRequestTimeoutMs,
+          providerRequestTimeoutMode: systemConfig.unlimited.providerRequestTimeoutMs ? 'unlimited' : 'limited',
         },
       });
       recordAgentEvent({
