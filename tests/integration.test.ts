@@ -68,7 +68,7 @@ import { deleteExternalReference, listExternalReferences, saveExternalReference 
 import { listProjectFiles, readProjectFile, recordProjectMemory, safeResolveInside, searchProjectCode, writeProjectFile } from '../server/projectAgent';
 import { verifyCommandResult, verifyFileContent, verifyFileRemoved } from '../server/verificationGate';
 import { normalizeSystemConfig } from '../src/data/systemConfig';
-import { inferAgentMode, isPureConversationalGreeting, routeAgentPrompt } from '../src/utils/agentRouter';
+import { inferAgentMode, isClearlyGeneralChatPrompt, isPureConversationalGreeting, routeAgentPrompt } from '../src/utils/agentRouter';
 import { createChatSession, selectChatForProject } from '../src/utils/projectChatSessions';
 import {
   filterDisabledModuleNavigationGroups,
