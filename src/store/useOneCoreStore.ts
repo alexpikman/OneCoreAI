@@ -380,6 +380,7 @@ interface OneCoreStore {
     summary: string,
     expectedSha256: string | null,
     operationContext?: { operationId?: string; messageId?: string; sessionId?: string },
+    agentChange?: boolean,
   ) => Promise<{ ok: boolean; error?: string }>;
   execDirectCommand: (
     command: string,
@@ -1587,7 +1588,7 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
     }
   },
 
-  createOrWriteProjectFile: async (filePath, content, summary, expectedSha256, operationContext) => {
+  createOrWriteProjectFile: async (filePath, content, summary, expectedSha256, operationContext, agentChange = false) => {
     const projectId = get().activeProjectId;
     if (!projectId) {
       return { ok: false, error: 'Сначала выберите или создайте проект с папкой' };
@@ -1602,7 +1603,7 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
           ...(operationContext?.messageId ? { 'X-OneCore-Message-Id': operationContext.messageId } : {}),
           ...(operationContext?.sessionId ? { 'X-OneCore-Session-Id': operationContext.sessionId } : {}),
         },
-        body: JSON.stringify({ path: filePath, content, summary, expectedSha256 }),
+        body: JSON.stringify({ path: filePath, content, summary, expectedSha256, agentChange }),
       });
       const data = (await res.json()) as { ok?: boolean; error?: string };
       if (!res.ok || !data.ok) {
@@ -4176,6 +4177,7 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
         messageId,
         sessionId: activeSession?.id,
       },
+      true,
     );
     if (!writeRes.ok) {
       set({ agentActivity: 'idle' });
@@ -4415,20 +4417,46 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
     );
   },
 
-  rollbackToCheckpoint: async () => {
-    const res = await get().undoLastProjectAction();
-    set((s) => ({
-      notifications: [
-        {
-          id: `notif-${Date.now()}`,
-          title: res.ok ? 'Откат /undo выполнен' : 'Откат невозможен',
-          detail: res.message,
-          timestamp: nowTime(),
-          read: false,
-        },
-        ...s.notifications,
-      ],
-    }));
+  rollbackToCheckpoint: async (checkpointId) => {
+    const projectId = get().activeProjectId;
+    if (!projectId) return;
+    try {
+      const res = await fetch(`/api/projects/${encodeURIComponent(projectId)}/checkpoints/${encodeURIComponent(checkpointId)}/rollback`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({}),
+      });
+      const data = await res.json() as { ok?: boolean; message?: string };
+      await Promise.all([get().refreshProjectFiles(projectId), get().refreshProjectLogs(projectId)]);
+      const checkpointsResponse = await fetch(`/api/projects/${encodeURIComponent(projectId)}/checkpoints`);
+      const checkpointsData = await checkpointsResponse.json() as { checkpoints?: Checkpoint[] };
+      set((s) => ({
+        checkpoints: checkpointsData.checkpoints ?? s.checkpoints,
+        notifications: [
+          {
+            id: `notif-${Date.now()}`,
+            title: data.ok ? 'Контрольная точка восстановлена' : 'Не удалось восстановить контрольную точку',
+            detail: data.message || `HTTP ${res.status}`,
+            timestamp: nowTime(),
+            read: false,
+          },
+          ...s.notifications,
+        ],
+      }));
+    } catch (error) {
+      set((s) => ({
+        notifications: [
+          {
+            id: `notif-${Date.now()}`,
+            title: 'Не удалось восстановить контрольную точку',
+            detail: error instanceof Error ? error.message : 'Ошибка восстановления',
+            timestamp: nowTime(),
+            read: false,
+          },
+          ...s.notifications,
+        ],
+      }));
+    }
   },
 
   selectLocalModel: async (modelId) => {
