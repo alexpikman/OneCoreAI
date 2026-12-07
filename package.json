@@ -14,17 +14,13 @@
     "test": "tsx --test --test-reporter=./scripts/test-reporter.mjs tests/integration.test.ts",
     "check:encoding": "node scripts/check-encoding.mjs",
     "audit:dependencies": "npm audit --audit-level=moderate",
-    "audit": "npm run check:encoding && npm run lint && npm test && npm run build && npm run designer:build && npm run audit:dependencies",
+    "audit": "npm run check:encoding && npm run lint && npm test && npm run build && npm run audit:dependencies",
     "diagnose:agent-docs": "tsx scripts/diagnose-agent-docs.ts",
     "tauri:prepare": "node scripts/prepare-tauri.mjs",
     "tauri:dev": "npx @tauri-apps/cli@2 dev",
     "tauri:build": "npx @tauri-apps/cli@2 build",
     "storybook": "storybook dev -p 6006",
-    "build-storybook": "storybook build",
-    "designer:dev": "vite --config designer/vite.config.ts --host 127.0.0.1 --port 4174 --strictPort",
-    "designer:build": "vite build --config designer/vite.config.ts",
-    "designer:tauri:dev": "cd designer && npx @tauri-apps/cli@2 dev",
-    "designer:tauri:build": "cd designer && npx @tauri-apps/cli@2 build"
+    "build-storybook": "storybook build"
   },
   "overrides": {
     "cross-spawn": "7.1.2",
@@ -71,7 +67,7 @@
     "playwright": "latest",
     "react-grab": "^0.2.0",
     "storybook": "^10.6.7",
-    "tailwindcss": "^4.3.3",
+    "tailwindcss": "^4.3.0",
     "tsx": "^4.21.0",
     "typescript": "^7.0.2",
     "vite-plugin-pwa": "^2.0.0",
