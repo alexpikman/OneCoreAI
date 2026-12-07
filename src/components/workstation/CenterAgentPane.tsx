@@ -33,6 +33,7 @@ import {
 import { ONECORE_SLASH_COMMANDS } from '../../data/oneCoreSeed';
 import { useOneCoreStore } from '../../store/useOneCoreStore';
 import { apiFetch } from '../../utils/apiFetch';
+import { SystemTrayControl } from '../layout/SystemTrayControl';
 import { cn } from '../../utils/cn';
 import { grantScopedSideEffectClickApproval } from '../../utils/sideEffectApproval';
 import { estimateChatMessagesTokens, estimateTextTokens, recommendContextSize } from '../../utils/tokenEstimator';
@@ -771,28 +772,7 @@ export const CenterAgentPane: React.FC<CenterAgentPaneProps> = ({ onToggleInspec
                 <span className="font-medium text-zinc-900 dark:text-zinc-100 truncate">
                   {activeProject.name}
                 </span>
-                <button
-                  type="button"
-                  title={activeProject.folderPath}
-                  aria-label={`Путь проекта: ${activeProject.folderPath}`}
-                  className="shrink-0 inline-flex items-center justify-center text-[#4C5159] hover:text-zinc-800 dark:hover:text-zinc-200 transition-colors"
-                >
-                  <svg
-                    viewBox="0 0 64 64"
-                    className="h-4 w-4"
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth="2"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    aria-hidden="true"
-                  >
-                    <path d="M14.2 48.3l1.7-9.2c-1-2.2-1.5-4.6-1.5-7.1 0-9.6 7.8-17.4 17.4-17.4s17.4 7.8 17.4 17.4-7.8 17.4-17.4 17.4c-3.4 0-6.6-1-9.2-2.7l-9.4 1.2z" />
-                    <path d="M47.4 16.6c3.9 3.9 6.4 9.4 6.4 15.4s-2.4 11.4-6.4 15.4c-3.9 3.9-9.4 6.4-15.4 6.4" strokeDasharray="1.9857 1.9857" />
-                    <path d="M10.3 32c0-6 2.4-11.4 6.4-15.4 3.9-3.9 9.4-6.4 15.4-6.4s11.4 2.4 15.4 6.4" />
-                    <path d="M30.5 27.1c-.4-.4-.6-.9-.6-1.5 0-.6.2-1.1.6-1.5.4-.4.9-.6 1.5-.6s1.1.2 1.5.6c.4.4.6.9.6 1.5s-.2 1.1-.6 1.5c-.4.4-.9.6-1.5.6s-1.1-.2-1.5-.6zM33.5 40.5h-3.1c-.1 0-.2-.1-.2-.2v-9.4c0-.1.1-.2.2-.2h3.1c.1 0 .2.1.2.2v9.4c0 .1-.1.2-.2.2z" />
-                  </svg>
-                </button>
+                <SystemTrayControl />
               </div>
             ) : (
               <button
