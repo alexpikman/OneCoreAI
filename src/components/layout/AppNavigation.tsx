@@ -100,6 +100,13 @@ export const AppNavigation: React.FC = () => {
   const showNav = (key: string) => isNavigationVisibilityEnabled(navigationVisibility, key);
   const activeRole = roles.find((role) => role.id === activeRoleId) ?? roles[0];
   const activeProject = projects.find((project) => project.id === activeProjectId) ?? null;
+  const chatNavigationGroup = navigationGroups.find(
+    (group) =>
+      group.items.length === 1 &&
+      group.items[0].tab === 'workstation' &&
+      !group.items[0].subItems?.length,
+  );
+  const primaryNavigationGroups = navigationGroups.filter((group) => group !== chatNavigationGroup);
 
   const activeRoleLabel =
     enabledRoleIds.length === 0
@@ -328,12 +335,93 @@ export const AppNavigation: React.FC = () => {
           </div>
         </div>
 
+        {chatNavigationGroup && (() => {
+          const group = chatNavigationGroup;
+          const directChatItem = group.items[0];
+          const visibleGroupItems = group.items.filter(
+            (item) =>
+              showNav(`item.${item.id}`) &&
+              (showNav(`item.${item.id}.icon`) || showNav(`item.${item.id}.label`)),
+          );
+          const showGroupIcon =
+            showNav(`group.${group.id}.icon`) && showNav(`item.${directChatItem.id}.icon`);
+          const showGroupLabel =
+            showNav(`group.${group.id}.label`) && showNav(`item.${directChatItem.id}.label`);
+          if (
+            !showNav(`group.${group.id}`) ||
+            visibleGroupItems.length === 0 ||
+            (!showGroupIcon && !showGroupLabel)
+          ) {
+            return null;
+          }
+          const active = activeNavGroup === group.id;
+          const popupOpen = popupGroupId === group.id;
+
+          return (
+            <div className="shrink-0 pb-2">
+              <div className="flex items-center gap-1 rounded-xl border border-zinc-200/80 bg-white/70 p-1.5 dark:border-zinc-800 dark:bg-zinc-900/60">
+                <button
+                  type="button"
+                  data-nav-group-trigger="true"
+                  onClick={() => {
+                    handleSelectNavItem(directChatItem);
+                    setPopupGroupId(null);
+                  }}
+                  title={group.label}
+                  aria-label={group.label}
+                  className={cn(
+                    'h-8.5 px-2.5 lg:px-3 inline-flex items-center gap-2 rounded-xl text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/70 focus-visible:ring-offset-2 dark:focus-visible:ring-offset-zinc-950',
+                    'flex-1 rounded-lg',
+                    mobileExpanded ? 'justify-between' : 'justify-center lg:justify-between',
+                    active || popupOpen
+                      ? 'bg-white text-blue-600 shadow-sm ring-2 ring-zinc-200/80 dark:bg-zinc-800 dark:text-blue-400 dark:ring-zinc-700'
+                      : 'text-zinc-600 hover:bg-white/70 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800/70 dark:hover:text-zinc-100',
+                  )}
+                >
+                  <span className={cn('inline-flex min-w-0 items-center gap-2', mobileExpanded ? 'justify-start' : 'justify-center lg:justify-start')}>
+                    {showGroupIcon && (
+                      <NavTablerIcon
+                        name={group.icon}
+                        className={cn('h-4 w-4 shrink-0', active || popupOpen ? 'text-blue-600 dark:text-blue-400' : 'text-zinc-400')}
+                      />
+                    )}
+                    {showGroupLabel && (
+                      <span className={cn('truncate', mobileExpanded ? 'inline' : 'hidden lg:inline')}>
+                        {group.label}
+                      </span>
+                    )}
+                  </span>
+                </button>
+                <CheckpointHistoryControl
+                  className={cn(
+                    'h-7 w-7 rounded-md text-zinc-500 hover:bg-white/70 hover:text-blue-600 dark:text-zinc-400 dark:hover:bg-zinc-800/70 dark:hover:text-blue-400',
+                    mobileExpanded ? 'inline-flex' : 'hidden lg:inline-flex',
+                  )}
+                />
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPopupGroupId(null);
+                    createNewSession();
+                    setActiveTab('workstation');
+                  }}
+                  title="Новый чат"
+                  aria-label="Создать новый чат"
+                  className={cn('h-7 w-7 shrink-0 items-center justify-center rounded-md text-zinc-500 transition-colors hover:bg-white/70 hover:text-blue-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/70 dark:text-zinc-400 dark:hover:bg-zinc-800/70 dark:hover:text-blue-400', mobileExpanded ? 'inline-flex' : 'hidden lg:inline-flex')}
+                >
+                  <MessageSquarePlus className="h-4 w-4" />
+                </button>
+              </div>
+            </div>
+          );
+        })()}
+
         {/* Primary Sections (<=10 groups, <=5 subsections each in NavigationGroupPopup) + Compact Workspace Launcher */}
         <div className="min-h-0 flex-1 overflow-y-auto flex flex-col gap-2.5 pt-1 pb-2 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
           <nav aria-label="Основные разделы" className="shrink-0 flex flex-col gap-1.5">
             <section className="shrink-0 rounded-2xl border border-zinc-200/70 bg-zinc-50/90 p-1.5 shadow-inner dark:border-zinc-800 dark:bg-zinc-900/70">
               <div className="flex flex-col gap-0.5">
-                {navigationGroups.map((group) => {
+                {primaryNavigationGroups.map((group) => {
                   const visibleGroupItems = group.items.filter(
                     (item) =>
                       showNav(`item.${item.id}`) &&
@@ -344,18 +432,6 @@ export const AppNavigation: React.FC = () => {
                     visibleGroupItems.length === 0 ||
                     (!showNav(`group.${group.id}.icon`) && !showNav(`group.${group.id}.label`))
                   ) {
-                    return null;
-                  }
-                  const isDirectChatGroup =
-                    group.items.length === 1 &&
-                    group.items[0].tab === 'workstation' &&
-                    !group.items[0].subItems?.length;
-                  const directChatItem = isDirectChatGroup ? group.items[0] : null;
-                  const showGroupIcon =
-                    showNav(`group.${group.id}.icon`) && (!directChatItem || showNav(`item.${directChatItem.id}.icon`));
-                  const showGroupLabel =
-                    showNav(`group.${group.id}.label`) && (!directChatItem || showNav(`item.${directChatItem.id}.label`));
-                  if (!showGroupIcon && !showGroupLabel) {
                     return null;
                   }
                   const active = activeNavGroup === group.id;
@@ -403,39 +479,6 @@ export const AppNavigation: React.FC = () => {
                           </span>
                         )}
                       </span>
-                      {!isDirectChatGroup && (
-                        <ChevronRight
-                          className={cn(
-                            'h-3.5 w-3.5 shrink-0 transition-transform',
-                            mobileExpanded ? 'block' : 'hidden lg:block',
-                            popupOpen ? 'text-blue-500 translate-x-0.5' : 'text-zinc-400',
-                          )}
-                        />
-                      )}
-                    </button>
-                    {isDirectChatGroup && (
-                      <>
-                        <CheckpointHistoryControl
-                          className={cn(
-                            'h-7 w-7 rounded-md text-zinc-500 hover:bg-white/70 hover:text-blue-600 dark:text-zinc-400 dark:hover:bg-zinc-800/70 dark:hover:text-blue-400',
-                            mobileExpanded ? 'inline-flex' : 'hidden lg:inline-flex',
-                          )}
-                        />
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setPopupGroupId(null);
-                            createNewSession();
-                            setActiveTab('workstation');
-                          }}
-                          title="Новый чат"
-                          aria-label="Создать новый чат"
-                          className={cn('h-7 w-7 shrink-0 items-center justify-center rounded-md text-zinc-500 transition-colors hover:bg-white/70 hover:text-blue-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/70 dark:text-zinc-400 dark:hover:bg-zinc-800/70 dark:hover:text-blue-400', mobileExpanded ? 'inline-flex' : 'hidden lg:inline-flex')}
-                        >
-                          <MessageSquarePlus className="h-4 w-4" />
-                        </button>
-                      </>
-                    )}
                     </div>
                   );
                 })}
