@@ -10,6 +10,8 @@ import { PageLayout } from '../../components/layout/StandardPageLayout';
 import { ProjectModal } from '../../components/workstation/ProjectModal';
 import { ProjectPlanModal } from '../../components/projects/ProjectPlanModal';
 import { ProjectAllowedToolsSection } from './ProjectAllowedToolsPage';
+import { useOneCoreStore } from '../../store/useOneCoreStore';
+import { getPageUiTokens } from '../../utils/uiStyle';
 
 interface ProjectsPageProps {
   planModalOpen: boolean;
@@ -46,6 +48,8 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ planModalOpen, onClo
   const [projectModalOpen, setProjectModalOpen] = useState(false);
   const [editingProject, setEditingProject] = useState<ProjectRecord | null>(null);
   const [projectSearch, setProjectSearch] = useState('');
+  const uiStyle = useOneCoreStore((state) => state.uiStyle);
+  const tokens = getPageUiTokens(uiStyle);
 
   const activeProject = projects.find((project) => project.id === activeProjectId) ?? null;
   const filteredProjects = projects.filter((project) => {
@@ -104,27 +108,36 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ planModalOpen, onClo
                       onChange={(event) => setProjectSearch(event.target.value)}
                       placeholder="Поиск проектов"
                       aria-label="Поиск проектов"
-                      className="h-10 w-full min-w-0 rounded-lg border border-slate-200 bg-white pl-9 pr-3 text-xs text-zinc-900 outline-none transition placeholder:text-zinc-400 focus:border-blue-500 dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-100"
+                      className={cn(
+                        'h-8 w-full min-w-0 border border-zinc-200 bg-white pl-8 pr-2 text-xs text-zinc-800 outline-none transition placeholder:text-zinc-400 focus:border-blue-500 dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-200',
+                        tokens.inputRadius,
+                      )}
                     />
                   </label>
                   <select
                     aria-label="Фильтр 1"
                     defaultValue=""
-                    className="h-10 min-w-0 w-full rounded-lg border border-slate-200 bg-white px-2 text-xs text-zinc-500 outline-none focus:border-blue-500 dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-300"
+                    className={cn(
+                      'h-8 min-w-0 w-full border border-zinc-200 bg-white px-2 text-xs text-zinc-700 focus:border-blue-500 dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-300',
+                      tokens.inputRadius,
+                    )}
                   >
                     <option value="" disabled>Фильтр 1</option>
                   </select>
                   <select
                     aria-label="Фильтр 2"
                     defaultValue=""
-                    className="h-10 min-w-0 w-full rounded-lg border border-slate-200 bg-white px-2 text-xs text-zinc-500 outline-none focus:border-blue-500 dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-300"
+                    className={cn(
+                      'h-8 min-w-0 w-full border border-zinc-200 bg-white px-2 text-xs text-zinc-700 focus:border-blue-500 dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-300',
+                      tokens.inputRadius,
+                    )}
                   >
                     <option value="" disabled>Фильтр 2</option>
                   </select>
                   <button
                     type="button"
                     onClick={() => void openProjectModal(null)}
-                    className="inline-flex h-10 min-w-0 items-center justify-center gap-2 rounded-lg bg-blue-600 px-2 text-xs font-medium text-white transition hover:bg-blue-500"
+                    className="inline-flex h-8 min-w-0 items-center justify-center gap-2 rounded-lg bg-blue-600 px-2 text-xs font-medium text-white transition hover:bg-blue-500"
                   >
                     <Plus className="h-4 w-4 shrink-0" />
                     <span className="truncate">ДОБАВИТЬ</span>
@@ -143,41 +156,37 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ planModalOpen, onClo
                 ) : filteredProjects.length === 0 ? (
                   <div className="py-10 text-center text-sm text-zinc-500">По вашему запросу проекты не найдены.</div>
                 ) : (
-                  <div className="divide-y divide-slate-200/80 overflow-hidden rounded-xl border border-slate-200/80 bg-white/80 dark:divide-zinc-800 dark:border-zinc-800 dark:bg-zinc-950/50">
+                  <div className="space-y-2.5">
                     {filteredProjects.map((project) => {
                       const selected = project.id === activeProjectId;
                       return (
-                        <div
+                        <article
                           key={project.id}
                           className={cn(
-                            'flex min-w-0 items-center gap-2 px-3 sm:px-4',
-                            selected ? 'bg-blue-50/80 dark:bg-blue-950/30' : 'hover:bg-slate-50 dark:hover:bg-zinc-900/70',
+                            'border bg-white dark:bg-zinc-950',
+                            tokens.cardRadius,
+                            selected
+                              ? 'border-blue-300 bg-blue-50/60 dark:border-blue-900/70 dark:bg-blue-950/20'
+                              : 'border-zinc-200 dark:border-zinc-800',
                           )}
                         >
-                          <button
-                            type="button"
-                            onClick={() => {
-                              if (!selected) void selectProject(project.id);
-                            }}
-                            aria-pressed={selected}
-                            className="flex min-w-0 flex-1 items-center gap-4 py-4 text-left"
-                          >
-                            <span
-                              className={cn(
-                                'flex h-10 w-10 shrink-0 items-center justify-center rounded-xl',
-                                selected
-                                  ? 'bg-blue-100 text-blue-600 dark:bg-blue-900/50 dark:text-blue-300'
-                                  : 'bg-slate-100 text-slate-500 dark:bg-zinc-900 dark:text-zinc-400',
-                              )}
-                            >
-                              <FolderKanban className="h-5 w-5" />
+                          <div className="flex items-start gap-3 p-3">
+                            <span className={cn('mt-0.5 shrink-0', selected ? 'text-blue-500' : 'text-zinc-400')}>
+                              <FolderKanban className="h-4 w-4" />
                             </span>
-                            <span className="min-w-0 flex-1">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (!selected) void selectProject(project.id);
+                              }}
+                              aria-pressed={selected}
+                              className="min-w-0 flex-1 text-left"
+                            >
                               <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
-                                <span className="truncate text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+                                <span className="truncate text-xs font-semibold text-zinc-900 dark:text-zinc-100">
                                   {project.name}
                                 </span>
-                                <span className="rounded-md bg-slate-100 px-2 py-0.5 text-[10px] text-slate-600 dark:bg-zinc-800 dark:text-zinc-300">
+                                <span className="text-[10px] text-zinc-400">
                                   {SOURCE_LABELS[project.folderSource]}
                                 </span>
                                 {selected && (
@@ -186,28 +195,28 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ planModalOpen, onClo
                                   </span>
                                 )}
                               </span>
-                              <span className="mt-1 block truncate text-xs text-zinc-500 dark:text-zinc-400">
+                              <span className="mt-1 block text-xs text-zinc-600 break-words dark:text-zinc-300">
                                 {project.description || project.folderPath || 'Описание не задано'}
                               </span>
-                              <span className="mt-1 block truncate font-mono text-[10px] text-zinc-400 dark:text-zinc-500">
-                                {project.folderPath}
+                              <span className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[10px] text-zinc-400">
+                                <span className="truncate font-mono">{project.folderPath}</span>
+                                <span className="inline-flex shrink-0 items-center gap-1">
+                                  <CalendarClock className="h-3 w-3" />
+                                  {formatUpdatedAt(project.updatedAt)}
+                                </span>
                               </span>
-                            </span>
-                            <span className="hidden shrink-0 items-center gap-1.5 text-[10px] text-zinc-400 sm:inline-flex">
-                              <CalendarClock className="h-3.5 w-3.5" />
-                              {formatUpdatedAt(project.updatedAt)}
-                            </span>
-                          </button>
-                          <button
-                            type="button"
-                            title="Настроить проект"
-                            aria-label={`Настроить проект ${project.name}`}
-                            onClick={() => void openProjectModal(project)}
-                            className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-zinc-500 transition hover:bg-slate-100 hover:text-blue-600 dark:hover:bg-zinc-800 dark:hover:text-blue-400"
-                          >
-                            <Pencil className="h-3.5 w-3.5" />
-                          </button>
-                        </div>
+                            </button>
+                            <button
+                              type="button"
+                              title="Настроить проект"
+                              aria-label={`Настроить проект ${project.name}`}
+                              onClick={() => void openProjectModal(project)}
+                              className="shrink-0 rounded p-1 text-zinc-400 transition-colors hover:bg-zinc-100 hover:text-zinc-700 dark:hover:bg-zinc-800 dark:hover:text-zinc-200"
+                            >
+                              <Pencil className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
+                        </article>
                       );
                     })}
                   </div>
