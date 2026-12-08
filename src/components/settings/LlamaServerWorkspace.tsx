@@ -179,25 +179,18 @@ export const LlamaServerWorkspace: React.FC<LlamaServerWorkspaceProps> = ({
     setError(null);
     setNotice(null);
     try {
-      const activated = await apiFetch(`/api/models/local/${encodeURIComponent(model.id)}/activate`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({}),
-      });
-      const activatedData = await activated.json() as { ok?: boolean; error?: string };
-      if (!activated.ok || !activatedData.ok) throw new Error(activatedData.error || `HTTP ${activated.status}`);
       if (llamaProvider && activeProviderId === llamaProvider.id) {
         updateFreeProvider(llamaProvider.id, { selectedModel: model.filename });
         const saved = await saveSettings();
         if (!saved.ok) throw new Error(saved.error || 'Не удалось сохранить выбранную модель LlamaServer.');
       }
-      const started = await apiFetch('/api/models/llama-cpp/start', {
+      const loaded = await apiFetch(`/api/models/local/${encodeURIComponent(model.id)}/load`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({}),
       });
-      const startedData = await started.json() as { ok?: boolean; status?: ServerStatus; error?: string };
-      if (!started.ok || !startedData.ok || startedData.status !== 'ready') throw new Error(startedData.error || 'llama-server не подтвердил готовность модели.');
+      const loadedData = await loaded.json() as { ok?: boolean; status?: ServerStatus; error?: string };
+      if (!loaded.ok || !loadedData.ok || loadedData.status !== 'ready') throw new Error(loadedData.error || 'llama-server не подтвердил готовность модели.');
       await refreshRuntime(true);
       setNotice(`Модель «${model.name}» загружена в llama-server.`);
     } catch (cause) {
