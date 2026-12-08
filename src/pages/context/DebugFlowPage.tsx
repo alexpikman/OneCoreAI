@@ -1,9 +1,90 @@
-import React, { useState } from 'react';
-import { Play, Pause, SkipForward, RefreshCw, Bug, Shield, Cpu, CheckCircle2, Clock, Terminal, FileText, ArrowRight, Layers, Eye } from 'lucide-react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { RefreshCw, Bug, Clock, ArrowRight, Eye, Radio } from 'lucide-react';
 import { useOneCoreStore } from '../../store/useOneCoreStore';
 import { PageLayout } from '../../components/layout/StandardPageLayout';
 import { PageHeader } from '../../components/layout/PageHeader';
 import { PageContent } from '../../components/layout/PageContent';
+import type { AgentJournalEvent, DebugStepRecord } from '../../types/onecore';
+import { apiFetch } from '../../utils/apiFetch';
+import { connectAgentJournalStream } from '../../utils/agentJournalStream';
+import { formatTraceDuration } from '../../utils/journalTraceTree';
+
+interface UnifiedDebugStep extends DebugStepRecord {
+  journalEvent?: AgentJournalEvent;
+}
+
+function mapJournalEventToDebugStep(event: AgentJournalEvent, stepNumber: number): UnifiedDebugStep {
+  const trace = event.trace;
+  const status: DebugStepRecord['status'] =
+    event.status === 'running'
+      ? 'active'
+      : event.status === 'failed' || event.status === 'cancelled' || event.status === 'interrupted'
+        ? 'failed'
+        : 'completed';
+
+  const payload: Record<string, unknown> = {
+    operationId: event.operationId,
+    ...(event.parentOperationId ? { parentOperationId: event.parentOperationId } : {}),
+    ...(event.correlationId ? { correlationId: event.correlationId } : {}),
+    ...(event.sessionId ? { sessionId: event.sessionId } : {}),
+    ...(event.messageId ? { messageId: event.messageId } : {}),
+    category: event.category,
+    level: event.level,
+    ...(trace?.providerId ? { providerId: trace.providerId } : {}),
+    ...(trace?.modelId ? { modelId: trace.modelId } : {}),
+    ...(trace?.toolName ? { toolName: trace.toolName } : {}),
+    ...(trace?.round !== undefined ? { round: trace.round } : {}),
+    ...(trace?.inputSummary ? { inputSummary: trace.inputSummary } : {}),
+    ...(event.details ? { details: event.details } : {}),
+  };
+
+  const result: Record<string, unknown> = {
+    status: event.status,
+    summary: event.summary,
+    duration: formatTraceDuration(event.durationMs),
+    ...(typeof event.durationMs === 'number' ? { durationMs: event.durationMs } : {}),
+    ...(typeof trace?.ttftMs === 'number' ? { ttftMs: trace.ttftMs } : {}),
+    ...(typeof trace?.totalTokens === 'number'
+      ? {
+          promptTokens: trace.promptTokens ?? null,
+          completionTokens: trace.completionTokens ?? null,
+          totalTokens: trace.totalTokens,
+          tokensPerSecond: trace.tokensPerSecond ?? null,
+        }
+      : {}),
+    ...(trace?.outputSummary ? { outputSummary: trace.outputSummary } : {}),
+    ...(trace?.handoffTarget
+      ? { handoffTarget: trace.handoffTarget, handoffReason: trace.handoffReason ?? null }
+      : {}),
+    ...(trace?.metrics ? { metrics: trace.metrics } : {}),
+    ...(event.diagnostic
+      ? {
+          diagnostic: {
+            errorId: event.diagnostic.errorId,
+            category: event.diagnostic.category,
+            rootCause: event.diagnostic.rootCause,
+            technicalMessage: event.diagnostic.technicalMessage,
+          },
+        }
+      : {}),
+  };
+
+  return {
+    id: `journal:${event.id}`,
+    timestamp: event.timestamp,
+    stepNumber,
+    title: trace?.stageLabel ?? event.title,
+    sender: trace?.actorId ?? event.source,
+    receiver: trace?.handoffTarget ?? trace?.toolName ?? trace?.modelId ?? event.category,
+    guidanceOrRule: trace?.stageId
+      ? `${trace.stageId}${trace.stepKind ? ` · ${trace.stepKind}` : ''}${typeof event.durationMs === 'number' ? ` · ${formatTraceDuration(event.durationMs)}` : ''}`
+      : `${event.category} · ${event.status}`,
+    payload,
+    result,
+    status,
+    journalEvent: event,
+  };
+}
 
 export const DebugFlowPage: React.FC = () => {
   const {
@@ -15,8 +96,82 @@ export const DebugFlowPage: React.FC = () => {
   } = useOneCoreStore();
 
   const [selectedStepId, setSelectedStepId] = useState<string | null>(null);
+  const [journalEvents, setJournalEvents] = useState<AgentJournalEvent[]>([]);
+  const [connected, setConnected] = useState(false);
+  const [clearedAfterIso, setClearedAfterIso] = useState<string | null>(null);
 
-  const selectedStep = debugSteps.find((s) => s.id === selectedStepId) || debugSteps[0];
+  const loadJournal = useCallback(async () => {
+    try {
+      const response = await apiFetch('/api/agent-journal');
+      if (!response.ok) return;
+      const data = (await response.json()) as { ok?: boolean; events?: AgentJournalEvent[] };
+      if (data.ok && Array.isArray(data.events)) {
+        setJournalEvents((current) => {
+          const merged = new Map<string, AgentJournalEvent>();
+          data.events!.forEach((event) => merged.set(event.id, event));
+          current.forEach((event) => merged.set(event.id, event));
+          return [...merged.values()]
+            .sort((a, b) => b.timestamp.localeCompare(a.timestamp))
+            .slice(0, 200);
+        });
+      }
+    } catch {
+      // Non-fatal fallback; SSE reconnect will retry
+    }
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    void loadJournal();
+
+    const disconnect = connectAgentJournalStream({
+      onEvent: (event) => {
+        if (!active) return;
+        setJournalEvents((current) => {
+          const next = current.filter((item) => item.id !== event.id);
+          next.unshift(event);
+          return next.sort((a, b) => b.timestamp.localeCompare(a.timestamp)).slice(0, 200);
+        });
+      },
+      onConnectionChange: (isConnected) => {
+        if (active) setConnected(isConnected);
+      },
+      onReconnectSync: () => loadJournal(),
+    });
+
+    return () => {
+      active = false;
+      disconnect();
+    };
+  }, [loadJournal]);
+
+  const combinedSteps = useMemo<UnifiedDebugStep[]>(() => {
+    const filteredJournal = clearedAfterIso
+      ? journalEvents.filter((event) => event.timestamp > clearedAfterIso)
+      : journalEvents;
+
+    const mappedJournal = filteredJournal
+      .slice(0, 120)
+      .map((event, index) => mapJournalEventToDebugStep(event, index + 1));
+
+    const merged: UnifiedDebugStep[] = [
+      ...debugSteps,
+      ...mappedJournal,
+    ].sort((a, b) => b.timestamp.localeCompare(a.timestamp));
+
+    return merged.map((step, index) => ({
+      ...step,
+      stepNumber: step.journalEvent ? merged.length - index : step.stepNumber,
+    }));
+  }, [debugSteps, journalEvents, clearedAfterIso]);
+
+  const handleReset = () => {
+    clearDebugSteps();
+    setClearedAfterIso(new Date().toISOString());
+    setSelectedStepId(null);
+  };
+
+  const selectedStep = combinedSteps.find((s) => s.id === selectedStepId) || combinedSteps[0];
 
   return (
     <PageLayout>
@@ -44,11 +199,15 @@ export const DebugFlowPage: React.FC = () => {
                   <span className={`inline-flex items-center rounded-full px-2 py-0.5 text-[10px] font-semibold ${debugMode ? 'bg-purple-100 text-purple-700 dark:bg-purple-950/60 dark:text-purple-300' : 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'}`}>
                     {debugMode ? 'DEBUG ACTIVE' : 'PROD MODE'}
                   </span>
+                  <span className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold ${connected ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300' : 'bg-zinc-100 text-zinc-500 dark:bg-zinc-800 dark:text-zinc-400'}`}>
+                    <Radio className="h-3 w-3" />
+                    {connected ? 'SSE LIVE' : 'OFFLINE'}
+                  </span>
                 </div>
                 <p className="text-xs text-zinc-500 dark:text-zinc-400">
                   {debugMode
-                    ? 'Клиентский буфер отладки активен; реальная трассировка backend-вызовов и Decision Trace пишется в «Процессы» и «Intelligence Library» без принудительной паузы выполнения.'
-                    : 'Стандартное выполнение запросов с проверками безопасности, Journal SSE и Decision Trace.'}
+                    ? 'Клиентский буфер отладки активен; серверная трассировка этапов, вызовов инструментов и субагентов поступает в реальном времени.'
+                    : 'Реальная трассировка клиентских шагов и серверных этапов выполнения из /api/agent-journal в реальном времени.'}
                 </p>
               </div>
             </div>
@@ -65,7 +224,7 @@ export const DebugFlowPage: React.FC = () => {
 
               <button
                 type="button"
-                onClick={clearDebugSteps}
+                onClick={handleReset}
                 title="Очистить лог шагов"
                 className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-zinc-300 bg-white px-3 text-xs font-medium text-zinc-700 shadow-sm hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-200 dark:hover:bg-zinc-700"
               >
@@ -81,25 +240,27 @@ export const DebugFlowPage: React.FC = () => {
             <div className="lg:col-span-5 space-y-3">
               <div className="flex items-center justify-between">
                 <h4 className="text-xs font-bold uppercase tracking-wider text-zinc-500 dark:text-zinc-400">
-                  Шаги выполнения запроса ({debugSteps.length})
+                  Шаги выполнения запроса ({combinedSteps.length})
                 </h4>
-                <span className="text-[10px] text-zinc-400">В режиме реального времени</span>
+                <span className="text-[10px] text-zinc-400">
+                  {connected ? 'Поток подключён' : 'Переподключение...'}
+                </span>
               </div>
 
-              {debugSteps.length === 0 ? (
+              {combinedSteps.length === 0 ? (
                 <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-zinc-200 bg-zinc-50/50 p-8 text-center dark:border-zinc-800 dark:bg-zinc-900/50">
                   <Clock className="h-8 w-8 text-zinc-400 mb-2" />
-                  <p className="text-sm font-medium text-zinc-700 dark:text-zinc-300">Локальный буфер пошаговой отладки пуст</p>
+                  <p className="text-sm font-medium text-zinc-700 dark:text-zinc-300">Шагов выполнения пока нет</p>
                   <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-1">
-                    Актуальная трассировка операций, роутинга и Decision Trace фиксируется на сервере в разделе «Контекст → Процессы» и «Знания → Intelligence Library».
+                    Отправьте запрос агенту или выполните операцию — этапы трассировки появятся здесь в реальном времени.
                   </p>
                   <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
                     <button
                       type="button"
-                      onClick={() => setActiveTab('processes')}
+                      onClick={() => setActiveTab('operations-log')}
                       className="inline-flex items-center gap-1.5 rounded-xl bg-blue-600 px-3.5 py-2 text-xs font-semibold text-white shadow-sm hover:bg-blue-500"
                     >
-                      <span>Открыть Процессы</span>
+                      <span>Открыть Журнал</span>
                       <ArrowRight className="h-3.5 w-3.5" />
                     </button>
                     <button
@@ -113,15 +274,15 @@ export const DebugFlowPage: React.FC = () => {
                 </div>
               ) : (
                 <div className="space-y-2 max-h-[600px] overflow-y-auto pr-1">
-                  {debugSteps.map((step) => {
-                    const isSelected = (selectedStep?.id === step.id);
+                  {combinedSteps.map((step) => {
+                    const isSelected = selectedStep?.id === step.id;
                     return (
                       <div
                         key={step.id}
                         onClick={() => setSelectedStepId(step.id)}
                         className={`group relative flex cursor-pointer items-start gap-3 rounded-xl border p-3.5 transition-all ${isSelected ? 'border-blue-500 bg-blue-50/50 shadow-sm dark:border-blue-500/60 dark:bg-blue-950/20' : 'border-zinc-200 bg-white hover:border-zinc-300 dark:border-zinc-800 dark:bg-zinc-900 dark:hover:border-zinc-700'}`}
                       >
-                        <div className={`mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-xs font-bold ${step.status === 'completed' ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300' : step.status === 'paused' ? 'bg-amber-100 text-amber-700 dark:bg-amber-950 dark:text-amber-300' : 'bg-blue-100 text-blue-700 dark:bg-blue-950 dark:text-blue-300'}`}>
+                        <div className={`mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-xs font-bold ${step.status === 'completed' ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300' : step.status === 'failed' ? 'bg-rose-100 text-rose-700 dark:bg-rose-950 dark:text-rose-300' : step.status === 'paused' ? 'bg-amber-100 text-amber-700 dark:bg-amber-950 dark:text-amber-300' : 'bg-blue-100 text-blue-700 dark:bg-blue-950 dark:text-blue-300'}`}>
                           {step.stepNumber}
                         </div>
                         <div className="min-w-0 flex-1">
@@ -130,11 +291,11 @@ export const DebugFlowPage: React.FC = () => {
                             <span className="text-[10px] font-mono text-zinc-400">{step.timestamp.split('T')[1]?.slice(0, 8)}</span>
                           </div>
                           <div className="mt-1 flex items-center gap-2 text-[11px] text-zinc-500 dark:text-zinc-400">
-                            <span className="font-medium text-zinc-700 dark:text-zinc-300">{step.sender}</span>
-                            <ArrowRight className="h-3 w-3 text-zinc-400" />
-                            <span className="font-medium text-zinc-700 dark:text-zinc-300">{step.receiver}</span>
+                            <span className="font-medium text-zinc-700 dark:text-zinc-300 truncate">{step.sender}</span>
+                            <ArrowRight className="h-3 w-3 shrink-0 text-zinc-400" />
+                            <span className="font-medium text-zinc-700 dark:text-zinc-300 truncate">{step.receiver}</span>
                           </div>
-                          <div className="mt-1.5 text-[11px] font-mono text-blue-600 dark:text-blue-400 bg-blue-50 dark:bg-blue-950/40 rounded px-2 py-0.5 inline-block">
+                          <div className="mt-1.5 text-[11px] font-mono text-blue-600 dark:text-blue-400 bg-blue-50 dark:bg-blue-950/40 rounded px-2 py-0.5 inline-block max-w-full truncate">
                             {step.guidanceOrRule}
                           </div>
                         </div>
@@ -165,7 +326,7 @@ export const DebugFlowPage: React.FC = () => {
                         Отправитель: <strong className="text-zinc-700 dark:text-zinc-300">{selectedStep.sender}</strong> → Получатель: <strong className="text-zinc-700 dark:text-zinc-300">{selectedStep.receiver}</strong>
                       </p>
                     </div>
-                    <span className={`inline-flex items-center rounded-full px-2.5 py-1 text-[10px] font-semibold ${selectedStep.status === 'completed' ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300' : 'bg-amber-100 text-amber-700 dark:bg-amber-950 dark:text-amber-300'}`}>
+                    <span className={`inline-flex items-center rounded-full px-2.5 py-1 text-[10px] font-semibold ${selectedStep.status === 'completed' ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300' : selectedStep.status === 'failed' ? 'bg-rose-100 text-rose-700 dark:bg-rose-950 dark:text-rose-300' : 'bg-amber-100 text-amber-700 dark:bg-amber-950 dark:text-amber-300'}`}>
                       {selectedStep.status.toUpperCase()}
                     </span>
                   </div>
@@ -173,7 +334,7 @@ export const DebugFlowPage: React.FC = () => {
                   <div className="space-y-3">
                     <div>
                       <label className="block text-[11px] font-bold uppercase tracking-wider text-zinc-400">
-                        Руководящее правило / Регламент / Директива
+                        Руководящее правило / Этап / Директива
                       </label>
                       <div className="mt-1 rounded-xl border border-amber-200 bg-amber-50/50 p-3 text-xs font-mono text-amber-900 dark:border-amber-900/50 dark:bg-amber-950/20 dark:text-amber-200">
                         {selectedStep.guidanceOrRule}
@@ -182,7 +343,7 @@ export const DebugFlowPage: React.FC = () => {
 
                     <div>
                       <label className="block text-[11px] font-bold uppercase tracking-wider text-zinc-400">
-                        Входной Payload (Запрос / Контекст)
+                        Входной Payload (Идентификаторы / Запрос / Контекст)
                       </label>
                       <pre className="mt-1 max-h-48 overflow-auto rounded-xl border border-zinc-200 bg-zinc-950 p-3 text-xs font-mono text-zinc-200 dark:border-zinc-800">
                         {JSON.stringify(selectedStep.payload, null, 2)}
@@ -192,7 +353,7 @@ export const DebugFlowPage: React.FC = () => {
                     {selectedStep.result && (
                       <div>
                         <label className="block text-[11px] font-bold uppercase tracking-wider text-zinc-400">
-                          Выходной Результат / Ответ инструмента
+                          Выходной Результат / Длительность / Метрики
                         </label>
                         <pre className="mt-1 max-h-48 overflow-auto rounded-xl border border-zinc-200 bg-zinc-950 p-3 text-xs font-mono text-emerald-400 dark:border-zinc-800">
                           {JSON.stringify(selectedStep.result, null, 2)}

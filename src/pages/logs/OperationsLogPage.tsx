@@ -33,6 +33,14 @@ import type {
   PermissionPolicy,
 } from '../../types/onecore';
 import { apiFetch } from '../../utils/apiFetch';
+import { connectAgentJournalStream } from '../../utils/agentJournalStream';
+import {
+  buildCorrelatedOperationTrees,
+  findOperationTreeForEvent,
+  formatTraceDuration,
+  getTrulyRunningEvents,
+  type OperationTreeNode,
+} from '../../utils/journalTraceTree';
 import { cn } from '../../utils/cn';
 import { getPageUiTokens } from '../../utils/uiStyle';
 
@@ -295,40 +303,21 @@ export const OperationsLogPage: FC<{ initialView?: OperationsLogViewId }> = ({ i
         if (active) setLoading(false);
       });
 
-    const streamController = new AbortController();
-    void apiFetch('/api/agent-journal/stream', { signal: streamController.signal })
-      .then(async (response) => {
-        if (!response.ok || !response.body) throw new Error(`HTTP ${response.status}`);
-        if (active) setConnected(true);
-        const reader = response.body.getReader();
-        const decoder = new TextDecoder();
-        let buffer = '';
-        while (active) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          buffer += decoder.decode(value, { stream: true });
-          const blocks = buffer.split(/\r?\n\r?\n/);
-          buffer = blocks.pop() ?? '';
-          for (const block of blocks) {
-            const data = block.split(/\r?\n/).find((line) => line.startsWith('data:'));
-            if (!data) continue;
-            try {
-              mergeEvent(JSON.parse(data.slice(5).trim()) as AgentJournalEvent);
-            } catch {
-              // Ignore malformed journal events and keep stream alive.
-            }
-          }
-        }
-      })
-      .catch(() => {
-        if (active && !streamController.signal.aborted) setConnected(false);
-      });
+    const disconnectStream = connectAgentJournalStream({
+      onEvent: (event) => {
+        if (active) mergeEvent(event);
+      },
+      onConnectionChange: (isConnected) => {
+        if (active) setConnected(isConnected);
+      },
+      onReconnectSync: () => loadAuxiliarySources(),
+    });
 
     return () => {
       active = false;
-      streamController.abort();
+      disconnectStream();
     };
-  }, []);
+  }, [loadAuxiliarySources]);
 
   useEffect(() => {
     if (!paused && listRef.current && view !== 'errors' && view !== 'permissions') {
@@ -452,8 +441,34 @@ export const OperationsLogPage: FC<{ initialView?: OperationsLogViewId }> = ({ i
   const askCount = permissions.filter((rule) => rule.policy === 'ask').length;
   const denyCount = permissions.filter((rule) => rule.policy === 'deny').length;
 
-  const runningCount = events.filter((event) => event.status === 'running').length;
+  const operationTrees = useMemo(() => buildCorrelatedOperationTrees(events), [events]);
+  const runningCount = useMemo(() => getTrulyRunningEvents(events).length, [events]);
   const failedCount = events.filter((event) => event.status === 'failed').length;
+
+  const renderCorrelatedTree = (node: OperationTreeNode, depth = 0): React.ReactNode => (
+    <div key={node.operationId} className={depth > 0 ? 'mt-2 ml-4 border-l border-zinc-200 pl-3 dark:border-zinc-700' : 'mt-2'}>
+      <div className="text-[11px] font-medium text-zinc-700 dark:text-zinc-300">
+        {node.title} · <span className="font-mono text-[10px] text-zinc-500">{node.operationId}</span> ·{' '}
+        <span className="text-[10px] text-zinc-500">{formatTraceDuration(node.durationMs)}</span>
+      </div>
+      <div className="mt-1 space-y-1">
+        {node.stages.map((stage) => (
+          <div
+            key={stage.key}
+            className="flex flex-wrap items-center justify-between gap-2 rounded bg-zinc-50 px-2 py-1 text-[10px] dark:bg-zinc-900/60"
+          >
+            <span className="text-zinc-700 dark:text-zinc-300">
+              {stage.stageLabel} ({STATUS_LABELS[stage.status]})
+              {stage.event.trace?.toolName ? ` · ${stage.event.trace.toolName}` : ''}
+              {stage.event.trace?.modelId ? ` · ${stage.event.trace.modelId}` : ''}
+            </span>
+            <span className="font-mono text-zinc-500">{formatTraceDuration(stage.durationMs)}</span>
+          </div>
+        ))}
+      </div>
+      {node.children.map((child) => renderCorrelatedTree(child, depth + 1))}
+    </div>
+  );
 
   const toggleExpanded = (id: string) => {
     setExpandedIds((current) =>
@@ -1149,6 +1164,34 @@ export const OperationsLogPage: FC<{ initialView?: OperationsLogViewId }> = ({ i
                                   </Fragment>
                                 ))}
                               </div>
+                              {(() => {
+                                const correlatedTree = findOperationTreeForEvent(operationTrees, event);
+                                if (!correlatedTree) return null;
+                                return (
+                                  <details className="rounded-md border border-zinc-200 p-2 text-[11px] dark:border-zinc-800">
+                                    <summary className="cursor-pointer font-medium text-zinc-600 dark:text-zinc-300">
+                                      Связанная трассировка и задержки ({correlatedTree.stages.length} эт.
+                                      {correlatedTree.children.length > 0 ? `, ${correlatedTree.children.length} влож.` : ''})
+                                    </summary>
+                                    <div className="mt-2 flex flex-wrap gap-x-3 gap-y-1 text-[10px] text-zinc-500 dark:text-zinc-400">
+                                      <span>Всего: <strong>{formatTraceDuration(correlatedTree.metrics.totalDurationMs)}</strong></span>
+                                      <span>Контекст: <strong>{formatTraceDuration(correlatedTree.metrics.contextPrepMs)}</strong></span>
+                                      <span>Модель: <strong>{formatTraceDuration(correlatedTree.metrics.modelTotalMs)}</strong></span>
+                                      <span>Инструменты: <strong>{formatTraceDuration(correlatedTree.metrics.toolsTotalMs)}</strong></span>
+                                      <span>Субагенты: <strong>{formatTraceDuration(correlatedTree.metrics.subagentTotalMs)}</strong></span>
+                                      <span>Макс. пауза: <strong>{formatTraceDuration(correlatedTree.metrics.longestPauseMs)}</strong></span>
+                                      <span>Раундов: <strong>{correlatedTree.metrics.modelRounds}</strong></span>
+                                      <span>Вызовов: <strong>{correlatedTree.metrics.toolCalls}</strong></span>
+                                      {correlatedTree.metrics.failedStage && (
+                                        <span className="text-rose-500">
+                                          Сбой: <strong>{correlatedTree.metrics.failedStage}</strong>
+                                        </span>
+                                      )}
+                                    </div>
+                                    {renderCorrelatedTree(correlatedTree, 0)}
+                                  </details>
+                                );
+                              })()}
                               {event.diagnostic && (
                                 <details className="rounded-md border border-zinc-200 p-2 text-[11px] dark:border-zinc-800">
                                   <summary className="cursor-pointer font-medium text-zinc-600 dark:text-zinc-300">Техническая диагностика и цепочка исключений</summary>

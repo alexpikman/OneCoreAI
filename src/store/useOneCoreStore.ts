@@ -3345,6 +3345,28 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
       'X-OneCore-Agent-Name': encodeURIComponent(effectiveAgentName),
     };
     publishAgentJournalEvent('running');
+    get().addDebugStep({
+      stepNumber: 1,
+      title: 'Отправка запроса агента',
+      sender: 'Workstation UI',
+      receiver: useGeneralToolRuntime
+        ? 'General Agent (/api/agents/chat)'
+        : activeProj && (route.kind === 'project' || route.kind === 'terminal')
+          ? `Project Agent (/api/projects/${activeProj.id}/task)`
+          : `Provider Chat (${activeProvider.name})`,
+      guidanceOrRule: `mode=${mode} · route=${route.kind} · authority=${authorityMode}`,
+      payload: {
+        operationId: agentOperationId,
+        sessionId,
+        messageId: agentMessageId,
+        projectId: activeProj?.id ?? null,
+        provider: activeProvider.name,
+        model: providerModel,
+        route: route.kind,
+        useGeneralToolRuntime,
+      },
+      status: 'active',
+    });
 
     try {
       if (activeProj && (route.kind === 'project' || route.kind === 'terminal') && !useGeneralToolRuntime) {
@@ -3417,6 +3439,16 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
             roleName: route.kind === 'terminal' ? 'Терминал' : activeRole.name,
             providerLabel: activeProj.name,
             diagnostic: projectDiag,
+          });
+          get().addDebugStep({
+            stepNumber: 2,
+            title: 'Ошибка задачи проекта',
+            sender: `Project Agent (${activeProj.name})`,
+            receiver: 'Workstation UI',
+            guidanceOrRule: 'project-task · error',
+            payload: { operationId: agentOperationId, sessionId, messageId: agentMessageId, projectId: activeProj.id },
+            result: { ok: false, error: projectErrText, durationMs: Date.now() - agentStartedAt },
+            status: 'failed',
           });
           set({ serverStatus: state.activeModelId ? 'ready' : 'stopped' });
           return;
@@ -3510,6 +3542,23 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
           get().refreshProjectWorkspace(activeProj.id),
           get().refreshTokenUsageHistory(),
         ]);
+        get().addDebugStep({
+          stepNumber: 2,
+          title: 'Завершение задачи проекта',
+          sender: `Project Agent (${activeProj.name})`,
+          receiver: 'Workstation UI',
+          guidanceOrRule: `project-task · usedLiveLlm=${Boolean(data.usedLiveLlm)}`,
+          payload: { operationId: agentOperationId, sessionId, messageId: agentMessageId, projectId: activeProj.id },
+          result: {
+            ok: true,
+            durationMs: Date.now() - agentStartedAt,
+            readFilesCount: data.readFiles?.length ?? 0,
+            hasDiff: Boolean(data.diff),
+            hasCommand: Boolean(data.commandResult || data.proposedCommand),
+            usage: data.usage ?? null,
+          },
+          status: 'completed',
+        });
       } else {
         chatAbortController = new AbortController();
         activeChatCancellationReason = null;
@@ -3755,6 +3804,31 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
               });
             }
           }
+          get().addDebugStep({
+            stepNumber: 2,
+            title: 'Завершение цикла General Agent',
+            sender: effectiveAgentName,
+            receiver: 'Workstation UI',
+            guidanceOrRule: `general-agent · mode=${mode} · authority=${authorityMode}`,
+            payload: {
+              operationId: agentOperationId,
+              sessionId,
+              messageId: agentMessageId,
+              projectId: activeProj?.id ?? null,
+              provider: activeProvider.name,
+              model: providerModel,
+            },
+            result: {
+              ok: true,
+              durationMs: Date.now() - agentStartedAt,
+              toolCalls: result.toolCalls ?? 0,
+              readFilesCount: result.readFiles?.length ?? 0,
+              writtenFilesCount: result.writtenFiles?.length ?? 0,
+              pendingConfirmationsCount: result.pendingConfirmations?.length ?? 0,
+              usage: result.usage ?? null,
+            },
+            status: 'completed',
+          });
         } else {
           if (!resp.body) throw new Error('Провайдер не вернул поток ответа.');
           const reader = resp.body.getReader();
@@ -3886,6 +3960,29 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
             void get().speakText(assistantText);
           }
           void get().refreshTokenUsageHistory();
+          get().addDebugStep({
+            stepNumber: 2,
+            title: 'Завершение ответа модели',
+            sender: `${activeProvider.name} / ${responseModel}`,
+            receiver: 'Workstation UI',
+            guidanceOrRule: 'provider-chat · sse-stream',
+            payload: {
+              operationId: agentOperationId,
+              sessionId,
+              messageId: agentMessageId,
+              provider: activeProvider.name,
+              model: responseModel,
+            },
+            result: {
+              ok: true,
+              durationMs: Date.now() - agentStartedAt,
+              promptTokens,
+              completionTokens,
+              totalTokens,
+              tokensPerSecond: finalSpeed,
+            },
+            status: 'completed',
+          });
         }
       }
     } catch (err) {
@@ -3896,6 +3993,21 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
           roleId: activeRole.id,
           modelName: providerModel,
           diagnostic: responseDiagnostic,
+        });
+        get().addDebugStep({
+          stepNumber: 2,
+          title: 'Запрос отменён пользователем',
+          sender: 'Workstation UI',
+          receiver: effectiveAgentName,
+          guidanceOrRule: 'abort-signal',
+          payload: { operationId: agentOperationId, sessionId, messageId: agentMessageId },
+          result: {
+            ok: false,
+            cancelled: true,
+            reason: activeChatCancellationReason ?? 'Запрос отменён',
+            durationMs: Date.now() - agentStartedAt,
+          },
+          status: 'failed',
         });
       } else {
         agentFailed = true;
@@ -3937,6 +4049,27 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
             diagnostic: responseDiagnostic,
           },
         );
+        get().addDebugStep({
+          stepNumber: 2,
+          title: 'Ошибка выполнения запроса',
+          sender: effectiveAgentName,
+          receiver: 'Workstation UI',
+          guidanceOrRule: responseDiagnostic?.executionStage ?? 'send-message-error',
+          payload: {
+            operationId: agentOperationId,
+            sessionId,
+            messageId: agentMessageId,
+            provider: activeProvider.name,
+            model: providerModel,
+          },
+          result: {
+            ok: false,
+            error: errText,
+            durationMs: Date.now() - agentStartedAt,
+            diagnosticCategory: responseDiagnostic?.category ?? null,
+          },
+          status: 'failed',
+        });
       }
     } finally {
       publishAgentJournalEvent(agentCancelled ? 'cancelled' : agentFailed ? 'failed' : 'completed');

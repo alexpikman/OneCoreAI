@@ -51,11 +51,57 @@ import {
 import type {
   CriticalActionConfirmationRequest,
   CustomSubagentBlueprint,
+  DiagnosticError,
   GeneralAgentAuthorityMode,
   PermissionPolicy,
   PermissionRule,
   TokenBudgetSettings,
 } from '../src/types/onecore';
+
+function summarizeSafeToolArgs(toolName: string, rawArguments: string): string {
+  try {
+    const parsed = JSON.parse(rawArguments) as Record<string, unknown>;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return `Инструмент ${toolName}`;
+    }
+    const parts: string[] = [];
+    if (typeof parsed.path === 'string' && parsed.path.trim()) {
+      parts.push(`path=${parsed.path.trim().slice(0, 140)}`);
+    }
+    if (typeof parsed.startLine === 'number' || typeof parsed.endLine === 'number') {
+      parts.push(`lines=${parsed.startLine ?? 1}..${parsed.endLine ?? 'end'}`);
+    }
+    if (typeof parsed.query === 'string' && parsed.query.trim()) {
+      parts.push(`query="${parsed.query.trim().slice(0, 80)}"`);
+    }
+    if (typeof parsed.action === 'string' && parsed.action.trim()) {
+      parts.push(`action=${parsed.action.trim().slice(0, 40)}`);
+    }
+    if (typeof parsed.command === 'string' && parsed.command.trim()) {
+      parts.push(`command="${parsed.command.trim().slice(0, 90)}"`);
+    }
+    if (typeof parsed.name === 'string' && parsed.name.trim()) {
+      parts.push(`name=${parsed.name.trim().slice(0, 80)}`);
+    }
+    if (typeof parsed.subagentIdOrName === 'string' && parsed.subagentIdOrName.trim()) {
+      parts.push(`target=${parsed.subagentIdOrName.trim().slice(0, 80)}`);
+    }
+    if (typeof parsed.objective === 'string' && parsed.objective.trim()) {
+      parts.push(`objective="${parsed.objective.trim().slice(0, 90)}"`);
+    }
+    if (typeof parsed.id === 'string' && parsed.id.trim()) {
+      parts.push(`id=${parsed.id.trim().slice(0, 80)}`);
+    }
+    if (typeof parsed.content === 'string') {
+      parts.push(`contentChars=${parsed.content.length}`);
+    }
+    if (parts.length > 0) return parts.join('; ');
+    const keys = Object.keys(parsed).slice(0, 8);
+    return keys.length > 0 ? `args: ${keys.join(', ')}` : `Вызов ${toolName} без параметров`;
+  } catch {
+    return `Вызов инструмента ${toolName}`;
+  }
+}
 
 export class ContextSizeExceededError extends Error {
   readonly code = 'exceed_context_size_error' as const;
@@ -928,11 +974,15 @@ async function runScopedSubagentTurn(input: {
   projectId: string;
   knowledgeRoot?: string;
   provider: AgentProvider;
+  providerId?: string;
   mode: 'plan' | 'act';
   authorityMode: GeneralAgentAuthorityMode;
   permissions: EffectivePermissionPolicies;
   pendingConfirmations: CriticalActionConfirmationRequest[];
   operationId?: string;
+  correlationId?: string;
+  sessionId?: string;
+  messageId?: string;
   signal?: AbortSignal;
   systemConfig: SystemConfig;
 }): Promise<{
@@ -941,6 +991,10 @@ async function runScopedSubagentTurn(input: {
   writtenFiles: string[];
   searchedFiles: string[];
   status: 'completed' | 'failed';
+  subagentOperationId: string;
+  durationMs: number;
+  modelRounds: number;
+  toolCalls: number;
 }> {
   const {
     blueprint,
@@ -948,15 +1002,57 @@ async function runScopedSubagentTurn(input: {
     projectId,
     knowledgeRoot,
     provider,
+    providerId,
     mode,
     authorityMode,
     permissions,
     pendingConfirmations,
     operationId,
+    correlationId,
+    sessionId,
+    messageId,
     signal,
     systemConfig,
   } = input;
   const subOpId = `subagent-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+  const effectiveCorrelationId = correlationId || operationId || subOpId;
+  const subStartedAt = Date.now();
+  let subModelRounds = 0;
+  let toolCallsUsed = 0;
+
+  if (operationId) {
+    recordAgentEvent({
+      category: 'agent',
+      level: 'info',
+      status: 'completed',
+      title: `Передача управления субагенту: ${blueprint.name}`,
+      summary: objective.slice(0, 180),
+      source: 'general-agent-orchestrator',
+      projectId: projectId || undefined,
+      operationId,
+      correlationId: effectiveCorrelationId,
+      sessionId,
+      messageId,
+      durationMs: 0,
+      details: {
+        subagentId: blueprint.id,
+        subagentOperationId: subOpId,
+        readOnly: blueprint.readOnly,
+      },
+      trace: {
+        stageId: `subagent-handoff-${subOpId}`,
+        stageLabel: `Передача субагенту: ${blueprint.name}`,
+        actorType: 'agent',
+        actorId: 'general-agent',
+        operationKind: 'agent',
+        stepKind: 'subagent-handoff',
+        handoffTarget: blueprint.name,
+        handoffReason: objective.slice(0, 140),
+        inputSummary: `capabilities: ${blueprint.allowedCapabilities.join(', ') || 'read-only'}`,
+      },
+    });
+  }
+
   recordAgentEvent({
     category: 'subagent',
     level: 'info',
@@ -967,10 +1063,24 @@ async function runScopedSubagentTurn(input: {
     projectId: projectId || undefined,
     operationId: subOpId,
     parentOperationId: operationId,
+    correlationId: effectiveCorrelationId,
+    sessionId,
+    messageId,
     details: {
       subagentId: blueprint.id,
       readOnly: blueprint.readOnly,
       capabilities: blueprint.allowedCapabilities.join(', '),
+    },
+    trace: {
+      stageId: 'subagent-execution',
+      stageLabel: `Субагент: ${blueprint.name}`,
+      actorType: 'agent',
+      actorId: blueprint.id,
+      operationKind: 'subagent',
+      providerId,
+      modelId: provider.model,
+      handoffTarget: blueprint.name,
+      inputSummary: objective.slice(0, 160),
     },
   });
 
@@ -1015,13 +1125,42 @@ async function runScopedSubagentTurn(input: {
 
     const maxToolRounds = systemConfig.unlimited.maxToolRounds ? Number.POSITIVE_INFINITY : systemConfig.maxToolRounds;
     const maxToolCalls = systemConfig.unlimited.maxToolCalls ? Number.POSITIVE_INFINITY : systemConfig.maxToolCalls;
-    let toolCallsUsed = 0;
     let forceFinalOnly = false;
     let previousCallSignature = '';
     let duplicateCallRounds = 0;
 
     for (let round = 0; round <= maxToolRounds; round += 1) {
       if (signal?.aborted) throw new Error('Задача субагента отменена.');
+      subModelRounds += 1;
+      const roundStageId = `subagent-round-${round + 1}`;
+      const subRoundStartedAt = Date.now();
+      recordAgentEvent({
+        category: 'model',
+        level: 'info',
+        status: 'running',
+        title: `Субагент ${blueprint.name} · раунд ${round + 1}`,
+        summary: `Обращение к модели ${provider.model}`,
+        source: 'general-agent-orchestrator',
+        projectId: projectId || undefined,
+        operationId: subOpId,
+        parentOperationId: operationId,
+        correlationId: effectiveCorrelationId,
+        sessionId,
+        messageId,
+        trace: {
+          stageId: roundStageId,
+          stageLabel: `Раунд модели субагента № ${round + 1}`,
+          actorType: 'model',
+          actorId: provider.model,
+          operationKind: 'subagent',
+          stepKind: 'model-round',
+          round: round + 1,
+          providerId,
+          modelId: provider.model,
+          inputSummary: `Сообщений: ${subMessages.length}; инструментов: ${subTools.length}`,
+        },
+      });
+
       const headers: Record<string, string> = {
         'Content-Type': 'application/json',
         Accept: 'application/json',
@@ -1043,6 +1182,7 @@ async function runScopedSubagentTurn(input: {
             tool_calls?: Array<{ id?: string; function?: { name?: string; arguments?: string } }>;
           };
         }>;
+        usage?: { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number };
       };
       try {
         const resp = await fetch(`${baseUrl}/chat/completions`, {
@@ -1061,7 +1201,67 @@ async function runScopedSubagentTurn(input: {
           throw new Error(`HTTP ${resp.status} при запуске субагента ${blueprint.name}`);
         }
         payload = (await resp.json()) as typeof payload;
+        const subRoundDurationMs = Math.max(1, Date.now() - subRoundStartedAt);
+        const subMsgCalls = Array.isArray(payload.choices?.[0]?.message?.tool_calls) ? payload.choices![0].message!.tool_calls! : [];
+        recordAgentEvent({
+          category: 'model',
+          level: 'info',
+          status: 'completed',
+          title: `Субагент ${blueprint.name} · раунд ${round + 1}`,
+          summary: `Ответ модели получен (toolCalls=${subMsgCalls.length})`,
+          source: 'general-agent-orchestrator',
+          projectId: projectId || undefined,
+          operationId: subOpId,
+          parentOperationId: operationId,
+          correlationId: effectiveCorrelationId,
+          sessionId,
+          messageId,
+          durationMs: subRoundDurationMs,
+          trace: {
+            stageId: roundStageId,
+            stageLabel: `Раунд модели субагента № ${round + 1}`,
+            actorType: 'model',
+            actorId: provider.model,
+            operationKind: 'subagent',
+            stepKind: 'model-round',
+            round: round + 1,
+            providerId,
+            modelId: provider.model,
+            promptTokens: typeof payload.usage?.prompt_tokens === 'number' ? payload.usage.prompt_tokens : null,
+            completionTokens: typeof payload.usage?.completion_tokens === 'number' ? payload.usage.completion_tokens : null,
+            totalTokens: typeof payload.usage?.total_tokens === 'number' ? payload.usage.total_tokens : null,
+            outputSummary: `HTTP ${resp.status}; toolCalls=${subMsgCalls.length} (${subRoundDurationMs} мс)`,
+          },
+        });
       } catch (error) {
+        const subRoundDurationMs = Math.max(0, Date.now() - subRoundStartedAt);
+        recordAgentEvent({
+          category: 'model',
+          level: signal?.aborted ? 'warning' : 'error',
+          status: signal?.aborted ? 'cancelled' : 'failed',
+          title: `Субагент ${blueprint.name} · раунд ${round + 1}`,
+          summary: error instanceof Error ? error.message : 'Ошибка раунда модели субагента',
+          source: 'general-agent-orchestrator',
+          projectId: projectId || undefined,
+          operationId: subOpId,
+          parentOperationId: operationId,
+          correlationId: effectiveCorrelationId,
+          sessionId,
+          messageId,
+          durationMs: subRoundDurationMs,
+          trace: {
+            stageId: roundStageId,
+            stageLabel: `Раунд модели субагента № ${round + 1}`,
+            actorType: 'model',
+            actorId: provider.model,
+            operationKind: 'subagent',
+            stepKind: 'model-round',
+            round: round + 1,
+            providerId,
+            modelId: provider.model,
+            outputSummary: error instanceof Error ? error.message.slice(0, 180) : 'Ошибка раунда модели субагента',
+          },
+        });
         if (providerController.signal.aborted && !signal?.aborted) {
           const reason = providerController.signal.reason;
           throw reason instanceof Error ? reason : error;
@@ -1076,6 +1276,7 @@ async function runScopedSubagentTurn(input: {
         const finalSummary = (typeof msg?.content === 'string' && msg.content.trim())
           ? msg.content.trim()
           : `Субагент «${blueprint.name}» завершил работу (прочитано файлов: ${subReadFiles.size}, записано файлов: ${subWrittenFiles.size}).`;
+        const subDurationMs = Math.max(0, Date.now() - subStartedAt);
         recordAgentEvent({
           category: 'subagent',
           level: 'info',
@@ -1086,14 +1287,58 @@ async function runScopedSubagentTurn(input: {
           projectId: projectId || undefined,
           operationId: subOpId,
           parentOperationId: operationId,
-          details: { readFilesCount: subReadFiles.size, writtenFilesCount: subWrittenFiles.size },
+          correlationId: effectiveCorrelationId,
+          sessionId,
+          messageId,
+          durationMs: subDurationMs,
+          details: { readFilesCount: subReadFiles.size, writtenFilesCount: subWrittenFiles.size, modelRounds: subModelRounds, toolCalls: toolCallsUsed },
+          trace: {
+            stageId: 'subagent-execution',
+            stageLabel: `Субагент: ${blueprint.name}`,
+            actorType: 'agent',
+            actorId: blueprint.id,
+            operationKind: 'subagent',
+            providerId,
+            modelId: provider.model,
+            outputSummary: `Раундов: ${subModelRounds}, инструментов: ${toolCallsUsed}, прочитано: ${subReadFiles.size}, записано: ${subWrittenFiles.size}`,
+          },
         });
+        if (operationId) {
+          recordAgentEvent({
+            category: 'agent',
+            level: 'info',
+            status: 'completed',
+            title: `Возврат результата субагента: ${blueprint.name}`,
+            summary: finalSummary.slice(0, 180),
+            source: 'general-agent-orchestrator',
+            projectId: projectId || undefined,
+            operationId,
+            correlationId: effectiveCorrelationId,
+            sessionId,
+            messageId,
+            durationMs: subDurationMs,
+            trace: {
+              stageId: `subagent-return-${subOpId}`,
+              stageLabel: `Возврат от субагента: ${blueprint.name}`,
+              actorType: 'agent',
+              actorId: blueprint.id,
+              operationKind: 'agent',
+              stepKind: 'subagent-return',
+              handoffTarget: 'Основной агент',
+              outputSummary: `Раундов: ${subModelRounds}, инструментов: ${toolCallsUsed}`,
+            },
+          });
+        }
         return {
           summary: finalSummary,
           readFiles: [...subReadFiles],
           writtenFiles: [...subWrittenFiles],
           searchedFiles: [...subSearchedFiles],
           status: 'completed',
+          subagentOperationId: subOpId,
+          durationMs: subDurationMs,
+          modelRounds: subModelRounds,
+          toolCalls: toolCallsUsed,
         };
       }
 
@@ -1123,11 +1368,42 @@ async function runScopedSubagentTurn(input: {
         }
         toolCallsUsed += 1;
         const toolName = c.function?.name ?? '';
-        const args = parseArguments(c.function?.arguments ?? '{}');
+        const rawArgsText = c.function?.arguments ?? '{}';
+        const args = parseArguments(rawArgsText);
+        const subToolStageId = `subtool-${toolCallsUsed}`;
+        const subToolStartedAt = Date.now();
+        const safeSubInput = summarizeSafeToolArgs(toolName, rawArgsText);
+        recordAgentEvent({
+          category: 'tool',
+          level: 'info',
+          status: 'running',
+          title: toolName,
+          summary: `Субагент ${blueprint.name}: вызов ${toolName}`,
+          source: 'general-agent-orchestrator',
+          projectId: projectId || undefined,
+          operationId: subOpId,
+          parentOperationId: operationId,
+          correlationId: effectiveCorrelationId,
+          sessionId,
+          messageId,
+          details: { tool: toolName, subagentId: blueprint.id },
+          trace: {
+            stageId: subToolStageId,
+            stageLabel: `Инструмент субагента: ${toolName}`,
+            actorType: 'tool',
+            actorId: toolName,
+            toolName,
+            operationKind: 'tool',
+            stepKind: 'tool-call',
+            inputSummary: safeSubInput,
+          },
+        });
         try {
+          let subToolOutSummary = 'Инструмент вернул результат';
           if (toolName === 'list_project_files' && projectId && (allowedSet.has('list_files') || allowedSet.has('read_file'))) {
             if (authorityMode === 'standard') assertProjectToolAllowed(projectId, 'read_file');
             const files = listProjectFiles(projectId);
+            subToolOutSummary = `Найдено файлов: ${files.length}`;
             subMessages.push({
               role: 'tool',
               tool_call_id: callId,
@@ -1143,6 +1419,7 @@ async function runScopedSubagentTurn(input: {
               ? readProjectFileWithoutGate(projectId, norm, signal)
               : readProjectFile(projectId, norm, signal);
             subReadFiles.add(file.path);
+            subToolOutSummary = `Прочитан файл: ${file.path} (${file.sizeBytes} Б)`;
             subMessages.push({
               role: 'tool',
               tool_call_id: callId,
@@ -1156,6 +1433,7 @@ async function runScopedSubagentTurn(input: {
             const q = typeof args.query === 'string' ? args.query.trim() : '';
             const matches = searchProjectCode(projectId, q, signal);
             matches.forEach((m) => subSearchedFiles.add(m.path));
+            subToolOutSummary = `Найдено совпадений: ${matches.length}`;
             subMessages.push({
               role: 'tool',
               tool_call_id: callId,
@@ -1187,17 +1465,16 @@ async function runScopedSubagentTurn(input: {
                   operationId,
                 });
                 pendingConfirmations.push(req);
+                subToolOutSummary = `Ожидает подтверждения пути вне проекта: ${normPath}`;
                 subMessages.push({
                   role: 'tool',
                   tool_call_id: callId,
                   content: JSON.stringify({ ok: false, requiresConfirmation: true, confirmationId: req.id, message: 'Требуется подтверждение пути вне проекта.' }),
                 });
-                continue;
+              } else {
+                throw new Error('Выход за пределы корня проекта запрещён Библиотекой разрешений.');
               }
-              throw new Error('Выход за пределы корня проекта запрещён Библиотекой разрешений.');
-            }
-
-            if (authorityMode === 'god') {
+            } else if (authorityMode === 'god') {
               const risk = evaluateCriticalActionRisk({
                 toolName: 'write_project_file',
                 args: { path: normPath, content, summary },
@@ -1213,6 +1490,7 @@ async function runScopedSubagentTurn(input: {
                   operationId,
                 });
                 pendingConfirmations.push(req);
+                subToolOutSummary = `Ожидает подтверждения (GOD): ${normPath}`;
                 subMessages.push({
                   role: 'tool',
                   tool_call_id: callId,
@@ -1223,106 +1501,183 @@ async function runScopedSubagentTurn(input: {
                     message: `Режим GOD: запись критического файла «${normPath}» поставлена на паузу до подтверждения.`,
                   }),
                 });
-                continue;
+              } else {
+                const writeRes = writeProjectFile(
+                  projectId,
+                  normPath,
+                  content,
+                  summary,
+                  getProjectFileSha256(projectId, normPath),
+                  true,
+                );
+                subWrittenFiles.add(writeRes.path);
+                subReadFiles.add(writeRes.path);
+                subToolOutSummary = `Записан файл: ${writeRes.path} (verified=${writeRes.verification.verified})`;
+                subMessages.push({
+                  role: 'tool',
+                  tool_call_id: callId,
+                  content: JSON.stringify({
+                    ok: true,
+                    path: writeRes.path,
+                    existedBefore: writeRes.existedBefore,
+                    verified: writeRes.verification.verified,
+                  }),
+                });
               }
-            } else if (authorityMode === 'standard') {
-              if (ENV_SECRET_PATH_RE.test(normPath)) {
-                if (permissions.secEnv === 'deny') {
-                  throw new Error(`Запись секретного файла «${normPath}» запрещена Библиотекой разрешений (perm-sec-env = deny).`);
+            } else {
+              let requiresConfirm = false;
+              if (authorityMode === 'standard') {
+                if (ENV_SECRET_PATH_RE.test(normPath)) {
+                  if (permissions.secEnv === 'deny') {
+                    throw new Error(`Запись секретного файла «${normPath}» запрещена Библиотекой разрешений (perm-sec-env = deny).`);
+                  }
+                  if (permissions.secEnv === 'ask') {
+                    const risk = evaluateCriticalActionRisk({ toolName: 'write_project_file', args: { path: normPath, content, summary }, authorityMode: 'god' });
+                    const req = createPendingCriticalConfirmation({
+                      projectId,
+                      toolName: 'write_project_file',
+                      toolArgs: { path: normPath, content, summary, expectedSha256: getProjectFileSha256(projectId, normPath) },
+                      rule: risk.rule!,
+                      targetSummary: normPath,
+                      operationId,
+                    });
+                    pendingConfirmations.push(req);
+                    subToolOutSummary = `Ожидает разрешения на запись секретного файла: ${normPath}`;
+                    subMessages.push({
+                      role: 'tool',
+                      tool_call_id: callId,
+                      content: JSON.stringify({ ok: false, requiresConfirmation: true, confirmationId: req.id, message: `Запрос разрешения на запись ${normPath}.` }),
+                    });
+                    requiresConfirm = true;
+                  }
                 }
-                if (permissions.secEnv === 'ask') {
-                  const risk = evaluateCriticalActionRisk({ toolName: 'write_project_file', args: { path: normPath, content, summary }, authorityMode: 'god' });
+                if (!requiresConfirm && (permissions.fsWrite === 'ask' || permissions.subagentExec === 'ask')) {
                   const req = createPendingCriticalConfirmation({
                     projectId,
                     toolName: 'write_project_file',
                     toolArgs: { path: normPath, content, summary, expectedSha256: getProjectFileSha256(projectId, normPath) },
-                    rule: risk.rule!,
+                    rule: {
+                      id: 'perm-fs-write',
+                      actionType: 'file_write',
+                      riskLevel: 'high',
+                      titleRu: 'Библиотека разрешений: подтверждение записи файла субагентом',
+                      titleEn: 'Permissions Library: confirm subagent file write',
+                      descriptionRu: `Политика записи/субагента установлена в «Запрос». Подтвердите сохранение файла ${normPath}.`,
+                      descriptionEn: `Permissions policy requires confirmation before writing ${normPath}.`,
+                      examples: [normPath],
+                    },
                     targetSummary: normPath,
                     operationId,
                   });
                   pendingConfirmations.push(req);
+                  subToolOutSummary = `Ожидает подтверждения записи: ${normPath}`;
                   subMessages.push({
                     role: 'tool',
                     tool_call_id: callId,
-                    content: JSON.stringify({ ok: false, requiresConfirmation: true, confirmationId: req.id, message: `Запрос разрешения на запись ${normPath}.` }),
+                    content: JSON.stringify({ ok: false, requiresConfirmation: true, confirmationId: req.id, message: `Запись ${normPath} ожидает подтверждения.` }),
                   });
-                  continue;
+                  requiresConfirm = true;
                 }
               }
-              if (permissions.fsWrite === 'ask' || permissions.subagentExec === 'ask') {
-                const req = createPendingCriticalConfirmation({
+
+              if (!requiresConfirm) {
+                const writeRes = writeProjectFile(
                   projectId,
-                  toolName: 'write_project_file',
-                  toolArgs: { path: normPath, content, summary, expectedSha256: getProjectFileSha256(projectId, normPath) },
-                  rule: {
-                    id: 'perm-fs-write',
-                    actionType: 'file_write',
-                    riskLevel: 'high',
-                    titleRu: 'Библиотека разрешений: подтверждение записи файла субагентом',
-                    titleEn: 'Permissions Library: confirm subagent file write',
-                    descriptionRu: `Политика записи/субагента установлена в «Запрос». Подтвердите сохранение файла ${normPath}.`,
-                    descriptionEn: `Permissions policy requires confirmation before writing ${normPath}.`,
-                    examples: [normPath],
-                  },
-                  targetSummary: normPath,
-                  operationId,
-                });
-                pendingConfirmations.push(req);
+                  normPath,
+                  content,
+                  summary,
+                  getProjectFileSha256(projectId, normPath),
+                  true,
+                );
+                subWrittenFiles.add(writeRes.path);
+                subReadFiles.add(writeRes.path);
+                subToolOutSummary = `Записан файл: ${writeRes.path} (verified=${writeRes.verification.verified})`;
                 subMessages.push({
                   role: 'tool',
                   tool_call_id: callId,
-                  content: JSON.stringify({ ok: false, requiresConfirmation: true, confirmationId: req.id, message: `Запись ${normPath} ожидает подтверждения.` }),
+                  content: JSON.stringify({
+                    ok: true,
+                    path: writeRes.path,
+                    existedBefore: writeRes.existedBefore,
+                    verified: writeRes.verification.verified,
+                  }),
                 });
-                continue;
               }
             }
-
-            const writeRes = writeProjectFile(
-              projectId,
-              normPath,
-              content,
-              summary,
-              getProjectFileSha256(projectId, normPath),
-              true,
-            );
-            subWrittenFiles.add(writeRes.path);
-            subReadFiles.add(writeRes.path);
-            recordAgentEvent({
-              category: 'subagent',
-              level: 'info',
-              status: 'completed',
-              title: `Субагент сохранил файл: ${writeRes.path}`,
-              summary: `${blueprint.name}: записано ${content.length} симв. (verified=${writeRes.verification.verified})`,
-              source: 'general-agent-orchestrator',
-              projectId,
-              operationId: subOpId,
-              parentOperationId: operationId,
-              details: { filePath: writeRes.path, verified: writeRes.verification.verified },
-            });
-            subMessages.push({
-              role: 'tool',
-              tool_call_id: callId,
-              content: JSON.stringify({
-                ok: true,
-                path: writeRes.path,
-                existedBefore: writeRes.existedBefore,
-                verified: writeRes.verification.verified,
-              }),
-            });
           } else if (toolName === 'list_knowledge_documents' && knowledgeRoot && allowedSet.has('read_knowledge')) {
             const docs = listKnowledgeDocuments(knowledgeRoot).filter((d) => d.status === 'approved');
+            subToolOutSummary = `Документов знаний: ${docs.length}`;
             subMessages.push({ role: 'tool', tool_call_id: callId, content: JSON.stringify({ documents: docs }) });
           } else if (toolName === 'read_knowledge_document' && knowledgeRoot && allowedSet.has('read_knowledge')) {
             const doc = readApprovedKnowledgeDocument(knowledgeRoot, typeof args.id === 'string' ? args.id.trim() : '');
+            subToolOutSummary = `Прочитан документ: ${doc.id}`;
             subMessages.push({ role: 'tool', tool_call_id: callId, content: JSON.stringify({ id: doc.id, content: doc.content }) });
           } else {
-            subMessages.push({ role: 'tool', tool_call_id: callId, content: JSON.stringify({ ok: false, error: `Инструмент ${toolName} недоступен субагенту.` }) });
+            throw new Error(`Инструмент ${toolName} недоступен субагенту.`);
           }
+
+          const subToolDurationMs = Math.max(0, Date.now() - subToolStartedAt);
+          recordAgentEvent({
+            category: 'tool',
+            level: 'info',
+            status: 'completed',
+            title: toolName,
+            summary: `Субагент ${blueprint.name}: ${subToolOutSummary}`,
+            source: 'general-agent-orchestrator',
+            projectId: projectId || undefined,
+            operationId: subOpId,
+            parentOperationId: operationId,
+            correlationId: effectiveCorrelationId,
+            sessionId,
+            messageId,
+            durationMs: subToolDurationMs,
+            details: { tool: toolName, subagentId: blueprint.id },
+            trace: {
+              stageId: subToolStageId,
+              stageLabel: `Инструмент субагента: ${toolName}`,
+              actorType: 'tool',
+              actorId: toolName,
+              toolName,
+              operationKind: 'tool',
+              stepKind: 'tool-call',
+              inputSummary: safeSubInput,
+              outputSummary: subToolOutSummary,
+            },
+          });
         } catch (err) {
+          const errMessage = err instanceof Error ? err.message : 'Ошибка субагента';
+          const subToolDurationMs = Math.max(0, Date.now() - subToolStartedAt);
+          recordAgentEvent({
+            category: 'tool',
+            level: signal?.aborted ? 'warning' : 'error',
+            status: signal?.aborted ? 'cancelled' : 'failed',
+            title: toolName,
+            summary: `Субагент ${blueprint.name} · ${toolName}: ${errMessage}`,
+            source: 'general-agent-orchestrator',
+            projectId: projectId || undefined,
+            operationId: subOpId,
+            parentOperationId: operationId,
+            correlationId: effectiveCorrelationId,
+            sessionId,
+            messageId,
+            durationMs: subToolDurationMs,
+            details: { tool: toolName, subagentId: blueprint.id },
+            trace: {
+              stageId: subToolStageId,
+              stageLabel: `Инструмент субагента: ${toolName}`,
+              actorType: 'tool',
+              actorId: toolName,
+              toolName,
+              operationKind: 'tool',
+              stepKind: 'tool-call',
+              inputSummary: safeSubInput,
+              outputSummary: errMessage.slice(0, 200),
+            },
+          });
           subMessages.push({
             role: 'tool',
             tool_call_id: callId,
-            content: JSON.stringify({ ok: false, error: err instanceof Error ? err.message : 'Ошибка субагента' }),
+            content: JSON.stringify({ ok: false, error: errMessage }),
           });
         }
       }
@@ -1331,33 +1686,84 @@ async function runScopedSubagentTurn(input: {
       }
     }
 
+    const fallbackDurationMs = Math.max(0, Date.now() - subStartedAt);
+    recordAgentEvent({
+      category: 'subagent',
+      level: 'info',
+      status: 'completed',
+      title: `Субагент завершил: ${blueprint.name}`,
+      summary: `Субагент «${blueprint.name}» завершил работу.`,
+      source: 'general-agent-orchestrator',
+      projectId: projectId || undefined,
+      operationId: subOpId,
+      parentOperationId: operationId,
+      correlationId: effectiveCorrelationId,
+      sessionId,
+      messageId,
+      durationMs: fallbackDurationMs,
+      details: { readFilesCount: subReadFiles.size, writtenFilesCount: subWrittenFiles.size, modelRounds: subModelRounds, toolCalls: toolCallsUsed },
+      trace: {
+        stageId: 'subagent-execution',
+        stageLabel: `Субагент: ${blueprint.name}`,
+        actorType: 'agent',
+        actorId: blueprint.id,
+        operationKind: 'subagent',
+        providerId,
+        modelId: provider.model,
+        outputSummary: `Раундов: ${subModelRounds}, инструментов: ${toolCallsUsed}`,
+      },
+    });
     return {
       summary: `Субагент «${blueprint.name}» завершил работу.`,
       readFiles: [...subReadFiles],
       writtenFiles: [...subWrittenFiles],
       searchedFiles: [...subSearchedFiles],
       status: 'completed',
+      subagentOperationId: subOpId,
+      durationMs: fallbackDurationMs,
+      modelRounds: subModelRounds,
+      toolCalls: toolCallsUsed,
     };
   } catch (err) {
+    const subDurationMs = Math.max(0, Date.now() - subStartedAt);
+    const cancelled = Boolean(signal?.aborted);
     const providerTimedOut = err instanceof Error && /Тайм-аут ожидания ответа провайдера субагента/.test(err.message);
     const diagnostic = createDiagnosticError(err, {
       category: providerTimedOut ? 'TIMEOUT' : 'SUBAGENT_ERROR', component: 'Subagent', agentName: blueprint.name,
-      subagentId: subOpId, operationId: subOpId, parentOperationId: operationId,
-      correlationId: operationId, executionStage: providerTimedOut ? 'subagent-provider-timeout' : 'subagent-execution',
+      subagentId: subOpId, operationId: subOpId, parentOperationId: operationId ?? null,
+      correlationId: effectiveCorrelationId, executionStage: providerTimedOut ? 'subagent-provider-timeout' : 'subagent-execution',
+      durationMs: subDurationMs,
     });
     recordAgentEvent({
-      category: 'subagent', level: 'error', status: 'failed',
-      title: `Ошибка субагента: ${blueprint.name}`, summary: diagnostic.userMessage,
+      category: 'subagent', level: cancelled ? 'warning' : 'error', status: cancelled ? 'cancelled' : 'failed',
+      title: cancelled ? `Субагент отменён: ${blueprint.name}` : `Ошибка субагента: ${blueprint.name}`,
+      summary: diagnostic.userMessage,
       source: 'general-agent-orchestrator', projectId: projectId || undefined,
-      operationId: subOpId, parentOperationId: operationId, diagnostic,
+      operationId: subOpId, parentOperationId: operationId, correlationId: effectiveCorrelationId,
+      sessionId, messageId, durationMs: subDurationMs, diagnostic,
       details: { errorId: diagnostic.errorId, category: diagnostic.category },
+      trace: {
+        stageId: 'subagent-execution',
+        stageLabel: `Субагент: ${blueprint.name}`,
+        actorType: 'agent',
+        actorId: blueprint.id,
+        operationKind: 'subagent',
+        stepKind: 'error',
+        providerId,
+        modelId: provider.model,
+        outputSummary: diagnostic.technicalMessage.slice(0, 200),
+      },
     });
     return {
-      summary: `Ошибка субагента «${blueprint.name}»: ${diagnostic.technicalMessage}`,
+      summary: `${cancelled ? 'Субагент отменён' : 'Ошибка субагента'} «${blueprint.name}»: ${diagnostic.technicalMessage}`,
       readFiles: [],
       writtenFiles: [],
       searchedFiles: [],
       status: 'failed',
+      subagentOperationId: subOpId,
+      durationMs: subDurationMs,
+      modelRounds: subModelRounds,
+      toolCalls: toolCallsUsed,
     };
   }
 }
@@ -1374,13 +1780,23 @@ async function executeTool(options: {
   authorityMode: GeneralAgentAuthorityMode;
   permissions: EffectivePermissionPolicies;
   provider: AgentProvider;
+  providerId?: string;
   subagentsPool: CustomSubagentBlueprint[];
   createdSubagents: CustomSubagentBlueprint[];
   pendingConfirmations: CriticalActionConfirmationRequest[];
   operationId?: string;
+  correlationId?: string;
   sessionId?: string;
+  messageId?: string;
   systemConfig: SystemConfig;
-}): Promise<{ content: string; readFiles: string[]; openedFiles: string[]; searchedFiles: string[]; writtenFiles?: string[] }> {
+}): Promise<{
+  content: string;
+  readFiles: string[];
+  openedFiles: string[];
+  searchedFiles: string[];
+  writtenFiles?: string[];
+  subagentDurationMs?: number;
+}> {
   const {
     projectId,
     name,
@@ -1393,11 +1809,14 @@ async function executeTool(options: {
     authorityMode,
     permissions,
     provider,
+    providerId,
     subagentsPool,
     createdSubagents,
     pendingConfirmations,
     operationId,
+    correlationId,
     sessionId,
+    messageId,
     systemConfig,
   } = options;
 
@@ -2070,9 +2489,21 @@ async function executeTool(options: {
       source: 'general-agent-orchestrator',
       projectId: projectId || undefined,
       operationId,
+      correlationId,
+      sessionId,
+      messageId,
       details: {
         subagentId: blueprint.id,
         readOnly: blueprint.readOnly,
+      },
+      trace: {
+        stageId: `subagent-create-${blueprint.id}`,
+        stageLabel: `Создание субагента: ${blueprint.name}`,
+        actorType: 'agent',
+        actorId: blueprint.id,
+        operationKind: 'agent',
+        handoffTarget: blueprint.name,
+        outputSummary: blueprint.allowedCapabilities.join(', '),
       },
     });
     return {
@@ -2085,7 +2516,7 @@ async function executeTool(options: {
 
   if (name === 'delegate_subagent_task') {
     if (authorityMode !== 'god-pro' && permissions.subagentExec === 'deny') {
-      throw new Error('Запуск субагентов отключён в Библиотекой разрешений (perm-subagent-exec = deny).');
+      throw new Error('Запуск субагентов отключён в Библиотеке разрешений (perm-subagent-exec = deny).');
     }
     if (!bypassProjectGate && mode !== 'act') {
       throw new Error('Делегирование задач субагентам в режиме Standard доступно только в ACT.');
@@ -2107,11 +2538,15 @@ async function executeTool(options: {
       projectId,
       knowledgeRoot,
       provider,
+      providerId,
       mode,
       authorityMode,
       permissions,
       pendingConfirmations,
       operationId,
+      correlationId,
+      sessionId,
+      messageId,
       signal,
       systemConfig,
     });
@@ -2124,6 +2559,7 @@ async function executeTool(options: {
         ok: turnResult.status === 'completed',
         subagentId: blueprint.id,
         subagentName: blueprint.name,
+        subagentOperationId: turnResult.subagentOperationId,
         summary: turnResult.summary,
         readFiles: turnResult.readFiles,
         writtenFiles: turnResult.writtenFiles,
@@ -2133,6 +2569,7 @@ async function executeTool(options: {
       openedFiles: turnResult.writtenFiles,
       writtenFiles: turnResult.writtenFiles,
       searchedFiles: turnResult.searchedFiles,
+      subagentDurationMs: turnResult.durationMs,
     };
   }
 
@@ -2390,13 +2827,27 @@ export async function executeGeneralAgentTask(input: {
   tokenBudget?: Partial<TokenBudgetSettings>;
   provisionedContext?: ProvisionedWorkerContext;
   sessionId?: string;
+  messageId?: string;
   signal?: AbortSignal;
   operationId?: string;
   diagnosticOperationId?: string;
   parentOperationId?: string;
   correlationId?: string;
-  onToolCall?: (name: string, status: 'running' | 'completed' | 'failed' | 'cancelled', summary: string, trace: AgentTraceMetadata) => void;
-  onTrace?: (trace: AgentTraceMetadata, status: 'running' | 'completed' | 'failed' | 'cancelled', summary: string) => void;
+  onToolCall?: (
+    name: string,
+    status: 'running' | 'completed' | 'failed' | 'cancelled',
+    summary: string,
+    trace: AgentTraceMetadata,
+    durationMs?: number,
+    meta?: { diagnostic?: DiagnosticError },
+  ) => void;
+  onTrace?: (
+    trace: AgentTraceMetadata,
+    status: 'running' | 'completed' | 'failed' | 'cancelled' | 'info',
+    summary: string,
+    durationMs?: number,
+    meta?: { diagnostic?: DiagnosticError },
+  ) => void;
   onContentDelta?: (delta: string) => void;
   onContentReset?: () => void;
 }): Promise<{
@@ -2435,10 +2886,126 @@ export async function executeGeneralAgentTask(input: {
     role: message.role,
     content: message.content,
   }));
+  const rawUserPrompt = [...messages].reverse().find((message) => message.role === 'user')?.content ?? '';
+  let totalModelDurationMs = 0;
+  let toolsTotalMs = 0;
+  let subagentTotalMs = 0;
+  let contextPrepMs = 0;
+  let totalToolCalls = 0;
+  let roundsExecuted = 0;
+  let retryCount = 0;
+  let failedStage: string | null = null;
+  let lastPromptTokens: number | null = null;
+  let totalCompletionTokens = 0;
+  let lastReportedSpeed: number | null = null;
+  let agentExecutionClosed = false;
+
+  const emitTrace = (
+    trace: AgentTraceMetadata,
+    status: 'running' | 'completed' | 'failed' | 'cancelled' | 'info',
+    summary: string,
+    durationMs?: number,
+    meta?: { diagnostic?: DiagnosticError },
+  ) => {
+    if (input.onTrace) {
+      input.onTrace(trace, status, summary, durationMs, meta);
+      return;
+    }
+    recordAgentEvent({
+      category: trace.actorType === 'model' ? 'model' : 'agent',
+      level: status === 'failed' ? 'error' : status === 'cancelled' || status === 'info' ? 'warning' : 'info',
+      status,
+      title: trace.stageLabel,
+      summary,
+      source: 'general-agent-orchestrator',
+      projectId: projectId || undefined,
+      operationId: input.operationId,
+      parentOperationId: input.parentOperationId,
+      correlationId: input.correlationId ?? input.operationId,
+      sessionId: input.sessionId,
+      messageId: input.messageId,
+      ...(typeof durationMs === 'number' ? { durationMs } : {}),
+      ...(meta?.diagnostic ? { diagnostic: meta.diagnostic } : {}),
+      trace: { operationKind: trace.actorType === 'model' ? 'model' : 'agent', ...trace },
+    });
+  };
+
+  emitTrace(
+    {
+      stageId: 'request-received',
+      stageLabel: 'Получение пользовательского сообщения',
+      actorType: 'runtime',
+      actorId: 'general-agent-entry',
+      stepKind: 'request-received',
+      providerId: input.providerId,
+      modelId: model,
+      inputSummary: `Сообщений в запросе: ${messages.length}; длина prompt: ${rawUserPrompt.length} симв.; режим: ${mode}/${authorityMode}`,
+    },
+    'completed',
+    `Получен запрос (${rawUserPrompt.length} симв.)`,
+    0,
+  );
+  emitTrace(
+    {
+      stageId: 'agent-execution',
+      stageLabel: 'Операция General Agent',
+      actorType: 'agent',
+      actorId: 'general-agent',
+      operationKind: 'agent',
+      providerId: input.providerId,
+      modelId: model,
+      inputSummary: `Режим: ${mode}/${authorityMode}${projectId ? `; проект: ${projectId}` : ''}`,
+    },
+    'running',
+    'Запущено выполнение General Agent',
+  );
+
+  const finalizeAgentTrace = (
+    status: 'completed' | 'failed' | 'cancelled',
+    summary: string,
+  ) => {
+    if (agentExecutionClosed) return;
+    agentExecutionClosed = true;
+    const totalDurationMs = Math.max(0, Date.now() - taskStartedAt);
+    emitTrace(
+      {
+        stageId: 'agent-execution',
+        stageLabel: 'Операция General Agent',
+        actorType: 'agent',
+        actorId: 'general-agent',
+        operationKind: 'agent',
+        stepKind: status === 'completed' ? 'completed' : 'error',
+        providerId: input.providerId,
+        modelId: model,
+        promptTokens: lastPromptTokens,
+        completionTokens: totalCompletionTokens > 0 ? totalCompletionTokens : null,
+        totalTokens: lastPromptTokens !== null ? lastPromptTokens + totalCompletionTokens : null,
+        tokensPerSecond: lastReportedSpeed,
+        retryCount,
+        outputSummary: summary,
+        metrics: {
+          contextPrepMs,
+          modelTotalMs: totalModelDurationMs,
+          toolsTotalMs,
+          subagentTotalMs: subagentTotalMs > 0 ? subagentTotalMs : null,
+          modelRounds: roundsExecuted,
+          toolCalls: totalToolCalls,
+          retryCount,
+          failedStage,
+        },
+      },
+      status,
+      summary,
+      totalDurationMs,
+    );
+  };
+
+  try {
+  const sysContextStartedAt = Date.now();
   const settingsManifest = await readAppSettings();
   const permissions = resolveEffectivePermissions(settingsManifest?.settings.permissions);
   if (!bypassProjectGate && permissions.fsRead === 'deny' && projectId) {
-    throw new Error('Чтение файлов проекта отключено в Библиотеке разрешений (perm-fs-read = deny).');
+    throw new Error('Чтение файлов проекта отключено в Библиотекой разрешений (perm-fs-read = deny).');
   }
   const configuredContextSize =
     typeof input.contextSize === 'number' && Number.isInteger(input.contextSize) && input.contextSize >= 512
@@ -2448,7 +3015,24 @@ export async function executeGeneralAgentTask(input: {
     ...(settingsManifest?.settings.tokenBudget ?? {}),
     ...(input.tokenBudget ?? {}),
   });
+  const sysContextDurationMs = Math.max(0, Date.now() - sysContextStartedAt);
+  emitTrace(
+    {
+      stageId: 'system-context',
+      stageLabel: 'Подготовка системного контекста',
+      actorType: 'runtime',
+      actorId: 'agent-orchestrator',
+      stepKind: 'context-system',
+      providerId: input.providerId,
+      modelId: model,
+      outputSummary: `Полномочия: ${authorityMode}; режим: ${mode}; окно: ${configuredContextSize} токенов`,
+    },
+    'completed',
+    'Системный контекст и правила разрешений подготовлены',
+    sysContextDurationMs,
+  );
 
+  const projectContextStartedAt = Date.now();
   const readFiles = new Set<string>();
   const openedFiles = new Set<string>();
   const searchedFiles = new Set<string>();
@@ -2692,13 +3276,23 @@ export async function executeGeneralAgentTask(input: {
   } else {
     messages.unshift({ role: 'system', content: completeSystemContext });
   }
-  input.onTrace?.({
-    stageId: 'project-context',
-    stageLabel: 'Подготовка контекста проекта',
-    actorType: 'runtime',
-    actorId: 'agent-orchestrator',
-    outputSummary: `Режим: ${authorityMode}; прочитано файлов: ${initialContext.readFiles.length}; утверждённых документов: ${knowledgeCatalog.length}`,
-  }, 'completed', 'Контекст проекта подготовлен');
+  const projectContextDurationMs = Math.max(0, Date.now() - projectContextStartedAt);
+  contextPrepMs = sysContextDurationMs + projectContextDurationMs;
+  emitTrace(
+    {
+      stageId: 'project-context',
+      stageLabel: 'Подготовка контекста проекта',
+      actorType: 'runtime',
+      actorId: 'agent-orchestrator',
+      stepKind: 'context-project',
+      providerId: input.providerId,
+      modelId: model,
+      outputSummary: `Файлов в проекте: ${projectListedFiles.length}; прочитано в старт: ${initialContext.readFiles.length}; утверждённых документов: ${knowledgeCatalog.length}`,
+    },
+    'completed',
+    'Контекст проекта подготовлен',
+    projectContextDurationMs,
+  );
 
   const tools = buildTools({
     projectId,
@@ -2711,19 +3305,33 @@ export async function executeGeneralAgentTask(input: {
     throw new Error('В разрешениях проекта или Библиотеке разрешений отключены доступные инструменты.');
   }
 
+  emitTrace(
+    {
+      stageId: 'provider-select',
+      stageLabel: 'Выбор провайдера и модели',
+      actorType: 'runtime',
+      actorId: input.providerId || 'model-provider',
+      stepKind: 'provider-select',
+      providerId: input.providerId,
+      modelId: model,
+      outputSummary: `Провайдер: ${input.providerId || 'custom'}; модель: ${model}; потоковый режим: ${input.onContentDelta ? 'да' : 'нет'}; инструментов: ${tools.length}`,
+    },
+    'completed',
+    `Выбрана модель ${model}`,
+    0,
+  );
+
   const systemConfig = normalizeSystemConfig(settingsManifest?.settings.systemConfig);
   const maxToolRounds = systemConfig.unlimited.maxToolRounds ? Number.POSITIVE_INFINITY : bypassProjectGate ? Math.max(systemConfig.maxToolRounds, 12) : systemConfig.maxToolRounds;
   const maxToolCalls = systemConfig.unlimited.maxToolCalls ? Number.POSITIVE_INFINITY : bypassProjectGate ? Math.max(systemConfig.maxToolCalls, 30) : systemConfig.maxToolCalls;
   const toolSchemaTokens = estimateTextTokens(JSON.stringify(tools));
   const responseReserve = Math.min(tokenBudget.responseReserveTokens, Math.floor(configuredContextSize * 0.3));
   const promptBudgetTokens = Math.max(1024, Math.floor((configuredContextSize - responseReserve) * 0.85));
-  let totalToolCalls = 0;
   let forceFinalOnly = false;
   let finalNoticeInjected = false;
   let pseudoToolRecoveryUsed = false;
   let finalSynthesisRecoveryUsed = false;
   let maxLoopIterations = maxToolRounds;
-  let roundsExecuted = 0;
   let consecutiveDuplicateRounds = 0;
   const readOnlyToolNames = new Set([
     'list_project_files',
@@ -2734,10 +3342,6 @@ export async function executeGeneralAgentTask(input: {
     'read_knowledge_document',
   ]);
   const seenReadCalls = new Map<string, { content: string; readFiles: string[]; openedFiles: string[]; searchedFiles: string[] }>();
-  let lastPromptTokens: number | null = null;
-  let totalCompletionTokens = 0;
-  let lastReportedSpeed: number | null = null;
-  let totalModelDurationMs = 0;
   let compactedAnyRound = false;
   let retriedOverflow = false;
 
@@ -2835,11 +3439,16 @@ export async function executeGeneralAgentTask(input: {
       stageLabel: requestOrdinal ? `${requestOrdinal} запрос модели` : `Запрос модели № ${round + 1}`,
       actorType: 'model',
       actorId: model,
+      providerId: input.providerId,
       modelId: model,
+      stepKind: 'model-round',
+      round: round + 1,
       inputSummary: `Сообщений: ${messages.length}; оценка prompt: ~${estimateChatMessagesTokens(messages, activeToolTokens)} токенов; окно: ${configuredContextSize}; резерв ответа: ${responseReserve}; max_tokens: ${responseReserve}; бюджет prompt: ${promptBudgetTokens}; схемы инструментов: ${activeToolTokens}; доступно инструментов: ${allowToolsThisRound ? tools.length : 0}`,
     };
-    input.onTrace?.(providerTrace, 'running', 'Запрос отправлен провайдеру');
+    emitTrace(providerTrace, 'running', 'Запрос отправлен провайдеру');
     const roundStartedAt = Date.now();
+    let roundTtftMs: number | null = null;
+    let streamStartEmitted = false;
     const providerController = new AbortController();
     const providerSignal = input.signal ? AbortSignal.any([input.signal, providerController.signal]) : providerController.signal;
     const providerTimeout = systemConfig.unlimited.providerRequestTimeoutMs
@@ -2896,6 +3505,28 @@ export async function executeGeneralAgentTask(input: {
           type: 'function';
           function: { name: string; arguments: string };
         }>();
+        const markFirstStreamChunk = () => {
+          if (streamStartEmitted) return;
+          streamStartEmitted = true;
+          roundTtftMs = Math.max(0, Date.now() - roundStartedAt);
+          emitTrace(
+            {
+              stageId: `stream-start-${round + 1}`,
+              stageLabel: `Начало потокового ответа (раунд ${round + 1})`,
+              actorType: 'model',
+              actorId: model,
+              providerId: input.providerId,
+              modelId: model,
+              stepKind: 'stream-start',
+              round: round + 1,
+              ttftMs: roundTtftMs,
+              outputSummary: `Первый фрагмент ответа получен за ${roundTtftMs} мс`,
+            },
+            'completed',
+            `Потоковый ответ начат (TTFT: ${roundTtftMs} мс)`,
+            roundTtftMs,
+          );
+        };
         const consumeStreamEvent = (eventText: string) => {
           const data = eventText.split(/\r?\n/).filter((line) => line.startsWith('data:')).map((line) => line.slice(5).trimStart()).join('\n').trim();
           if (!data) return;
@@ -2929,11 +3560,13 @@ export async function executeGeneralAgentTask(input: {
           if (chunk.timings) streamTimings = chunk.timings;
           const delta = chunk.choices?.[0]?.delta;
           if (typeof delta?.content === 'string' && delta.content) {
+            markFirstStreamChunk();
             streamContent += delta.content;
             streamedDraftVisible = true;
             input.onContentDelta?.(delta.content);
           }
           for (const [fallbackIndex, toolCall] of (delta?.tool_calls ?? []).entries()) {
+            markFirstStreamChunk();
             const index = Number.isInteger(toolCall.index) ? toolCall.index! : fallbackIndex;
             const previous = streamedToolCalls.get(index);
             streamedToolCalls.set(index, {
@@ -2987,10 +3620,12 @@ export async function executeGeneralAgentTask(input: {
       }
     } catch (error) {
       if (providerTimeout) clearTimeout(providerTimeout);
+      const roundDurationMs = Math.max(0, Date.now() - roundStartedAt);
       const requestTimedOut = providerController.signal.aborted && !input.signal?.aborted;
       const effectiveError = requestTimedOut && providerController.signal.reason instanceof Error
         ? providerController.signal.reason
         : error;
+      failedStage = providerTrace.stageId;
       const diagnostic = createDiagnosticError(effectiveError, {
         category: requestTimedOut ? 'TIMEOUT' : undefined,
         component: 'Model Provider', model, provider: input.providerId ?? null,
@@ -2998,27 +3633,43 @@ export async function executeGeneralAgentTask(input: {
         parentOperationId: input.parentOperationId ?? null,
         correlationId: input.correlationId ?? null,
         executionStage: 'provider-request',
-        durationMs: Math.max(0, Date.now() - roundStartedAt),
+        durationMs: roundDurationMs,
         configuredLimits: {
           providerRequestTimeoutMs: systemConfig.providerRequestTimeoutMs,
           providerRequestTimeoutMode: systemConfig.unlimited.providerRequestTimeoutMs ? 'unlimited' : 'limited',
         },
       });
-      recordAgentEvent({
-        category: 'model', level: 'error', status: input.signal?.aborted ? 'cancelled' : 'failed',
-        title: 'Ошибка запроса к провайдеру модели', summary: diagnostic.userMessage,
-        source: 'general-agent-orchestrator', diagnostic,
-        details: { errorId: diagnostic.errorId, provider: input.providerId ?? 'unknown', model },
-      });
-      input.onTrace?.({ ...providerTrace, outputSummary: diagnostic.technicalMessage.slice(0, 200) }, input.signal?.aborted ? 'cancelled' : 'failed', input.signal?.aborted ? 'Запрос к модели отменён' : 'Запрос к модели завершился ошибкой');
+      emitTrace(
+        { ...providerTrace, ttftMs: roundTtftMs, outputSummary: diagnostic.technicalMessage.slice(0, 200) },
+        input.signal?.aborted ? 'cancelled' : 'failed',
+        input.signal?.aborted ? 'Запрос к модели отменён' : diagnostic.userMessage,
+        roundDurationMs,
+        { diagnostic },
+      );
       throw effectiveError;
     }
     if (providerTimeout) clearTimeout(providerTimeout);
 
-    if (input.signal?.aborted) throw new Error('Запрос отменён после ответа провайдера.');
+    const roundDurationMs = Math.max(1, Date.now() - roundStartedAt);
+    if (input.signal?.aborted) {
+      failedStage = providerTrace.stageId;
+      emitTrace(
+        { ...providerTrace, ttftMs: roundTtftMs, outputSummary: 'Запрос отменён после ответа провайдера' },
+        'cancelled',
+        'Запрос к модели отменён',
+        roundDurationMs,
+      );
+      throw new Error('Запрос отменён после ответа провайдера.');
+    }
     if (!response.ok) {
       const errorText = responseErrorText;
-      input.onTrace?.({ ...providerTrace, outputSummary: `HTTP ${response.status} · ${errorText.slice(0, 180)}` }, 'failed', 'Провайдер вернул ошибку');
+      failedStage = providerTrace.stageId;
+      emitTrace(
+        { ...providerTrace, outputSummary: `HTTP ${response.status} · ${errorText.slice(0, 180)}` },
+        'failed',
+        'Провайдер вернул ошибку',
+        roundDurationMs,
+      );
       const exceeded = parseContextExceededError(errorText);
       if (exceeded.isContextExceeded) {
         const effectiveCtx = exceeded.nCtx ?? configuredContextSize;
@@ -3035,6 +3686,25 @@ export async function executeGeneralAgentTask(input: {
               : Math.min(desiredRealBudget, Math.floor(currentEstimate * 0.65));
           if (compactMessagesToBudget(messages, tightBudget, activeToolTokens)) {
             compactedAnyRound = true;
+            failedStage = null;
+            retryCount += 1;
+            emitTrace(
+              {
+                stageId: `retry-${retryCount}`,
+                stageLabel: `Повторная попытка № ${retryCount}`,
+                actorType: 'agent',
+                actorId: 'agent-orchestrator',
+                stepKind: 'retry',
+                retryCount,
+                round: round + 1,
+                providerId: input.providerId,
+                modelId: model,
+                outputSummary: 'Автоматическое сжатие контекста после превышения окна токенов',
+              },
+              'info',
+              'Повтор после сжатия контекста',
+              0,
+            );
             round -= 1;
             continue;
           }
@@ -3075,37 +3745,85 @@ export async function executeGeneralAgentTask(input: {
         });
         forceFinalOnly = true;
         finalNoticeInjected = true;
+        failedStage = null;
+        retryCount += 1;
+        emitTrace(
+          {
+            stageId: `retry-${retryCount}`,
+            stageLabel: `Повторная попытка № ${retryCount}`,
+            actorType: 'agent',
+            actorId: 'agent-orchestrator',
+            stepKind: 'retry',
+            retryCount,
+            round: round + 1,
+            providerId: input.providerId,
+            modelId: model,
+            outputSummary: 'Повтор без function tools (провайдер отклонил tools)',
+          },
+          'info',
+          'Повтор без инструментов после ответа провайдера',
+          0,
+        );
         maxLoopIterations = Math.max(maxLoopIterations, round + 1);
         continue;
       }
       throw new Error(errorText || `Провайдер вернул HTTP ${response.status}`);
     }
 
-    totalModelDurationMs += Math.max(1, Date.now() - roundStartedAt);
+    totalModelDurationMs += roundDurationMs;
     if (!parsedPayload) throw new Error('Провайдер вернул пустой ответ.');
     const payload = parsedPayload;
+    let roundPromptTokens: number | null = null;
+    let roundCompletionTokens: number | null = null;
+    let roundTotalTokens: number | null = null;
+    let roundSpeed: number | null = null;
     if (typeof payload.usage?.prompt_tokens === 'number' && Number.isFinite(payload.usage.prompt_tokens)) {
       lastPromptTokens = payload.usage.prompt_tokens;
+      roundPromptTokens = payload.usage.prompt_tokens;
     } else if (typeof payload.timings?.prompt_n === 'number' && Number.isFinite(payload.timings.prompt_n)) {
       lastPromptTokens = payload.timings.prompt_n;
+      roundPromptTokens = payload.timings.prompt_n;
     }
     if (typeof payload.usage?.completion_tokens === 'number' && Number.isFinite(payload.usage.completion_tokens)) {
       totalCompletionTokens += payload.usage.completion_tokens;
+      roundCompletionTokens = payload.usage.completion_tokens;
     } else if (typeof payload.timings?.predicted_n === 'number' && Number.isFinite(payload.timings.predicted_n)) {
       totalCompletionTokens += payload.timings.predicted_n;
+      roundCompletionTokens = payload.timings.predicted_n;
+    }
+    if (typeof payload.usage?.total_tokens === 'number' && Number.isFinite(payload.usage.total_tokens)) {
+      roundTotalTokens = payload.usage.total_tokens;
+    } else if (roundPromptTokens !== null && roundCompletionTokens !== null) {
+      roundTotalTokens = roundPromptTokens + roundCompletionTokens;
     }
     if (
       typeof payload.timings?.predicted_per_second === 'number' &&
       Number.isFinite(payload.timings.predicted_per_second)
     ) {
       lastReportedSpeed = Number(payload.timings.predicted_per_second.toFixed(2));
+      roundSpeed = lastReportedSpeed;
     }
     if (input.signal?.aborted) throw new Error('Запрос отменён после разбора ответа провайдера.');
-    input.onTrace?.({ ...providerTrace, outputSummary: `HTTP ${response.status} · ответ получен` }, 'completed', 'Модель вернула ответ');
     const message = payload.choices?.[0]?.message;
     if (!message) throw new Error('Провайдер вернул ответ без сообщения.');
 
     const toolCalls = Array.isArray(message.tool_calls) ? message.tool_calls : [];
+    const roundContentChars = typeof message.content === 'string' ? message.content.length : 0;
+    emitTrace(
+      {
+        ...providerTrace,
+        ttftMs: roundTtftMs,
+        promptTokens: roundPromptTokens,
+        completionTokens: roundCompletionTokens,
+        totalTokens: roundTotalTokens,
+        tokensPerSecond: roundSpeed,
+        outputSummary: `HTTP ${response.status}; вызовов инструментов: ${toolCalls.length}; символов ответа: ${roundContentChars}`,
+      },
+      'completed',
+      `Модель вернула ответ (инструментов: ${toolCalls.length})`,
+      roundDurationMs,
+    );
+
     if (round >= maxToolRounds && toolCalls.length > 0) {
       const rawContent = typeof message.content === 'string' ? message.content.trim() : '';
       const hasPseudoToolInContent = /<<<?TOOLCALL|<tool_call>|"name"\s*:\s*"read_file"/i.test(rawContent);
@@ -3114,8 +3832,10 @@ export async function executeGeneralAgentTask(input: {
         if (unsupportedClaims.length > 0) {
           throw new Error(`Verification Gate: ответ содержит неподтверждённые заявления (${unsupportedClaims.join('; ')}).`);
         }
+        const verifiedContent = verifyFileMutationCompletion(rawContent);
+        finalizeAgentTrace('completed', `Завершено: раундов модели ${roundsExecuted}, инструментов ${totalToolCalls}`);
         return {
-          content: verifyFileMutationCompletion(rawContent),
+          content: verifiedContent,
           readFiles: [...readFiles],
           openedFiles: [...openedFiles],
           writtenFiles: [...writtenFiles],
@@ -3130,6 +3850,24 @@ export async function executeGeneralAgentTask(input: {
         finalSynthesisRecoveryUsed = true;
         forceFinalOnly = true;
         finalNoticeInjected = true;
+        retryCount += 1;
+        emitTrace(
+          {
+            stageId: `retry-${retryCount}`,
+            stageLabel: `Повторная попытка № ${retryCount}`,
+            actorType: 'agent',
+            actorId: 'agent-orchestrator',
+            stepKind: 'retry',
+            retryCount,
+            round: round + 1,
+            providerId: input.providerId,
+            modelId: model,
+            outputSummary: 'Запрос финального текстового отчёта после лимита циклов',
+          },
+          'info',
+          'Повторный запрос финального отчёта',
+          0,
+        );
         messages.push({
           role: 'user',
           content: 'Лимит циклов инструментов достигнут, вызов инструментов полностью отключён. Не передавай tool_calls и не выводи <tool_call>. Сформируй итоговый текстовый отчёт строго по уже выполненным действиям.',
@@ -3145,8 +3883,10 @@ export async function executeGeneralAgentTask(input: {
         if (unsupportedClaims.length > 0) {
           throw new Error(`Verification Gate: ответ содержит неподтверждённые заявления (${unsupportedClaims.join('; ')}).`);
         }
+        const verifiedContent = verifyFileMutationCompletion(content);
+        finalizeAgentTrace('completed', `Завершено: раундов модели ${roundsExecuted}, инструментов ${totalToolCalls}`);
         return {
-          content: verifyFileMutationCompletion(content),
+          content: verifiedContent,
           readFiles: [...readFiles],
           openedFiles: [...openedFiles],
           writtenFiles: [...writtenFiles],
@@ -3173,10 +3913,12 @@ export async function executeGeneralAgentTask(input: {
       const content = typeof message.content === 'string' ? message.content.trim() : '';
       if (!content) {
         if (pendingConfirmations.length > 0) {
+          const verifiedContent = verifyFileMutationCompletion(
+            'Действие требует вашего явного подтверждения. Подтвердите или отклоните операцию в карточке ниже.',
+          );
+          finalizeAgentTrace('completed', `Ожидает подтверждения (${pendingConfirmations.length})`);
           return {
-            content: verifyFileMutationCompletion(
-              'Действие требует вашего явного подтверждения. Подтвердите или отклоните операцию в карточке ниже.',
-            ),
+            content: verifiedContent,
             readFiles: [...readFiles],
             openedFiles: [...openedFiles],
             writtenFiles: [...writtenFiles],
@@ -3191,6 +3933,24 @@ export async function executeGeneralAgentTask(input: {
           finalSynthesisRecoveryUsed = true;
           forceFinalOnly = true;
           finalNoticeInjected = true;
+          retryCount += 1;
+          emitTrace(
+            {
+              stageId: `retry-${retryCount}`,
+              stageLabel: `Повторная попытка № ${retryCount}`,
+              actorType: 'agent',
+              actorId: 'agent-orchestrator',
+              stepKind: 'retry',
+              retryCount,
+              round: round + 1,
+              providerId: input.providerId,
+              modelId: model,
+              outputSummary: 'Повтор после пустого ответа модели при наличии результатов инструментов',
+            },
+            'info',
+            'Повтор после пустого ответа модели',
+            0,
+          );
           messages.push({
             role: 'user',
             content: 'Предыдущий ответ оказался пустым. Сформируй краткий и точный итоговый отчёт на русском языке по результатам уже выполненных инструментов.',
@@ -3203,6 +3963,24 @@ export async function executeGeneralAgentTask(input: {
       if (/<<<?TOOLCALL|<tool_call>|"name"\s*:\s*"read_file"/i.test(content)) {
         if (!pseudoToolRecoveryUsed) {
           pseudoToolRecoveryUsed = true;
+          retryCount += 1;
+          emitTrace(
+            {
+              stageId: `retry-${retryCount}`,
+              stageLabel: `Повторная попытка № ${retryCount}`,
+              actorType: 'agent',
+              actorId: 'agent-orchestrator',
+              stepKind: 'retry',
+              retryCount,
+              round: round + 1,
+              providerId: input.providerId,
+              modelId: model,
+              outputSummary: 'Отклонён текстовый псевдовызов инструмента; повтор со структурированным tool_call',
+            },
+            'info',
+            'Повтор после текстового псевдовызова инструмента',
+            0,
+          );
           messages.push(
             { role: 'assistant', content },
             {
@@ -3220,6 +3998,24 @@ export async function executeGeneralAgentTask(input: {
         if (round >= maxToolRounds) {
           throw new Error(`Verification Gate: ответ содержит неподтверждённые заявления (${unsupportedClaims.join('; ')}).`);
         }
+        retryCount += 1;
+        emitTrace(
+          {
+            stageId: `retry-${retryCount}`,
+            stageLabel: `Повторная попытка № ${retryCount}`,
+            actorType: 'verification',
+            actorId: 'verification-gate',
+            stepKind: 'retry',
+            retryCount,
+            round: round + 1,
+            providerId: input.providerId,
+            modelId: model,
+            outputSummary: `Отклонены неподтверждённые заявления: ${unsupportedClaims.join('; ').slice(0, 140)}`,
+          },
+          'info',
+          'Повторная попытка после проверки достоверности',
+          0,
+        );
         messages.push(
           { role: 'assistant', content },
           {
@@ -3229,8 +4025,13 @@ export async function executeGeneralAgentTask(input: {
         );
         continue;
       }
+      const verifiedContent = verifyFileMutationCompletion(content);
+      finalizeAgentTrace(
+        'completed',
+        `Завершено: раундов модели ${roundsExecuted}, инструментов ${totalToolCalls}`,
+      );
       return {
-        content: verifyFileMutationCompletion(content),
+        content: verifiedContent,
         readFiles: [...readFiles],
         openedFiles: [...openedFiles],
         writtenFiles: [...writtenFiles],
@@ -3256,6 +4057,41 @@ export async function executeGeneralAgentTask(input: {
       content: typeof message.content === 'string' ? message.content : null,
       tool_calls: normalizedCalls,
     });
+
+    const emitToolEvent = (
+      name: string,
+      status: 'running' | 'completed' | 'failed' | 'cancelled',
+      summary: string,
+      trace: AgentTraceMetadata,
+      durationMs?: number,
+      meta?: { diagnostic?: DiagnosticError },
+    ) => {
+      if (input.onToolCall) {
+        input.onToolCall(name, status, summary, trace, durationMs, meta);
+        return;
+      }
+      recordAgentEvent({
+        category: 'tool',
+        level: status === 'failed' ? 'error' : status === 'cancelled' ? 'warning' : 'info',
+        status,
+        title: name,
+        summary,
+        source: 'general-agent-orchestrator',
+        projectId: projectId || undefined,
+        operationId: input.operationId,
+        parentOperationId: input.parentOperationId,
+        correlationId: input.correlationId ?? input.operationId,
+        sessionId: input.sessionId,
+        messageId: input.messageId,
+        ...(typeof durationMs === 'number' ? { durationMs } : {}),
+        ...(meta?.diagnostic ? { diagnostic: meta.diagnostic } : {}),
+        details: {
+          tool: name,
+          ...(meta?.diagnostic ? { errorId: meta.diagnostic.errorId } : {}),
+        },
+        trace: { operationKind: 'tool', stepKind: 'tool-call', ...trace },
+      });
+    };
 
     let duplicateCallsInRound = 0;
     for (const call of normalizedCalls) {
@@ -3287,15 +4123,19 @@ export async function executeGeneralAgentTask(input: {
 
       const toolName = call.function.name;
       const toolCallId = call.id;
+      const safeInputSummary = summarizeSafeToolArgs(toolName, call.function.arguments);
       const toolTrace: AgentTraceMetadata = {
         stageId: `tool-${totalToolCalls}`,
         stageLabel: `Инструмент: ${toolName}`,
         actorType: 'tool',
         actorId: toolName,
         toolName,
-        inputSummary: `Вызов инструмента ${toolName}`,
+        stepKind: 'tool-call',
+        round: round + 1,
+        inputSummary: safeInputSummary,
       };
-      input.onToolCall?.(toolName, 'running', `Выполняется инструмент ${toolName}`, toolTrace);
+      emitToolEvent(toolName, 'running', `Выполняется инструмент ${toolName}`, toolTrace);
+      const toolStartedAt = Date.now();
 
       let dedupeKey: string | null = null;
       if (readOnlyToolNames.has(toolName) || isReadOnlyBuiltinModuleTool(toolName)) {
@@ -3323,10 +4163,15 @@ export async function executeGeneralAgentTask(input: {
             previousResultPreview: cachedResult.content.slice(0, 1200),
           }),
         });
-        input.onToolCall?.(toolName, 'completed', `Инструмент ${toolName} (повторный вызов пропущен)`, {
-          ...toolTrace,
-          outputSummary: 'Использован кэш предыдущего вызова',
-        });
+        const cachedDurationMs = Math.max(0, Date.now() - toolStartedAt);
+        toolsTotalMs += cachedDurationMs;
+        emitToolEvent(
+          toolName,
+          'completed',
+          `Инструмент ${toolName} (повторный вызов пропущен)`,
+          { ...toolTrace, outputSummary: 'Использован кэш предыдущего вызова' },
+          cachedDurationMs,
+        );
         continue;
       }
 
@@ -3339,17 +4184,25 @@ export async function executeGeneralAgentTask(input: {
           contextBudget,
           taskId: input.provisionedContext?.taskId ?? `direct:${projectId}:${input.sessionId ?? input.operationId ?? taskStartedAt}`,
           sessionId: input.sessionId,
+          messageId: input.messageId,
           signal: input.signal,
           mode,
           authorityMode,
           permissions,
           provider: input.provider,
+          providerId: input.providerId,
           subagentsPool,
           createdSubagents,
           pendingConfirmations,
           operationId: input.operationId,
+          correlationId: input.correlationId ?? input.operationId,
           systemConfig,
         });
+        const toolDurationMs = Math.max(0, Date.now() - toolStartedAt);
+        toolsTotalMs += toolDurationMs;
+        if (typeof result.subagentDurationMs === 'number') {
+          subagentTotalMs += result.subagentDurationMs;
+        }
         result.readFiles.forEach((file) => readFiles.add(file));
         result.openedFiles.forEach((file) => openedFiles.add(file));
         result.searchedFiles.forEach((file) => searchedFiles.add(file));
@@ -3363,7 +4216,7 @@ export async function executeGeneralAgentTask(input: {
           });
         }
         messages.push({ role: 'tool', tool_call_id: toolCallId, content: result.content });
-        let completedTrace = {
+        let completedTrace: AgentTraceMetadata = {
           ...toolTrace,
           outputSummary: result.writtenFiles?.length
             ? `Записан файл: ${result.writtenFiles.join(', ')}`
@@ -3371,7 +4224,9 @@ export async function executeGeneralAgentTask(input: {
               ? `Открыт файл: ${result.openedFiles.join(', ')}`
               : result.readFiles.length
                 ? `Прочитано файлов: ${result.readFiles.length}`
-                : 'Инструмент вернул результат',
+                : result.searchedFiles.length
+                  ? `Найдено в файлах: ${result.searchedFiles.length}`
+                  : 'Инструмент вернул результат',
         };
         if (toolName === 'read_knowledge_document') {
           try {
@@ -3379,25 +4234,30 @@ export async function executeGeneralAgentTask(input: {
             completedTrace = { ...completedTrace, instructionId: document.id, instructionVersion: document.version };
           } catch { /* Keep the bounded generic output summary. */ }
         }
-        input.onToolCall?.(toolName, 'completed', `Инструмент ${toolName} выполнен`, completedTrace);
+        emitToolEvent(toolName, 'completed', `Инструмент ${toolName} выполнен`, completedTrace, toolDurationMs);
       } catch (error) {
+        const toolDurationMs = Math.max(0, Date.now() - toolStartedAt);
+        toolsTotalMs += toolDurationMs;
+        failedStage = toolTrace.stageId;
         const diagnostic = createDiagnosticError(error, {
           component: 'Tool Execution', agentName: 'General Agent',
           operationId: input.diagnosticOperationId ?? null,
           parentOperationId: input.parentOperationId ?? null,
           correlationId: input.correlationId ?? null,
           executionStage: 'tool:' + toolName,
-        });
-        recordAgentEvent({
-          category: 'tool', level: 'error', status: input.signal?.aborted ? 'cancelled' : 'failed',
-          title: 'Ошибка инструмента: ' + toolName, summary: diagnostic.userMessage,
-          source: 'general-agent-orchestrator', diagnostic,
-          details: { errorId: diagnostic.errorId, tool: toolName },
+          durationMs: toolDurationMs,
         });
         const errorMessage = diagnostic.technicalMessage;
         if (toolName === 'write_project_file' || toolName === 'edit_project_file') fileWriteFailures.push(errorMessage);
         if (input.signal?.aborted) {
-          input.onToolCall?.(toolName, 'cancelled', `Инструмент ${toolName}: ${errorMessage}`, { ...toolTrace, outputSummary: errorMessage.slice(0, 240) });
+          emitToolEvent(
+            toolName,
+            'cancelled',
+            `Инструмент ${toolName}: ${errorMessage}`,
+            { ...toolTrace, outputSummary: errorMessage.slice(0, 240) },
+            toolDurationMs,
+            { diagnostic },
+          );
           throw error;
         }
         messages.push({
@@ -3405,7 +4265,14 @@ export async function executeGeneralAgentTask(input: {
           tool_call_id: toolCallId,
           content: JSON.stringify({ ok: false, error: errorMessage }),
         });
-        input.onToolCall?.(toolName, 'failed', `Инструмент ${toolName}: ${errorMessage}`, { ...toolTrace, outputSummary: errorMessage.slice(0, 240) });
+        emitToolEvent(
+          toolName,
+          'failed',
+          `Инструмент ${toolName}: ${errorMessage}`,
+          { ...toolTrace, outputSummary: errorMessage.slice(0, 240) },
+          toolDurationMs,
+          { diagnostic },
+        );
       }
     }
 
@@ -3435,4 +4302,11 @@ export async function executeGeneralAgentTask(input: {
       writtenFilesCount: writtenFiles.size,
     },
   );
+  } catch (error) {
+    const cancelled = Boolean(input.signal?.aborted);
+    if (!failedStage) failedStage = cancelled ? 'cancelled' : 'agent-execution';
+    const summary = error instanceof Error ? error.message : 'Ошибка выполнения General Agent';
+    finalizeAgentTrace(cancelled ? 'cancelled' : 'failed', summary.slice(0, 220));
+    throw error;
+  }
 }

@@ -3,6 +3,12 @@ import { Activity, CheckCircle2, CircleDot, FolderOpen, Network, Radio, RefreshC
 import type { AgentJournalEvent, AgentJournalStatus } from '../../types/onecore';
 import { useOneCoreStore } from '../../store/useOneCoreStore';
 import { apiFetch } from '../../utils/apiFetch';
+import { connectAgentJournalStream } from '../../utils/agentJournalStream';
+import {
+  buildCorrelatedOperationTrees,
+  formatTraceDuration,
+  type OperationTreeNode,
+} from '../../utils/journalTraceTree';
 import { PageContent } from '../../components/layout/PageContent';
 import { PageHeader } from '../../components/layout/PageHeader';
 import { PageLayout } from '../../components/layout/StandardPageLayout';
@@ -112,41 +118,21 @@ export const ProcessesPage: React.FC<ProcessesPageProps> = ({
 
   useEffect(() => {
     void refreshEvents();
-    const controller = new AbortController();
     let active = true;
 
-    void apiFetch('/api/agent-journal/stream', { signal: controller.signal })
-      .then(async (response) => {
-        if (!response.ok || !response.body) throw new Error(`HTTP ${response.status}`);
-        if (active) setConnected(true);
-        const reader = response.body.getReader();
-        const decoder = new TextDecoder();
-        let buffer = '';
-        while (active) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          buffer += decoder.decode(value, { stream: true });
-          const blocks = buffer.split(/\r?\n\r?\n/);
-          buffer = blocks.pop() ?? '';
-          for (const block of blocks) {
-            const line = block.split(/\r?\n/).find((entry) => entry.startsWith('data:'));
-            if (!line) continue;
-            try {
-              const event = JSON.parse(line.slice(5).trim()) as AgentJournalEvent;
-              setEvents((current) => mergeEvent(current, event));
-            } catch {
-              // Ignore malformed events without interrupting the stream.
-            }
-          }
-        }
-      })
-      .catch(() => {
-        if (active && !controller.signal.aborted) setConnected(false);
-      });
+    const disconnect = connectAgentJournalStream({
+      onEvent: (event) => {
+        if (active) setEvents((current) => mergeEvent(current, event));
+      },
+      onConnectionChange: (isConnected) => {
+        if (active) setConnected(isConnected);
+      },
+      onReconnectSync: () => refreshEvents(),
+    });
 
     return () => {
       active = false;
-      controller.abort();
+      disconnect();
     };
   }, [refreshEvents]);
 
@@ -175,25 +161,11 @@ export const ProcessesPage: React.FC<ProcessesPageProps> = ({
     });
   }, [events, projectFilterId, statusFilter, query]);
 
-  const operationGroups = useMemo(() => {
-    const groups = new Map<string, AgentJournalEvent[]>();
-    for (const event of visibleEvents) {
-      const current = groups.get(event.operationId) ?? [];
-      current.push(event);
-      groups.set(event.operationId, current);
-    }
-    return [...groups.entries()]
-      .map(([operationId, items]) => ({
-        operationId,
-        events: items.sort((a, b) => a.timestamp.localeCompare(b.timestamp)),
-        operation: operations.find((item) => item.id === operationId),
-      }))
-      .sort((a, b) =>
-        (b.events[b.events.length - 1]?.timestamp ?? '').localeCompare(
-          a.events[a.events.length - 1]?.timestamp ?? '',
-        ),
-      );
-  }, [visibleEvents, operations]);
+  const operationTrees = useMemo(() => buildCorrelatedOperationTrees(visibleEvents), [visibleEvents]);
+  const operationById = useMemo(
+    () => new Map(operations.map((item) => [item.id, item])),
+    [operations],
+  );
 
   useEffect(() => {
     onProjectCountChange(
@@ -202,6 +174,136 @@ export const ProcessesPage: React.FC<ProcessesPageProps> = ({
   }, [visibleEvents, onProjectCountChange]);
 
   const selectedEvent = visibleEvents.find((event) => event.id === selectedEventId);
+
+  const renderOperationTreeStages = (node: OperationTreeNode, depth = 0): React.ReactNode => {
+    return (
+      <div
+        key={node.operationId}
+        className={depth > 0 ? 'mt-3 ml-5 border-l border-zinc-200 pl-4 dark:border-zinc-700' : undefined}
+      >
+        {depth > 0 && (
+          <div className="mb-2 flex flex-wrap items-center gap-2 text-[11px]">
+            <span className="font-semibold text-zinc-800 dark:text-zinc-200">{node.title}</span>
+            <span className="rounded-md bg-zinc-100 px-1.5 py-0.5 text-[10px] text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300">
+              {STATUS_LABELS[node.status]}
+            </span>
+            <span className="font-mono text-[10px] text-zinc-400">
+              {node.operationId} · {formatTraceDuration(node.durationMs)}
+            </span>
+          </div>
+        )}
+        <ol className="mt-2 space-y-0">
+          {node.stages.map((stage, index) => {
+            const event = stage.event;
+            const trace = event.trace;
+            const selected = selectedEvent?.id === event.id;
+            const StageIcon =
+              stage.status === 'failed'
+                ? XCircle
+                : stage.status === 'interrupted'
+                  ? CircleDot
+                  : stage.status === 'completed'
+                    ? CheckCircle2
+                    : CircleDot;
+            return (
+              <li key={stage.key} className="relative pl-8">
+                {index < node.stages.length - 1 && (
+                  <span className="absolute bottom-0 left-[9px] top-5 w-px bg-zinc-200 dark:bg-zinc-700" />
+                )}
+                <span
+                  className={
+                    stage.status === 'failed'
+                      ? 'absolute left-0 top-1 text-rose-500'
+                      : stage.status === 'interrupted'
+                        ? 'absolute left-0 top-1 text-amber-500'
+                        : stage.status === 'running'
+                          ? 'absolute left-0 top-1 text-blue-500'
+                          : 'absolute left-0 top-1 text-emerald-500'
+                  }
+                >
+                  <StageIcon className="h-[18px] w-[18px]" />
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setSelectedEventId(selected ? null : event.id)}
+                  aria-expanded={selected}
+                  className="mb-3 w-full rounded-lg border border-transparent p-2 text-left transition-colors hover:border-zinc-200 hover:bg-zinc-50 dark:hover:border-zinc-800 dark:hover:bg-zinc-900/60"
+                >
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">
+                      {stage.stageLabel}
+                    </span>
+                    <span className="rounded-md bg-zinc-100 px-1.5 py-0.5 text-[10px] text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300">
+                      {STATUS_LABELS[stage.status]}
+                    </span>
+                    {trace?.singleStep ? (
+                      <span className="text-[10px] text-zinc-400">
+                        Одноэтапный запрос
+                      </span>
+                    ) : !trace ? (
+                      <span className="text-[10px] text-amber-600 dark:text-amber-400">
+                        Подробная трассировка не записана
+                      </span>
+                    ) : null}
+                  </div>
+                  <p className="mt-1 text-xs leading-relaxed text-zinc-600 dark:text-zinc-400">
+                    {event.summary}
+                  </p>
+                  <div className="mt-1 flex flex-wrap gap-x-3 gap-y-1 text-[10px] text-zinc-400">
+                    <span>{formatDate(event.timestamp)}</span>
+                    <span>{trace?.actorId ?? event.source}</span>
+                    {stage.durationMs !== null && <span>Длительность: {formatTraceDuration(stage.durationMs)}</span>}
+                    {typeof trace?.ttftMs === 'number' && <span>TTFT: {formatTraceDuration(trace.ttftMs)}</span>}
+                    {trace?.providerId && <span>Провайдер: {trace.providerId}</span>}
+                    {trace?.modelId && <span>Модель: {trace.modelId}</span>}
+                    {trace?.toolName && <span>Инструмент: {trace.toolName}</span>}
+                    {typeof trace?.totalTokens === 'number' && <span>Токены: {trace.totalTokens}</span>}
+                  </div>
+                </button>
+                {selected && (
+                  <div className="mb-4 ml-2 space-y-2 rounded-lg bg-zinc-50 p-3 text-[11px] dark:bg-zinc-900/70">
+                    <p>
+                      <span className="text-zinc-500">ID операции / Корреляция:</span>{' '}
+                      <code className="font-mono">{event.operationId}</code>
+                      {event.correlationId ? ` · corr=${event.correlationId}` : ''}
+                    </p>
+                    <p>
+                      <span className="text-zinc-500">Длительность этапа:</span>{' '}
+                      {formatTraceDuration(stage.durationMs)}
+                    </p>
+                    <p>
+                      <span className="text-zinc-500">Исполнитель:</span>{' '}
+                      {trace?.actorType ? `${trace.actorType} / ${trace.actorId ?? 'не записан'}` : 'не записан'}
+                    </p>
+                    <p>
+                      <span className="text-zinc-500">Инструкция:</span>{' '}
+                      {trace?.instructionId
+                        ? `${trace.instructionId} · версия ${trace.instructionVersion ?? 'не записана'}`
+                        : 'не записана'}
+                    </p>
+                    <p><span className="text-zinc-500">Вход:</span> {trace?.inputSummary ?? 'не записан'}</p>
+                    <p><span className="text-zinc-500">Выход:</span> {trace?.outputSummary ?? 'не записан'}</p>
+                    <p>
+                      <span className="text-zinc-500">Передача:</span> {trace?.handoffTarget ?? 'не записана'}
+                      {trace?.handoffReason ? ` · ${trace.handoffReason}` : ''}
+                    </p>
+                    <p><span className="text-zinc-500">Источник события:</span> {event.source}</p>
+                    {event.projectId && (
+                      <p>
+                        <span className="text-zinc-500">Проект:</span>{' '}
+                        {projectNames.get(event.projectId) ?? event.projectId}
+                      </p>
+                    )}
+                  </div>
+                )}
+              </li>
+            );
+          })}
+        </ol>
+        {node.children.map((child) => renderOperationTreeStages(child, depth + 1))}
+      </div>
+    );
+  };
 
   return (
     <PageLayout>
@@ -288,7 +390,7 @@ export const ProcessesPage: React.FC<ProcessesPageProps> = ({
               </button>
             </div>
             <span className="text-[11px] tabular-nums text-zinc-500">
-              {visibleEvents.length} событий · {operationGroups.length} операций
+              {visibleEvents.length} событий · {operationTrees.length} операций
             </span>
           </div>
 
@@ -360,124 +462,66 @@ export const ProcessesPage: React.FC<ProcessesPageProps> = ({
             </div>
           ) : viewMode === 'map' ? (
             <div className="space-y-4">
-              {operationGroups.map((group) => (
-                <section
-                  key={group.operationId}
-                  className="rounded-xl border border-slate-200 bg-white/80 p-4 dark:border-zinc-800 dark:bg-zinc-950/50"
-                >
-                  <div className="flex flex-wrap items-start justify-between gap-2 border-b border-zinc-100 pb-3 dark:border-zinc-800">
-                    <div className="min-w-0">
-                      <h2 className="break-all text-xs font-semibold text-zinc-900 dark:text-zinc-100">
-                        {group.operation?.method ?? 'EVENT'} {group.operation?.path ?? 'Операция журнала'}
-                      </h2>
-                      <p className="mt-1 break-all font-mono text-[10px] text-zinc-400">{group.operationId}</p>
-                      <p className="mt-1 text-[10px] text-zinc-500">
-                        {group.events.length} этапов/событий · {group.events[0] ? formatDate(group.events[0].timestamp) : ''}
-                      </p>
-                      {group.operation?.parentOperationId && (
-                        <p className="mt-1 break-all text-[10px] text-zinc-400">
-                          Родительская операция: {group.operation.parentOperationId}
+              {operationTrees.map((node) => {
+                const op = operationById.get(node.operationId);
+                return (
+                  <section
+                    key={node.operationId}
+                    className="rounded-xl border border-slate-200 bg-white/80 p-4 dark:border-zinc-800 dark:bg-zinc-950/50"
+                  >
+                    <div className="flex flex-wrap items-start justify-between gap-2 border-b border-zinc-100 pb-3 dark:border-zinc-800">
+                      <div className="min-w-0">
+                        <h2 className="break-all text-xs font-semibold text-zinc-900 dark:text-zinc-100">
+                          {op ? `${op.method} ${op.path}` : node.title}
+                        </h2>
+                        <p className="mt-1 break-all font-mono text-[10px] text-zinc-400">
+                          {node.operationId}
+                          {node.correlationId ? ` · corr=${node.correlationId}` : ''}
+                          {node.sessionId ? ` · session=${node.sessionId}` : ''}
+                          {node.messageId ? ` · msg=${node.messageId}` : ''}
                         </p>
+                        <p className="mt-1 text-[10px] text-zinc-500">
+                          {node.stages.length} этапов
+                          {node.children.length > 0 ? ` · ${node.children.length} вложенных операций` : ''}
+                          {' · '}
+                          {formatDate(node.startedAt)}
+                        </p>
+                        {node.parentOperationId && (
+                          <p className="mt-1 break-all text-[10px] text-zinc-400">
+                            Родительская операция: {node.parentOperationId}
+                          </p>
+                        )}
+                      </div>
+                      <span className="rounded-md bg-zinc-100 px-2 py-1 text-[10px] text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300">
+                        {op ? OPERATION_STATUS_LABELS[op.status] : STATUS_LABELS[node.status]}
+                      </span>
+                    </div>
+
+                    <div className="mt-3 flex flex-wrap gap-x-4 gap-y-1 rounded-lg bg-zinc-50 px-3 py-2 text-[10px] text-zinc-600 dark:bg-zinc-900/60 dark:text-zinc-400">
+                      <span>Всего: <strong>{formatTraceDuration(node.metrics.totalDurationMs)}</strong></span>
+                      <span>Контекст: <strong>{formatTraceDuration(node.metrics.contextPrepMs)}</strong></span>
+                      <span>Модель: <strong>{formatTraceDuration(node.metrics.modelTotalMs)}</strong></span>
+                      <span>Инструменты: <strong>{formatTraceDuration(node.metrics.toolsTotalMs)}</strong></span>
+                      <span>Субагенты: <strong>{formatTraceDuration(node.metrics.subagentTotalMs)}</strong></span>
+                      <span>Макс. пауза: <strong>{formatTraceDuration(node.metrics.longestPauseMs)}</strong></span>
+                      <span>Раундов: <strong>{node.metrics.modelRounds}</strong></span>
+                      <span>Вызовов инструментов: <strong>{node.metrics.toolCalls}</strong></span>
+                      {node.metrics.retryCount > 0 && (
+                        <span>Повторов: <strong>{node.metrics.retryCount}</strong></span>
+                      )}
+                      {node.metrics.failedStage && (
+                        <span className="text-rose-600 dark:text-rose-400">
+                          Сбой на этапе: <strong>{node.metrics.failedStage}</strong>
+                        </span>
                       )}
                     </div>
-                    {group.operation && (
-                      <span className="rounded-md bg-zinc-100 px-2 py-1 text-[10px] text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300">
-                        {OPERATION_STATUS_LABELS[group.operation.status]}
-                      </span>
-                    )}
-                  </div>
-                  <ol className="mt-4 space-y-0">
-                    {group.events.map((event, index) => {
-                      const trace = event.trace;
-                      const selected = selectedEvent?.id === event.id;
-                      const StageIcon =
-                        event.status === 'failed'
-                          ? XCircle
-                          : event.status === 'interrupted'
-                            ? CircleDot
-                          : event.status === 'completed'
-                            ? CheckCircle2
-                            : CircleDot;
-                      return (
-                        <li key={event.id} className="relative pl-8">
-                          {index < group.events.length - 1 && (
-                            <span className="absolute bottom-0 left-[9px] top-5 w-px bg-zinc-200 dark:bg-zinc-700" />
-                          )}
-                          <span
-                            className={
-                              event.status === 'failed'
-                                ? 'absolute left-0 top-1 text-rose-500'
-                                : event.status === 'interrupted'
-                                  ? 'absolute left-0 top-1 text-amber-500'
-                                : event.status === 'running'
-                                  ? 'absolute left-0 top-1 text-blue-500'
-                                  : 'absolute left-0 top-1 text-emerald-500'
-                            }
-                          >
-                            <StageIcon className="h-[18px] w-[18px]" />
-                          </span>
-                          <button
-                            type="button"
-                            onClick={() => setSelectedEventId(selected ? null : event.id)}
-                            aria-expanded={selected}
-                            className="mb-3 w-full rounded-lg border border-transparent p-2 text-left transition-colors hover:border-zinc-200 hover:bg-zinc-50 dark:hover:border-zinc-800 dark:hover:bg-zinc-900/60"
-                          >
-                            <div className="flex flex-wrap items-center gap-2">
-                              <span className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">
-                                {trace?.stageLabel ?? event.title}
-                              </span>
-                              <span className="rounded-md bg-zinc-100 px-1.5 py-0.5 text-[10px] text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300">
-                                {STATUS_LABELS[event.status]}
-                              </span>
-                              {!trace && (
-                                <span className="text-[10px] text-amber-600 dark:text-amber-400">
-                                  Подробная трассировка не записана
-                                </span>
-                              )}
-                            </div>
-                            <p className="mt-1 text-xs leading-relaxed text-zinc-600 dark:text-zinc-400">
-                              {event.summary}
-                            </p>
-                            <div className="mt-1 flex flex-wrap gap-x-3 gap-y-1 text-[10px] text-zinc-400">
-                              <span>{formatDate(event.timestamp)}</span>
-                              <span>{trace?.actorId ?? event.source}</span>
-                              {trace?.modelId && <span>Модель: {trace.modelId}</span>}
-                              {trace?.toolName && <span>Инструмент: {trace.toolName}</span>}
-                            </div>
-                          </button>
-                          {selected && (
-                            <div className="mb-4 ml-2 space-y-2 rounded-lg bg-zinc-50 p-3 text-[11px] dark:bg-zinc-900/70">
-                              <p>
-                                <span className="text-zinc-500">Исполнитель:</span>{' '}
-                                {trace?.actorType ? `${trace.actorType} / ${trace.actorId ?? 'не записан'}` : 'не записан'}
-                              </p>
-                              <p>
-                                <span className="text-zinc-500">Инструкция:</span>{' '}
-                                {trace?.instructionId
-                                  ? `${trace.instructionId} · версия ${trace.instructionVersion ?? 'не записана'}`
-                                  : 'не записана'}
-                              </p>
-                              <p><span className="text-zinc-500">Вход:</span> {trace?.inputSummary ?? 'не записан'}</p>
-                              <p><span className="text-zinc-500">Выход:</span> {trace?.outputSummary ?? 'не записан'}</p>
-                              <p>
-                                <span className="text-zinc-500">Передача:</span> {trace?.handoffTarget ?? 'не записана'}
-                                {trace?.handoffReason ? ` · ${trace.handoffReason}` : ''}
-                              </p>
-                              <p><span className="text-zinc-500">Источник события:</span> {event.source}</p>
-                              {event.projectId && (
-                                <p>
-                                  <span className="text-zinc-500">Проект:</span>{' '}
-                                  {projectNames.get(event.projectId) ?? event.projectId}
-                                </p>
-                              )}
-                            </div>
-                          )}
-                        </li>
-                      );
-                    })}
-                  </ol>
-                </section>
-              ))}
+
+                    <div className="mt-3">
+                      {renderOperationTreeStages(node, 0)}
+                    </div>
+                  </section>
+                );
+              })}
             </div>
           ) : (
             <div className="space-y-2">

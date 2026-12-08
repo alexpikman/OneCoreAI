@@ -23,6 +23,7 @@ export interface AgentOperationContext {
   sessionId?: string;
   messageId?: string;
   correlationId?: string;
+  parentOperationId?: string;
 }
 
 const operationContextStorage = new AsyncLocalStorage<AgentOperationContext>();
@@ -32,6 +33,22 @@ export function runWithAgentOperationContext<T>(
   callback: () => T,
 ): T {
   return operationContextStorage.run(context, callback);
+}
+
+export function getAgentOperationContext(): AgentOperationContext | undefined {
+  return operationContextStorage.getStore();
+}
+
+export interface AgentTraceMetrics {
+  contextPrepMs?: number | null;
+  modelTotalMs?: number | null;
+  toolsTotalMs?: number | null;
+  subagentTotalMs?: number | null;
+  modelRounds?: number;
+  toolCalls?: number;
+  retryCount?: number;
+  failedStage?: string | null;
+  longestGapMs?: number | null;
 }
 
 export interface AgentTraceMetadata {
@@ -48,6 +65,34 @@ export interface AgentTraceMetadata {
   handoffTarget?: string;
   handoffReason?: string;
   toolName?: string;
+  operationKind?: 'http' | 'pipeline' | 'agent' | 'subagent' | 'tool' | 'model';
+  stepKind?:
+    | 'request-received'
+    | 'context-system'
+    | 'context-project'
+    | 'provider-select'
+    | 'model-round'
+    | 'stream-start'
+    | 'tool-call'
+    | 'subagent-handoff'
+    | 'subagent-return'
+    | 'retry'
+    | 'error'
+    | 'completed'
+    | 'http-single'
+    | 'http-pipeline';
+  singleStep?: boolean;
+  round?: number;
+  ttftMs?: number | null;
+  promptTokens?: number | null;
+  completionTokens?: number | null;
+  totalTokens?: number | null;
+  tokensPerSecond?: number | null;
+  retryCount?: number;
+  httpMethod?: string;
+  httpPath?: string;
+  statusCode?: number;
+  metrics?: AgentTraceMetrics;
 }
 
 export interface AgentJournalEvent {
@@ -77,6 +122,52 @@ let eventsCache: AgentJournalEvent[] | null = null;
 let persistenceRequested = false;
 let persistenceWorker: Promise<void> | null = null;
 let persistenceError: unknown = null;
+
+const JOURNAL_SECRET_KEY_RE =
+  /(?:api[-_]?key|access[-_]?token|refresh[-_]?token|token|password|passwd|secret|authorization|credential|private[-_]?key|client[-_]?secret)/i;
+
+export function sanitizeJournalText(value: string): string {
+  return value
+    .replace(/\bBearer\s+[A-Za-z0-9._~+/=-]{4,}/gi, 'Bearer [REDACTED]')
+    .replace(/\bBasic\s+[A-Za-z0-9+/=]{6,}/gi, 'Basic [REDACTED]')
+    .replace(/(https?:\/\/)[^\s/@]+@/gi, '$1[REDACTED]@')
+    .replace(/\b(sk-[A-Za-z0-9_-]{8,}|gh[pousr]_[A-Za-z0-9_]{8,}|github_pat_[A-Za-z0-9_]{10,}|oc_live_[A-Za-z0-9._-]{8,}|AIza[0-9A-Za-z_-]{16,}|xox[baprs]-[A-Za-z0-9-]{8,})\b/g, '[REDACTED]')
+    .replace(
+      /((?:api[-_]?key|access[-_]?token|refresh[-_]?token|token|password|passwd|secret|authorization|credential|private[-_]?key)\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s&,;]+)/gi,
+      '$1[REDACTED]',
+    );
+}
+
+function sanitizeJournalDetails(
+  details?: Record<string, string | number | boolean | null>,
+): Record<string, string | number | boolean | null> | undefined {
+  if (!details) return undefined;
+  const out: Record<string, string | number | boolean | null> = {};
+  for (const [key, val] of Object.entries(details)) {
+    if (JOURNAL_SECRET_KEY_RE.test(key)) {
+      out[key] = typeof val === 'boolean' ? val : '[REDACTED]';
+    } else if (typeof val === 'string') {
+      out[key] = sanitizeJournalText(val);
+    } else {
+      out[key] = val;
+    }
+  }
+  return out;
+}
+
+function sanitizeTraceMetadata(trace?: AgentTraceMetadata): AgentTraceMetadata | undefined {
+  if (!trace) return undefined;
+  return {
+    ...trace,
+    stageLabel: sanitizeJournalText(trace.stageLabel),
+    ...(trace.actorId !== undefined ? { actorId: sanitizeJournalText(trace.actorId) } : {}),
+    ...(trace.inputSummary !== undefined ? { inputSummary: sanitizeJournalText(trace.inputSummary) } : {}),
+    ...(trace.outputSummary !== undefined ? { outputSummary: sanitizeJournalText(trace.outputSummary) } : {}),
+    ...(trace.handoffTarget !== undefined ? { handoffTarget: sanitizeJournalText(trace.handoffTarget) } : {}),
+    ...(trace.handoffReason !== undefined ? { handoffReason: sanitizeJournalText(trace.handoffReason) } : {}),
+    ...(trace.httpPath !== undefined ? { httpPath: sanitizeJournalText(trace.httpPath) } : {}),
+  };
+}
 
 function getJournalPath(): string {
   return path.join(ensureOneCoreDirs().logsDir, 'agent-journal.json');
@@ -160,13 +251,17 @@ export async function flushAgentJournal(): Promise<void> {
 }
 
 function publish(event: AgentJournalEvent): void {
-  const payload = `data: ${JSON.stringify(event)}\n\n`;
+  const payload = `id: ${event.id}\ndata: ${JSON.stringify(event)}\n\n`;
   for (const response of subscribers) {
     if (response.destroyed || response.writableEnded) {
       subscribers.delete(response);
       continue;
     }
-    response.write(payload);
+    try {
+      response.write(payload);
+    } catch {
+      subscribers.delete(response);
+    }
   }
 }
 
@@ -179,14 +274,29 @@ export function recordAgentEvent(
 ): AgentJournalEvent {
   const context = operationContextStorage.getStore();
   const generatedId = `evt-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+  const resolvedOperationId = event.operationId || context?.operationId || event.id || generatedId;
+  const resolvedParentOperationId =
+    event.parentOperationId !== undefined
+      ? event.parentOperationId
+      : context?.operationId && resolvedOperationId !== context.operationId
+        ? context.operationId
+        : context?.parentOperationId;
+  const resolvedCorrelationId =
+    event.correlationId ?? context?.correlationId ?? context?.operationId ?? resolvedParentOperationId ?? resolvedOperationId;
+
   const fullEvent: AgentJournalEvent = {
     ...context,
     ...event,
     id: event.id || generatedId,
-    operationId: event.operationId || context?.operationId || event.id || generatedId,
+    operationId: resolvedOperationId,
+    ...(resolvedParentOperationId ? { parentOperationId: resolvedParentOperationId } : {}),
     sessionId: event.sessionId ?? context?.sessionId,
     messageId: event.messageId ?? context?.messageId,
-    correlationId: event.correlationId ?? context?.correlationId ?? context?.operationId,
+    correlationId: resolvedCorrelationId,
+    title: sanitizeJournalText(event.title),
+    summary: sanitizeJournalText(event.summary),
+    ...(event.details ? { details: sanitizeJournalDetails(event.details) } : {}),
+    ...(event.trace ? { trace: sanitizeTraceMetadata(event.trace) } : {}),
     timestamp: event.timestamp || new Date().toISOString(),
   };
   const events = getEventsCache();
@@ -200,23 +310,45 @@ export function recordAgentEvent(
 }
 
 export function beginAgentEvent(
-  event: Omit<AgentJournalEvent, 'id' | 'operationId' | 'timestamp' | 'status' | 'durationMs'>,
+  event: Omit<AgentJournalEvent, 'id' | 'operationId' | 'timestamp' | 'status' | 'durationMs'> & {
+    id?: string;
+    operationId?: string;
+  },
 ): string {
-  const operationId = `op-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
-  recordAgentEvent({ ...event, id: operationId, operationId, status: 'running' });
-  return operationId;
+  const operationId = event.operationId || `op-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+  const id = event.id || operationId;
+  recordAgentEvent({ ...event, id, operationId, status: 'running' });
+  return id;
 }
 
 export function finishAgentEvent(
-  operationId: string,
+  eventOrOperationId: string,
   patch: Pick<AgentJournalEvent, 'status' | 'summary' | 'level'> & {
     durationMs?: number;
     details?: AgentJournalEvent['details'];
+    trace?: Partial<AgentTraceMetadata>;
+    diagnostic?: DiagnosticError;
   },
 ): void {
-  const current = getEventsCache().find((event) => event.id === operationId);
+  const current = getEventsCache().find(
+    (event) => event.id === eventOrOperationId || event.operationId === eventOrOperationId,
+  );
   if (!current) return;
-  recordAgentEvent({ ...current, ...patch, details: { ...current.details, ...patch.details }, id: operationId, operationId });
+  const { trace: patchTrace, diagnostic: patchDiagnostic, details: patchDetails, ...restPatch } = patch;
+  const mergedTrace: AgentTraceMetadata | undefined = patchTrace
+    ? current.trace
+      ? { ...current.trace, ...patchTrace }
+      : (patchTrace as AgentTraceMetadata)
+    : current.trace;
+  recordAgentEvent({
+    ...current,
+    ...restPatch,
+    details: { ...current.details, ...patchDetails },
+    trace: mergedTrace,
+    diagnostic: patchDiagnostic ?? current.diagnostic,
+    id: current.id,
+    operationId: current.operationId,
+  });
 }
 
 export function readAgentJournal(limit = 500): AgentJournalEvent[] {

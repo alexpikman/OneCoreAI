@@ -113,6 +113,18 @@ export interface DiagnosticError {
   correlationId: string | null;
 }
 
+export interface AgentTraceMetrics {
+  contextPrepMs?: number | null;
+  modelTotalMs?: number | null;
+  toolsTotalMs?: number | null;
+  subagentTotalMs?: number | null;
+  modelRounds?: number;
+  toolCalls?: number;
+  retryCount?: number;
+  failedStage?: string | null;
+  longestGapMs?: number | null;
+}
+
 export interface AgentTraceMetadata {
   stageId: string;
   stageLabel: string;
@@ -127,6 +139,34 @@ export interface AgentTraceMetadata {
   handoffTarget?: string;
   handoffReason?: string;
   toolName?: string;
+  operationKind?: 'http' | 'pipeline' | 'agent' | 'subagent' | 'tool' | 'model';
+  stepKind?:
+    | 'request-received'
+    | 'context-system'
+    | 'context-project'
+    | 'provider-select'
+    | 'model-round'
+    | 'stream-start'
+    | 'tool-call'
+    | 'subagent-handoff'
+    | 'subagent-return'
+    | 'retry'
+    | 'error'
+    | 'completed'
+    | 'http-single'
+    | 'http-pipeline';
+  singleStep?: boolean;
+  round?: number;
+  ttftMs?: number | null;
+  promptTokens?: number | null;
+  completionTokens?: number | null;
+  totalTokens?: number | null;
+  tokensPerSecond?: number | null;
+  retryCount?: number;
+  httpMethod?: string;
+  httpPath?: string;
+  statusCode?: number;
+  metrics?: AgentTraceMetrics;
 }
 
 export interface AgentJournalEvent {

@@ -1134,6 +1134,7 @@ export async function executeProjectTask(input: {
     };
   }
 
+  const contextStart = Date.now();
   const workspace = getProjectWorkspaceData(project.id);
   const canReadProjectFiles = isProjectToolAllowed(project.id, 'read_file');
   const projectFiles = canReadProjectFiles ? listProjectFiles(project.id) : [];
@@ -1158,6 +1159,7 @@ export async function executeProjectTask(input: {
       // A file is reported to the chat only after its content was read successfully.
     }
   }
+  const contextDurationMs = Math.max(0, Date.now() - contextStart);
 
   // Handle explicit terminal execution prefix: /run <cmd>
   if (prompt.startsWith('/run ')) {
@@ -1176,7 +1178,7 @@ export async function executeProjectTask(input: {
     const sub = prompt.slice(4).trim().split(/\s+/)[0] || 'status';
     if (sub === 'fetch' || sub === 'push') {
       return {
-        replyText: `Операция \x60git ${sub}\x60 не запускалась автоматически. Используйте действие Git в панели проекта и подтвердите его отдельно.`,
+        replyText: `Операция \`git ${sub}\` не запускалась автоматически. Используйте действие Git в панели проекта и подтвердите его отдельно.`,
         readFiles: [],
         usedLiveLlm: false,
       };
@@ -1212,6 +1214,26 @@ export async function executeProjectTask(input: {
 
   // Try live LLM provider when configured with a reachable endpoint / API key
   if (input.provider?.baseUrl && input.provider?.model) {
+    recordAgentEvent({
+      category: 'project',
+      level: 'info',
+      status: 'completed',
+      title: 'Подготовка контекста задачи проекта',
+      summary: `Файлов в проекте: ${projectFiles.length}; прочитано: ${readFilesList.length}; режим: ${input.mode}`,
+      source: 'project-agent',
+      projectId: project.id,
+      durationMs: contextDurationMs,
+      trace: {
+        stageId: 'project-context',
+        stageLabel: 'Подготовка контекста проекта',
+        actorType: 'runtime',
+        actorId: 'project-agent',
+        operationKind: 'agent',
+        stepKind: 'context-project',
+        modelId: input.provider.model,
+        outputSummary: `Прочитано файлов: ${readFilesList.length} (${contextDurationMs} мс)`,
+      },
+    });
     const base = input.provider.baseUrl.replace(/\/+$/, '');
     const sys = [
       input.provider.systemPrompt || 'Ты основной инженерный агент ONE CORE AI.',
@@ -1238,6 +1260,26 @@ export async function executeProjectTask(input: {
           () => ctrl.abort(new Error('Тайм-аут ожидания ответа провайдера.')),
           input.providerRequestTimeoutMs ?? 25000,
         );
+    const llmStartedAt = Date.now();
+    recordAgentEvent({
+      category: 'model',
+      level: 'info',
+      status: 'running',
+      title: `Запрос модели проекта (${input.provider.model})`,
+      summary: `Режим: ${input.mode.toUpperCase()}`,
+      source: 'project-agent',
+      projectId: project.id,
+      trace: {
+        stageId: 'project-llm-request',
+        stageLabel: 'Запрос модели проекта',
+        actorType: 'model',
+        actorId: input.provider.model,
+        operationKind: 'model',
+        stepKind: 'model-round',
+        round: 1,
+        modelId: input.provider.model,
+      },
+    });
     try {
       const headers: Record<string, string> = {
         'Content-Type': 'application/json',
@@ -1262,6 +1304,7 @@ export async function executeProjectTask(input: {
         signal: requestSignal,
       });
 
+      const llmDurationMs = Math.max(0, Date.now() - llmStartedAt);
       if (resp.ok) {
         const json = (await resp.json()) as {
           choices?: Array<{ message?: { content?: string } }>;
@@ -1269,6 +1312,30 @@ export async function executeProjectTask(input: {
         };
         if (timer) clearTimeout(timer);
         const rawContent = json.choices?.[0]?.message?.content?.trim() || '';
+        recordAgentEvent({
+          category: 'model',
+          level: 'info',
+          status: 'completed',
+          title: `Запрос модели проекта (${input.provider.model})`,
+          summary: `HTTP ${resp.status} · ответ ${rawContent.length} симв.`,
+          source: 'project-agent',
+          projectId: project.id,
+          durationMs: llmDurationMs,
+          trace: {
+            stageId: 'project-llm-request',
+            stageLabel: 'Запрос модели проекта',
+            actorType: 'model',
+            actorId: input.provider.model,
+            operationKind: 'model',
+            stepKind: 'model-round',
+            round: 1,
+            modelId: input.provider.model,
+            promptTokens: typeof json.usage?.prompt_tokens === 'number' ? json.usage.prompt_tokens : null,
+            completionTokens: typeof json.usage?.completion_tokens === 'number' ? json.usage.completion_tokens : null,
+            totalTokens: typeof json.usage?.total_tokens === 'number' ? json.usage.total_tokens : null,
+            outputSummary: `HTTP ${resp.status} · ${rawContent.length} симв. (${llmDurationMs} мс)`,
+          },
+        });
         if (rawContent) {
           // Check if LLM returned structured onecore-action
           const actionMatch = rawContent.match(/```onecore-action\s*([\s\S]*?)```/);
@@ -1375,10 +1442,55 @@ export async function executeProjectTask(input: {
             usedLiveLlm: true,
           };
         }
+      } else {
+        recordAgentEvent({
+          category: 'model',
+          level: 'warning',
+          status: 'failed',
+          title: `Запрос модели проекта (${input.provider.model})`,
+          summary: `HTTP ${resp.status}`,
+          source: 'project-agent',
+          projectId: project.id,
+          durationMs: llmDurationMs,
+          trace: {
+            stageId: 'project-llm-request',
+            stageLabel: 'Запрос модели проекта',
+            actorType: 'model',
+            actorId: input.provider.model,
+            operationKind: 'model',
+            stepKind: 'model-round',
+            round: 1,
+            modelId: input.provider.model,
+            statusCode: resp.status,
+            outputSummary: `HTTP ${resp.status}`,
+          },
+        });
       }
       if (timer) clearTimeout(timer);
     } catch (error) {
       if (timer) clearTimeout(timer);
+      const llmDurationMs = Math.max(0, Date.now() - llmStartedAt);
+      recordAgentEvent({
+        category: 'model',
+        level: requestSignal.aborted ? 'warning' : 'error',
+        status: requestSignal.aborted ? 'cancelled' : 'failed',
+        title: `Запрос модели проекта (${input.provider.model})`,
+        summary: error instanceof Error ? error.message : 'Ошибка запроса модели проекта',
+        source: 'project-agent',
+        projectId: project.id,
+        durationMs: llmDurationMs,
+        trace: {
+          stageId: 'project-llm-request',
+          stageLabel: 'Запрос модели проекта',
+          actorType: 'model',
+          actorId: input.provider.model,
+          operationKind: 'model',
+          stepKind: 'model-round',
+          round: 1,
+          modelId: input.provider.model,
+          outputSummary: error instanceof Error ? error.message.slice(0, 180) : 'Ошибка запроса',
+        },
+      });
       if (requestSignal.aborted) {
         const reason = requestSignal.reason;
         throw reason instanceof Error ? reason : new Error('Запрос к провайдеру был прерван.');

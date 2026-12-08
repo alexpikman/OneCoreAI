@@ -71,7 +71,18 @@ import {
   normalizeApprovalResource,
   type SideEffectPermissionScope,
 } from './permissionManager';
-import { beginAgentEvent, deleteAgentJournalEventsForProject, finishAgentEvent, flushAgentJournal, readAgentJournal, recordAgentEvent, runWithAgentOperationContext, subscribeAgentJournal } from './agentJournal';
+import {
+  beginAgentEvent,
+  deleteAgentJournalEventsForProject,
+  finishAgentEvent,
+  flushAgentJournal,
+  readAgentJournal,
+  recordAgentEvent,
+  runWithAgentOperationContext,
+  sanitizeJournalText,
+  subscribeAgentJournal,
+  type AgentTraceMetadata,
+} from './agentJournal';
 import { cancelOperation, finishOperation, getOperation, getOperationSignal, listOperations, startOperation } from './operationRegistry';
 import { ContextSizeExceededError, executeGeneralAgentTask, ToolLoopLimitError } from './agentOrchestrator';
 import { createDiagnosticError } from './errorDiagnostics';
@@ -1266,11 +1277,31 @@ export function createApiApp(
         path: req.path,
         ...(typeof req.body?.model === 'string' ? { model: req.body.model } : {}),
       },
+      trace: {
+        stageId: 'http-request',
+        stageLabel: `${req.method} ${route}`,
+        actorType: 'runtime',
+        actorId: 'http-router',
+        operationKind: 'http',
+        stepKind: 'http-single',
+        singleStep: true,
+        httpMethod: req.method,
+        httpPath: req.path,
+        ...(projectId
+          ? { inputSummary: `Проект: ${projectId}` }
+          : typeof req.query?.targetType === 'string'
+            ? { inputSummary: `target=${req.query.targetType}` }
+            : {}),
+      },
     });
 
     res.locals.operationId = operationId;
     res.locals.parentOperationId = parentOperationId ?? null;
     res.locals.correlationId = parentOperationId ?? operationId;
+    res.locals.sessionId = sessionId ?? null;
+    res.locals.messageId = messageId ?? null;
+    res.locals.isPipelineOperation = false;
+    res.locals.httpOutputSummary = '';
     startOperation({
       id: operationId,
       parentOperationId,
@@ -1281,6 +1312,46 @@ export function createApiApp(
     });
     res.locals.operationSignal = getOperationSignal(operationId);
     let operationFinalized = false;
+    const finalizeHttpTrace = (cancelled: boolean, failed: boolean, durationMs: number) => {
+      const correlationId = String(res.locals.correlationId ?? operationId);
+      const hasChildStages =
+        Boolean(res.locals.isPipelineOperation) ||
+        readAgentJournal(80).some((ev) => ev.id !== operationId && ev.correlationId === correlationId);
+      const customOutput =
+        typeof res.locals.httpOutputSummary === 'string' && res.locals.httpOutputSummary.trim()
+          ? res.locals.httpOutputSummary.trim()
+          : undefined;
+      finishAgentEvent(operationId, {
+        status: cancelled ? 'cancelled' : failed ? 'failed' : 'completed',
+        level: cancelled ? 'warning' : failed ? 'error' : 'info',
+        summary: cancelled
+          ? 'Операция отменена до завершения'
+          : customOutput
+            ? `HTTP ${res.statusCode} · ${customOutput}`
+            : failed
+              ? `HTTP ${res.statusCode}`
+              : `HTTP ${res.statusCode} · выполнено`,
+        durationMs,
+        details: { method: req.method, path: req.path, statusCode: res.statusCode },
+        trace: {
+          stageId: 'http-request',
+          stageLabel: `${req.method} ${route}`,
+          actorType: 'runtime',
+          actorId: 'http-router',
+          operationKind: hasChildStages ? 'pipeline' : 'http',
+          stepKind: hasChildStages ? 'http-pipeline' : 'http-single',
+          singleStep: !hasChildStages,
+          httpMethod: req.method,
+          httpPath: req.path,
+          statusCode: res.statusCode,
+          outputSummary: cancelled
+            ? 'Клиент закрыл соединение или отменил операцию'
+            : customOutput
+              ? `HTTP ${res.statusCode} · ${customOutput} (${durationMs} мс)`
+              : `HTTP ${res.statusCode} · ${durationMs} мс`,
+        },
+      });
+    };
     res.on('finish', () => {
       operationFinalized = true;
       const failed = res.statusCode >= 400;
@@ -1291,17 +1362,7 @@ export function createApiApp(
       }
       const finalStatus = getOperation(operationId)?.status;
       const cancelled = finalStatus === 'cancelled';
-      finishAgentEvent(operationId, {
-        status: cancelled ? 'cancelled' : failed ? 'failed' : 'completed',
-        level: cancelled ? 'warning' : failed ? 'error' : 'info',
-        summary: cancelled
-          ? 'Операция отменена до завершения'
-          : failed
-            ? `HTTP ${res.statusCode}`
-            : `HTTP ${res.statusCode} · выполнено`,
-        durationMs: Date.now() - startedAt,
-        details: { method: req.method, path: req.path, statusCode: res.statusCode },
-      });
+      finalizeHttpTrace(cancelled, failed, Date.now() - startedAt);
     });
     res.on('close', () => {
       if (operationFinalized || res.writableEnded) return;
@@ -1311,16 +1372,11 @@ export function createApiApp(
       } catch (error) {
         console.error(`Failed to persist cancelled API operation "${operationId}":`, error);
       }
-      finishAgentEvent(operationId, {
-        status: 'cancelled',
-        level: 'warning',
-        summary: 'Клиент отменил запрос или закрыл соединение',
-        durationMs: Date.now() - startedAt,
-        details: { method: req.method, path: req.path, statusCode: res.statusCode },
-      });
+      finalizeHttpTrace(true, false, Date.now() - startedAt);
     });
     runWithAgentOperationContext({
       operationId: parentOperationId ?? operationId,
+      parentOperationId: parentOperationId ? undefined : undefined,
       sessionId,
       messageId,
       correlationId: parentOperationId ?? operationId,
@@ -2305,15 +2361,34 @@ export function createApiApp(
     });
   });
 
-  app.get('/api/agent-journal/stream', (req, res) => {
+  app.get('/api/agent-journal/stream', (_req, res) => {
     res.status(200);
     res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
     res.setHeader('Cache-Control', 'no-cache, no-transform');
     res.setHeader('Connection', 'keep-alive');
+    res.setHeader('X-Accel-Buffering', 'no');
     res.flushHeaders();
     res.write(': connected\n\n');
     const unsubscribe = subscribeAgentJournal(res);
-    res.on('close', unsubscribe);
+    const heartbeat = setInterval(() => {
+      if (res.destroyed || res.writableEnded) {
+        clearInterval(heartbeat);
+        unsubscribe();
+        return;
+      }
+      try {
+        res.write(': ping\n\n');
+      } catch {
+        clearInterval(heartbeat);
+        unsubscribe();
+      }
+    }, 20000);
+    const cleanup = () => {
+      clearInterval(heartbeat);
+      unsubscribe();
+    };
+    res.on('close', cleanup);
+    res.on('error', cleanup);
   });
 
   app.post('/api/agent-journal/events', (req, res) => {
@@ -2322,6 +2397,7 @@ export function createApiApp(
     const level = req.body?.level;
     const operationId = typeof req.body?.operationId === 'string' ? req.body.operationId.trim() : '';
     const parentOperationId = typeof req.body?.parentOperationId === 'string' ? req.body.parentOperationId.trim() : undefined;
+    const correlationId = typeof req.body?.correlationId === 'string' ? req.body.correlationId.trim() : undefined;
     const messageId = typeof req.body?.messageId === 'string' ? req.body.messageId.trim() : undefined;
     const sessionId = typeof req.body?.sessionId === 'string' ? req.body.sessionId.trim() : undefined;
     const title = typeof req.body?.title === 'string' ? req.body.title.trim().slice(0, 120) : '';
@@ -2333,6 +2409,7 @@ export function createApiApp(
       !['info', 'warning', 'error'].includes(level) ||
       !/^[a-zA-Z0-9._:-]{1,120}$/.test(operationId) ||
       (parentOperationId !== undefined && !/^[a-zA-Z0-9._:-]{1,120}$/.test(parentOperationId)) ||
+      (correlationId !== undefined && !/^[a-zA-Z0-9._:-]{1,120}$/.test(correlationId)) ||
       (messageId !== undefined && !/^[a-zA-Z0-9._:-]{1,120}$/.test(messageId)) ||
       (sessionId !== undefined && !/^[a-zA-Z0-9._:-]{1,120}$/.test(sessionId)) ||
       !title ||
@@ -2359,10 +2436,22 @@ export function createApiApp(
       source: category === 'subagent' ? 'subagent-runner' : 'agent-client',
       projectId: typeof req.body?.projectId === 'string' ? req.body.projectId.slice(0, 120) : undefined,
       parentOperationId,
+      correlationId: correlationId || parentOperationId || operationId,
       sessionId,
       messageId,
       durationMs: typeof req.body?.durationMs === 'number' && req.body.durationMs >= 0 ? req.body.durationMs : undefined,
       details,
+      trace: {
+        stageId: `client-${operationId}`,
+        stageLabel: title,
+        actorType: 'agent',
+        actorId: details.role ? String(details.role) : 'general-agent-client',
+        ...(typeof details.provider === 'string' ? { providerId: details.provider } : {}),
+        ...(typeof details.model === 'string' ? { modelId: details.model } : {}),
+        operationKind: category === 'subagent' ? 'subagent' : 'agent',
+        stepKind: status === 'running' ? 'request-received' : status === 'cancelled' || status === 'failed' ? 'error' : 'completed',
+        outputSummary: summary,
+      },
     });
     res.json({ ok: true });
   });
@@ -4269,10 +4358,23 @@ export function createApiApp(
         res.on('close', () => {
           if (!res.writableEnded) controller.abort(new Error('Клиент отменил анализ проекта.'));
         });
+        res.locals.isPipelineOperation = true;
         try {
+          const planAgentOpId = String(res.locals.parentOperationId || res.locals.operationId || '') || undefined;
+          const planHttpOpId = String(res.locals.operationId ?? '') || undefined;
+          const planCorrelationId = String(res.locals.correlationId ?? planAgentOpId ?? '') || undefined;
+          const planSessionId = typeof res.locals.sessionId === 'string' ? res.locals.sessionId : undefined;
+          const planMessageId = typeof res.locals.messageId === 'string' ? res.locals.messageId : undefined;
           const agentResult = await executeGeneralAgentTask({
             projectId: req.params.id,
+            sessionId: planSessionId,
+            messageId: planMessageId,
             knowledgeRoot: path.join(rootDir, 'docs', 'knowledge'),
+            providerId: typeof provider.providerId === 'string' ? provider.providerId : undefined,
+            operationId: planAgentOpId,
+            diagnosticOperationId: planHttpOpId,
+            parentOperationId: undefined,
+            correlationId: planCorrelationId,
             provider: {
               baseUrl: providerConnection.baseUrl,
               apiKey: providerConnection.apiKey ?? undefined,
@@ -4289,7 +4391,7 @@ export function createApiApp(
               { role: 'user', content: prompt },
             ],
             signal: requestSignal,
-            onToolCall: (name, status, summary, trace) => {
+            onToolCall: (name, status, summary, trace, durationMs, meta) => {
               recordAgentEvent({
                 category: 'tool',
                 level: status === 'failed' ? 'error' : status === 'cancelled' ? 'warning' : 'info',
@@ -4298,20 +4400,32 @@ export function createApiApp(
                 summary,
                 source: 'project-agent-orchestrator',
                 projectId: req.params.id,
-                details: { tool: name },
-                trace,
+                operationId: planAgentOpId,
+                correlationId: planCorrelationId,
+                sessionId: planSessionId,
+                messageId: planMessageId,
+                ...(typeof durationMs === 'number' ? { durationMs } : {}),
+                ...(meta?.diagnostic ? { diagnostic: meta.diagnostic } : {}),
+                details: { tool: name, ...(meta?.diagnostic ? { errorId: meta.diagnostic.errorId } : {}) },
+                trace: { operationKind: 'tool', stepKind: 'tool-call', ...trace },
               });
             },
-            onTrace: (trace, status, summary) => {
+            onTrace: (trace, status, summary, durationMs, meta) => {
               recordAgentEvent({
                 category: trace.actorType === 'model' ? 'model' : 'agent',
-                level: status === 'failed' ? 'error' : status === 'cancelled' ? 'warning' : 'info',
-                status: status === 'running' ? 'running' : status === 'failed' ? 'failed' : status === 'cancelled' ? 'cancelled' : 'completed',
+                level: status === 'failed' ? 'error' : status === 'cancelled' || status === 'info' ? 'warning' : 'info',
+                status,
                 title: trace.stageLabel,
                 summary,
                 source: 'project-agent-orchestrator',
                 projectId: req.params.id,
-                trace,
+                operationId: planAgentOpId,
+                correlationId: planCorrelationId,
+                sessionId: planSessionId,
+                messageId: planMessageId,
+                ...(typeof durationMs === 'number' ? { durationMs } : {}),
+                ...(meta?.diagnostic ? { diagnostic: meta.diagnostic } : {}),
+                trace: { operationKind: trace.actorType === 'model' ? 'model' : 'agent', ...trace },
               });
             },
           });
@@ -4555,6 +4669,7 @@ export function createApiApp(
       const targetType: RepoSyncTargetType = req.query.targetType === 'project' ? 'project' : 'app';
       const projectId = typeof req.query.projectId === 'string' ? req.query.projectId : undefined;
       const config = await getRepoSyncConfig(rootDir, { targetType, projectId });
+      res.locals.httpOutputSummary = `target=${config.targetType}, repo=${config.repo}, branch=${config.branch}, git=${config.hasGitRepo ? 'repo' : 'no-git'}`;
       res.json({ ok: true, config });
     } catch (err) {
       res.status(400).json({ ok: false, error: err instanceof Error ? err.message : 'Не удалось прочитать настройки синхронизации' });
@@ -4562,6 +4677,7 @@ export function createApiApp(
   });
 
   app.put('/api/repo-sync/config', async (req, res) => {
+    const startedAt = Date.now();
     try {
       const targetType: RepoSyncTargetType = req.body?.targetType === 'project' ? 'project' : 'app';
       const projectId = typeof req.body?.projectId === 'string' ? req.body.projectId : undefined;
@@ -4582,6 +4698,27 @@ export function createApiApp(
         token: typeof req.body?.token === 'string' ? req.body.token : undefined,
         clearToken: req.body?.clearToken === true,
       });
+      res.locals.isPipelineOperation = true;
+      res.locals.httpOutputSummary = `saved target=${config.targetType}, repo=${config.repo}, branch=${config.branch}`;
+      recordAgentEvent({
+        category: 'git',
+        level: 'info',
+        status: 'completed',
+        title: 'Сохранение настроек GitHub Repo Sync',
+        summary: `Конфигурация обновлена: ${config.repo} (${config.branch}, ${config.authMethod})`,
+        source: 'github-repo-sync',
+        projectId,
+        durationMs: Math.max(0, Date.now() - startedAt),
+        trace: {
+          stageId: 'repo-sync-save-config',
+          stageLabel: 'Сохранение настроек синхронизации',
+          actorType: 'runtime',
+          actorId: 'github-repo-sync',
+          operationKind: 'pipeline',
+          stepKind: 'completed',
+          outputSummary: `repo=${config.repo}; branch=${config.branch}; tokenConfigured=${String(config.tokenConfigured)}`,
+        },
+      });
       res.json({ ok: true, config });
     } catch (err) {
       res.status(400).json({ ok: false, error: err instanceof Error ? err.message : 'Не удалось сохранить настройки синхронизации' });
@@ -4592,6 +4729,28 @@ export function createApiApp(
     const targetType: RepoSyncTargetType = req.body?.targetType === 'project' ? 'project' : 'app';
     const projectId = typeof req.body?.projectId === 'string' ? req.body.projectId : undefined;
     if (!requireSideEffectApproval(req, res, 'github.verify', projectId || 'app-repo-sync')) return;
+    res.locals.isPipelineOperation = true;
+    const startedAt = Date.now();
+    const checkStageId = `repo-sync-check-${Date.now().toString(36)}`;
+    recordAgentEvent({
+      id: checkStageId,
+      category: 'git',
+      level: 'info',
+      status: 'running',
+      title: 'Проверка расхождений с GitHub',
+      summary: `Сравнение локального состояния (${targetType}) с удалённой веткой`,
+      source: 'github-repo-sync',
+      projectId,
+      trace: {
+        stageId: 'repo-sync-check',
+        stageLabel: 'Проверка статуса и diff с GitHub',
+        actorType: 'tool',
+        actorId: 'git',
+        operationKind: 'pipeline',
+        stepKind: 'tool-call',
+        inputSummary: `target=${targetType}${projectId ? `, project=${projectId}` : ''}`,
+      },
+    });
     try {
       const diff = await checkRepoSyncDiff(rootDir, {
         targetType,
@@ -4603,9 +4762,28 @@ export function createApiApp(
             ? req.body.authMethod
             : undefined,
       });
+      const durationMs = Math.max(0, Date.now() - startedAt);
+      res.locals.httpOutputSummary = `repo=${diff.repo}, branch=${diff.branch}, diffFiles=${diff.allDiffFiles.length}`;
+      finishAgentEvent(checkStageId, {
+        status: 'completed',
+        level: 'info',
+        summary: diff.summary.slice(0, 240),
+        durationMs,
+        trace: {
+          outputSummary: `ahead=${diff.aheadCommits}, behind=${diff.behindCommits}, diffFiles=${diff.allDiffFiles.length}`,
+        },
+      });
       res.json({ ok: true, diff });
     } catch (err) {
-      res.status(400).json({ ok: false, error: err instanceof Error ? err.message : 'Ошибка проверки различий с GitHub' });
+      const msg = err instanceof Error ? err.message : 'Ошибка проверки различий с GitHub';
+      finishAgentEvent(checkStageId, {
+        status: 'failed',
+        level: 'error',
+        summary: msg.slice(0, 240),
+        durationMs: Math.max(0, Date.now() - startedAt),
+        trace: { outputSummary: msg.slice(0, 200) },
+      });
+      res.status(400).json({ ok: false, error: msg });
     }
   });
 
@@ -4613,6 +4791,28 @@ export function createApiApp(
     const targetType: RepoSyncTargetType = req.body?.targetType === 'project' ? 'project' : 'app';
     const projectId = typeof req.body?.projectId === 'string' ? req.body.projectId : undefined;
     if (!requireSideEffectApproval(req, res, 'project.git.mutate', projectId || 'app-repo-sync')) return;
+    res.locals.isPipelineOperation = true;
+    const startedAt = Date.now();
+    const pullStageId = `repo-sync-pull-${Date.now().toString(36)}`;
+    recordAgentEvent({
+      id: pullStageId,
+      category: 'git',
+      level: 'info',
+      status: 'running',
+      title: 'Получение изменений с GitHub (pull)',
+      summary: `Синхронизация ${targetType} из удалённого репозитория`,
+      source: 'github-repo-sync',
+      projectId,
+      trace: {
+        stageId: 'repo-sync-pull',
+        stageLabel: 'GitHub Pull',
+        actorType: 'tool',
+        actorId: 'git',
+        operationKind: 'pipeline',
+        stepKind: 'tool-call',
+        inputSummary: `target=${targetType}${projectId ? `, project=${projectId}` : ''}`,
+      },
+    });
     try {
       const strategy: RepoPullStrategy =
         req.body?.strategy === 'rebase-stash' || req.body?.strategy === 'overwrite-from-remote'
@@ -4631,9 +4831,26 @@ export function createApiApp(
         gitUserName: typeof req.body?.gitUserName === 'string' ? req.body.gitUserName : undefined,
         gitUserEmail: typeof req.body?.gitUserEmail === 'string' ? req.body.gitUserEmail : undefined,
       });
+      const durationMs = Math.max(0, Date.now() - startedAt);
+      res.locals.httpOutputSummary = `pull ok=${String(result.ok)}`;
+      finishAgentEvent(pullStageId, {
+        status: result.ok ? 'completed' : 'failed',
+        level: result.ok ? 'info' : 'warning',
+        summary: result.message.slice(0, 240),
+        durationMs,
+        trace: { outputSummary: result.message.slice(0, 200) },
+      });
       res.status(result.ok ? 200 : 409).json(result);
     } catch (err) {
-      res.status(400).json({ ok: false, action: 'pull', message: err instanceof Error ? err.message : 'Ошибка обновления с GitHub' });
+      const msg = err instanceof Error ? err.message : 'Ошибка обновления с GitHub';
+      finishAgentEvent(pullStageId, {
+        status: 'failed',
+        level: 'error',
+        summary: msg.slice(0, 240),
+        durationMs: Math.max(0, Date.now() - startedAt),
+        trace: { outputSummary: msg.slice(0, 200) },
+      });
+      res.status(400).json({ ok: false, action: 'pull', message: msg });
     }
   });
 
@@ -4641,6 +4858,28 @@ export function createApiApp(
     const targetType: RepoSyncTargetType = req.body?.targetType === 'project' ? 'project' : 'app';
     const projectId = typeof req.body?.projectId === 'string' ? req.body.projectId : undefined;
     if (!requireSideEffectApproval(req, res, 'project.git.mutate', projectId || 'app-repo-sync')) return;
+    res.locals.isPipelineOperation = true;
+    const startedAt = Date.now();
+    const pushStageId = `repo-sync-push-${Date.now().toString(36)}`;
+    recordAgentEvent({
+      id: pushStageId,
+      category: 'git',
+      level: 'info',
+      status: 'running',
+      title: 'Выгрузка изменений на GitHub (push)',
+      summary: `Подготовка коммита и отправка изменений (${targetType})`,
+      source: 'github-repo-sync',
+      projectId,
+      trace: {
+        stageId: 'repo-sync-push',
+        stageLabel: 'GitHub Push',
+        actorType: 'tool',
+        actorId: 'git',
+        operationKind: 'pipeline',
+        stepKind: 'tool-call',
+        inputSummary: `target=${targetType}${projectId ? `, project=${projectId}` : ''}`,
+      },
+    });
     try {
       const result = await pushToGitHub(rootDir, {
         targetType,
@@ -4656,9 +4895,26 @@ export function createApiApp(
         commitMessage: typeof req.body?.commitMessage === 'string' ? req.body.commitMessage : undefined,
         forcePush: req.body?.forcePush === true,
       });
+      const durationMs = Math.max(0, Date.now() - startedAt);
+      res.locals.httpOutputSummary = `push ok=${String(result.ok)}${result.commitHash ? `, commit=${result.commitHash}` : ''}`;
+      finishAgentEvent(pushStageId, {
+        status: result.ok ? 'completed' : 'failed',
+        level: result.ok ? 'info' : 'warning',
+        summary: result.message.slice(0, 240),
+        durationMs,
+        trace: { outputSummary: result.message.slice(0, 200) },
+      });
       res.status(result.ok ? 200 : 409).json(result);
     } catch (err) {
-      res.status(400).json({ ok: false, action: 'push', message: err instanceof Error ? err.message : 'Ошибка выгрузки на GitHub' });
+      const msg = err instanceof Error ? err.message : 'Ошибка выгрузки на GitHub';
+      finishAgentEvent(pushStageId, {
+        status: 'failed',
+        level: 'error',
+        summary: msg.slice(0, 240),
+        durationMs: Math.max(0, Date.now() - startedAt),
+        trace: { outputSummary: msg.slice(0, 200) },
+      });
+      res.status(400).json({ ok: false, action: 'push', message: msg });
     }
   });
 
@@ -5015,10 +5271,17 @@ export function createApiApp(
       res.flushHeaders();
     }
 
+    res.locals.isPipelineOperation = true;
+    const effectiveAgentOpId = String(res.locals.parentOperationId || res.locals.operationId || '') || undefined;
+    const httpOpId = String(res.locals.operationId ?? '') || undefined;
+    const correlationId = String(res.locals.correlationId ?? effectiveAgentOpId ?? '') || undefined;
+    const messageId = typeof res.locals.messageId === 'string' ? res.locals.messageId : undefined;
+
     try {
       const result = await executeGeneralAgentTask({
         projectId,
         sessionId,
+        messageId,
         knowledgeRoot: path.join(rootDir, 'docs', 'knowledge'),
         mode,
         authorityMode,
@@ -5026,9 +5289,10 @@ export function createApiApp(
         providerId: typeof provider.providerId === 'string' ? provider.providerId : undefined,
         contextSize: requestedContextSize,
         tokenBudget: requestedTokenBudget,
-        diagnosticOperationId: String(res.locals.operationId ?? '') || undefined,
-        parentOperationId: String(res.locals.parentOperationId ?? '') || undefined,
-        correlationId: String(res.locals.correlationId ?? '') || undefined,
+        operationId: effectiveAgentOpId,
+        diagnosticOperationId: httpOpId,
+        parentOperationId: undefined,
+        correlationId,
         provider: {
           baseUrl: providerConnection.baseUrl,
           apiKey: providerConnection.apiKey ?? undefined,
@@ -5039,7 +5303,7 @@ export function createApiApp(
         signal: requestSignal,
         onContentDelta: streamResponse ? (delta) => sendStreamEvent('delta', { delta }) : undefined,
         onContentReset: streamResponse ? () => sendStreamEvent('reset', {}) : undefined,
-        onToolCall: (name, status, summary, trace) => {
+        onToolCall: (name, status, summary, trace, durationMs, meta) => {
           recordAgentEvent({
             category: 'tool',
             level: status === 'failed' ? 'error' : status === 'cancelled' ? 'warning' : 'info',
@@ -5048,23 +5312,36 @@ export function createApiApp(
             summary,
             source: 'agent-orchestrator',
             projectId: projectId || undefined,
-            details: { tool: name, authorityMode },
-            trace,
+            operationId: effectiveAgentOpId,
+            correlationId,
+            sessionId,
+            messageId,
+            ...(typeof durationMs === 'number' ? { durationMs } : {}),
+            ...(meta?.diagnostic ? { diagnostic: meta.diagnostic } : {}),
+            details: { tool: name, authorityMode, ...(meta?.diagnostic ? { errorId: meta.diagnostic.errorId } : {}) },
+            trace: { operationKind: 'tool', stepKind: 'tool-call', ...trace },
           });
         },
-        onTrace: (trace, status, summary) => {
+        onTrace: (trace, status, summary, durationMs, meta) => {
           recordAgentEvent({
             category: trace.actorType === 'model' ? 'model' : 'agent',
-            level: status === 'failed' ? 'error' : status === 'cancelled' ? 'warning' : 'info',
-            status: status === 'running' ? 'running' : status === 'failed' ? 'failed' : status === 'cancelled' ? 'cancelled' : 'completed',
+            level: status === 'failed' ? 'error' : status === 'cancelled' || status === 'info' ? 'warning' : 'info',
+            status,
             title: trace.stageLabel,
             summary,
             source: 'agent-orchestrator',
             projectId: projectId || undefined,
-            trace,
+            operationId: effectiveAgentOpId,
+            correlationId,
+            sessionId,
+            messageId,
+            ...(typeof durationMs === 'number' ? { durationMs } : {}),
+            ...(meta?.diagnostic ? { diagnostic: meta.diagnostic } : {}),
+            trace: { operationKind: trace.actorType === 'model' ? 'model' : 'agent', ...trace },
           });
         },
       });
+      res.locals.httpOutputSummary = `toolCalls=${result.toolCalls}, duration=${Date.now() - operationStartedAt}мс`;
       if (!res.destroyed) {
         if (streamResponse) {
           sendStreamEvent('result', { ok: true, authorityMode, ...result });
@@ -5132,8 +5409,23 @@ export function createApiApp(
         title: diagnostic.category === 'TIMEOUT' ? 'Превышено время выполнения General Agent' : 'Ошибка выполнения General Agent',
         summary: diagnostic.userMessage, source: 'general-agent-api',
         projectId: projectId || undefined,
-        operationId: String(res.locals.operationId ?? '') || undefined,
-        correlationId: diagnostic.correlationId ?? undefined,
+        operationId: effectiveAgentOpId ?? httpOpId,
+        parentOperationId: httpOpId,
+        sessionId,
+        messageId,
+        correlationId: diagnostic.correlationId ?? correlationId,
+        durationMs,
+        trace: {
+          stageId: 'general-agent-error',
+          stageLabel: diagnostic.category === 'TIMEOUT' ? 'Превышено время выполнения General Agent' : 'Ошибка выполнения General Agent',
+          actorType: contextError ? 'model' : 'agent',
+          actorId: agentChatName,
+          providerId: typeof provider.providerId === 'string' ? provider.providerId : undefined,
+          modelId: typeof provider.model === 'string' ? provider.model : undefined,
+          operationKind: 'agent',
+          stepKind: 'error',
+          outputSummary: sanitizeJournalText(diagnostic.userMessage),
+        },
         diagnostic, details: { errorId: diagnostic.errorId, category: diagnostic.category, durationMs, role: agentChatName },
       });
       const errorPayload = {
@@ -5459,13 +5751,24 @@ export function createApiApp(
       // Non-fatal trace recording fallback
     }
 
-    recordAgentEvent({
+    res.locals.isPipelineOperation = true;
+    const providerChatOpId = String(res.locals.parentOperationId || res.locals.operationId || '') || undefined;
+    const providerHttpOpId = String(res.locals.operationId ?? '') || undefined;
+    const providerCorrelationId = String(res.locals.correlationId ?? providerChatOpId ?? '') || undefined;
+    const providerSessionId = typeof res.locals.sessionId === 'string' ? res.locals.sessionId : undefined;
+    const providerMessageId = typeof res.locals.messageId === 'string' ? res.locals.messageId : undefined;
+    const providerChatEventId = beginAgentEvent({
       category: 'model',
       level: 'info',
-      status: 'running',
       title: 'Запрос к провайдеру чата',
       summary: `Модель ${model} (${credentialScope}${roleId ? `:${roleId}` : ''})`,
       source: 'provider-chat',
+      projectId: chatProjectId || undefined,
+      operationId: providerChatOpId,
+      parentOperationId: providerHttpOpId,
+      correlationId: providerCorrelationId,
+      sessionId: providerSessionId,
+      messageId: providerMessageId,
       details: { providerId, model, stream },
       trace: {
         stageId: 'provider-chat',
@@ -5474,6 +5777,8 @@ export function createApiApp(
         actorId: model,
         providerId,
         modelId: model,
+        operationKind: 'model',
+        stepKind: 'model-round',
         inputSummary: `Сообщений: ${messages.length}; stream=${String(stream)}`,
       },
     });
@@ -5539,6 +5844,33 @@ export function createApiApp(
 
         attemptedModels.add(nextModel);
         fallbackReason = 'Провайдер вернул HTTP 429: лимит запросов выбранной модели исчерпан.';
+        recordAgentEvent({
+          category: 'model',
+          level: 'warning',
+          status: 'info',
+          title: `Повторный запрос к резервной модели: ${nextModel}`,
+          summary: `${fallbackReason} Переключение ${activeModel} -> ${nextModel}`,
+          source: 'provider-chat',
+          projectId: chatProjectId || undefined,
+          operationId: providerChatOpId,
+          parentOperationId: providerHttpOpId,
+          correlationId: providerCorrelationId,
+          sessionId: providerSessionId,
+          messageId: providerMessageId,
+          trace: {
+            stageId: `provider-fallback-${attemptedModels.size}`,
+            stageLabel: 'Повтор с резервной моделью',
+            actorType: 'model',
+            actorId: nextModel,
+            providerId,
+            modelId: nextModel,
+            operationKind: 'model',
+            stepKind: 'retry',
+            retryCount: attemptedModels.size - 1,
+            inputSummary: `Исходная модель: ${activeModel}`,
+            outputSummary: `Выбрана модель: ${nextModel}`,
+          },
+        });
         activeModel = nextModel;
       }
 
@@ -5594,18 +5926,19 @@ export function createApiApp(
           },
           expectedValues: exceeded.nCtx !== null ? { contextSize: exceeded.nCtx } : {},
         });
-        recordAgentEvent({
-          category: 'model',
-          level: 'error',
+        finishAgentEvent(providerChatEventId, {
           status: 'failed',
-          title: 'Провайдер вернул ошибку',
+          level: 'error',
           summary: diagnostic.userMessage,
-          source: 'provider-chat',
-          projectId: chatProjectId || undefined,
-          operationId: String(res.locals.operationId ?? '') || undefined,
-          correlationId: diagnostic.correlationId ?? undefined,
+          durationMs,
           diagnostic,
           details: { errorId: diagnostic.errorId, httpStatus: response.status, providerId, model: activeModel, role: chatAgentName },
+          trace: {
+            modelId: activeModel,
+            statusCode: response.status,
+            stepKind: 'error',
+            outputSummary: diagnostic.technicalMessage.slice(0, 200),
+          },
         });
         recordModelRequest({ success: false, latencyMs: durationMs, fallback: attemptedModels.size > 1, error: diagnostic.technicalMessage });
         recordTokenUsage({
@@ -5759,6 +6092,26 @@ export function createApiApp(
           status: streamStatus === 'cancelled' ? 'cancelled' : 'success',
         });
         recordModelRequest({ success: !controller.signal.aborted, latencyMs: durationMs, fallback: activeModel !== model, promptTokens, completionTokens });
+        finishAgentEvent(providerChatEventId, {
+          status: streamStatus === 'cancelled' ? 'cancelled' : 'completed',
+          level: streamStatus === 'cancelled' ? 'warning' : 'info',
+          summary:
+            streamStatus === 'cancelled'
+              ? `Поток модели ${activeModel} отменён (${durationMs} мс)`
+              : `Поток модели ${activeModel} завершён (${durationMs} мс${ttftMs !== null ? `, TTFT ${ttftMs} мс` : ''})`,
+          durationMs,
+          details: { providerId, model: activeModel, stream: true, ttftMs, promptTokens, completionTokens },
+          trace: {
+            modelId: activeModel,
+            ttftMs,
+            promptTokens,
+            completionTokens,
+            totalTokens: promptTokens !== null && completionTokens !== null ? promptTokens + completionTokens : null,
+            tokensPerSecond: finalSpeed,
+            stepKind: streamStatus === 'cancelled' ? 'error' : 'completed',
+            outputSummary: `Поток ${streamStatus === 'cancelled' ? 'отменён' : 'завершён'}; токенов ответа: ${completionTokens ?? 'неизвестно'}`,
+          },
+        });
         emitChatTrace(
           streamStatus === 'cancelled' ? 'execution_cancelled' : 'execution_completed',
           streamStatus === 'cancelled'
@@ -5826,6 +6179,22 @@ export function createApiApp(
         completionTokens: completionTok,
         totalTokens: totalTok,
       });
+      finishAgentEvent(providerChatEventId, {
+        status: 'completed',
+        level: 'info',
+        summary: `Ответ модели ${json.model ?? activeModel} получен (${durationMs} мс)`,
+        durationMs,
+        details: { providerId, model: json.model ?? activeModel, stream: false, promptTokens: promptTok, completionTokens: completionTok },
+        trace: {
+          modelId: json.model ?? activeModel,
+          promptTokens: promptTok,
+          completionTokens: completionTok,
+          totalTokens: totalTok,
+          tokensPerSecond: speed,
+          stepKind: 'completed',
+          outputSummary: `Ответ получен за ${durationMs} мс; токенов: ${totalTok ?? completionTok ?? 'неизвестно'}`,
+        },
+      });
       emitChatTrace(
         'execution_completed',
         `Provider chat completed (${json.model ?? activeModel}, duration=${durationMs}ms)`,
@@ -5857,18 +6226,17 @@ export function createApiApp(
         expectedValues: timedOut ? { timeoutMs: systemConfig.providerRequestTimeoutMs } : {},
       }) : null;
       const errorMessage = diagnostic?.technicalMessage ?? (abortReason?.message || (err instanceof Error ? err.message : 'Ошибка потокового ответа.'));
-      if (diagnostic) recordAgentEvent({
-        category: 'model',
-        level: 'error',
-        status: 'failed',
-        title: timedOut ? 'Превышено время ожидания провайдера' : 'Ошибка запроса к провайдеру',
-        summary: diagnostic.userMessage,
-        source: 'provider-chat',
-        projectId: chatProjectId || undefined,
-        operationId: String(res.locals.operationId ?? '') || undefined,
-        correlationId: diagnostic.correlationId ?? undefined,
-        diagnostic,
-        details: { errorId: diagnostic.errorId, providerId, model, durationMs, role: chatAgentName },
+      finishAgentEvent(providerChatEventId, {
+        status: requestSignal.aborted && !timedOut ? 'cancelled' : 'failed',
+        level: requestSignal.aborted && !timedOut ? 'warning' : 'error',
+        summary: diagnostic ? diagnostic.userMessage : errorMessage.slice(0, 240),
+        durationMs,
+        ...(diagnostic ? { diagnostic } : {}),
+        details: { ...(diagnostic ? { errorId: diagnostic.errorId } : {}), providerId, model, durationMs, role: chatAgentName },
+        trace: {
+          stepKind: 'error',
+          outputSummary: errorMessage.slice(0, 200),
+        },
       });
       if (res.headersSent) {
         await recordLlamaHistory({

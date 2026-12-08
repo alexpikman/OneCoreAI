@@ -34,6 +34,7 @@ const TABLER_PATHS: Record<string, string> = {
   download: 'M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2 M7 11l5 5 5-5 M12 4v12',
   mic: 'M9 2a3 3 0 0 1 6 0v5a3 3 0 0 1-6 0z M5 10a7 7 0 0 0 14 0 M12 17v4 M8 21h8',
   settings: 'M12 8a4 4 0 1 0 0 8a4 4 0 0 0 0-8 M4 12h2 M18 12h2 M12 4v2 M12 18v2',
+  bug: 'M9 9V8a3 3 0 0 1 6 0v1 M8 9h8a4 4 0 0 1 4 4v2a6 6 0 0 1-6 6h-4a6 6 0 0 1-6-6v-2a4 4 0 0 1 4-4 M12 9v12 M4 13H2 M22 13h-2 M6 7 4 5 M18 7l2-2',
 };
 
 export const NavTablerIcon: React.FC<{ name: string; className?: string }> = ({ name, className }) => (

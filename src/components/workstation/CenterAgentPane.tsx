@@ -34,6 +34,7 @@ import {
 import { ONECORE_SLASH_COMMANDS } from '../../data/oneCoreSeed';
 import { useOneCoreStore } from '../../store/useOneCoreStore';
 import { apiFetch } from '../../utils/apiFetch';
+import { connectAgentJournalStream } from '../../utils/agentJournalStream';
 import { SystemTrayControl } from '../layout/SystemTrayControl';
 import { useNavigationFacade } from '../../store/facades';
 import { isNavigationVisibilityEnabled } from '../../data/navigationVisibility';
@@ -458,49 +459,35 @@ export const CenterAgentPane: React.FC<CenterAgentPaneProps> = ({ onToggleInspec
 
     const controller = new AbortController();
 
-    void apiFetch('/api/agent-journal', { signal: controller.signal })
-      .then(async (response) => {
-        if (!response.ok) throw new Error(`HTTP ${response.status}`);
-        return response.json() as Promise<{ ok?: boolean; events?: AgentJournalEvent[] }>;
-      })
-      .then((data) => {
-        if (!active || !data.ok || !Array.isArray(data.events)) return;
-        setJournalEvents((current) => {
-          const merged = new Map(data.events!.map((event) => [event.id, event]));
-          current.forEach((event) => merged.set(event.id, event));
-          return [...merged.values()].sort((a, b) => a.timestamp.localeCompare(b.timestamp));
-        });
-      })
-      .catch(() => undefined);
+    const syncJournal = () =>
+      apiFetch('/api/agent-journal', { signal: controller.signal })
+        .then(async (response) => {
+          if (!response.ok) throw new Error(`HTTP ${response.status}`);
+          return response.json() as Promise<{ ok?: boolean; events?: AgentJournalEvent[] }>;
+        })
+        .then((data) => {
+          if (!active || !data.ok || !Array.isArray(data.events)) return;
+          setJournalEvents((current) => {
+            const merged = new Map(data.events!.map((event) => [event.id, event]));
+            current.forEach((event) => merged.set(event.id, event));
+            return [...merged.values()].sort((a, b) => a.timestamp.localeCompare(b.timestamp));
+          });
+        })
+        .catch(() => undefined);
 
-    void apiFetch('/api/agent-journal/stream', { signal: controller.signal })
-      .then(async (response) => {
-        if (!response.ok || !response.body) throw new Error(`HTTP ${response.status}`);
-        const reader = response.body.getReader();
-        const decoder = new TextDecoder();
-        let buffer = '';
-        while (active) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          buffer += decoder.decode(value, { stream: true });
-          const blocks = buffer.split(/\r?\n\r?\n/);
-          buffer = blocks.pop() ?? '';
-          for (const block of blocks) {
-            const line = block.split(/\r?\n/).find((entry) => entry.startsWith('data:'));
-            if (!line) continue;
-            try {
-              mergeEvent(JSON.parse(line.slice(5).trim()) as AgentJournalEvent);
-            } catch {
-              // Ignore malformed journal events and keep the stream alive.
-            }
-          }
-        }
-      })
-      .catch(() => undefined);
+    void syncJournal();
+
+    const disconnectStream = connectAgentJournalStream({
+      onEvent: (event) => {
+        if (active) mergeEvent(event);
+      },
+      onReconnectSync: () => syncJournal(),
+    });
 
     return () => {
       active = false;
       controller.abort();
+      disconnectStream();
     };
   }, []);
 

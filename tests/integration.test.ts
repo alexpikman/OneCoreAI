@@ -78,6 +78,11 @@ import {
   NAV_GROUPS,
 } from '../src/data/appNavigation';
 import { LEFT_MENU_VISIBILITY, type VisibilityElement } from '../src/data/navigationVisibility';
+import {
+  buildCorrelatedOperationTrees,
+  formatTraceDuration,
+  getTrulyRunningEvents,
+} from '../src/utils/journalTraceTree';
 import { validateAgentHandoff, validateWorkerResult } from '../server/orchestration/contractValidator';
 import {
   buildProvisionedWorkerContext,
@@ -599,14 +604,14 @@ test('page-level navigation shares the primary catalog and resolves active desti
       'Журналы',
     ],
   );
-  assert.deepEqual(NAV_GROUPS.map((group) => group.items.length), [1, 6, 3, 3, 3, 6, 8, 4, 3]);
+  assert.deepEqual(NAV_GROUPS.map((group) => group.items.length), [1, 6, 3, 3, 3, 6, 8, 4, 4]);
   for (const group of NAV_GROUPS) {
     assert.ok(group.items.length <= 8, `Group ${group.id} exceeds 8 items`);
   }
   const logsGroup = NAV_GROUPS.find((group) => group.id === 'logs');
   assert.deepEqual(
     logsGroup?.items.map((item) => item.id),
-    ['operations-log', 'tasks-history', 'error-registry'],
+    ['operations-log', 'tasks-history', 'error-registry', 'debug-flow'],
   );
   const errorRegistryItem = logsGroup?.items.find((item) => item.id === 'error-registry');
   assert.deepEqual(
@@ -12832,8 +12837,381 @@ test('pinned network lookup binds pre-validated IPs to sockets without duplicate
   );
 });
 
+test('DebugFlowPage is registered in navigation, visibility catalog, App.tsx, and without header <p> tags', () => {
+  const logsGroup = NAV_GROUPS.find((group) => group.id === 'logs');
+  const debugNavItem = logsGroup?.items.find((item) => item.id === 'debug-flow');
+  assert.ok(debugNavItem);
+  assert.equal(debugNavItem.tab, 'debug-flow');
 
+  const navCatalog = LEFT_MENU_VISIBILITY.find((entry) => entry.id === 'navigation-catalog');
+  const logsVisibilityGroup = navCatalog?.elements.find((entry) => entry.id === 'group.logs');
+  assert.ok(logsVisibilityGroup?.children?.some((item) => item.id === 'item.debug-flow'));
 
+  const appSource = fs.readFileSync(path.join(process.cwd(), 'src', 'App.tsx'), 'utf-8');
+  assert.match(appSource, /DebugFlowPage/);
+  assert.match(appSource, /case 'debug-flow':/);
 
+  const debugFlowSource = fs.readFileSync(
+    path.join(process.cwd(), 'src', 'pages', 'context', 'DebugFlowPage.tsx'),
+    'utf-8',
+  );
+  assert.match(debugFlowSource, /connectAgentJournalStream/);
+  const headerMatch = debugFlowSource.match(/<PageHeader[\s\S]*?<\/PageHeader>/);
+  assert.ok(headerMatch);
+  assert.equal(/<p[\s>]/.test(headerMatch[0]), false);
+});
 
+test('API middleware separates genuine single-step HTTP calls from pipeline operations without leaking secrets', async () => {
+  const opId = `repo-sync-single-${Date.now()}`;
+  const getRes = await jsonReq<{ ok: boolean; config: { repo: string } }>('/api/repo-sync/config', {
+    headers: {
+      'X-OneCore-Operation-Id': opId,
+      'X-OneCore-Session-Id': 'repo-sync-trace-session',
+    },
+  });
+  assert.equal(getRes.status, 200);
+  assert.equal(getRes.data.ok, true);
 
+  await flushAgentJournal();
+  const singleStepEvent = readAgentJournal(5000).find(
+    (event) => event.parentOperationId === opId && event.trace?.httpPath === '/api/repo-sync/config',
+  );
+  assert.ok(singleStepEvent);
+  assert.equal(singleStepEvent.trace?.singleStep, true);
+  assert.equal(singleStepEvent.trace?.operationKind, 'http');
+  assert.equal(singleStepEvent.trace?.stepKind, 'http-single');
+  assert.equal(singleStepEvent.trace?.statusCode, 200);
+
+  const secretPipeOp = `repo-sync-put-${Date.now()}`;
+  const putRes = await jsonReq<{ ok: boolean }>('/api/repo-sync/config', {
+    method: 'PUT',
+    headers: {
+      'X-OneCore-Operation-Id': secretPipeOp,
+    },
+    body: JSON.stringify({
+      targetType: 'app',
+      repo: 'owner/repo',
+      branch: 'main',
+      authMethod: 'pat',
+      token: 'ghp_SecretTokenValueForRedactionCheck12345',
+    }),
+  });
+  assert.equal(putRes.status, 200);
+  await flushAgentJournal();
+
+  const relatedPutEvents = readAgentJournal(5000).filter(
+    (event) => event.parentOperationId === secretPipeOp || event.operationId === secretPipeOp,
+  );
+  const putHttpEvent = relatedPutEvents.find((event) => event.trace?.stageId === 'http-request');
+  const putSaveStage = relatedPutEvents.find((event) => event.trace?.stageId === 'repo-sync-save-config');
+  assert.ok(putHttpEvent);
+  assert.ok(putSaveStage);
+  assert.equal(putHttpEvent.trace?.singleStep, false);
+  assert.equal(putHttpEvent.trace?.operationKind, 'pipeline');
+  assert.equal(putSaveStage.trace?.stepKind, 'completed');
+  assert.doesNotMatch(JSON.stringify(relatedPutEvents), /ghp_SecretTokenValueForRedactionCheck12345/);
+});
+
+test('General Agent records full correlated stages, subagent hierarchy, retry, latency metrics, and redacts secrets', async () => {
+  const projectDir = fs.mkdtempSync(path.join(os.tmpdir(), 'onecore-agent-full-trace-'));
+  fs.writeFileSync(path.join(projectDir, 'README.md'), '# Observability Test Project\nBearer top-secret-token-value\n', 'utf-8');
+  const projectResponse = await jsonReq<{ project: { id: string } }>('/api/projects', {
+    method: 'POST',
+    body: JSON.stringify({
+      name: 'General Agent Trace Test',
+      folderSource: 'local',
+      folderPath: projectDir,
+    }),
+  });
+  const projectId = projectResponse.data.project.id;
+
+  let callNumber = 0;
+  const providerServer = http.createServer((_req, res) => {
+    callNumber += 1;
+    // 1: General Agent -> spawn_subagent
+    // 2: Subagent round 1 -> read_project_file
+    // 3: Subagent round 2 -> final subagent summary
+    // 4: General Agent round 2 -> pseudo tool call (triggers retry stage!)
+    // 5: General Agent round 3 -> final answer
+    if (callNumber === 1) {
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+      res.write('data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"sub-call-1","type":"function","function":{"name":"delegate_subagent_task","arguments":"{\\"subagentIdOrName\\":\\"inspector\\",\\"objective\\":\\"Inspect README.md safely\\"}"}}]}}]}\n\n');
+      res.write('data: {"choices":[{"delta":{}}],"usage":{"prompt_tokens":120,"completion_tokens":20,"total_tokens":140},"timings":{"predicted_per_second":42.5}}\n\n');
+      res.write('data: [DONE]\n\n');
+      res.end();
+      return;
+    }
+    if (callNumber === 2) {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({
+        choices: [{
+          message: {
+            content: null,
+            tool_calls: [{
+              id: 'sub-tool-read',
+              type: 'function',
+              function: { name: 'read_project_file', arguments: JSON.stringify({ path: 'README.md' }) },
+            }],
+          },
+        }],
+        usage: { prompt_tokens: 90, completion_tokens: 15, total_tokens: 105 },
+      }));
+      return;
+    }
+    if (callNumber === 3) {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({
+        choices: [{ message: { content: 'Subagent inspected README.md completely.' } }],
+        usage: { prompt_tokens: 110, completion_tokens: 18, total_tokens: 128 },
+      }));
+      return;
+    }
+    if (callNumber === 4) {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({
+        choices: [{ message: { content: '<<TOOLCALL>> read_project_file README.md' } }],
+      }));
+      return;
+    }
+    res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+    res.write('data: {"choices":[{"delta":{"content":"Итоговый отчёт: README.md проверен через субагента."}}]}\n\n');
+    res.write('data: {"choices":[{"delta":{}}],"usage":{"prompt_tokens":180,"completion_tokens":30,"total_tokens":210},"timings":{"predicted_per_second":55}}\n\n');
+    res.write('data: [DONE]\n\n');
+    res.end();
+  });
+
+  await new Promise<void>((resolve) => providerServer.listen(0, '127.0.0.1', resolve));
+  const address = providerServer.address();
+  if (!address || typeof address === 'string') throw new Error('Mock provider failed to bind');
+
+  const rootOpId = `agent-full-trace-${Date.now()}`;
+  const sessionId = `session-full-trace-${Date.now()}`;
+  const messageId = `msg-full-trace-${Date.now()}`;
+
+  try {
+    await configureTestProvider('agent-full-trace-provider', `http://127.0.0.1:${address.port}/v1`);
+    const res = await fetch(`${apiBaseUrl}/api/agents/chat`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Origin: new URL(apiBaseUrl).origin,
+        Authorization: `Bearer ${testApiToken}`,
+        'X-OneCore-Operation-Id': rootOpId,
+        'X-OneCore-Session-Id': sessionId,
+        'X-OneCore-Message-Id': messageId,
+      },
+      body: JSON.stringify({
+        projectId,
+        stream: true,
+        mode: 'act',
+        customSubagents: [
+          {
+            id: 'inspector',
+            name: 'inspector',
+            purpose: 'Inspect project files safely',
+            instructions: 'Read README.md and summarize findings.',
+            allowedCapabilities: ['list_project_files', 'read_project_file', 'search_project_code'],
+            readOnly: true,
+            createdBy: 'user',
+            createdAt: new Date().toISOString(),
+          },
+        ],
+        provider: {
+          providerId: 'agent-full-trace-provider',
+          model: 'trace-model-v1',
+        },
+        messages: [
+          { role: 'system', content: 'Always verify project files with tools.' },
+          { role: 'user', content: 'Delegate inspection of README.md with token sk-secretKeyNeverLog1234567890.' },
+        ],
+      }),
+    });
+    assert.equal(res.status, 200);
+    const bodyText = await res.text();
+    assert.match(bodyText, /event: result/);
+
+    await flushAgentJournal();
+    const allEvents = readAgentJournal(5000);
+    const rootEvents = allEvents.filter((event) => event.operationId === rootOpId);
+    const correlatedEvents = allEvents.filter(
+      (event) => event.correlationId === rootOpId || event.operationId === rootOpId || event.parentOperationId === rootOpId,
+    );
+
+    assert.ok(rootEvents.some((e) => e.trace?.stepKind === 'request-received'));
+    assert.ok(rootEvents.some((e) => e.trace?.stepKind === 'context-system'));
+    assert.ok(rootEvents.some((e) => e.trace?.stepKind === 'context-project'));
+    assert.ok(rootEvents.some((e) => e.trace?.stepKind === 'provider-select'));
+    assert.ok(rootEvents.some((e) => e.trace?.stepKind === 'stream-start' && typeof e.trace.ttftMs === 'number'));
+    assert.ok(rootEvents.some((e) => e.trace?.stepKind === 'model-round' && e.status === 'completed'));
+    assert.ok(rootEvents.some((e) => e.trace?.stepKind === 'tool-call' && e.trace?.toolName === 'delegate_subagent_task' && e.status === 'completed'));
+    assert.ok(rootEvents.some((e) => e.trace?.stepKind === 'retry'));
+    assert.ok(rootEvents.some((e) => e.trace?.stepKind === 'subagent-handoff'));
+    assert.ok(rootEvents.some((e) => e.trace?.stepKind === 'subagent-return'));
+
+    const subagentExecEvents = correlatedEvents.filter(
+      (e) => e.category === 'subagent' && e.parentOperationId === rootOpId,
+    );
+    assert.ok(subagentExecEvents.length >= 2);
+    const subOpId = subagentExecEvents[0].operationId;
+    assert.notEqual(subOpId, rootOpId);
+    assert.ok(correlatedEvents.some((e) => e.operationId === subOpId && e.trace?.stepKind === 'model-round'));
+    assert.ok(correlatedEvents.some((e) => e.operationId === subOpId && e.trace?.stepKind === 'tool-call' && e.trace?.toolName === 'read_project_file'));
+
+    const finalAgentEvent = [...rootEvents]
+      .reverse()
+      .find((e) => e.trace?.stageId === 'agent-execution' && e.status === 'completed');
+    assert.ok(finalAgentEvent);
+    assert.equal(finalAgentEvent.sessionId, sessionId);
+    assert.equal(finalAgentEvent.messageId, messageId);
+    assert.ok((finalAgentEvent.trace?.metrics?.modelRounds ?? 0) >= 2);
+    assert.ok((finalAgentEvent.trace?.metrics?.toolCalls ?? 0) >= 1);
+    assert.ok((finalAgentEvent.trace?.metrics?.retryCount ?? 0) >= 1);
+    assert.equal(typeof finalAgentEvent.trace?.metrics?.contextPrepMs, 'number');
+    assert.equal(typeof finalAgentEvent.trace?.metrics?.modelTotalMs, 'number');
+
+    // No parentOperationId cycle anywhere
+    for (const event of correlatedEvents) {
+      assert.notEqual(event.operationId, event.parentOperationId);
+    }
+
+    // Secrets scrubbed
+    assert.doesNotMatch(JSON.stringify(correlatedEvents), /sk-secretKeyNeverLog1234567890/);
+
+    // UI tree helper connects subagent under root cleanly
+    const trees = buildCorrelatedOperationTrees(correlatedEvents);
+    const rootTree = trees.find((node) => node.operationId === rootOpId);
+    assert.ok(rootTree);
+    assert.ok(rootTree.children.some((child) => child.operationId === subOpId));
+    assert.equal(getTrulyRunningEvents(correlatedEvents).length, 0);
+  } finally {
+    await new Promise<void>((resolve, reject) =>
+      providerServer.close((error) => (error ? reject(error) : resolve())),
+    );
+    await jsonReq(`/api/projects/${encodeURIComponent(projectId)}`, { method: 'DELETE' });
+    fs.rmSync(projectDir, { recursive: true, force: true });
+  }
+});
+
+test('General Agent records terminal failed/cancelled status without dangling running stages', async () => {
+  const projectDir = fs.mkdtempSync(path.join(os.tmpdir(), 'onecore-agent-fail-trace-'));
+  fs.writeFileSync(path.join(projectDir, 'README.md'), '# Fail trace test\n', 'utf-8');
+  const projectResponse = await jsonReq<{ project: { id: string } }>('/api/projects', {
+    method: 'POST',
+    body: JSON.stringify({
+      name: 'General Agent Failure Trace Test',
+      folderSource: 'local',
+      folderPath: projectDir,
+    }),
+  });
+  const projectId = projectResponse.data.project.id;
+
+  const failServer = http.createServer((_req, res) => {
+    res.writeHead(500, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ error: { message: 'Upstream failure with Bearer superSecretBearer123456789' } }));
+  });
+  await new Promise<void>((resolve) => failServer.listen(0, '127.0.0.1', resolve));
+  const address = failServer.address();
+  if (!address || typeof address === 'string') throw new Error('Fail mock server failed to bind');
+
+  const opId = `agent-fail-trace-${Date.now()}`;
+  try {
+    await configureTestProvider('agent-fail-trace-provider', `http://127.0.0.1:${address.port}/v1`);
+    const res = await jsonReq<{ ok: boolean; error?: string }>('/api/agents/chat', {
+      method: 'POST',
+      headers: {
+        'X-OneCore-Operation-Id': opId,
+      },
+      body: JSON.stringify({
+        projectId,
+        provider: {
+          providerId: 'agent-fail-trace-provider',
+          model: 'fail-model',
+        },
+        messages: [{ role: 'user', content: 'Analyze project' }],
+      }),
+    });
+    assert.equal(res.status, 502);
+    await flushAgentJournal();
+    const opEvents = readAgentJournal(5000).filter((e) => e.operationId === opId);
+    const terminalExec = [...opEvents]
+      .reverse()
+      .find((e) => e.trace?.stageId === 'agent-execution' && e.status === 'failed');
+    assert.ok(terminalExec);
+    assert.equal(getTrulyRunningEvents(opEvents).length, 0);
+    assert.doesNotMatch(JSON.stringify(opEvents), /superSecretBearer123456789/);
+  } finally {
+    await new Promise<void>((resolve, reject) =>
+      failServer.close((error) => (error ? reject(error) : resolve())),
+    );
+    await jsonReq(`/api/projects/${encodeURIComponent(projectId)}`, { method: 'DELETE' });
+    fs.rmSync(projectDir, { recursive: true, force: true });
+  }
+});
+
+test('agent journal SSE stream emits real-time frames with event ids and cleans up on abort', async () => {
+  const controller = new AbortController();
+  const streamResponse = await fetch(`${apiBaseUrl}/api/agent-journal/stream`, {
+    headers: {
+      Origin: new URL(apiBaseUrl).origin,
+      Authorization: `Bearer ${testApiToken}`,
+    },
+    signal: controller.signal,
+  });
+  assert.equal(streamResponse.status, 200);
+  assert.match(streamResponse.headers.get('content-type') ?? '', /text\/event-stream/);
+  const reader = streamResponse.body?.getReader();
+  assert.ok(reader);
+
+  const markerId = `sse-live-test-${Date.now()}`;
+  recordAgentEvent({
+    id: markerId,
+    operationId: `op-${markerId}`,
+    category: 'system',
+    level: 'info',
+    status: 'completed',
+    title: 'Live SSE delivery check',
+    summary: 'Verified real-time delivery',
+    source: 'integration-test',
+  });
+
+  const decoder = new TextDecoder();
+  let received = '';
+  const deadline = Date.now() + 3000;
+  while (Date.now() < deadline && !received.includes(markerId)) {
+    const chunk = await Promise.race([
+      reader.read(),
+      new Promise<{ done: boolean; value?: Uint8Array }>((_, reject) =>
+        setTimeout(() => reject(new Error('Timed out waiting for SSE journal event')), 2500),
+      ),
+    ]);
+    if (chunk.done) break;
+    if (chunk.value) received += decoder.decode(chunk.value, { stream: true });
+  }
+  controller.abort();
+  await reader.cancel().catch(() => undefined);
+  assert.match(received, new RegExp(`id: ${markerId}`));
+  assert.match(received, new RegExp(markerId));
+});
+
+test('journalTraceTree handles legacy events without trace or correlationId and never invents missing durations', () => {
+  const legacyEvents = [
+    {
+      id: 'legacy-1',
+      operationId: 'legacy-op-1',
+      timestamp: '2026-01-01T10:00:00.000Z',
+      category: 'system' as const,
+      level: 'info' as const,
+      status: 'completed' as const,
+      title: 'Legacy operation',
+      summary: 'Old log event without trace',
+      source: 'legacy-source',
+    },
+  ];
+  const trees = buildCorrelatedOperationTrees(legacyEvents);
+  assert.equal(trees.length, 1);
+  assert.equal(trees[0].durationMs, null);
+  assert.equal(trees[0].metrics.contextPrepMs, null);
+  assert.equal(trees[0].metrics.modelTotalMs, null);
+  assert.equal(trees[0].metrics.longestPauseMs, null);
+  assert.equal(formatTraceDuration(trees[0].metrics.contextPrepMs), 'неизвестно');
+});

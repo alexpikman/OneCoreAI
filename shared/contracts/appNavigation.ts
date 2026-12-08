@@ -360,6 +360,7 @@ export const NAV_GROUPS: NavigationGroup[] = [
           { id: 'sub-error-tasks', label: 'Рекомендации и задачи', icon: 'tasks', tab: 'error-registry', errorRegistrySection: 'tasks' },
         ],
       },
+      { id: 'debug-flow', label: 'Отладчик запросов', icon: 'bug', tab: 'debug-flow' },
     ],
   },
 ];

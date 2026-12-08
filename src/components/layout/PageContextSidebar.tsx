@@ -331,7 +331,7 @@ export const PageContextSidebar: React.FC<PageContextSidebarProps> = ({
           </>
         )}
 
-        {(activeTab === 'agent-journal' || activeTab === 'operations-log' || activeTab === 'error-log' || activeTab === 'memory' || activeTab === 'tasks-history' || activeTab === 'error-registry') && (
+        {(activeTab === 'agent-journal' || activeTab === 'operations-log' || activeTab === 'error-log' || activeTab === 'memory' || activeTab === 'tasks-history' || activeTab === 'error-registry' || activeTab === 'debug-flow') && (
           <>
             {activeTab === 'error-registry' && (
               <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 p-3 space-y-2">
