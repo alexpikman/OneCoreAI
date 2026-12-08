@@ -14,16 +14,14 @@ import {
 } from 'lucide-react';
 import {
   createDefaultNavigationLayout,
+  migrateNavigationLayout,
   validateNavigationLayout,
   type NavigationLayoutConfig,
   type NavigationLayoutGroup,
   type NavigationLayoutItem,
   type NavigationLayoutSubsection,
 } from '../../../shared/contracts/navigationLayout';
-import {
-  BUILTIN_NAVIGATION_ICON_IDS,
-  BUILTIN_NAVIGATION_REGISTRY,
-} from '../../../shared/contracts/componentRegistry';
+import { BUILTIN_NAVIGATION_ICON_IDS } from '../../../shared/contracts/componentRegistry';
 import {
   BUILTIN_PAGE_BLOCKS,
   createDefaultDashboardPageBlocks,
@@ -35,6 +33,7 @@ import { apiFetch } from '../../utils/apiFetch';
 
 interface ConfigurationApiResponse {
   ok?: boolean;
+  code?: string;
   error?: string;
   configuration?: {
     revision?: number;
@@ -68,6 +67,13 @@ interface RevisionHistoryEntry {
 
 type EditorTabId = 'structure' | 'blocks' | 'history';
 
+const CYRILLIC_TRANSLIT: Record<string, string> = {
+  а: 'a', б: 'b', в: 'v', г: 'g', д: 'd', е: 'e', ё: 'yo', ж: 'zh', з: 'z',
+  и: 'i', й: 'y', к: 'k', л: 'l', м: 'm', н: 'n', о: 'o', п: 'p', р: 'r',
+  с: 's', т: 't', у: 'u', ф: 'f', х: 'h', ц: 'ts', ч: 'ch', ш: 'sh', щ: 'sch',
+  ъ: '', ы: 'y', ь: '', э: 'e', ю: 'yu', я: 'ya',
+};
+
 function moveItemWithinGroup(
   groups: NavigationLayoutGroup[],
   groupId: string,
@@ -90,9 +96,10 @@ function getResponseError(payload: { error?: string } | null, fallback: string):
 }
 
 function slugifyId(prefix: string, raw: string, existingIds: Set<string>): string {
-  const normalized = raw
-    .trim()
-    .toLowerCase()
+  const transliterated = Array.from(raw.trim().toLowerCase())
+    .map((ch) => CYRILLIC_TRANSLIT[ch] ?? ch)
+    .join('');
+  const normalized = transliterated
     .replace(/[^a-z0-9_-]+/g, '-')
     .replace(/^-+|-+$/g, '')
     .slice(0, 32);
@@ -107,7 +114,11 @@ function slugifyId(prefix: string, raw: string, existingIds: Set<string>): strin
 
 function notifyNavigationUpdated(): void {
   window.dispatchEvent(new CustomEvent('onecore:navigation-updated'));
-  window.dispatchEvent(new Event('focus'));
+}
+
+function clampBlockLimit(value: number): number {
+  if (!Number.isFinite(value)) return 5;
+  return Math.max(1, Math.min(20, Math.round(value)));
 }
 
 const PORTABILITY_LABELS: Record<string, string> = {
@@ -118,9 +129,11 @@ const PORTABILITY_LABELS: Record<string, string> = {
 
 export const TemporaryNavigationEditor: React.FC = () => {
   const [layout, setLayout] = useState<NavigationLayoutConfig | null>(null);
+  const [savedLayoutSnapshot, setSavedLayoutSnapshot] = useState('');
   const [revision, setRevision] = useState(0);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [blockValidating, setBlockValidating] = useState(false);
   const [error, setError] = useState('');
   const [message, setMessage] = useState('');
   const [activeTab, setActiveTab] = useState<EditorTabId>('structure');
@@ -148,6 +161,34 @@ export const TemporaryNavigationEditor: React.FC = () => {
   // History state
   const [historyEntries, setHistoryEntries] = useState<RevisionHistoryEntry[]>([]);
   const [historyLoading, setHistoryLoading] = useState(false);
+
+  const isDirty = useMemo(
+    () => Boolean(layout && savedLayoutSnapshot && JSON.stringify(layout) !== savedLayoutSnapshot),
+    [layout, savedLayoutSnapshot],
+  );
+
+  const reconcileSelections = useCallback((nextLayout: NavigationLayoutConfig) => {
+    const validTargetGroups = nextLayout.groups.filter((g) => g.id !== 'chat-group');
+    setNewPageGroupId((currentGroupId) => {
+      if (validTargetGroups.some((g) => g.id === currentGroupId)) {
+        return currentGroupId;
+      }
+      setNewPageSubsectionId('');
+      return validTargetGroups[0]?.id ?? '';
+    });
+    setSelectedTargetPageId((currentTargetId) => {
+      if (!currentTargetId.startsWith('custom.')) return currentTargetId;
+      const customId = currentTargetId.slice('custom.'.length);
+      const exists = nextLayout.groups.some((g) =>
+        g.items.some((item) => item.id === customId && item.kind === 'custom'),
+      );
+      if (!exists) {
+        setBlockValidationNotice('');
+        return 'page.dashboard';
+      }
+      return currentTargetId;
+    });
+  }, []);
 
   const loadHistory = useCallback(async () => {
     setHistoryLoading(true);
@@ -178,15 +219,20 @@ export const TemporaryNavigationEditor: React.FC = () => {
       }
 
       const savedLayout = payload.configuration?.config?.navigation;
+      let resolvedLayout: NavigationLayoutConfig;
       if (savedLayout === undefined) {
-        setLayout(createDefaultNavigationLayout());
+        resolvedLayout = createDefaultNavigationLayout();
       } else {
-        const validation = validateNavigationLayout(savedLayout);
+        const migratedLayout = migrateNavigationLayout(savedLayout);
+        const validation = validateNavigationLayout(migratedLayout);
         if (!validation.valid) {
           throw new Error(validation.diagnostics.map((item) => item.message).join('; '));
         }
-        setLayout(savedLayout as NavigationLayoutConfig);
+        resolvedLayout = migratedLayout as NavigationLayoutConfig;
       }
+      setLayout(resolvedLayout);
+      setSavedLayoutSnapshot(JSON.stringify(resolvedLayout));
+      reconcileSelections(resolvedLayout);
       setRevision(payload.configuration?.revision ?? 0);
       void loadHistory();
     } catch (loadError) {
@@ -194,7 +240,7 @@ export const TemporaryNavigationEditor: React.FC = () => {
     } finally {
       setLoading(false);
     }
-  }, [loadHistory]);
+  }, [loadHistory, reconcileSelections]);
 
   useEffect(() => {
     void loadLayout();
@@ -206,6 +252,7 @@ export const TemporaryNavigationEditor: React.FC = () => {
         ? { ...current, groups: current.groups.map((group) => (group.id === groupId ? update(group) : group)) }
         : current,
     );
+    setError('');
     setMessage('');
   };
 
@@ -221,6 +268,7 @@ export const TemporaryNavigationEditor: React.FC = () => {
           }
         : current,
     );
+    setError('');
     setMessage('');
   };
 
@@ -240,6 +288,8 @@ export const TemporaryNavigationEditor: React.FC = () => {
     setLayout({ ...layout, groups: [...layout.groups, created] });
     setNewSectionLabel('');
     setNewPageGroupId(id);
+    setNewPageSubsectionId('');
+    setError('');
     setMessage(`Раздел «${created.label}» добавлен в черновик. Нажмите «Проверить и применить».`);
   };
 
@@ -252,10 +302,23 @@ export const TemporaryNavigationEditor: React.FC = () => {
       setError('Переместите встроенные пункты в другой раздел перед удалением пользовательского раздела.');
       return;
     }
+    const nextGroups = layout.groups.filter((g) => g.id !== groupId);
     setLayout({
       ...layout,
-      groups: layout.groups.filter((g) => g.id !== groupId),
+      groups: nextGroups,
     });
+    if (newPageGroupId === groupId) {
+      const fallbackGroup = nextGroups.find((g) => g.id !== 'chat-group');
+      setNewPageGroupId(fallbackGroup?.id ?? '');
+      setNewPageSubsectionId('');
+    }
+    if (
+      selectedTargetPageId.startsWith('custom.') &&
+      target.items.some((item) => `custom.${item.id}` === selectedTargetPageId)
+    ) {
+      setSelectedTargetPageId('page.dashboard');
+      setBlockValidationNotice('');
+    }
     setError('');
     setMessage(`Пользовательский раздел «${target.label}» удалён из черновика.`);
   };
@@ -277,31 +340,66 @@ export const TemporaryNavigationEditor: React.FC = () => {
       return { ...group, subsections: [...existing, nextSub] };
     });
     setNewSubsectionLabels((prev) => ({ ...prev, [groupId]: '' }));
+    setMessage(`Подраздел «${label.slice(0, 80)}» добавлен в черновик.`);
+  };
+
+  const updateSubsection = (
+    groupId: string,
+    subId: string,
+    updater: (sub: NavigationLayoutSubsection) => NavigationLayoutSubsection,
+  ) => {
+    updateGroup(groupId, (group) => ({
+      ...group,
+      subsections: (group.subsections ?? []).map((sub) => (sub.id === subId ? updater(sub) : sub)),
+    }));
+  };
+
+  const moveSubsection = (groupId: string, subId: string, direction: -1 | 1) => {
+    updateGroup(groupId, (group) => {
+      const subs = [...(group.subsections ?? [])];
+      const index = subs.findIndex((sub) => sub.id === subId);
+      const target = index + direction;
+      if (index < 0 || target < 0 || target >= subs.length) return group;
+      [subs[index], subs[target]] = [subs[target], subs[index]];
+      return {
+        ...group,
+        subsections: subs.map((sub, idx) => ({ ...sub, order: idx + 1 })),
+      };
+    });
   };
 
   const removeSubsection = (groupId: string, subId: string) => {
     if (!layout) return;
     updateGroup(groupId, (group) => ({
       ...group,
-      subsections: (group.subsections ?? []).filter((sub) => sub.id !== subId),
+      subsections: (group.subsections ?? [])
+        .filter((sub) => sub.id !== subId)
+        .map((sub, idx) => ({ ...sub, order: idx + 1 })),
       items: group.items.map((item) => {
         if (item.subsectionId !== subId) return item;
         const { subsectionId: _drop, ...rest } = item;
         return rest;
       }),
     }));
+    if (newPageGroupId === groupId && newPageSubsectionId === subId) {
+      setNewPageSubsectionId('');
+    }
+    setMessage('Подраздел удалён из черновика.');
   };
 
   const addCustomPage = () => {
     if (!layout || !newPageLabel.trim()) return;
     const existingItemIds = new Set(layout.groups.flatMap((g) => g.items.map((i) => i.id)));
     const pageItemId = slugifyId('page', newPageLabel, existingItemIds);
-    const targetGroup = layout.groups.find((g) => g.id === newPageGroupId) ?? layout.groups.find((g) => g.id !== 'chat-group');
+    const targetGroup =
+      layout.groups.find((g) => g.id === newPageGroupId && g.id !== 'chat-group') ??
+      layout.groups.find((g) => g.id !== 'chat-group');
     if (!targetGroup) return;
 
-    const validSubId = newPageSubsectionId && (targetGroup.subsections ?? []).some((s) => s.id === newPageSubsectionId)
-      ? newPageSubsectionId
-      : undefined;
+    const validSubId =
+      newPageSubsectionId && (targetGroup.subsections ?? []).some((s) => s.id === newPageSubsectionId)
+        ? newPageSubsectionId
+        : undefined;
 
     const newItem: NavigationLayoutItem = {
       id: pageItemId,
@@ -335,12 +433,15 @@ export const TemporaryNavigationEditor: React.FC = () => {
     }));
     setNewPageLabel('');
     setNewPageDescription('');
+    setNewPageSubsectionId('');
     setSelectedTargetPageId(`custom.${pageItemId}`);
+    setBlockValidationNotice('');
     setMessage(`Страница «${newItem.label}» добавлена в черновик.`);
   };
 
   const removeCustomPage = (itemId: string) => {
     if (!layout) return;
+    const targetItem = layout.groups.flatMap((g) => g.items).find((i) => i.id === itemId && i.kind === 'custom');
     setLayout({
       ...layout,
       groups: layout.groups.map((group) => ({
@@ -350,101 +451,39 @@ export const TemporaryNavigationEditor: React.FC = () => {
     });
     if (selectedTargetPageId === `custom.${itemId}`) {
       setSelectedTargetPageId('page.dashboard');
+      setBlockValidationNotice('');
     }
+    setError('');
+    setMessage(`Страница «${targetItem?.label ?? itemId}» удалена из черновика.`);
   };
 
-  const moveItemToGroup = async (itemId: string, targetGroupId: string) => {
+  const moveItemToGroup = (itemId: string, targetGroupId: string) => {
     if (!layout || saving) return;
     const sourceGroup = layout.groups.find((group) => group.items.some((item) => item.id === itemId));
     if (!sourceGroup || sourceGroup.id === targetGroupId) return;
+    if (sourceGroup.id === 'chat-group' || targetGroupId === 'chat-group') return;
 
-    const isBuiltInItem = BUILTIN_NAVIGATION_REGISTRY.some((item) => item.id === itemId);
     const sourceItem = sourceGroup.items.find((item) => item.id === itemId);
     const targetGroupObj = layout.groups.find((group) => group.id === targetGroupId);
     if (!sourceItem || !targetGroupObj) return;
 
-    // If custom section or custom item isn't yet persisted in Core, apply locally in draft first
-    const targetIsNewCustom = targetGroupObj.kind === 'custom' || sourceItem.kind === 'custom';
-    if (!isBuiltInItem || targetIsNewCustom) {
-      const { subsectionId: _drop, ...itemWithoutSub } = sourceItem;
-      setLayout({
-        ...layout,
-        groups: layout.groups.map((group) => {
-          if (group.id === sourceGroup.id) {
-            return { ...group, items: group.items.filter((item) => item.id !== itemId) };
-          }
-          if (group.id === targetGroupId) {
-            return { ...group, items: [...group.items, itemWithoutSub] };
-          }
-          return group;
-        }),
-      });
-      setMessage(`Пункт «${sourceItem.label}» перемещён в черновике в раздел «${targetGroupObj.label}». Нажмите «Проверить и применить».`);
-      return;
-    }
-
-    setSaving(true);
-    setError('');
-    setMessage('');
-    try {
-      const response = await apiFetch('/api/designer/navigation/move-item', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          itemId,
-          targetGroupId,
-          expectedRevision: String(revision),
-        }),
-      });
-      const payload = (await response.json()) as ConfigurationApiResponse & {
-        applied?: boolean;
-        revisionId?: string;
-        configuration?: {
-          revision?: number;
-          config?: { navigation?: unknown };
-        };
-      };
-      if (!response.ok || !payload.ok || !payload.applied || !payload.configuration) {
-        throw new Error(getResponseError(payload, 'Не удалось переместить пункт меню'));
-      }
-
-      const savedLayout = payload.configuration.config?.navigation;
-      if (savedLayout !== undefined) {
-        const validation = validateNavigationLayout(savedLayout);
-        if (!validation.valid) {
-          throw new Error(validation.diagnostics.map((item) => item.message).join('; '));
+    const { subsectionId: _drop, ...itemWithoutSub } = sourceItem;
+    setLayout({
+      ...layout,
+      groups: layout.groups.map((group) => {
+        if (group.id === sourceGroup.id) {
+          return { ...group, items: group.items.filter((item) => item.id !== itemId) };
         }
-        setLayout((current) => {
-          if (!current) return savedLayout as NavigationLayoutConfig;
-          const currentSource = current.groups.find((group) => group.items.some((item) => item.id === itemId));
-          const currentTarget = current.groups.find((group) => group.id === targetGroupId);
-          const currentItem = currentSource?.items.find((item) => item.id === itemId);
-          if (!currentSource || !currentTarget || !currentItem) return savedLayout as NavigationLayoutConfig;
-          const { subsectionId: _drop, ...cleanItem } = currentItem;
-          return {
-            ...current,
-            groups: current.groups.map((group) => {
-              if (group.id === currentSource.id) {
-                return { ...group, items: group.items.filter((item) => item.id !== itemId) };
-              }
-              if (group.id === currentTarget.id) {
-                return { ...group, items: [...group.items, cleanItem] };
-              }
-              return group;
-            }),
-          };
-        });
-      }
-      const nextRevision = payload.configuration.revision ?? (Number(payload.revisionId) || revision + 1);
-      setRevision(nextRevision);
-      setMessage(`Пункт перемещён. Ревизия ${nextRevision}.`);
-      notifyNavigationUpdated();
-      void loadHistory();
-    } catch (moveError) {
-      setError(moveError instanceof Error ? moveError.message : 'Не удалось переместить пункт меню');
-    } finally {
-      setSaving(false);
-    }
+        if (group.id === targetGroupId) {
+          return { ...group, items: [...group.items, itemWithoutSub] };
+        }
+        return group;
+      }),
+    });
+    setError('');
+    setMessage(
+      `Пункт «${sourceItem.label}» перемещён в черновике в раздел «${targetGroupObj.label}». Нажмите «Проверить и применить».`,
+    );
   };
 
   const moveGroup = (groupId: string, direction: -1 | 1) => {
@@ -457,6 +496,7 @@ export const TemporaryNavigationEditor: React.FC = () => {
       [groups[index], groups[target]] = [groups[target], groups[index]];
       return { ...current, groups };
     });
+    setError('');
     setMessage('');
   };
 
@@ -516,6 +556,7 @@ export const TemporaryNavigationEditor: React.FC = () => {
         },
       });
     }
+    setError('');
     setMessage('');
   };
 
@@ -528,7 +569,8 @@ export const TemporaryNavigationEditor: React.FC = () => {
   }, [selectedBlockDef]);
 
   const validateAndAddBlock = async () => {
-    if (!layout || !selectedBlockDef) return;
+    if (!layout || !selectedBlockDef || blockValidating) return;
+    setBlockValidating(true);
     setBlockValidationNotice('');
     setError('');
     try {
@@ -571,6 +613,8 @@ export const TemporaryNavigationEditor: React.FC = () => {
       setMessage(`Блок «${selectedBlockDef.title}» добавлен на страницу в черновике.`);
     } catch (err) {
       setBlockValidationNotice(err instanceof Error ? err.message : 'Ошибка проверки блока');
+    } finally {
+      setBlockValidating(false);
     }
   };
 
@@ -614,10 +658,25 @@ export const TemporaryNavigationEditor: React.FC = () => {
         body: JSON.stringify({ draft: draftPayload.draft }),
       });
       const applyPayload = (await applyResponse.json()) as ConfigurationApiResponse;
+      if (applyResponse.status === 403 && applyPayload?.code === 'approval_required') {
+        setMessage('Применение изменений отменено пользователем.');
+        return;
+      }
+      if (applyResponse.status === 409) {
+        throw new Error('Конфигурация изменилась на сервере. Нажмите «Загрузить», чтобы обновить черновик.');
+      }
       if (!applyResponse.ok || !applyPayload.ok || !applyPayload.configuration) {
         throw new Error(getResponseError(applyPayload, 'Не удалось применить конфигурацию меню'));
       }
 
+      const appliedNav = applyPayload.configuration.config?.navigation;
+      if (appliedNav && validateNavigationLayout(appliedNav).valid) {
+        const syncedLayout = appliedNav as NavigationLayoutConfig;
+        setLayout(syncedLayout);
+        setSavedLayoutSnapshot(JSON.stringify(syncedLayout));
+      } else {
+        setSavedLayoutSnapshot(JSON.stringify(layout));
+      }
       const nextRev = applyPayload.configuration.revision ?? revision + 1;
       setRevision(nextRev);
       setMessage(`Конфигурация применена. Ревизия ${nextRev}.`);
@@ -646,11 +705,29 @@ export const TemporaryNavigationEditor: React.FC = () => {
         }),
       });
       const payload = (await response.json()) as ConfigurationApiResponse;
+      if (response.status === 403 && payload?.code === 'approval_required') {
+        setMessage('Восстановление ревизии отменено пользователем.');
+        return;
+      }
+      if (response.status === 409) {
+        throw new Error('Конфигурация изменилась на сервере. Нажмите «Загрузить», чтобы обновить ревизию.');
+      }
       if (!response.ok || !payload.ok || !payload.configuration) {
         throw new Error(getResponseError(payload, 'Не удалось восстановить ревизию'));
       }
       const restoredNav = payload.configuration.config?.navigation;
-      setLayout(restoredNav ? (restoredNav as NavigationLayoutConfig) : createDefaultNavigationLayout());
+      let nextLayout: NavigationLayoutConfig;
+      if (restoredNav === undefined) {
+        nextLayout = createDefaultNavigationLayout();
+      } else {
+        const migrated = migrateNavigationLayout(restoredNav);
+        nextLayout = validateNavigationLayout(migrated).valid
+          ? (migrated as NavigationLayoutConfig)
+          : createDefaultNavigationLayout();
+      }
+      setLayout(nextLayout);
+      setSavedLayoutSnapshot(JSON.stringify(nextLayout));
+      reconcileSelections(nextLayout);
       const nextRev = payload.configuration.revision ?? revision + 1;
       setRevision(nextRev);
       setMessage(`Восстановлена конфигурация из ревизии ${targetRevision}. Создана ревизия ${nextRev}.`);
@@ -672,6 +749,11 @@ export const TemporaryNavigationEditor: React.FC = () => {
           <div className="flex flex-wrap items-center gap-2">
             <h2 className="text-base font-semibold text-zinc-900 dark:text-zinc-100">Временный редактор структуры меню</h2>
             <span className="rounded-md border border-amber-300 px-2 py-0.5 text-[10px] font-medium text-amber-800 dark:border-amber-800 dark:text-amber-300">Временный инструмент</span>
+            {isDirty && (
+              <span className="rounded-md border border-blue-300 bg-blue-50 px-2 py-0.5 text-[10px] font-medium text-blue-700 dark:border-blue-800 dark:bg-blue-950/40 dark:text-blue-300">
+                Есть неприменённые изменения
+              </span>
+            )}
           </div>
           <p className="mt-1 text-xs text-zinc-600 dark:text-zinc-400">
             Управляйте 4-уровневой структурой (раздел → подраздел → страница → блоки), создавайте пользовательские разделы и страницы и проверяйте переносимость блоков до применения в ядро.
@@ -754,6 +836,12 @@ export const TemporaryNavigationEditor: React.FC = () => {
                 <input
                   value={newSectionLabel}
                   onChange={(e) => setNewSectionLabel(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && newSectionLabel.trim()) {
+                      e.preventDefault();
+                      addCustomSection();
+                    }
+                  }}
                   placeholder="Название раздела…"
                   maxLength={80}
                   className="h-8 min-w-[140px] flex-1 rounded-md border border-zinc-200 bg-transparent px-2 text-xs text-zinc-800 dark:border-zinc-700 dark:text-zinc-100"
@@ -788,6 +876,12 @@ export const TemporaryNavigationEditor: React.FC = () => {
                 <input
                   value={newPageLabel}
                   onChange={(e) => setNewPageLabel(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && newPageLabel.trim()) {
+                      e.preventDefault();
+                      addCustomPage();
+                    }
+                  }}
                   placeholder="Название страницы…"
                   maxLength={80}
                   className="h-8 rounded-md border border-zinc-200 bg-transparent px-2 text-xs text-zinc-800 dark:border-zinc-700 dark:text-zinc-100"
@@ -830,6 +924,12 @@ export const TemporaryNavigationEditor: React.FC = () => {
                 <input
                   value={newPageDescription}
                   onChange={(e) => setNewPageDescription(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && newPageLabel.trim()) {
+                      e.preventDefault();
+                      addCustomPage();
+                    }
+                  }}
                   placeholder="Назначение страницы (опционально)…"
                   maxLength={300}
                   className="h-8 flex-1 rounded-md border border-zinc-200 bg-transparent px-2 text-xs text-zinc-800 dark:border-zinc-700 dark:text-zinc-100"
@@ -877,11 +977,25 @@ export const TemporaryNavigationEditor: React.FC = () => {
                     >
                       {BUILTIN_NAVIGATION_ICON_IDS.map((iconId) => <option key={iconId} value={iconId}>{iconId}</option>)}
                     </select>
+                    {group.id !== 'chat-group' && (
+                      <label className="inline-flex shrink-0 items-center gap-1.5 px-1 text-[11px] text-zinc-600 dark:text-zinc-400">
+                        <input
+                          type="checkbox"
+                          checked={group.visible !== false}
+                          onChange={(event) =>
+                            updateGroup(group.id, (current) => ({ ...current, visible: event.target.checked }))
+                          }
+                          className="h-3.5 w-3.5 accent-blue-600"
+                        />
+                        Видим
+                      </label>
+                    )}
                     {group.kind === 'custom' && (
                       <button
                         type="button"
                         onClick={() => removeCustomSection(group.id)}
                         title="Удалить пользовательский раздел"
+                        aria-label={`Удалить раздел ${group.label}`}
                         className="inline-flex h-8 items-center gap-1 rounded-md border border-rose-200 px-2 text-[11px] text-rose-600 hover:bg-rose-50 dark:border-rose-900 dark:text-rose-400"
                       >
                         <Trash2 className="h-3.5 w-3.5" />
@@ -898,6 +1012,12 @@ export const TemporaryNavigationEditor: React.FC = () => {
                           <input
                             value={newSubsectionLabels[group.id] ?? ''}
                             onChange={(e) => setNewSubsectionLabels((prev) => ({ ...prev, [group.id]: e.target.value }))}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter' && (newSubsectionLabels[group.id] ?? '').trim()) {
+                                e.preventDefault();
+                                addSubsection(group.id);
+                              }
+                            }}
                             placeholder="Новый подраздел…"
                             maxLength={80}
                             className="h-7 w-40 rounded border border-zinc-200 bg-white px-2 text-[11px] dark:border-zinc-700 dark:bg-zinc-950"
@@ -914,22 +1034,65 @@ export const TemporaryNavigationEditor: React.FC = () => {
                         </div>
                       </div>
                       {subsections.length > 0 && (
-                        <div className="flex flex-wrap gap-1.5">
-                          {subsections.map((sub) => (
-                            <span
+                        <div className="space-y-1.5">
+                          {subsections.map((sub, subIndex) => (
+                            <div
                               key={sub.id}
-                              className="inline-flex items-center gap-1.5 rounded-md border border-zinc-200 bg-white px-2 py-0.5 text-[11px] text-zinc-700 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-300"
+                              className="flex flex-wrap items-center gap-1.5 rounded-md border border-zinc-200 bg-white px-2 py-1 text-[11px] text-zinc-700 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-300"
                             >
-                              <span>{sub.label}</span>
+                              <button
+                                type="button"
+                                aria-label={`Переместить подраздел ${sub.label} вверх`}
+                                title="Выше"
+                                disabled={subIndex === 0}
+                                onClick={() => moveSubsection(group.id, sub.id, -1)}
+                                className="rounded p-0.5 text-zinc-500 hover:bg-zinc-100 disabled:opacity-30 dark:hover:bg-zinc-800"
+                              >
+                                <ArrowUp className="h-3 w-3" />
+                              </button>
+                              <button
+                                type="button"
+                                aria-label={`Переместить подраздел ${sub.label} вниз`}
+                                title="Ниже"
+                                disabled={subIndex === subsections.length - 1}
+                                onClick={() => moveSubsection(group.id, sub.id, 1)}
+                                className="rounded p-0.5 text-zinc-500 hover:bg-zinc-100 disabled:opacity-30 dark:hover:bg-zinc-800"
+                              >
+                                <ArrowDown className="h-3 w-3" />
+                              </button>
+                              <input
+                                aria-label={`Название подраздела ${sub.id}`}
+                                value={sub.label}
+                                maxLength={80}
+                                onChange={(e) =>
+                                  updateSubsection(group.id, sub.id, (curr) => ({ ...curr, label: e.target.value }))
+                                }
+                                className="h-6 min-w-[120px] flex-1 rounded border border-zinc-200 bg-transparent px-1.5 text-[11px] dark:border-zinc-700"
+                              />
+                              <label className="inline-flex shrink-0 items-center gap-1 text-[10px] text-zinc-500 dark:text-zinc-400">
+                                <input
+                                  type="checkbox"
+                                  checked={sub.visible !== false}
+                                  onChange={(e) =>
+                                    updateSubsection(group.id, sub.id, (curr) => ({
+                                      ...curr,
+                                      visible: e.target.checked,
+                                    }))
+                                  }
+                                  className="h-3 w-3 accent-blue-600"
+                                />
+                                Видим
+                              </label>
                               <button
                                 type="button"
                                 onClick={() => removeSubsection(group.id, sub.id)}
                                 title="Удалить подраздел"
-                                className="text-zinc-400 hover:text-rose-600"
+                                aria-label={`Удалить подраздел ${sub.label}`}
+                                className="rounded p-0.5 text-zinc-400 hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-950/30"
                               >
-                                ×
+                                <Trash2 className="h-3 w-3" />
                               </button>
-                            </span>
+                            </div>
                           ))}
                         </div>
                       )}
@@ -938,76 +1101,147 @@ export const TemporaryNavigationEditor: React.FC = () => {
 
                   <div className="space-y-2">
                     {group.items.map((item, itemIndex) => (
-                      <div key={item.id} className="flex flex-wrap items-center gap-2 rounded-md border border-zinc-100 px-2 py-2 dark:border-zinc-800/80">
-                        <div className="flex shrink-0 items-center gap-0.5">
-                          <button type="button" aria-label={`Переместить пункт ${item.label} вверх`} title="Вверх" disabled={itemIndex === 0} onClick={() => setLayout((current) => current ? { ...current, groups: moveItemWithinGroup(current.groups, group.id, item.id, -1) } : current)} className="rounded p-1 text-zinc-500 hover:bg-zinc-100 disabled:opacity-30 dark:hover:bg-zinc-800"><ArrowUp className="h-3 w-3" /></button>
-                          <button type="button" aria-label={`Переместить пункт ${item.label} вниз`} title="Вниз" disabled={itemIndex === group.items.length - 1} onClick={() => setLayout((current) => current ? { ...current, groups: moveItemWithinGroup(current.groups, group.id, item.id, 1) } : current)} className="rounded p-1 text-zinc-500 hover:bg-zinc-100 disabled:opacity-30 dark:hover:bg-zinc-800"><ArrowDown className="h-3 w-3" /></button>
-                        </div>
-                        <input
-                          aria-label={`Название пункта ${item.id}`}
-                          value={item.label}
-                          maxLength={80}
-                          onChange={(event) => updateItem(item.id, (current) => ({ ...current, label: event.target.value }))}
-                          className="h-8 min-w-[140px] flex-1 rounded-md border border-zinc-200 bg-transparent px-2 text-xs text-zinc-800 dark:border-zinc-700 dark:text-zinc-100"
-                        />
-                        {item.kind === 'custom' && (
-                          <span className="rounded border border-blue-200 px-1.5 py-0.5 text-[10px] text-blue-700 dark:border-blue-900 dark:text-blue-300">
-                            Своя страница
-                          </span>
-                        )}
-                        <select
-                          aria-label={`Иконка пункта ${item.label}`}
-                          value={item.icon}
-                          onChange={(event) => updateItem(item.id, (current) => ({ ...current, icon: event.target.value }))}
-                          className="h-8 max-w-32 rounded-md border border-zinc-200 bg-white px-2 text-[11px] dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200"
-                        >
-                          {BUILTIN_NAVIGATION_ICON_IDS.map((iconId) => <option key={iconId} value={iconId}>{iconId}</option>)}
-                        </select>
-                        {subsections.length > 0 && (
+                      <div key={item.id} className="space-y-1.5 rounded-md border border-zinc-100 px-2 py-2 dark:border-zinc-800/80">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <div className="flex shrink-0 items-center gap-0.5">
+                            <button
+                              type="button"
+                              aria-label={`Переместить пункт ${item.label} вверх`}
+                              title="Вверх"
+                              disabled={itemIndex === 0}
+                              onClick={() => {
+                                setLayout((current) =>
+                                  current ? { ...current, groups: moveItemWithinGroup(current.groups, group.id, item.id, -1) } : current,
+                                );
+                                setError('');
+                                setMessage('');
+                              }}
+                              className="rounded p-1 text-zinc-500 hover:bg-zinc-100 disabled:opacity-30 dark:hover:bg-zinc-800"
+                            >
+                              <ArrowUp className="h-3 w-3" />
+                            </button>
+                            <button
+                              type="button"
+                              aria-label={`Переместить пункт ${item.label} вниз`}
+                              title="Вниз"
+                              disabled={itemIndex === group.items.length - 1}
+                              onClick={() => {
+                                setLayout((current) =>
+                                  current ? { ...current, groups: moveItemWithinGroup(current.groups, group.id, item.id, 1) } : current,
+                                );
+                                setError('');
+                                setMessage('');
+                              }}
+                              className="rounded p-1 text-zinc-500 hover:bg-zinc-100 disabled:opacity-30 dark:hover:bg-zinc-800"
+                            >
+                              <ArrowDown className="h-3 w-3" />
+                            </button>
+                          </div>
+                          <input
+                            aria-label={`Название пункта ${item.id}`}
+                            value={item.label}
+                            maxLength={80}
+                            onChange={(event) => updateItem(item.id, (current) => ({ ...current, label: event.target.value }))}
+                            className="h-8 min-w-[140px] flex-1 rounded-md border border-zinc-200 bg-transparent px-2 text-xs text-zinc-800 dark:border-zinc-700 dark:text-zinc-100"
+                          />
+                          {item.kind === 'custom' && (
+                            <span className="rounded border border-blue-200 px-1.5 py-0.5 text-[10px] text-blue-700 dark:border-blue-900 dark:text-blue-300">
+                              Своя страница
+                            </span>
+                          )}
                           <select
-                            aria-label={`Подраздел пункта ${item.label}`}
-                            value={item.subsectionId ?? ''}
-                            onChange={(event) => {
-                              const nextSubId = event.target.value;
-                              updateItem(item.id, (current) => {
-                                if (!nextSubId) {
-                                  const { subsectionId: _drop, ...rest } = current;
-                                  return rest;
-                                }
-                                return { ...current, subsectionId: nextSubId };
-                              });
-                            }}
-                            className="h-8 max-w-36 rounded-md border border-zinc-200 bg-white px-2 text-[11px] dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200"
+                            aria-label={`Иконка пункта ${item.label}`}
+                            value={item.icon}
+                            onChange={(event) => updateItem(item.id, (current) => ({ ...current, icon: event.target.value }))}
+                            className="h-8 max-w-32 rounded-md border border-zinc-200 bg-white px-2 text-[11px] dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200"
                           >
-                            <option value="">Без подраздела</option>
-                            {subsections.map((sub) => (
-                              <option key={sub.id} value={sub.id}>{sub.label}</option>
-                            ))}
+                            {BUILTIN_NAVIGATION_ICON_IDS.map((iconId) => <option key={iconId} value={iconId}>{iconId}</option>)}
                           </select>
-                        )}
-                        <select
-                          aria-label={`Группа пункта ${item.label}`}
-                          value={group.id === 'chat-group' ? '' : group.id}
-                          disabled={saving || group.id === 'chat-group'}
-                          onChange={(event) => void moveItemToGroup(item.id, event.target.value)}
-                          className="h-8 max-w-36 rounded-md border border-zinc-200 bg-white px-2 text-[11px] dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200 disabled:opacity-50"
-                        >
-                          {group.id === 'chat-group' && <option value="" disabled>Чат (недоступно)</option>}
-                          {layout.groups.filter((targetGroup) => targetGroup.id !== 'chat-group').map((targetGroup) => <option key={targetGroup.id} value={targetGroup.id}>{targetGroup.label}</option>)}
-                        </select>
-                        <label className="inline-flex shrink-0 items-center gap-1.5 px-1 text-[11px] text-zinc-600 dark:text-zinc-400">
-                          <input type="checkbox" checked={item.visible} onChange={(event) => updateItem(item.id, (current) => ({ ...current, visible: event.target.checked }))} className="h-3.5 w-3.5 accent-blue-600" />
-                          Видим
-                        </label>
-                        {item.kind === 'custom' && (
-                          <button
-                            type="button"
-                            onClick={() => removeCustomPage(item.id)}
-                            title="Удалить пользовательскую страницу"
-                            className="rounded p-1 text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/30"
+                          {subsections.length > 0 && (
+                            <select
+                              aria-label={`Подраздел пункта ${item.label}`}
+                              value={item.subsectionId ?? ''}
+                              onChange={(event) => {
+                                const nextSubId = event.target.value;
+                                updateItem(item.id, (current) => {
+                                  if (!nextSubId) {
+                                    const { subsectionId: _drop, ...rest } = current;
+                                    return rest;
+                                  }
+                                  return { ...current, subsectionId: nextSubId };
+                                });
+                              }}
+                              className="h-8 max-w-36 rounded-md border border-zinc-200 bg-white px-2 text-[11px] dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200"
+                            >
+                              <option value="">Без подраздела</option>
+                              {subsections.map((sub) => (
+                                <option key={sub.id} value={sub.id}>{sub.label}</option>
+                              ))}
+                            </select>
+                          )}
+                          <select
+                            aria-label={`Группа пункта ${item.label}`}
+                            value={group.id === 'chat-group' ? '' : group.id}
+                            disabled={saving || group.id === 'chat-group'}
+                            onChange={(event) => moveItemToGroup(item.id, event.target.value)}
+                            className="h-8 max-w-36 rounded-md border border-zinc-200 bg-white px-2 text-[11px] dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200 disabled:opacity-50"
                           >
-                            <Trash2 className="h-3.5 w-3.5" />
-                          </button>
+                            {group.id === 'chat-group' && <option value="" disabled>Чат (недоступно)</option>}
+                            {layout.groups.filter((targetGroup) => targetGroup.id !== 'chat-group').map((targetGroup) => <option key={targetGroup.id} value={targetGroup.id}>{targetGroup.label}</option>)}
+                          </select>
+                          <label className="inline-flex shrink-0 items-center gap-1.5 px-1 text-[11px] text-zinc-600 dark:text-zinc-400">
+                            <input type="checkbox" checked={item.visible} onChange={(event) => updateItem(item.id, (current) => ({ ...current, visible: event.target.checked }))} className="h-3.5 w-3.5 accent-blue-600" />
+                            Видим
+                          </label>
+                          {item.kind === 'custom' && (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setSelectedTargetPageId(`custom.${item.id}`);
+                                  setBlockValidationNotice('');
+                                  setActiveTab('blocks');
+                                }}
+                                title="Настроить блоки этой страницы"
+                                className="inline-flex h-7 items-center gap-1 rounded border border-zinc-200 bg-white px-2 text-[11px] font-medium text-zinc-700 hover:bg-zinc-100 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200"
+                              >
+                                <Blocks className="h-3 w-3 text-blue-600" />
+                                Блоки ({item.customPage?.blocks?.length ?? 0})
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => removeCustomPage(item.id)}
+                                title="Удалить пользовательскую страницу"
+                                aria-label={`Удалить страницу ${item.label}`}
+                                className="rounded p-1 text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/30"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </button>
+                            </>
+                          )}
+                        </div>
+                        {item.kind === 'custom' && (
+                          <div className="pl-12">
+                            <input
+                              aria-label={`Описание страницы ${item.label}`}
+                              value={item.customPage?.description ?? ''}
+                              maxLength={300}
+                              onChange={(event) => {
+                                const description = event.target.value;
+                                updateItem(item.id, (current) => {
+                                  const blocks = current.customPage?.blocks ?? [];
+                                  return {
+                                    ...current,
+                                    customPage: description.trim()
+                                      ? { blocks, description }
+                                      : { blocks },
+                                  };
+                                });
+                              }}
+                              placeholder="Назначение страницы (опционально)…"
+                              className="h-7 w-full rounded border border-zinc-200/80 bg-transparent px-2 text-[11px] text-zinc-600 dark:border-zinc-800 dark:text-zinc-300"
+                            />
+                          </div>
                         )}
                       </div>
                     ))}
@@ -1069,10 +1303,11 @@ export const TemporaryNavigationEditor: React.FC = () => {
                   <button
                     type="button"
                     onClick={() => void validateAndAddBlock()}
-                    className="inline-flex h-8 shrink-0 items-center gap-1 rounded-md bg-blue-600 px-3 text-xs font-medium text-white hover:bg-blue-700"
+                    disabled={blockValidating}
+                    className="inline-flex h-8 shrink-0 items-center gap-1 rounded-md bg-blue-600 px-3 text-xs font-medium text-white hover:bg-blue-700 disabled:opacity-50"
                   >
                     <Plus className="h-3.5 w-3.5" />
-                    Добавить
+                    {blockValidating ? 'Проверка…' : 'Добавить'}
                   </button>
                 </div>
               </div>
@@ -1109,21 +1344,39 @@ export const TemporaryNavigationEditor: React.FC = () => {
           </div>
 
           <div className="rounded-lg border border-zinc-200 bg-white/80 p-3 space-y-2.5 dark:border-zinc-800 dark:bg-zinc-950/40">
-            <h3 className="text-xs font-semibold text-zinc-800 dark:text-zinc-200">
-              Размещённые блоки на странице ({activeTargetBlocks.length})
-            </h3>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="text-xs font-semibold text-zinc-800 dark:text-zinc-200">
+                Размещённые блоки на странице ({activeTargetBlocks.length})
+              </h3>
+              {selectedTargetPageId === 'page.dashboard' && layout.pageBlocks?.['page.dashboard'] && (
+                <button
+                  type="button"
+                  onClick={() => updateTargetBlocks(() => createDefaultDashboardPageBlocks())}
+                  className="inline-flex h-7 items-center gap-1 rounded border border-zinc-200 bg-white px-2 text-[11px] text-zinc-600 hover:bg-zinc-100 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-300"
+                >
+                  <RotateCcw className="h-3 w-3" />
+                  Сбросить блоки Дашборда
+                </button>
+              )}
+            </div>
             {activeTargetBlocks.length === 0 ? (
               <p className="text-xs text-zinc-500">На выбранной странице нет настраиваемых блоков.</p>
             ) : (
               <div className="space-y-2">
                 {activeTargetBlocks.map((placement, index) => {
                   const def = getPageBlockDefinition(placement.blockId);
+                  const configShape = placement.config ?? def?.defaultConfig ?? {};
+                  const effectiveMode = placement.instanceMode ?? def?.defaultInstanceMode ?? 'shared-data';
+                  const supportsMultipleModes = (def?.allowedInstanceModes.length ?? 0) > 1;
+                  const showInstanceConfig =
+                    effectiveMode === 'independent' || placement.blockId === 'block.workspace-banner';
                   return (
                     <div key={placement.instanceId} className="rounded-md border border-zinc-200/80 p-2.5 space-y-2 dark:border-zinc-800">
                       <div className="flex flex-wrap items-center gap-2">
                         <div className="flex items-center gap-0.5">
                           <button
                             type="button"
+                            aria-label="Переместить блок вверх"
                             disabled={index === 0}
                             onClick={() => updateTargetBlocks((curr) => {
                               const next = [...curr];
@@ -1136,6 +1389,7 @@ export const TemporaryNavigationEditor: React.FC = () => {
                           </button>
                           <button
                             type="button"
+                            aria-label="Переместить блок вниз"
                             disabled={index === activeTargetBlocks.length - 1}
                             onClick={() => updateTargetBlocks((curr) => {
                               const next = [...curr];
@@ -1148,6 +1402,7 @@ export const TemporaryNavigationEditor: React.FC = () => {
                           </button>
                         </div>
                         <input
+                          aria-label={`Заголовок блока ${placement.instanceId}`}
                           value={placement.title ?? def?.title ?? placement.blockId}
                           maxLength={100}
                           onChange={(e) => updateTargetBlocks((curr) =>
@@ -1155,10 +1410,39 @@ export const TemporaryNavigationEditor: React.FC = () => {
                           )}
                           className="h-7 min-w-[150px] flex-1 rounded border border-zinc-200 bg-transparent px-2 text-xs dark:border-zinc-700"
                         />
-                        <span className="rounded bg-zinc-100 px-1.5 py-0.5 text-[10px] text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300">
-                          {placement.instanceMode ?? def?.defaultInstanceMode ?? 'shared-data'}
-                        </span>
+                        {supportsMultipleModes ? (
+                          <select
+                            aria-label={`Режим экземпляра ${placement.instanceId}`}
+                            value={effectiveMode}
+                            onChange={(e) => {
+                              const nextMode = e.target.value as PageBlockInstanceMode;
+                              updateTargetBlocks((curr) =>
+                                curr.map((b) =>
+                                  b.instanceId === placement.instanceId
+                                    ? {
+                                        ...b,
+                                        instanceMode: nextMode,
+                                        ...(nextMode === 'independent' && !b.config && def?.defaultConfig
+                                          ? { config: { ...def.defaultConfig } }
+                                          : {}),
+                                      }
+                                    : b,
+                                ),
+                              );
+                            }}
+                            className="h-7 rounded border border-zinc-200 bg-white px-1.5 text-[11px] dark:border-zinc-700 dark:bg-zinc-900"
+                          >
+                            {def!.allowedInstanceModes.map((mode) => (
+                              <option key={mode} value={mode}>{mode}</option>
+                            ))}
+                          </select>
+                        ) : (
+                          <span className="rounded bg-zinc-100 px-1.5 py-0.5 text-[10px] text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300">
+                            {effectiveMode}
+                          </span>
+                        )}
                         <select
+                          aria-label={`Ширина блока ${placement.instanceId}`}
                           value={placement.span ?? def?.defaultSpan ?? 2}
                           onChange={(e) => updateTargetBlocks((curr) =>
                             curr.map((b) => (b.instanceId === placement.instanceId ? { ...b, span: Number(e.target.value) as 1 | 2 | 3 } : b)),
@@ -1183,40 +1467,45 @@ export const TemporaryNavigationEditor: React.FC = () => {
                           type="button"
                           onClick={() => updateTargetBlocks((curr) => curr.filter((b) => b.instanceId !== placement.instanceId))}
                           title="Удалить блок со страницы"
+                          aria-label={`Удалить блок ${placement.title ?? def?.title ?? placement.blockId}`}
                           className="rounded p-1 text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/30"
                         >
                           <Trash2 className="h-3.5 w-3.5" />
                         </button>
                       </div>
 
-                      {(placement.instanceMode === 'independent' || placement.blockId === 'block.workspace-banner') && (
-                        <div className="grid grid-cols-1 gap-2 pt-1 border-t border-zinc-200/60 sm:grid-cols-2 dark:border-zinc-800">
-                          {'heading' in (placement.config ?? def?.defaultConfig ?? {}) && (
+                      {showInstanceConfig && (
+                        <div className="flex flex-wrap items-center gap-2 pt-1.5 border-t border-zinc-200/60 dark:border-zinc-800">
+                          {'heading' in configShape && (
                             <input
+                              aria-label="Заголовок экземпляра"
                               value={String(placement.config?.heading ?? def?.defaultConfig?.heading ?? '')}
+                              maxLength={120}
                               onChange={(e) => updateTargetBlocks((curr) =>
                                 curr.map((b) => (b.instanceId === placement.instanceId
                                   ? { ...b, config: { ...(b.config ?? {}), heading: e.target.value } }
                                   : b)),
                               )}
                               placeholder="Заголовок экземпляра"
-                              className="h-7 rounded border border-zinc-200 bg-transparent px-2 text-[11px] dark:border-zinc-700"
+                              className="h-7 min-w-[160px] flex-1 rounded border border-zinc-200 bg-transparent px-2 text-[11px] dark:border-zinc-700"
                             />
                           )}
-                          {'body' in (placement.config ?? def?.defaultConfig ?? {}) && (
+                          {'body' in configShape && (
                             <input
+                              aria-label="Текст памятки экземпляра"
                               value={String(placement.config?.body ?? def?.defaultConfig?.body ?? '')}
+                              maxLength={500}
                               onChange={(e) => updateTargetBlocks((curr) =>
                                 curr.map((b) => (b.instanceId === placement.instanceId
                                   ? { ...b, config: { ...(b.config ?? {}), body: e.target.value } }
                                   : b)),
                               )}
                               placeholder="Текст памятки экземпляра"
-                              className="h-7 rounded border border-zinc-200 bg-transparent px-2 text-[11px] dark:border-zinc-700"
+                              className="h-7 min-w-[200px] flex-1 rounded border border-zinc-200 bg-transparent px-2 text-[11px] dark:border-zinc-700"
                             />
                           )}
-                          {'limit' in (placement.config ?? def?.defaultConfig ?? {}) && (
-                            <label className="inline-flex items-center gap-1.5 text-[11px] text-zinc-600">
+                          {'limit' in configShape && (
+                            <label className="inline-flex items-center gap-1.5 text-[11px] text-zinc-600 dark:text-zinc-400">
                               Лимит:
                               <input
                                 type="number"
@@ -1225,11 +1514,41 @@ export const TemporaryNavigationEditor: React.FC = () => {
                                 value={Number(placement.config?.limit ?? def?.defaultConfig?.limit ?? 5)}
                                 onChange={(e) => updateTargetBlocks((curr) =>
                                   curr.map((b) => (b.instanceId === placement.instanceId
-                                    ? { ...b, config: { ...(b.config ?? {}), limit: Number(e.target.value) || 5 } }
+                                    ? { ...b, config: { ...(b.config ?? {}), limit: clampBlockLimit(Number(e.target.value)) } }
                                     : b)),
                                 )}
                                 className="h-7 w-16 rounded border border-zinc-200 bg-transparent px-2 text-[11px] dark:border-zinc-700"
                               />
+                            </label>
+                          )}
+                          {'onlyErrors' in configShape && (
+                            <label className="inline-flex items-center gap-1.5 text-[11px] text-zinc-600 dark:text-zinc-400">
+                              <input
+                                type="checkbox"
+                                checked={Boolean(placement.config?.onlyErrors ?? def?.defaultConfig?.onlyErrors ?? false)}
+                                onChange={(e) => updateTargetBlocks((curr) =>
+                                  curr.map((b) => (b.instanceId === placement.instanceId
+                                    ? { ...b, config: { ...(b.config ?? {}), onlyErrors: e.target.checked } }
+                                    : b)),
+                                )}
+                                className="h-3.5 w-3.5 accent-blue-600"
+                              />
+                              Только ошибки
+                            </label>
+                          )}
+                          {'showCompleted' in configShape && (
+                            <label className="inline-flex items-center gap-1.5 text-[11px] text-zinc-600 dark:text-zinc-400">
+                              <input
+                                type="checkbox"
+                                checked={Boolean(placement.config?.showCompleted ?? def?.defaultConfig?.showCompleted ?? false)}
+                                onChange={(e) => updateTargetBlocks((curr) =>
+                                  curr.map((b) => (b.instanceId === placement.instanceId
+                                    ? { ...b, config: { ...(b.config ?? {}), showCompleted: e.target.checked } }
+                                    : b)),
+                                )}
+                                className="h-3.5 w-3.5 accent-blue-600"
+                              />
+                              Показывать выполненные
                             </label>
                           )}
                         </div>
@@ -1250,25 +1569,47 @@ export const TemporaryNavigationEditor: React.FC = () => {
           ) : historyEntries.length === 0 ? (
             <p className="text-xs text-zinc-500">Сохранённых прошлых ревизий пока нет. После первого применения конфигурации они появятся здесь.</p>
           ) : (
-            historyEntries.map((entry) => (
-              <div key={entry.revision} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-zinc-200 bg-white/80 px-3 py-2 text-xs dark:border-zinc-800 dark:bg-zinc-950/40">
-                <div>
-                  <span className="font-semibold text-zinc-800 dark:text-zinc-200">Ревизия #{entry.revision}</span>
-                  {entry.createdAt && (
-                    <span className="ml-2 text-[11px] text-zinc-500">{new Date(entry.createdAt).toLocaleString('ru-RU')}</span>
-                  )}
+            historyEntries.map((entry) => {
+              const nav = entry.config?.navigation;
+              const groupsCount = Array.isArray(nav?.groups) ? nav.groups.length : 0;
+              const customPagesCount = Array.isArray(nav?.groups)
+                ? nav.groups.reduce(
+                    (sum, grp) => sum + grp.items.filter((item) => item.kind === 'custom').length,
+                    0,
+                  )
+                : 0;
+              return (
+                <div key={entry.revision} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-zinc-200 bg-white/80 px-3 py-2 text-xs dark:border-zinc-800 dark:bg-zinc-950/40">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-semibold text-zinc-800 dark:text-zinc-200">Ревизия #{entry.revision}</span>
+                    {entry.revision === revision && (
+                      <span className="rounded border border-emerald-300 bg-emerald-50 px-1.5 py-0.5 text-[10px] font-medium text-emerald-700 dark:border-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-300">
+                        Текущая
+                      </span>
+                    )}
+                    {nav ? (
+                      <span className="text-[11px] text-zinc-500">
+                        Разделов: {groupsCount} · Своих страниц: {customPagesCount}
+                      </span>
+                    ) : (
+                      <span className="text-[11px] text-zinc-500">Конфигурация без макета меню</span>
+                    )}
+                    {entry.createdAt && (
+                      <span className="text-[11px] text-zinc-500">{new Date(entry.createdAt).toLocaleString('ru-RU')}</span>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    disabled={saving || entry.revision === revision}
+                    onClick={() => void restoreRevision(entry.revision)}
+                    className="inline-flex h-7 items-center gap-1 rounded-md border border-zinc-300 bg-white px-2.5 text-[11px] font-medium text-zinc-700 hover:bg-zinc-100 disabled:opacity-40 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200"
+                  >
+                    <RotateCcw className="h-3 w-3" />
+                    Восстановить
+                  </button>
                 </div>
-                <button
-                  type="button"
-                  disabled={saving || entry.revision === revision}
-                  onClick={() => void restoreRevision(entry.revision)}
-                  className="inline-flex h-7 items-center gap-1 rounded-md border border-zinc-300 bg-white px-2.5 text-[11px] font-medium text-zinc-700 hover:bg-zinc-100 disabled:opacity-40 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200"
-                >
-                  <RotateCcw className="h-3 w-3" />
-                  Восстановить
-                </button>
-              </div>
-            ))
+              );
+            })
           )}
         </div>
       )}

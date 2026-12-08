@@ -5147,6 +5147,191 @@ test('active navigation group follows the immutable GitHub and SSH target IDs af
   assert.equal(getActiveNavigationGroup('settings', 'ssh-github', groups, 'ssh-keys'), 'Remote access');
 });
 
+test('filterDisabledModuleNavigationGroups preserves empty custom sections when modules are disabled', () => {
+  const customEmptyGroup = {
+    id: 'section-analytics',
+    label: 'Аналитика',
+    icon: 'folder',
+    kind: 'custom' as const,
+    items: [],
+  };
+  const builtinGroup = {
+    id: 'knowledge',
+    label: 'Знания',
+    icon: 'book',
+    items: [
+      { id: 'skills', label: 'Навыки', icon: 'sparkles', tab: 'skills' as const },
+    ],
+  };
+
+  const filtered = filterDisabledModuleNavigationGroups(
+    [builtinGroup, customEmptyGroup],
+    new Set(['skills']),
+  );
+
+  assert.equal(filtered.length, 1);
+  assert.equal(filtered[0].id, 'section-analytics');
+  assert.equal(filtered[0].kind, 'custom');
+  assert.deepEqual(filtered[0].items, []);
+});
+
+test('menu editor 4-level layout, protected item moves, block portability validation and revision restore work through Configuration Engine', async () => {
+  const scope = { type: 'project' as const, projectId: `designer-menu-editor-${crypto.randomUUID()}` };
+  const scopeKey = crypto.createHash('sha256').update(scope.projectId).digest('hex');
+  const storageRoot = path.join(tempOneCoreHome, 'SETTINGS', 'designer-configurations');
+
+  try {
+    const initialLayout = sharedCreateDefaultNavigationLayout();
+    const initialDraft = await jsonReq<{ ok: boolean; draft: unknown; navigationValidation: { valid: boolean } }>(
+      '/api/designer/configuration/drafts',
+      {
+        method: 'POST',
+        body: JSON.stringify({ scope, changes: { navigation: initialLayout } }),
+      },
+    );
+    assert.equal(initialDraft.status, 200);
+    assert.equal(initialDraft.data.navigationValidation.valid, true);
+
+    const firstApply = await jsonReqApproved<{ ok: boolean; configuration: { revision: number } }>(
+      '/api/designer/configuration/apply',
+      'configuration.apply',
+      'designer-configuration',
+      {
+        method: 'POST',
+        body: JSON.stringify({ draft: initialDraft.data.draft }),
+      },
+    );
+    assert.equal(firstApply.status, 200);
+    assert.equal(firstApply.data.configuration.revision, 1);
+
+    const modifiedLayout = structuredClone(initialLayout);
+    const contextGroup = modifiedLayout.groups.find((g) => g.id === 'context');
+    assert.ok(contextGroup);
+    const projectsItem = contextGroup.items.find((i) => i.id === 'projects');
+    assert.ok(projectsItem);
+    contextGroup.items = contextGroup.items.filter((i) => i.id !== 'projects');
+
+    modifiedLayout.groups.push({
+      id: 'section-custom-ops',
+      label: 'Операции',
+      icon: 'folder',
+      kind: 'custom',
+      visible: true,
+      subsections: [{ id: 'sub-reports', label: 'Отчёты', visible: true, order: 1 }],
+      items: [
+        { ...projectsItem },
+        {
+          id: 'page-ops-overview',
+          label: 'Сводка операций',
+          icon: 'files',
+          visible: true,
+          kind: 'custom',
+          subsectionId: 'sub-reports',
+          customPage: {
+            description: 'Пользовательская страница с блоками',
+            blocks: [
+              {
+                instanceId: 'blk-ops-banner',
+                blockId: 'block.workspace-banner',
+                visible: true,
+                order: 1,
+                span: 2,
+                instanceMode: 'independent',
+                config: { heading: 'Регламент', body: 'Ежедневная проверка' },
+              },
+            ],
+          },
+        },
+      ],
+    });
+    modifiedLayout.pageBlocks = {
+      'page.dashboard': [
+        {
+          instanceId: 'dash-recent-ops',
+          blockId: 'block.recent-operations',
+          visible: true,
+          order: 1,
+          span: 2,
+          instanceMode: 'independent',
+          config: { limit: 10, onlyErrors: true },
+        },
+      ],
+    };
+
+    const secondDraft = await jsonReq<{ ok: boolean; draft: unknown; navigationValidation: { valid: boolean } }>(
+      '/api/designer/configuration/drafts',
+      {
+        method: 'POST',
+        body: JSON.stringify({ scope, changes: { navigation: modifiedLayout } }),
+      },
+    );
+    assert.equal(secondDraft.status, 200);
+    assert.equal(secondDraft.data.navigationValidation.valid, true);
+
+    const secondApply = await jsonReqApproved<{ ok: boolean; configuration: { revision: number } }>(
+      '/api/designer/configuration/apply',
+      'configuration.apply',
+      'designer-configuration',
+      {
+        method: 'POST',
+        body: JSON.stringify({ draft: secondDraft.data.draft }),
+      },
+    );
+    assert.equal(secondApply.status, 200);
+    assert.equal(secondApply.data.configuration.revision, 2);
+
+    const protectedBlockCheck = await jsonReq<{ ok: boolean; validation: { allowed: boolean; code?: string } }>(
+      '/api/designer/blocks/validate-move',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          blockId: 'block.recent-operations',
+          targetPageId: 'page.workstation',
+          instanceMode: 'independent',
+          existingPlacements: [],
+        }),
+      },
+    );
+    assert.equal(protectedBlockCheck.status, 200);
+    assert.equal(protectedBlockCheck.data.validation.allowed, false);
+    assert.equal(protectedBlockCheck.data.validation.code, 'protected-target-page');
+
+    const allowedCustomBlockCheck = await jsonReq<{ ok: boolean; validation: { allowed: boolean } }>(
+      '/api/designer/blocks/validate-move',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          blockId: 'block.active-tasks',
+          targetPageId: 'custom.page-ops-overview',
+          instanceMode: 'independent',
+          existingPlacements: [],
+        }),
+      },
+    );
+    assert.equal(allowedCustomBlockCheck.status, 200);
+    assert.equal(allowedCustomBlockCheck.data.validation.allowed, true);
+
+    const restored = await jsonReqApproved<{ ok: boolean; configuration: { revision: number; config: { navigation: { groups: Array<{ id: string }> } } } }>(
+      '/api/designer/configuration/restore',
+      'configuration.apply',
+      'designer-configuration-restore',
+      {
+        method: 'POST',
+        body: JSON.stringify({ scope, targetRevision: 1, expectedCurrentRevision: 2 }),
+      },
+    );
+    assert.equal(restored.status, 200);
+    assert.equal(restored.data.configuration.revision, 3);
+    assert.equal(
+      restored.data.configuration.config.navigation.groups.some((g) => g.id === 'section-custom-ops'),
+      false,
+    );
+  } finally {
+    fs.rmSync(path.join(storageRoot, 'current', `${scopeKey}.json`), { force: true });
+    fs.rmSync(path.join(storageRoot, 'history', scopeKey), { recursive: true, force: true });
+  }
+});
+
 
 test('appearance tokens validate typography, geometry, opacity and both color schemes', () => {
   assert.equal(validateAppearanceTokens(DEFAULT_APPEARANCE_TOKENS).valid, true);

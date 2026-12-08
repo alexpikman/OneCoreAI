@@ -69,7 +69,7 @@ export const NavigationGroupPopup: React.FC<NavigationGroupPopupProps> = ({
   const [position, setPosition] = useState<{ left: number; top: number }>({ left: 280, top: 80 });
 
   useLayoutEffect(() => {
-    if (!group || items.length === 0) return;
+    if (!group || (items.length === 0 && group.kind !== 'custom')) return;
 
     const updatePosition = () => {
       const viewportWidth = typeof window !== 'undefined' ? window.innerWidth : 1280;

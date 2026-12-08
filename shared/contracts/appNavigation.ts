@@ -426,7 +426,7 @@ export function filterDisabledModuleNavigationGroups(
   const result: NavigationGroup[] = [];
   for (const group of groups) {
     const items = group.items.filter((item) => !disabledNavIds.has(item.id));
-    if (items.length > 0) {
+    if (items.length > 0 || group.kind === 'custom') {
       result.push({ ...group, items });
     }
   }
