@@ -436,7 +436,7 @@ export function createApiApp(
       return { title: 'Отправить изменения в GitHub', details };
     }
 
-    const localModelLoadMatch = req.path.match(/^\\/api\\/models\\/local\\/([^/]+)\\/load$/);
+    const localModelLoadMatch = req.path.match(/^\/api\/models\/local\/([^/]+)\/load$/);
     if (localModelLoadMatch && req.method === 'POST') {
       return {
         title: 'Загрузить GGUF-модель и запустить llama-server',
