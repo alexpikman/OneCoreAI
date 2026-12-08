@@ -150,6 +150,11 @@ export interface AgentJournalEvent {
   correlationId?: string;
 }
 export type UiStylePreset = 'cline-vscode' | 'mica-windows' | 'cyber-terminal' | 'lavender' | 'sage' | 'warm-sand';
+export interface PageHeaderStyle {
+  color: string;
+  size: 'sm' | 'md' | 'lg';
+  textTransform: 'uppercase' | 'capitalize' | 'none';
+}
 export type OperationsLogViewId = 'all' | 'errors' | 'warnings' | 'execution' | 'trace' | 'permissions';
 
 export type AgentMode = 'plan' | 'act';
@@ -861,6 +866,7 @@ export interface PersistedAppSettings {
   tokenBudget?: TokenBudgetSettings;
   theme: 'dark' | 'light';
   uiStyle: UiStylePreset;
+  pageHeaderStyle?: PageHeaderStyle;
   settingsSection: SettingsSectionId;
   appNavigationWidth: number;
   chatVisibility: ChatVisibilitySettings;
