@@ -1,8 +1,10 @@
 import React from 'react';
 import { Loader2, Save } from 'lucide-react';
+import { getActiveNavigationGroupId, isNavigationItemActive } from '../../data/appNavigation';
 import { useOneCoreStore } from '../../store/useOneCoreStore';
 import { getUiTokens } from '../../utils/uiStyle';
 import { PAGE_CONTAINER_CLASS } from './pageLayout';
+import { DesignerNavigationContext, useDesignerNavigationGroups } from './DesignerNavigationContext';
 import { PageSubNavigation } from './PageSubNavigation';
 
 export interface PageHeaderAction {
@@ -24,6 +26,15 @@ interface PageHeaderProps {
   showSubNavigation?: boolean;
 }
 
+function replaceHeaderHeading(children: React.ReactNode, title: string): React.ReactNode {
+  return React.Children.map(children, (child) => {
+    if (!React.isValidElement<{ children?: React.ReactNode }>(child)) return child;
+    if (child.type === 'h1') return React.cloneElement(child, undefined, title);
+    if (!('children' in child.props)) return child;
+    return React.cloneElement(child, undefined, replaceHeaderHeading(child.props.children, title));
+  });
+}
+
 /**
  * Shared page header and action controls.
  * The header remains outside the page's scrolling content.
@@ -33,6 +44,40 @@ export const PageHeader: React.FC<PageHeaderProps> = ({ children, actions = [], 
   const settingsSaveStatus = useOneCoreStore((state) => state.settingsSaveStatus);
   const settingsError = useOneCoreStore((state) => state.settingsError);
   const saveSettings = useOneCoreStore((state) => state.saveSettings);
+  const activeTab = useOneCoreStore((state) => state.activeTab);
+  const settingsSection = useOneCoreStore((state) => state.settingsSection);
+  const sshGithubSection = useOneCoreStore((state) => state.sshGithubSection);
+  const aiSettingsCategory = useOneCoreStore((state) => state.aiSettingsCategory);
+  const toolsHooksSection = useOneCoreStore((state) => state.toolsHooksSection);
+  const ggufHubTab = useOneCoreStore((state) => state.ggufHubTab);
+  const navigationGroups = useDesignerNavigationGroups();
+  const activeGroupId = getActiveNavigationGroupId(
+    activeTab,
+    settingsSection,
+    navigationGroups,
+    sshGithubSection,
+    aiSettingsCategory,
+    toolsHooksSection,
+    ggufHubTab,
+  );
+  const activeGroup = navigationGroups.find((group) => group.id === activeGroupId);
+  const activeItem = activeGroup?.items.find((item) =>
+    isNavigationItemActive(
+      item,
+      activeTab,
+      settingsSection,
+      sshGithubSection,
+      aiSettingsCategory,
+      toolsHooksSection,
+      ggufHubTab,
+    ),
+  );
+  const navigationTitle = activeGroup && activeItem
+    ? `${activeGroup.label} | ${activeItem.label}`
+    : null;
+  const headerChildren = navigationTitle
+    ? replaceHeaderHeading(children, navigationTitle)
+    : children;
   const pageSurface = getUiTokens(uiStyle).pageSurface;
 
   const headerActions: PageHeaderAction[] = [
@@ -53,7 +98,7 @@ export const PageHeader: React.FC<PageHeaderProps> = ({ children, actions = [], 
   return (
     <header className={`sticky top-0 z-30 w-full shrink-0 ${pageSurface}`}>
       <div className={`${PAGE_CONTAINER_CLASS} flex h-12 min-w-0 items-center justify-between gap-4 ${showSubNavigation ? '' : 'border-b border-zinc-200 dark:border-zinc-800'}`}>
-        <div className="min-w-0 flex-1 overflow-hidden [&_h1]:truncate [&_h1]:whitespace-nowrap">{children}</div>
+        <div className="min-w-0 flex-1 overflow-hidden [&_h1]:truncate [&_h1]:whitespace-nowrap">{headerChildren}</div>
         {(status || headerActions.length > 0) && (
             <div className="flex min-w-0 max-w-[48%] shrink-0 flex-nowrap items-center justify-end gap-2 overflow-hidden">
               {status && (
