@@ -18,6 +18,8 @@ import {
   type DiscoveredModuleInventoryEntry,
   type ModuleManagerOptions,
   type ModuleManagerResult,
+  type ModuleUninstallOptions,
+  type ModuleUninstallResult,
 } from './moduleManager';
 import { ModuleRegistry } from './moduleRegistry';
 import {
@@ -231,6 +233,7 @@ function persistModuleEnabledFallback(modulesDir: string, moduleId: string, enab
 export async function setModuleEnabledAndReload(
   moduleId: string,
   enabled: boolean,
+  cleanup?: ModuleUninstallOptions,
 ): Promise<{ ok: true; snapshot: ReturnType<typeof getModuleSystemSnapshot> }> {
   if (!current) {
     throw new Error('Модульная система ещё не инициализирована.');
@@ -239,7 +242,7 @@ export async function setModuleEnabledAndReload(
   const previousEntry = current.manager.getInventory().find((item) => item.manifest.id === moduleId);
   const previousEnabled = previousEntry ? previousEntry.enabled : !enabled;
 
-  current.manager.setModuleEnabled(moduleId, enabled);
+  current.manager.setModuleEnabled(moduleId, enabled, cleanup);
 
   const rollbackToPrevious = async () => {
     try {
@@ -286,9 +289,34 @@ export async function setModuleEnabledAndReload(
   return { ok: true, snapshot: getModuleSystemSnapshot() };
 }
 
+export async function uninstallModuleAndReload(
+  moduleId: string,
+  options: ModuleUninstallOptions = {},
+): Promise<{
+  ok: true;
+  uninstallResult: ModuleUninstallResult;
+  snapshot: ReturnType<typeof getModuleSystemSnapshot>;
+}> {
+  if (!current) {
+    throw new Error('Модульная система ещё не инициализирована.');
+  }
+  const savedOptions = current.options;
+  const uninstallResult = current.manager.uninstallModule(moduleId, options);
+  await initModuleSystem(savedOptions);
+  return {
+    ok: true,
+    uninstallResult,
+    snapshot: getModuleSystemSnapshot(),
+  };
+}
+
 export function isBuiltinModuleActive(moduleId: string): boolean {
   if (!current) return true;
-  return current.registry.isModuleActive(moduleId);
+  const rec = current.registry.getModule(moduleId);
+  if (rec && rec.status === 'disabled') return false;
+  const inv = current.manager.getInventory().find((item) => item.manifest.id === moduleId);
+  if (inv && inv.enabled === false) return false;
+  return true;
 }
 
 export function getBuiltinModuleServices(moduleId: string): BuiltinCoreServices | undefined {

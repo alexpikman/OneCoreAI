@@ -47,11 +47,27 @@ export type NavigationSubItem = {
   errorRegistrySection?: ErrorRegistrySectionId;
 };
 
+import type { PageBlockPlacement } from './pageBlocks';
+
+export type NavigationSubsection = {
+  id: string;
+  label: string;
+  icon?: string;
+  visible?: boolean;
+  order?: number;
+};
+
 export type NavigationItem = {
   id: string;
   label: string;
   icon: string;
   tab: AppTab;
+  kind?: 'builtin' | 'custom' | 'module';
+  subsectionId?: string;
+  customPage?: {
+    description?: string;
+    blocks: PageBlockPlacement[];
+  };
   section?: SettingsSectionId;
   providerCategory?: AiProviderCategory;
   ggufTab?: GgufHubTabId;
@@ -65,7 +81,9 @@ export type NavigationGroup = {
   id: string;
   label: string;
   icon: string;
+  kind?: 'builtin' | 'custom' | 'module';
   description?: string;
+  subsections?: NavigationSubsection[];
   items: NavigationItem[];
 };
 
@@ -88,6 +106,10 @@ export const NAV_GROUPS: NavigationGroup[] = [
         label: 'Проекты',
         icon: 'folder',
         tab: 'projects',
+        subItems: [
+          { id: 'sub-projects-list', label: 'Список проектов', icon: 'folder', tab: 'projects', projectsSection: 'list' },
+          { id: 'sub-projects-tools', label: 'Разрешённые инструменты', icon: 'tool', tab: 'projects', projectsSection: 'allowed-tools' },
+        ],
       },
       { id: 'tasks', label: 'Задачи', icon: 'tasks', tab: 'tasks' },
       { id: 'processes', label: 'Процессы', icon: 'workflow', tab: 'processes' },
@@ -369,6 +391,29 @@ export const BUILTIN_MODULE_NAV_BINDINGS: ReadonlyArray<{ moduleId: string; navI
   { moduleId: 'terminal', navId: 'terminal' },
   { moduleId: 'browser', navId: 'browser' },
   { moduleId: 'notes', navId: 'notes' },
+  { moduleId: 'context', navId: 'projects' },
+  { moduleId: 'context', navId: 'tasks' },
+  { moduleId: 'context', navId: 'processes' },
+  { moduleId: 'context', navId: 'files' },
+  { moduleId: 'context', navId: 'project-history' },
+  { moduleId: 'context', navId: 'memory' },
+  { moduleId: 'knowledge', navId: 'skills' },
+  { moduleId: 'knowledge', navId: 'instructions' },
+  { moduleId: 'knowledge', navId: 'intelligence-library' },
+  { moduleId: 'knowledge', navId: 'directories' },
+  { moduleId: 'agents', navId: 'agent-roles' },
+  { moduleId: 'agents', navId: 'subagents-delegation' },
+  { moduleId: 'agents', navId: 'one-core-construct' },
+  { moduleId: 'logs', navId: 'operations-log' },
+  { moduleId: 'logs', navId: 'tasks-history' },
+  { moduleId: 'logs', navId: 'error-registry' },
+  { moduleId: 'logs', navId: 'debug-flow' },
+  { moduleId: 'models-providers', navId: 'provider-local' },
+  { moduleId: 'models-providers', navId: 'llama-settings' },
+  { moduleId: 'models-providers', navId: 'voice-providers' },
+  { moduleId: 'models-providers', navId: 'llama-gguf' },
+  { moduleId: 'models-providers', navId: 'llama-models' },
+  { moduleId: 'models-providers', navId: 'voice-models' },
 ];
 
 export function filterDisabledModuleNavigationGroups(
@@ -396,6 +441,7 @@ export function getActiveNavigationGroupId(
   aiSettingsCategory?: AiProviderCategory,
   toolsHooksSection?: ToolsHooksSectionId,
   ggufHubTab: GgufHubTabId = 'search',
+  activeCustomPageId?: string | null,
 ): string | null {
   if (activeTab === 'workstation') {
     const chatGroup = groups.find((group) => group.items.some((item) => item.tab === 'workstation'));
@@ -403,7 +449,7 @@ export function getActiveNavigationGroupId(
   }
   const activeGroup = groups.find((group) =>
     group.items.some((item) =>
-      isNavigationItemActive(item, activeTab, settingsSection, sshGithubSection, aiSettingsCategory, toolsHooksSection, ggufHubTab),
+      isNavigationItemActive(item, activeTab, settingsSection, sshGithubSection, aiSettingsCategory, toolsHooksSection, ggufHubTab, activeCustomPageId),
     ),
   );
   if (activeGroup) return activeGroup.id;
@@ -419,6 +465,7 @@ export function getActiveNavigationGroup(
   aiSettingsCategory?: AiProviderCategory,
   toolsHooksSection?: ToolsHooksSectionId,
   ggufHubTab: GgufHubTabId = 'search',
+  activeCustomPageId?: string | null,
 ): string {
   if (activeTab === 'workstation') {
     const chatGroup = groups.find((group) => group.items.some((item) => item.tab === 'workstation'));
@@ -426,7 +473,7 @@ export function getActiveNavigationGroup(
   }
   const activeGroup = groups.find((group) =>
     group.items.some((item) =>
-      isNavigationItemActive(item, activeTab, settingsSection, sshGithubSection, aiSettingsCategory, toolsHooksSection, ggufHubTab),
+      isNavigationItemActive(item, activeTab, settingsSection, sshGithubSection, aiSettingsCategory, toolsHooksSection, ggufHubTab, activeCustomPageId),
     ),
   );
   if (activeGroup) return activeGroup.label;
@@ -442,7 +489,11 @@ export function isNavigationItemActive(
   _aiSettingsCategory?: AiProviderCategory,
   _toolsHooksSection?: ToolsHooksSectionId,
   _ggufHubTab: GgufHubTabId = 'search',
+  activeCustomPageId?: string | null,
 ): boolean {
+  if (activeTab === 'custom-page' && item.kind === 'custom') {
+    return activeCustomPageId ? item.id === activeCustomPageId : true;
+  }
   if (item.id === 'skills' && activeTab === 'models' && settingsSection === 'skills-memory') {
     return true;
   }

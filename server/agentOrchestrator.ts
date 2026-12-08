@@ -39,7 +39,9 @@ import { recordTokenUsage } from './tokenHistory';
 import {
   executeRegisteredBuiltinModuleTool,
   getActiveBuiltinAgentTools,
+  getModuleSystemSnapshot,
   hasRegisteredBuiltinModuleTool,
+  isBuiltinModuleActive,
   isReadOnlyBuiltinModuleTool,
 } from './module-system';
 import {
@@ -230,7 +232,10 @@ function buildTools(options: {
 }): AgentTool[] {
   const { projectId, knowledgeRoot, mode, authorityMode, permissions } = options;
   const tools: AgentTool[] = [];
-  const hasProject = Boolean(projectId);
+  const contextModuleActive = isBuiltinModuleActive('builtin.context');
+  const knowledgeModuleActive = isBuiltinModuleActive('builtin.knowledge');
+  const agentsModuleActive = isBuiltinModuleActive('builtin.agents');
+  const hasProject = Boolean(projectId) && contextModuleActive;
   const isGodOrPro = authorityMode === 'god' || authorityMode === 'god-pro';
   const canReadProject =
     hasProject &&
@@ -291,7 +296,7 @@ function buildTools(options: {
     });
   }
 
-  if (knowledgeRoot) {
+  if (knowledgeRoot && knowledgeModuleActive) {
     tools.push(
       {
         type: 'function',
@@ -462,8 +467,9 @@ function buildTools(options: {
   }
 
   const canUseSubagents =
-    authorityMode === 'god-pro' ||
-    (permissions.subagentExec !== 'deny' && (isGodOrPro || mode === 'act'));
+    agentsModuleActive &&
+    (authorityMode === 'god-pro' ||
+      (permissions.subagentExec !== 'deny' && (isGodOrPro || mode === 'act')));
 
   if (canUseSubagents) {
     tools.push(
@@ -3015,6 +3021,12 @@ export async function executeGeneralAgentTask(input: {
     ...(settingsManifest?.settings.tokenBudget ?? {}),
     ...(input.tokenBudget ?? {}),
   });
+  const activeModuleIds = getModuleSystemSnapshot().modules
+    .filter((mod) => mod.enabled && mod.status === 'active')
+    .map((mod) => mod.id);
+  const contextModuleActive = isBuiltinModuleActive('builtin.context');
+  const knowledgeModuleActive = isBuiltinModuleActive('builtin.knowledge');
+  const agentsModuleActive = isBuiltinModuleActive('builtin.agents');
   const sysContextDurationMs = Math.max(0, Date.now() - sysContextStartedAt);
   emitTrace(
     {
@@ -3025,7 +3037,7 @@ export async function executeGeneralAgentTask(input: {
       stepKind: 'context-system',
       providerId: input.providerId,
       modelId: model,
-      outputSummary: `Полномочия: ${authorityMode}; режим: ${mode}; окно: ${configuredContextSize} токенов`,
+      outputSummary: `Полномочия: ${authorityMode}; режим: ${mode}; окно: ${configuredContextSize} токенов${activeModuleIds.length ? `; модули: ${activeModuleIds.join(', ')}` : ''}`,
     },
     'completed',
     'Системный контекст и правила разрешений подготовлены',
@@ -3225,23 +3237,25 @@ export async function executeGeneralAgentTask(input: {
   );
   const initialContext = input.provisionedContext
     ? { context: input.provisionedContext.context, readFiles: [] as string[] }
-    : readInitialProjectContext(projectId, input.signal, bypassProjectGate, initialContextMaxChars, projectListedFiles);
+    : contextModuleActive
+      ? readInitialProjectContext(projectId, input.signal, bypassProjectGate, initialContextMaxChars, projectListedFiles)
+      : { context: 'Модуль контекста проектов (builtin.context) отключён.', readFiles: [] as string[] };
   const contextBudget = input.provisionedContext
     ? { remainingChars: Math.max(0, input.provisionedContext.maxTotalChars - input.provisionedContext.initialChars) }
     : undefined;
-  const knowledgeCatalog = input.knowledgeRoot
+  const knowledgeCatalog = input.knowledgeRoot && knowledgeModuleActive
     ? listKnowledgeDocuments(input.knowledgeRoot).filter((document) => document.status === 'approved')
     : [];
   initialContext.readFiles.forEach((file) => readFiles.add(file));
 
   const subagentExecutionGuidance =
-    mode === 'act' && (authorityMode === 'god-pro' || permissions.subagentExec !== 'deny')
+    agentsModuleActive && mode === 'act' && (authorityMode === 'god-pro' || permissions.subagentExec !== 'deny')
       ? '\n\n## Автоматическое выполнение и создание файлов\nНикогда не выводи код в ответ с просьбой к пользователю создать файл вручную. Для точечного изменения существующих или больших файлов предпочитай edit_project_file (oldText -> newText) вместо полной перезаписи. Когда требуется создать или полностью перезаписать файл с кодом либо выполнить промежуточную подзадачу, используй write_project_file напрямую или создай файлового субагента через create_custom_subagent (allowedCapabilities: ["list_files", "read_file", "write_file"], readOnly: false), поручи ему задачу через delegate_subagent_task и дождись фактического сохранения файла на диске в реальном времени. Не утверждай, что файл создан или изменён, пока инструмент не подтвердил запись через Verification Gate. Ошибку записи называй ошибкой; если операция ожидает подтверждения, сообщай об ожидании, а не об успехе.'
       : '';
 
   const projectDiscoveryGuidance =
-    projectId
-      ? mode === 'act' && (authorityMode === 'god-pro' || permissions.subagentExec !== 'deny')
+    projectId && contextModuleActive
+      ? agentsModuleActive && mode === 'act' && (authorityMode === 'god-pro' || permissions.subagentExec !== 'deny')
         ? '\n\n## Обязательное обнаружение проекта перед чтением исходников\nНачальный контекст содержит только проверенный список путей. Для незнакомой области проекта сначала создай read-only субагента-исследователя с capabilities ["list_files", "search_code", "read_file"] и поручением вернуть компактный file manifest: релевантные пути, причины выбора, связи импортов/вызовов и пробелы контекста. Делегируй ему поиск; не передавай ему задачу реализации. После результата самостоятельно прочитай только файлы, необходимые для критериев задачи. Если делегирование недоступно или не удалось, используй list_project_files/search_project_code и продолжай без массового чтения.'
         : '\n\n## Обнаружение проекта\nНачальный контекст содержит только список проверенных путей, а не содержимое исходников. Перед чтением определи минимальный набор файлов через list_project_files и search_project_code. Читай только релевантные файлы. Не имитируй делегирование: если субагентные инструменты недоступны в текущем режиме, выполняй точечное обнаружение самостоятельно.'
       : '';
@@ -3256,7 +3270,7 @@ export async function executeGeneralAgentTask(input: {
           : '\n\n## Режим: STANDARD PLAN (Безопасный)\nДоступны только инструменты чтения и исследования (read-only). Не утверждай о внесении изменений.';
 
   const customSubagentsNotice =
-    subagentsPool.length > 0
+    agentsModuleActive && subagentsPool.length > 0
       ? `\n\nДоступные кастомные субагенты: ${JSON.stringify(subagentsPool.map(({ id, name, purpose, allowedCapabilities, readOnly }) => ({ id, name, purpose, allowedCapabilities, readOnly })))}`
       : '';
 

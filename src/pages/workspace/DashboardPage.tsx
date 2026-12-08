@@ -24,6 +24,8 @@ import {
 import { PageContent } from '../../components/layout/PageContent';
 import { PageHeader } from '../../components/layout/PageHeader';
 import { PageLayout } from '../../components/layout/StandardPageLayout';
+import { PageBlockGrid } from '../../components/blocks/PageBlockRenderer';
+import { useDesignerNavigationLayout } from '../../components/layout/DesignerNavigationContext';
 import { apiFetch } from '../../utils/apiFetch';
 import { createDefaultDashboardCards, validateDashboardLayout, type DashboardLayoutConfig } from '../../data/dashboardLayout';
 
@@ -161,6 +163,7 @@ const DashboardCard: React.FC<DashboardCardProps> = ({
 
 export const DashboardPage: React.FC = () => {
   const [dashboardLayout, setDashboardLayout] = useState<DashboardLayoutConfig>(defaultDashboardLayout);
+  const { pageBlocks } = useDesignerNavigationLayout();
 
   useEffect(() => {
     const controller = new AbortController();
@@ -179,6 +182,24 @@ export const DashboardPage: React.FC = () => {
       .catch(() => undefined);
     return () => controller.abort();
   }, []);
+
+  const configuredDashboardBlocks = Array.isArray(pageBlocks['page.dashboard'])
+    ? pageBlocks['page.dashboard']
+    : null;
+  const isBuiltinSectionVisible = (blockId: string) => {
+    if (!configuredDashboardBlocks) return true;
+    const match = configuredDashboardBlocks.find((item) => item.blockId === blockId);
+    return match ? match.visible : false;
+  };
+  const DEFAULT_SECTION_BLOCK_IDS = new Set([
+    'block.system-health',
+    'block.ai-infrastructure',
+    'block.work-activity',
+    'block.attention-issues',
+  ]);
+  const extraModularBlocks = configuredDashboardBlocks
+    ? configuredDashboardBlocks.filter((item) => !DEFAULT_SECTION_BLOCK_IDS.has(item.blockId))
+    : [];
 
   const {
     hardwareProfile: hardware,
@@ -251,6 +272,7 @@ export const DashboardPage: React.FC = () => {
 
       <PageContent>
         <div className={`grid auto-rows-min ${gridColumns[dashboardLayout.grid.columns] ?? gridColumns[12]} ${gridGaps[dashboardLayout.grid.gap] ?? gridGaps[3]} py-5`}>
+          {isBuiltinSectionVisible('block.system-health') && (
           <section className={`space-y-3 ${dashboardSectionClass(dashboardLayout, 'dashboard-system')}`}>
             <div className="flex items-center justify-between gap-3">
               <h2 className="text-sm font-semibold text-zinc-800 dark:text-zinc-200">{dashboardSectionTitle(dashboardLayout, 'dashboard-system', 'Состояние системы')}</h2>
@@ -323,7 +345,9 @@ export const DashboardPage: React.FC = () => {
               />
             </div>
           </section>
+          )}
 
+          {isBuiltinSectionVisible('block.ai-infrastructure') && (
           <section className={`space-y-3 ${dashboardSectionClass(dashboardLayout, 'dashboard-ai')}`}>
             <h2 className="text-sm font-semibold text-zinc-800 dark:text-zinc-200">{dashboardSectionTitle(dashboardLayout, 'dashboard-ai', 'AI-инфраструктура')}</h2>
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
@@ -389,7 +413,9 @@ export const DashboardPage: React.FC = () => {
               />
             </div>
           </section>
+          )}
 
+          {isBuiltinSectionVisible('block.work-activity') && (
           <section className={`space-y-3 ${dashboardSectionClass(dashboardLayout, 'dashboard-activity')}`}>
             <h2 className="text-sm font-semibold text-zinc-800 dark:text-zinc-200">{dashboardSectionTitle(dashboardLayout, 'dashboard-activity', 'Рабочая активность')}</h2>
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
@@ -439,7 +465,9 @@ export const DashboardPage: React.FC = () => {
               />
             </div>
           </section>
+          )}
 
+          {isBuiltinSectionVisible('block.attention-issues') && (
           <section className={`rounded-2xl border border-zinc-200/80 bg-white/70 p-4 dark:border-zinc-800 dark:bg-zinc-900/50 ${dashboardSectionClass(dashboardLayout, 'dashboard-issues')}`}>
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="flex items-center gap-2">
@@ -470,6 +498,13 @@ export const DashboardPage: React.FC = () => {
               Открыть журнал операций
             </button>
           </section>
+          )}
+
+          {extraModularBlocks.some((block) => block.visible) && (
+            <div className="xl:col-span-12">
+              <PageBlockGrid placements={extraModularBlocks} />
+            </div>
+          )}
         </div>
       </PageContent>
     </PageLayout>

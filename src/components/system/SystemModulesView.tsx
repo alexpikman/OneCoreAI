@@ -10,10 +10,12 @@ import {
   RefreshCw,
   Shield,
   Sliders,
+  Trash2,
 } from 'lucide-react';
 import {
   refreshModuleSystemStatus,
   toggleBuiltinModuleEnabled,
+  uninstallModuleEntry,
   useModuleSystemStatus,
   type ClientModuleRuntimeItem,
 } from '../../modules/moduleStatusClient';
@@ -47,6 +49,9 @@ export const SystemModulesView: React.FC = () => {
   const [busyModuleId, setBusyModuleId] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [actionSuccess, setActionSuccess] = useState<string | null>(null);
+  const [cleanupTargetId, setCleanupTargetId] = useState<string | null>(null);
+  const [removeConfigFlag, setRemoveConfigFlag] = useState(false);
+  const [removeDataFlag, setRemoveDataFlag] = useState(false);
 
   useEffect(() => {
     if (!snapshot.loaded && !snapshot.loading) {
@@ -74,6 +79,28 @@ export const SystemModulesView: React.FC = () => {
       );
     } catch (err) {
       setActionError(err instanceof Error ? err.message : 'Не удалось изменить состояние модуля.');
+    } finally {
+      setBusyModuleId(null);
+    }
+  };
+
+  const handleUninstallOrCleanup = async (mod: ClientModuleRuntimeItem) => {
+    setBusyModuleId(mod.id);
+    setActionError(null);
+    setActionSuccess(null);
+    try {
+      const { uninstallResult } = await uninstallModuleEntry(mod.id, {
+        removeConfig: removeConfigFlag,
+        removeData: removeDataFlag,
+      });
+      setCleanupTargetId(null);
+      setRemoveConfigFlag(false);
+      setRemoveDataFlag(false);
+      setActionSuccess(
+        `Модуль «${mod.manifest.name}»: ${uninstallResult.codeRemoved ? 'код удалён' : 'модуль отключён (код ядра сохранён)'}; конфигурация ${uninstallResult.configRemoved ? 'удалена' : 'сохранена'}; данные ${uninstallResult.dataRemoved ? 'удалены' : 'сохранены'}.`,
+      );
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Не удалось выполнить удаление модуля.');
     } finally {
       setBusyModuleId(null);
     }
@@ -115,29 +142,95 @@ export const SystemModulesView: React.FC = () => {
             )}
           </div>
 
-          {mod.source === 'builtin' && (
+          <div className="flex flex-wrap items-center gap-2">
+            {mod.source === 'builtin' && (
+              <button
+                type="button"
+                disabled={isBusy}
+                onClick={() => void handleToggleModule(mod)}
+                className={cn(
+                  'inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors disabled:opacity-50',
+                  mod.enabled
+                    ? 'border-zinc-300 bg-white text-zinc-800 hover:bg-zinc-100 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-100 dark:hover:bg-zinc-700'
+                    : 'border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100 dark:border-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-200 dark:hover:bg-emerald-900/60',
+                )}
+              >
+                {isBusy ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                ) : mod.enabled ? (
+                  <PowerOff className="h-3.5 w-3.5" aria-hidden="true" />
+                ) : (
+                  <Power className="h-3.5 w-3.5" aria-hidden="true" />
+                )}
+                {mod.enabled ? 'Отключить' : 'Включить'}
+              </button>
+            )}
             <button
               type="button"
               disabled={isBusy}
-              onClick={() => void handleToggleModule(mod)}
-              className={cn(
-                'inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors disabled:opacity-50',
-                mod.enabled
-                  ? 'border-zinc-300 bg-white text-zinc-800 hover:bg-zinc-100 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-100 dark:hover:bg-zinc-700'
-                  : 'border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100 dark:border-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-200 dark:hover:bg-emerald-900/60',
-              )}
+              onClick={() => {
+                setCleanupTargetId((prev) => (prev === mod.id ? null : mod.id));
+                setRemoveConfigFlag(false);
+                setRemoveDataFlag(false);
+              }}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-300 bg-white px-2.5 py-1.5 text-xs font-medium text-zinc-700 hover:bg-zinc-100 disabled:opacity-50 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-200 dark:hover:bg-zinc-700"
+              title="Управление кодом, конфигурацией и данными модуля"
             >
-              {isBusy ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-              ) : mod.enabled ? (
-                <PowerOff className="h-3.5 w-3.5" aria-hidden="true" />
-              ) : (
-                <Power className="h-3.5 w-3.5" aria-hidden="true" />
-              )}
-              {mod.enabled ? 'Отключить' : 'Включить'}
+              <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+              {mod.source === 'external' ? 'Удалить' : 'Очистка данных'}
             </button>
-          )}
+          </div>
         </div>
+
+        {cleanupTargetId === mod.id && (
+          <div className="mt-3 rounded-lg border border-amber-200 bg-amber-50/70 p-3 text-xs dark:border-amber-900/50 dark:bg-amber-950/30">
+            <div className="font-medium text-amber-900 dark:text-amber-200">
+              Разделение при {mod.source === 'external' ? 'удалении внешнего модуля' : 'деактивации встроенного модуля'}
+            </div>
+            <p className="mt-1 text-amber-800/90 dark:text-amber-300/90">
+              {mod.source === 'external'
+                ? 'Код модуля будет удалён из DATA/MODULES/external. Конфигурация и пользовательские данные сохраняются, пока не отмечены ниже.'
+                : 'Код встроенного модуля является частью платформы и будет только отключён. Ниже можно выборочно сбросить его конфигурацию или пользовательские данные.'}
+            </p>
+            <div className="mt-2.5 flex flex-wrap gap-4 text-zinc-800 dark:text-zinc-200">
+              <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={removeConfigFlag}
+                  onChange={(e) => setRemoveConfigFlag(e.target.checked)}
+                  className="rounded border-zinc-300"
+                />
+                Удалить конфигурацию модуля
+              </label>
+              <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={removeDataFlag}
+                  onChange={(e) => setRemoveDataFlag(e.target.checked)}
+                  className="rounded border-zinc-300"
+                />
+                Удалить пользовательские данные
+              </label>
+            </div>
+            <div className="mt-3 flex items-center gap-2">
+              <button
+                type="button"
+                disabled={isBusy}
+                onClick={() => void handleUninstallOrCleanup(mod)}
+                className="rounded-lg bg-rose-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-rose-700 disabled:opacity-50"
+              >
+                Подтвердить
+              </button>
+              <button
+                type="button"
+                onClick={() => setCleanupTargetId(null)}
+                className="rounded-lg border border-zinc-300 bg-white px-3 py-1.5 text-xs font-medium text-zinc-700 hover:bg-zinc-100 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-200"
+              >
+                Отмена
+              </button>
+            </div>
+          </div>
+        )}
 
         <div className="mt-3 grid gap-2 text-xs text-zinc-600 dark:text-zinc-400 sm:grid-cols-2 lg:grid-cols-4">
           <div className="rounded-lg border border-zinc-100 bg-zinc-50/70 px-2.5 py-2 dark:border-zinc-800 dark:bg-zinc-950/40">
@@ -163,7 +256,7 @@ export const SystemModulesView: React.FC = () => {
           <div className="rounded-lg border border-zinc-100 bg-zinc-50/70 px-2.5 py-2 dark:border-zinc-800 dark:bg-zinc-950/40">
             <div className="text-[11px] text-zinc-500 dark:text-zinc-500">Contributions</div>
             <div className="mt-0.5 font-mono text-zinc-800 dark:text-zinc-200">
-              UI:{moduleContribs.ui.length} · API:{moduleContribs.server.length} · Tools:{moduleContribs.tools.length} · Cfg:{moduleContribs.config.length}
+              UI:{moduleContribs.ui.length} · API:{moduleContribs.server.length} · Tools:{moduleContribs.tools.length} · Cfg:{moduleContribs.config.length} · Blocks:{mod.manifest.contributions.blocks?.length ?? 0}
             </div>
           </div>
         </div>

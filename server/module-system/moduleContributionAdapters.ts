@@ -118,7 +118,7 @@ export class ModuleContributionAdapters {
           continue;
         }
         const navId = spec.navId ?? runtimeKey;
-        const collidesWithCoreNav = builtinNavigationIds.has(navId) && !(isBuiltin && navId === moduleId);
+        const collidesWithCoreNav = builtinNavigationIds.has(navId) && !isBuiltin;
         if (claimedNavigationIds.has(navId) || collidesWithCoreNav) {
           ui.push({ moduleId, kind: record.manifest.kind, spec, contributionId, runtimeKey, status: 'failed' });
           addDiagnostic(record, 'ui', contributionId, 'NAVIGATION_ID_CONFLICT', `Идентификатор навигации "${navId}" уже занят.`);

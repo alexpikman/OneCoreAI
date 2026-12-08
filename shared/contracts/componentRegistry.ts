@@ -22,6 +22,8 @@ export interface BuiltinPageComponent {
   constraints: string[];
   supportsNavigationPlacement: true;
   supportsPageBlockReorder: false;
+  supportsModularBlocks?: boolean;
+  acceptedBlockCategories?: readonly string[];
 }
 
 export interface BuiltinNavigationBinding {
@@ -97,7 +99,7 @@ export const BUILTIN_NAVIGATION_ICON_IDS: readonly string[] = Array.from(new Set
 ));
 
 export const BUILTIN_COMPONENT_REGISTRY: readonly BuiltinPageComponent[] = [
-  { id: 'page.dashboard', kind: 'page', label: 'Дашборд', renderer: 'DashboardPage', category: 'workspace', protected: false, constraints: [], supportsNavigationPlacement: true, supportsPageBlockReorder: false },
+  { id: 'page.dashboard', kind: 'page', label: 'Дашборд', renderer: 'DashboardPage', category: 'workspace', protected: false, constraints: [], supportsNavigationPlacement: true, supportsPageBlockReorder: false, supportsModularBlocks: true, acceptedBlockCategories: ['system', 'ai', 'context', 'observability', 'workspace', 'custom'] },
   { id: 'page.workstation', kind: 'page', label: 'Рабочая станция', renderer: 'WorkstationPage', category: 'workspace', protected: true, protectedReason: 'Составная рабочая область: CenterAgentPane и RightInspectorPane связаны общим контекстом.', constraints: ['composite-page', 'keep-center-and-inspector-together'], supportsNavigationPlacement: true, supportsPageBlockReorder: false },
   { id: 'page.terminal', kind: 'page', label: 'Терминал', renderer: 'TerminalPage', category: 'integrations', protected: false, constraints: [], supportsNavigationPlacement: true, supportsPageBlockReorder: false },
   { id: 'page.browser', kind: 'page', label: 'Браузер', renderer: 'BrowserPage', category: 'integrations', protected: false, constraints: [], supportsNavigationPlacement: true, supportsPageBlockReorder: false },
@@ -167,6 +169,10 @@ export const BUILTIN_NAVIGATION_REGISTRY: readonly BuiltinNavigationBinding[] = 
     supportsItemReorder: true as const,
   })),
 );
+
+export function getBuiltinPageComponent(pageId: string): BuiltinPageComponent | undefined {
+  return BUILTIN_COMPONENT_REGISTRY.find((component) => component.id === pageId);
+}
 
 export function getBuiltInComponentRegistry(): {
   schemaVersion: 1;

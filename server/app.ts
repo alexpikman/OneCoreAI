@@ -205,12 +205,14 @@ import {
   markBuiltinModuleMountFailures,
   mountBuiltinModuleRoutes,
   setModuleEnabledAndReload,
+  uninstallModuleAndReload,
 } from './module-system';
 import { BUILTIN_SERVER_MODULES, BUILTIN_UI_NAV_IDS } from '../modules/builtin';
 import type { BuiltinApprovalPreview } from '../modules/sdk';
 import { BUILTIN_NAVIGATION_ICON_IDS, BUILTIN_NAVIGATION_REGISTRY, getBuiltInComponentRegistry, validateBuiltInComponentRegistry } from '../shared/contracts/componentRegistry';
 import { createDefaultNavigationLayout, validateNavigationLayout, type NavigationLayoutConfig } from '../shared/contracts/navigationLayout';
 import { validateDashboardLayout } from '../shared/contracts/dashboardLayout';
+import { validatePageBlockPlacement } from '../shared/contracts/pageBlocks';
 import { createAppearanceStylesheet, DEFAULT_APPEARANCE_TOKENS, validateAppearanceTokens } from '../shared/contracts/appearanceTokens';
 import {
   analyzeConfigurationDraft,
@@ -1158,6 +1160,7 @@ export function createApiApp(
       ].includes(req.path)) ||
       (req.method === 'POST' && [
         '/designer/navigation/validate',
+        '/designer/blocks/validate-move',
         '/designer/appearance/validate',
         '/designer/layout/validate',
         '/designer/configuration/drafts',
@@ -1568,6 +1571,49 @@ export function createApiApp(
 
   app.post('/api/modules/:id/disable', (req, res) => {
     void handleModuleToggle(req, res, false);
+  });
+
+  app.post('/api/modules/:id/uninstall', async (req, res) => {
+    const moduleId = String(req.params.id ?? '').trim();
+    if (!moduleId || !/^[a-z0-9][a-z0-9._-]{0,63}$/i.test(moduleId)) {
+      res.status(400).json({ ok: false, error: 'Некорректный идентификатор модуля.' });
+      return;
+    }
+    if (!requireSideEffectApproval(req, res, 'module.manage', `module:${moduleId}:uninstall`)) {
+      return;
+    }
+    const removeConfig = req.body?.removeConfig === true;
+    const removeData = req.body?.removeData === true;
+    try {
+      await moduleInitPromise;
+      const result = await uninstallModuleAndReload(moduleId, { removeConfig, removeData });
+      recordAgentEvent({
+        category: 'system',
+        level: 'warning',
+        status: 'completed',
+        title: `Удаление / деактивация модуля «${moduleId}»`,
+        summary: `Код: ${result.uninstallResult.codeRemoved ? 'удалён' : 'встроен в ядро (отключён)'}, конфигурация: ${result.uninstallResult.configRemoved ? 'удалена' : 'сохранена'}, данные: ${result.uninstallResult.dataRemoved ? 'удалены' : 'сохранены'}`,
+        source: 'module-system',
+        details: {
+          moduleId: String(moduleId),
+          codeRemoved: Boolean(result.uninstallResult.codeRemoved),
+          configRemoved: Boolean(result.uninstallResult.configRemoved),
+          dataRemoved: Boolean(result.uninstallResult.dataRemoved),
+          disabledBuiltin: Boolean(result.uninstallResult.disabledBuiltin),
+        },
+      });
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({ ok: true, uninstallResult: result.uninstallResult, ...result.snapshot });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Не удалось удалить модуль.';
+      const statusCode =
+        message.includes('не найден')
+          ? 404
+          : message.includes('зависят')
+            ? 409
+            : 400;
+      res.status(statusCode).json({ ok: false, error: message });
+    }
   });
 
   app.get('/api/modules/:id/config/:namespace', async (req, res) => {
@@ -2582,6 +2628,56 @@ export function createApiApp(
     res.json({ ok: true, validation });
   });
 
+  app.post('/api/designer/blocks/validate-move', (req, res) => {
+    const blockId = typeof req.body?.blockId === 'string' ? req.body.blockId.trim() : '';
+    const targetPageId = typeof req.body?.targetPageId === 'string' ? req.body.targetPageId.trim() : '';
+    const instanceMode = req.body?.instanceMode === 'shared-data' || req.body?.instanceMode === 'independent'
+      ? req.body.instanceMode
+      : undefined;
+    if (!blockId || !targetPageId) {
+      res.status(400).json({
+        ok: false,
+        error: 'Укажите blockId и targetPageId для проверки переносимости блока',
+      });
+      return;
+    }
+
+    const current = readConfigurationDocument({ type: 'global' });
+    const navConfig = (current?.config.navigation ?? null) as NavigationLayoutConfig | null;
+    const customPageId = targetPageId.startsWith('custom.') ? targetPageId.slice('custom.'.length) : null;
+    const customPageBlocks = customPageId && navConfig
+      ? navConfig.groups
+          .flatMap((g) => g.items)
+          .find((item) => item.id === customPageId && item.kind === 'custom')
+          ?.customPage?.blocks
+      : undefined;
+    const bodyPlacements = Array.isArray(req.body?.existingPlacements) ? req.body.existingPlacements : undefined;
+    const existingPlacements = bodyPlacements ?? customPageBlocks ?? navConfig?.pageBlocks?.[targetPageId] ?? [];
+
+    const snapshot = getModuleSystemSnapshot();
+    const activeModuleIds = new Set(
+      snapshot.modules.filter((mod) => mod.enabled && mod.status === 'active').map((mod) => mod.id),
+    );
+    const grantedPermissions = Array.isArray(req.body?.grantedPermissions)
+      ? req.body.grantedPermissions.filter((p: unknown): p is string => typeof p === 'string')
+      : undefined;
+    const availableDependencies = Array.isArray(req.body?.availableDependencies)
+      ? req.body.availableDependencies.filter((d: unknown): d is string => typeof d === 'string')
+      : undefined;
+
+    const validation = validatePageBlockPlacement({
+      blockId,
+      targetPageId,
+      existingPlacements,
+      instanceMode,
+      activeModuleIds,
+      ...(grantedPermissions ? { grantedPermissions } : {}),
+      ...(availableDependencies ? { availableDependencies } : {}),
+    });
+
+    res.json({ ok: true, validation });
+  });
+
   app.get('/api/designer/theme.css', (_req, res) => {
     try {
       const configuration = readConfigurationDocument({ type: 'global' });
@@ -2624,9 +2720,10 @@ export function createApiApp(
     try {
       const itemId = req.body?.itemId;
       const targetGroupId = req.body?.targetGroupId;
+      const targetSubsectionIdRaw = req.body?.targetSubsectionId;
       const expectedRevisionValue = req.body?.expectedRevision;
       const targetPosition = req.body?.targetPosition;
-      const allowedTargetGroupIds = [
+      const builtinTargetGroupIds = new Set([
         'context',
         'providers-group',
         'models-group',
@@ -2635,21 +2732,24 @@ export function createApiApp(
         'integrations',
         'knowledge',
         'logs',
-      ];
+      ]);
 
       if (typeof itemId !== 'string' || !itemId.trim()) {
         res.status(400).json({ ok: false, code: 'invalid_item_id', error: 'Требуется корректный itemId' });
         return;
       }
-      const navigationBinding = BUILTIN_NAVIGATION_REGISTRY.find((item) => item.id === itemId);
-      if (!navigationBinding) {
-        res.status(400).json({ ok: false, code: 'invalid_item_id', error: 'Пункт отсутствует в BUILTIN_NAVIGATION_REGISTRY' });
-        return;
-      }
-      if (typeof targetGroupId !== 'string' || !allowedTargetGroupIds.includes(targetGroupId)) {
+      if (typeof targetGroupId !== 'string' || !targetGroupId.trim() || targetGroupId === 'chat-group') {
         res.status(400).json({ ok: false, code: 'invalid_target_group', error: 'Целевая группа недопустима' });
         return;
       }
+      if (targetSubsectionIdRaw !== undefined && targetSubsectionIdRaw !== null && typeof targetSubsectionIdRaw !== 'string') {
+        res.status(400).json({ ok: false, code: 'invalid_target_subsection', error: 'targetSubsectionId должен быть строкой' });
+        return;
+      }
+      const targetSubsectionId = typeof targetSubsectionIdRaw === 'string' && targetSubsectionIdRaw.trim()
+        ? targetSubsectionIdRaw.trim()
+        : undefined;
+
       if (targetPosition !== undefined && (!Number.isSafeInteger(targetPosition) || targetPosition < 0)) {
         res.status(400).json({ ok: false, code: 'invalid_target_position', error: 'targetPosition должна быть неотрицательным целым числом' });
         return;
@@ -2677,23 +2777,6 @@ export function createApiApp(
         return;
       }
 
-      const component = getBuiltInComponentRegistry().components.find(
-        (candidate) => candidate.id === navigationBinding.componentId,
-      );
-      if (!component) {
-        res.status(404).json({ ok: false, code: 'component_not_found', error: 'Связанная страница не найдена в реестре компонентов' });
-        return;
-      }
-      if (component.protected) {
-        res.status(403).json({
-          ok: false,
-          code: 'protected_page',
-          error: component.protectedReason || 'Перемещение этой страницы запрещено',
-          protectedReason: component.protectedReason || 'Страница защищена от перемещения',
-        });
-        return;
-      }
-
       const savedNavigation = current?.config.navigation;
       const layout = savedNavigation === undefined
         ? createDefaultNavigationLayout()
@@ -2709,20 +2792,61 @@ export function createApiApp(
       }
 
       const sourceGroup = layout.groups.find((group) => group.items.some((item) => item.id === itemId));
-      if (!sourceGroup) {
+      const movedItem = sourceGroup?.items.find((item) => item.id === itemId);
+
+      const navigationBinding = BUILTIN_NAVIGATION_REGISTRY.find((item) => item.id === itemId);
+      const isCustomItem = movedItem?.kind === 'custom';
+      if (!navigationBinding && !isCustomItem) {
+        res.status(400).json({ ok: false, code: 'invalid_item_id', error: 'Пункт отсутствует в BUILTIN_NAVIGATION_REGISTRY' });
+        return;
+      }
+
+      if (navigationBinding) {
+        const component = getBuiltInComponentRegistry().components.find(
+          (candidate) => candidate.id === navigationBinding.componentId,
+        );
+        if (!component) {
+          res.status(404).json({ ok: false, code: 'component_not_found', error: 'Связанная страница не найдена в реестре компонентов' });
+          return;
+        }
+        if (component.protected) {
+          res.status(403).json({
+            ok: false,
+            code: 'protected_page',
+            error: component.protectedReason || 'Перемещение этой страницы запрещено',
+            protectedReason: component.protectedReason || 'Страница защищена от перемещения',
+          });
+          return;
+        }
+      }
+
+      if (!sourceGroup || !movedItem) {
         res.status(404).json({ ok: false, code: 'navigation_item_not_found', error: 'Пункт не найден в текущей конфигурации меню' });
         return;
       }
+
       const targetGroup = layout.groups.find((group) => group.id === targetGroupId);
-      if (!targetGroup) {
-        res.status(400).json({ ok: false, code: 'target_group_not_found', error: 'Целевая группа отсутствует в конфигурации меню' });
+      if (!targetGroup || (!builtinTargetGroupIds.has(targetGroupId) && targetGroup.kind !== 'custom')) {
+        res.status(400).json({
+          ok: false,
+          code: targetGroup ? 'invalid_target_group' : 'target_group_not_found',
+          error: targetGroup ? 'Целевая группа недопустима' : 'Целевая группа отсутствует в конфигурации меню',
+        });
         return;
       }
-      if (sourceGroup.id === targetGroup.id) {
+      if (targetSubsectionId && !(targetGroup.subsections ?? []).some((sub) => sub.id === targetSubsectionId)) {
+        res.status(400).json({
+          ok: false,
+          code: 'target_subsection_not_found',
+          error: 'Указанный подраздел отсутствует в целевом разделе',
+        });
+        return;
+      }
+      if (sourceGroup.id === targetGroup.id && movedItem.subsectionId === targetSubsectionId) {
         res.status(400).json({ ok: false, code: 'same_navigation_group', error: 'Пункт уже находится в выбранной группе' });
         return;
       }
-      if (targetPosition !== undefined && targetPosition !== targetGroup.items.length) {
+      if (sourceGroup.id !== targetGroup.id && targetPosition !== undefined && targetPosition !== targetGroup.items.length) {
         res.status(400).json({
           ok: false,
           code: 'unsupported_target_position',
@@ -2731,35 +2855,37 @@ export function createApiApp(
         return;
       }
 
-      // Текущие constraints описывают зависимости renderer/state, но не содержат правил допустимых групп.
-      // Точка проверки оставлена здесь; ограничений по целевой группе пока нет.
-      const groupConstraintDiagnostics: string[] = [];
-      if (groupConstraintDiagnostics.length > 0) {
-        res.status(400).json({ ok: false, code: 'navigation_constraint_violation', error: groupConstraintDiagnostics.join('; ') });
-        return;
-      }
-
-      const movedItem = sourceGroup.items.find((item) => item.id === itemId);
-      if (!movedItem) {
-        res.status(404).json({ ok: false, code: 'navigation_item_not_found', error: 'Пункт не найден в исходной группе' });
-        return;
-      }
-      const position = targetGroup.items.length + 1;
+      const updatedMovedItem = targetSubsectionId
+        ? { ...movedItem, subsectionId: targetSubsectionId }
+        : (() => {
+            const { subsectionId: _drop, ...rest } = movedItem;
+            return rest;
+          })();
+      const position = sourceGroup.id === targetGroup.id
+        ? targetGroup.items.findIndex((i) => i.id === itemId) + 1
+        : targetGroup.items.length + 1;
       const diff = {
         itemId,
         label: movedItem.label,
         fromGroup: { id: sourceGroup.id, label: sourceGroup.label },
         toGroup: { id: targetGroup.id, label: targetGroup.label },
+        subsectionId: targetSubsectionId ?? null,
         position,
       };
       const nextLayout: NavigationLayoutConfig = {
         ...layout,
         groups: layout.groups.map((group) => {
+          if (sourceGroup.id === targetGroup.id && group.id === targetGroup.id) {
+            return {
+              ...group,
+              items: group.items.map((item) => (item.id === itemId ? updatedMovedItem : item)),
+            };
+          }
           if (group.id === sourceGroup.id) {
             return { ...group, items: group.items.filter((item) => item.id !== itemId) };
           }
           if (group.id === targetGroup.id) {
-            return { ...group, items: [...group.items, movedItem] };
+            return { ...group, items: [...group.items, updatedMovedItem] };
           }
           return group;
         }),
@@ -2801,7 +2927,7 @@ export function createApiApp(
         title: 'Страница перемещена между группами',
         summary: `Пункт "${movedItem.label}" перемещён в группу "${targetGroup.label}"`,
         source: 'configuration-manager',
-        details: { itemId, fromGroupId: sourceGroup.id, toGroupId: targetGroup.id, revision: document.revision },
+        details: { itemId, fromGroupId: sourceGroup.id, toGroupId: targetGroup.id, subsectionId: targetSubsectionId ?? null, revision: document.revision },
       });
       res.json({
         ok: true,

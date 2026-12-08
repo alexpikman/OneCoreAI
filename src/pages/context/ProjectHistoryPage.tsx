@@ -130,8 +130,9 @@ export const ProjectHistoryPage: React.FC<ProjectHistoryPageProps> = ({
         </div>
       </PageHeader>
 
-      <PageContent>
-        <div className="flex flex-col gap-4 py-6">
+      <PageContent scrollable={false} contentClassName="flex min-h-0 flex-1 flex-col">
+        <div className="flex h-full min-h-0 flex-col overflow-hidden">
+          <div className="min-h-0 flex-1 overflow-y-auto py-5 space-y-4">
           <div className="flex flex-wrap items-center gap-2">
             <label className="relative min-w-[180px] flex-1">
               <Search className="absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-zinc-400" />
@@ -230,6 +231,7 @@ export const ProjectHistoryPage: React.FC<ProjectHistoryPageProps> = ({
               ))}
             </div>
           )}
+          </div>
         </div>
       </PageContent>
     </PageLayout>

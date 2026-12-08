@@ -1,5 +1,6 @@
 import fs from 'fs';
 import path from 'path';
+import { createHash } from 'node:crypto';
 import type {
   BuiltinServerModuleDefinition,
   ModuleManifest,
@@ -63,6 +64,21 @@ export interface ModuleManagerResult {
   modules: RegisteredModuleRecord[];
   diagnostics: ModuleManagerDiagnostic[];
   inventory: DiscoveredModuleInventoryEntry[];
+}
+
+export interface ModuleUninstallOptions {
+  removeConfig?: boolean;
+  removeData?: boolean;
+}
+
+export interface ModuleUninstallResult {
+  moduleId: string;
+  source: 'builtin' | 'external';
+  codeRemoved: boolean;
+  disabledBuiltin: boolean;
+  configRemoved: boolean;
+  dataRemoved: boolean;
+  removedConfigKeys: string[];
 }
 
 interface Candidate {
@@ -495,7 +511,7 @@ export class ModuleManager {
     };
   }
 
-  setModuleEnabled(moduleId: string, enabled: boolean): void {
+  setModuleEnabled(moduleId: string, enabled: boolean, cleanup?: ModuleUninstallOptions): void {
     if (!validId(moduleId)) {
       throw new Error('Некорректный идентификатор модуля.');
     }
@@ -545,9 +561,151 @@ export class ModuleManager {
     target.enabled = enabled;
     if (!enabled) {
       target.status = 'disabled';
+      if (cleanup?.removeConfig || cleanup?.removeData) {
+        this.purgeModuleConfigurationAndData(target, cleanup);
+      }
     } else if (target.status === 'disabled') {
       target.status = 'registered';
     }
+  }
+
+  uninstallModule(moduleId: string, options: ModuleUninstallOptions = {}): ModuleUninstallResult {
+    if (!validId(moduleId)) {
+      throw new Error('Некорректный идентификатор модуля.');
+    }
+    const target = this.inventory.find((entry) => entry.manifest.id === moduleId);
+    if (!target) {
+      throw new Error(`Модуль "${moduleId}" не найден.`);
+    }
+
+    const dependents = this.inventory.filter(
+      (entry) =>
+        entry.manifest.id !== moduleId &&
+        entry.enabled &&
+        entry.status !== 'disabled' &&
+        entry.dependencies.some((dep) => dep.id === moduleId),
+    );
+    if (dependents.length > 0) {
+      throw new Error(
+        `Нельзя удалить модуль "${moduleId}": от него зависят активные модули (${dependents.map((d) => d.manifest.id).join(', ')}).`,
+      );
+    }
+
+    const root = path.resolve(this.options.modulesDir);
+    const statePath = path.join(root, 'registry', 'state.json');
+    let codeRemoved = false;
+    let disabledBuiltin = false;
+
+    if (target.source === 'external') {
+      const externalBase = path.join(root, 'external');
+      const externalModuleDir = path.resolve(externalBase, moduleId);
+      if (!inside(externalBase, externalModuleDir) || externalModuleDir === externalBase) {
+        throw new Error('Путь внешнего модуля выходит за пределы каталога.');
+      }
+      if (fs.existsSync(externalModuleDir)) {
+        const stat = fs.lstatSync(externalModuleDir);
+        if (stat.isSymbolicLink()) {
+          throw new Error('Удаление символической ссылки вместо каталога модуля запрещено.');
+        }
+        fs.rmSync(externalModuleDir, { recursive: true, force: true });
+        codeRemoved = true;
+      }
+      const state = readModuleRegistryState(statePath);
+      if (moduleId in state.modules) {
+        delete state.modules[moduleId];
+        writeModuleRegistryState(statePath, state);
+      }
+      this.registry.unregisterModule(MODULE_REGISTRY_WRITE_TOKEN, moduleId);
+      this.inventory = this.inventory.filter((entry) => entry.manifest.id !== moduleId);
+    } else {
+      // Builtin code ships inside the platform core and is disabled rather than deleted from disk.
+      this.setModuleEnabled(moduleId, false);
+      disabledBuiltin = true;
+    }
+
+    const cleanupResult = this.purgeModuleConfigurationAndData(target, options);
+
+    return {
+      moduleId,
+      source: target.source,
+      codeRemoved,
+      disabledBuiltin,
+      configRemoved: cleanupResult.configRemoved,
+      dataRemoved: cleanupResult.dataRemoved,
+      removedConfigKeys: cleanupResult.removedConfigKeys,
+    };
+  }
+
+  private purgeModuleConfigurationAndData(
+    target: DiscoveredModuleInventoryEntry,
+    options: ModuleUninstallOptions,
+  ): { configRemoved: boolean; dataRemoved: boolean; removedConfigKeys: string[] } {
+    const moduleId = target.manifest.id;
+    const root = path.resolve(this.options.modulesDir);
+    const removedConfigKeys: string[] = [];
+    let configRemoved = false;
+    let dataRemoved = false;
+
+    if (options.removeConfig === true) {
+      const configRoot = path.join(root, 'configuration');
+      const currentDir = path.join(configRoot, 'current');
+      const historyDir = path.join(configRoot, 'history');
+      const keysToDelete = new Set<string>();
+
+      for (const cfg of target.manifest.contributions.config ?? []) {
+        keysToDelete.add(
+          createHash('sha256').update(`module:${moduleId}:${cfg.namespace}`).digest('hex'),
+        );
+      }
+
+      if (fs.existsSync(currentDir)) {
+        for (const entry of fs.readdirSync(currentDir, { withFileTypes: true })) {
+          if (!entry.isFile() || entry.isSymbolicLink() || !entry.name.endsWith('.json')) continue;
+          const filePath = path.join(currentDir, entry.name);
+          if (!inside(currentDir, filePath)) continue;
+          try {
+            const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8')) as {
+              scope?: { type?: string; moduleId?: string };
+            };
+            if (parsed?.scope?.type === 'module' && parsed.scope.moduleId === moduleId) {
+              keysToDelete.add(entry.name.replace(/\.json$/, ''));
+            }
+          } catch {
+            // Skip malformed file safely
+          }
+        }
+      }
+
+      for (const key of keysToDelete) {
+        if (!/^[a-f0-9]{16,128}$/i.test(key)) continue;
+        const currentFile = path.resolve(currentDir, `${key}.json`);
+        const historySubDir = path.resolve(historyDir, key);
+        if (inside(currentDir, currentFile) && fs.existsSync(currentFile)) {
+          fs.rmSync(currentFile, { force: true });
+          configRemoved = true;
+          removedConfigKeys.push(key);
+        }
+        if (inside(historyDir, historySubDir) && fs.existsSync(historySubDir)) {
+          fs.rmSync(historySubDir, { recursive: true, force: true });
+          configRemoved = true;
+        }
+      }
+    }
+
+    if (options.removeData === true) {
+      const dataBase = path.join(root, 'data');
+      const moduleDataDir = path.resolve(dataBase, moduleId);
+      if (inside(dataBase, moduleDataDir) && moduleDataDir !== dataBase && fs.existsSync(moduleDataDir)) {
+        const stat = fs.lstatSync(moduleDataDir);
+        if (stat.isSymbolicLink()) {
+          throw new Error('Символическая ссылка в каталоге пользовательских данных модуля не может быть удалена автоматически.');
+        }
+        fs.rmSync(moduleDataDir, { recursive: true, force: true });
+        dataRemoved = true;
+      }
+    }
+
+    return { configRemoved, dataRemoved, removedConfigKeys };
   }
 
   updateInventoryStatus(

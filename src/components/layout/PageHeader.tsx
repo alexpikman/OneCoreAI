@@ -69,6 +69,7 @@ export const PageHeader: React.FC<PageHeaderProps> = ({ children, actions = [], 
   const aiSettingsCategory = useOneCoreStore((state) => state.aiSettingsCategory);
   const toolsHooksSection = useOneCoreStore((state) => state.toolsHooksSection);
   const ggufHubTab = useOneCoreStore((state) => state.ggufHubTab);
+  const activeCustomPageId = useOneCoreStore((state) => state.activeCustomPageId);
   const navigationGroups = useDesignerNavigationGroups();
   const activeGroupId = getActiveNavigationGroupId(
     activeTab,
@@ -78,6 +79,7 @@ export const PageHeader: React.FC<PageHeaderProps> = ({ children, actions = [], 
     aiSettingsCategory,
     toolsHooksSection,
     ggufHubTab,
+    activeCustomPageId,
   );
   const activeGroup = navigationGroups.find((group) => group.id === activeGroupId);
   const activeItem = activeGroup?.items.find((item) =>
@@ -89,6 +91,7 @@ export const PageHeader: React.FC<PageHeaderProps> = ({ children, actions = [], 
       aiSettingsCategory,
       toolsHooksSection,
       ggufHubTab,
+      activeCustomPageId,
     ),
   );
   const navigationTitle = activeGroup && activeItem

@@ -4,26 +4,53 @@ import {
   BUILTIN_NAVIGATION_REGISTRY,
   type BuiltinNavigationBinding,
 } from './componentRegistry';
+import type { AppTab } from './navigationTypes';
+import {
+  validatePageBlockPlacementList,
+  validatePageBlocksMap,
+  type PageBlockPlacement,
+} from './pageBlocks';
 
 export const NAVIGATION_LAYOUT_SCHEMA_VERSION = 1 as const;
+
+export interface NavigationLayoutSubsection {
+  id: string;
+  label: string;
+  icon?: string;
+  visible?: boolean;
+  order?: number;
+}
+
+export interface CustomModularPageConfig {
+  description?: string;
+  blocks: PageBlockPlacement[];
+}
 
 export interface NavigationLayoutItem {
   id: string;
   label: string;
   icon: string;
   visible: boolean;
+  kind?: 'builtin' | 'custom' | 'module';
+  subsectionId?: string;
+  customPage?: CustomModularPageConfig;
 }
 
 export interface NavigationLayoutGroup {
   id: string;
   label: string;
   icon: string;
+  kind?: 'builtin' | 'custom' | 'module';
+  visible?: boolean;
+  description?: string;
+  subsections?: NavigationLayoutSubsection[];
   items: NavigationLayoutItem[];
 }
 
 export interface NavigationLayoutConfig {
   schemaVersion: typeof NAVIGATION_LAYOUT_SCHEMA_VERSION;
   groups: NavigationLayoutGroup[];
+  pageBlocks?: Record<string, PageBlockPlacement[]>;
 }
 
 export interface NavigationLayoutDiagnostic {
@@ -33,10 +60,14 @@ export interface NavigationLayoutDiagnostic {
     | 'invalid-groups'
     | 'invalid-group'
     | 'duplicate-group'
+    | 'invalid-subsection'
+    | 'duplicate-subsection'
+    | 'missing-subsection'
     | 'invalid-item'
     | 'unknown-item'
     | 'duplicate-item'
-    | 'missing-item';
+    | 'missing-item'
+    | 'invalid-page-blocks';
   message: string;
   itemIds: string[];
 }
@@ -51,13 +82,14 @@ const NAVIGATION_BINDINGS = new Map(
 );
 const SAFE_ID = /^[a-z0-9][a-z0-9._-]{0,63}$/i;
 const SAFE_ICON = /^[a-z0-9-]{1,48}$/i;
+const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
 function hasOnlyKeys(value: Record<string, unknown>, allowed: readonly string[]): boolean {
-  return Object.keys(value).every((key) => allowed.includes(key));
+  return Object.keys(value).every((key) => !FORBIDDEN_KEYS.has(key) && allowed.includes(key));
 }
 
 export function createDefaultNavigationLayout(): NavigationLayoutConfig {
@@ -79,12 +111,12 @@ export function createDefaultNavigationLayout(): NavigationLayoutConfig {
 
 export function validateNavigationLayout(value: unknown): NavigationLayoutValidation {
   const diagnostics: NavigationLayoutDiagnostic[] = [];
-  if (!isRecord(value) || !hasOnlyKeys(value, ['schemaVersion', 'groups'])) {
+  if (!isRecord(value) || !hasOnlyKeys(value, ['schemaVersion', 'groups', 'pageBlocks'])) {
     return {
       valid: false,
       diagnostics: [{
         code: 'invalid-layout',
-        message: 'Макет навигации должен содержать только schemaVersion и groups',
+        message: 'Макет навигации должен содержать только schemaVersion, groups и (опционально) pageBlocks',
         itemIds: [],
       }],
     };
@@ -98,13 +130,26 @@ export function validateNavigationLayout(value: unknown): NavigationLayoutValida
     });
   }
 
-  if (!Array.isArray(value.groups) || value.groups.length < 1 || value.groups.length > 20) {
+  if (!Array.isArray(value.groups) || value.groups.length < 1 || value.groups.length > 30) {
     diagnostics.push({
       code: 'invalid-groups',
-      message: 'Макет должен содержать от 1 до 20 групп навигации',
+      message: 'Макет должен содержать от 1 до 30 разделов навигации',
       itemIds: [],
     });
     return { valid: false, diagnostics };
+  }
+
+  if (value.pageBlocks !== undefined) {
+    const blocksCheck = validatePageBlocksMap(value.pageBlocks);
+    if (!blocksCheck.valid) {
+      for (const err of blocksCheck.diagnostics) {
+        diagnostics.push({
+          code: 'invalid-page-blocks',
+          message: err.message,
+          itemIds: err.instanceId ? [err.pageId, err.instanceId] : [err.pageId],
+        });
+      }
+    }
   }
 
   const groupIds = new Set<string>();
@@ -113,20 +158,24 @@ export function validateNavigationLayout(value: unknown): NavigationLayoutValida
   for (const rawGroup of value.groups) {
     if (
       !isRecord(rawGroup) ||
-      !hasOnlyKeys(rawGroup, ['id', 'label', 'icon', 'items']) ||
+      !hasOnlyKeys(rawGroup, ['id', 'label', 'icon', 'kind', 'visible', 'description', 'subsections', 'items']) ||
       typeof rawGroup.id !== 'string' ||
       !SAFE_ID.test(rawGroup.id) ||
+      FORBIDDEN_KEYS.has(rawGroup.id) ||
       typeof rawGroup.label !== 'string' ||
       !rawGroup.label.trim() ||
       rawGroup.label.length > 80 ||
       typeof rawGroup.icon !== 'string' ||
       !SAFE_ICON.test(rawGroup.icon) ||
       !BUILTIN_NAVIGATION_ICON_IDS.includes(rawGroup.icon) ||
+      (rawGroup.kind !== undefined && rawGroup.kind !== 'builtin' && rawGroup.kind !== 'custom' && rawGroup.kind !== 'module') ||
+      (rawGroup.visible !== undefined && typeof rawGroup.visible !== 'boolean') ||
+      (rawGroup.description !== undefined && (typeof rawGroup.description !== 'string' || rawGroup.description.length > 240)) ||
       !Array.isArray(rawGroup.items)
     ) {
       diagnostics.push({
         code: 'invalid-group',
-        message: 'Группа должна иметь безопасный id, название, иконку и список пунктов',
+        message: 'Раздел должен иметь безопасный id, название, иконку и список пунктов',
         itemIds: [],
       });
       continue;
@@ -135,40 +184,130 @@ export function validateNavigationLayout(value: unknown): NavigationLayoutValida
     if (groupIds.has(rawGroup.id)) {
       diagnostics.push({
         code: 'duplicate-group',
-        message: `Группа "${rawGroup.id}" встречается несколько раз`,
+        message: `Раздел "${rawGroup.id}" встречается несколько раз`,
         itemIds: [],
       });
     }
     groupIds.add(rawGroup.id);
 
+    const subsectionIds = new Set<string>();
+    if (rawGroup.subsections !== undefined) {
+      if (!Array.isArray(rawGroup.subsections) || rawGroup.subsections.length > 24) {
+        diagnostics.push({
+          code: 'invalid-subsection',
+          message: `Список подразделов раздела "${rawGroup.id}" некорректен`,
+          itemIds: [rawGroup.id],
+        });
+      } else {
+        for (const rawSub of rawGroup.subsections) {
+          if (
+            !isRecord(rawSub) ||
+            !hasOnlyKeys(rawSub, ['id', 'label', 'icon', 'visible', 'order']) ||
+            typeof rawSub.id !== 'string' ||
+            !SAFE_ID.test(rawSub.id) ||
+            FORBIDDEN_KEYS.has(rawSub.id) ||
+            typeof rawSub.label !== 'string' ||
+            !rawSub.label.trim() ||
+            rawSub.label.length > 80 ||
+            (rawSub.icon !== undefined && (typeof rawSub.icon !== 'string' || !SAFE_ICON.test(rawSub.icon) || !BUILTIN_NAVIGATION_ICON_IDS.includes(rawSub.icon))) ||
+            (rawSub.visible !== undefined && typeof rawSub.visible !== 'boolean') ||
+            (rawSub.order !== undefined && (!Number.isInteger(rawSub.order) || (rawSub.order as number) < 0))
+          ) {
+            diagnostics.push({
+              code: 'invalid-subsection',
+              message: `Подраздел в разделе "${rawGroup.id}" содержит некорректные параметры`,
+              itemIds: [rawGroup.id],
+            });
+            continue;
+          }
+          if (subsectionIds.has(rawSub.id)) {
+            diagnostics.push({
+              code: 'duplicate-subsection',
+              message: `Подраздел "${rawSub.id}" в разделе "${rawGroup.id}" повторяется`,
+              itemIds: [rawSub.id],
+            });
+          }
+          subsectionIds.add(rawSub.id);
+        }
+      }
+    }
+
     for (const rawItem of rawGroup.items) {
       if (
         !isRecord(rawItem) ||
-        !hasOnlyKeys(rawItem, ['id', 'label', 'icon', 'visible']) ||
+        !hasOnlyKeys(rawItem, ['id', 'label', 'icon', 'visible', 'kind', 'subsectionId', 'customPage']) ||
         typeof rawItem.id !== 'string' ||
+        !SAFE_ID.test(rawItem.id) ||
+        FORBIDDEN_KEYS.has(rawItem.id) ||
         typeof rawItem.label !== 'string' ||
         !rawItem.label.trim() ||
         rawItem.label.length > 80 ||
         typeof rawItem.icon !== 'string' ||
         !SAFE_ICON.test(rawItem.icon) ||
         !BUILTIN_NAVIGATION_ICON_IDS.includes(rawItem.icon) ||
-        typeof rawItem.visible !== 'boolean'
+        typeof rawItem.visible !== 'boolean' ||
+        (rawItem.kind !== undefined && rawItem.kind !== 'builtin' && rawItem.kind !== 'custom' && rawItem.kind !== 'module') ||
+        (rawItem.subsectionId !== undefined && (typeof rawItem.subsectionId !== 'string' || !SAFE_ID.test(rawItem.subsectionId)))
       ) {
         diagnostics.push({
           code: 'invalid-item',
-          message: `Группа "${rawGroup.id}" содержит некорректный пункт навигации`,
+          message: `Раздел "${rawGroup.id}" содержит некорректный пункт навигации`,
           itemIds: [],
         });
         continue;
       }
 
-      if (!NAVIGATION_BINDINGS.has(rawItem.id)) {
+      if (rawItem.subsectionId !== undefined && !subsectionIds.has(rawItem.subsectionId)) {
         diagnostics.push({
-          code: 'unknown-item',
-          message: `Пункт навигации "${rawItem.id}" отсутствует во встроенном реестре`,
-          itemIds: [rawItem.id],
+          code: 'missing-subsection',
+          message: `Пункт "${rawItem.id}" ссылается на несуществующий подраздел "${rawItem.subsectionId}"`,
+          itemIds: [rawItem.id, rawItem.subsectionId],
         });
       }
+
+      const isCustomPage = rawItem.kind === 'custom';
+      if (isCustomPage) {
+        if (NAVIGATION_BINDINGS.has(rawItem.id)) {
+          diagnostics.push({
+            code: 'duplicate-item',
+            message: `Пользовательская страница "${rawItem.id}" не может перезаписывать встроенный идентификатор`,
+            itemIds: [rawItem.id],
+          });
+        }
+        if (rawItem.customPage !== undefined) {
+          if (
+            !isRecord(rawItem.customPage) ||
+            !hasOnlyKeys(rawItem.customPage, ['description', 'blocks']) ||
+            (rawItem.customPage.description !== undefined &&
+              (typeof rawItem.customPage.description !== 'string' || rawItem.customPage.description.length > 300)) ||
+            !Array.isArray(rawItem.customPage.blocks)
+          ) {
+            diagnostics.push({
+              code: 'invalid-item',
+              message: `Пользовательская страница "${rawItem.id}" содержит некорректную структуру блоков`,
+              itemIds: [rawItem.id],
+            });
+          } else {
+            const blockErrors = validatePageBlockPlacementList(`custom.${rawItem.id}`, rawItem.customPage.blocks);
+            for (const err of blockErrors) {
+              diagnostics.push({
+                code: 'invalid-page-blocks',
+                message: err.message,
+                itemIds: [rawItem.id, ...(err.instanceId ? [err.instanceId] : [])],
+              });
+            }
+          }
+        }
+      } else {
+        if (!NAVIGATION_BINDINGS.has(rawItem.id)) {
+          diagnostics.push({
+            code: 'unknown-item',
+            message: `Пункт навигации "${rawItem.id}" отсутствует во встроенном реестре`,
+            itemIds: [rawItem.id],
+          });
+        }
+      }
+
       if (itemIds.has(rawItem.id)) {
         diagnostics.push({
           code: 'duplicate-item',
@@ -432,7 +571,30 @@ export interface ResolvedNavigationLayoutGroup {
   id: string;
   label: string;
   icon: string;
+  kind?: 'builtin' | 'custom' | 'module';
+  visible?: boolean;
+  description?: string;
+  subsections?: NavigationLayoutSubsection[];
   items: Array<NavigationLayoutItem & { binding: BuiltinNavigationBinding }>;
+}
+
+function buildCustomItemBinding(
+  group: NavigationLayoutGroup,
+  item: NavigationLayoutItem,
+): BuiltinNavigationBinding {
+  return {
+    id: item.id,
+    groupId: group.id,
+    groupLabel: group.label,
+    label: item.label,
+    icon: item.icon,
+    componentId: `custom.${item.id}`,
+    target: {
+      tab: 'custom-page' as AppTab,
+    },
+    supportsGroupMove: true as const,
+    supportsItemReorder: true as const,
+  };
 }
 
 export function resolveNavigationLayout(value: unknown): ResolvedNavigationLayoutGroup[] {
@@ -442,17 +604,25 @@ export function resolveNavigationLayout(value: unknown): ResolvedNavigationLayou
   }
 
   const layout = value as NavigationLayoutConfig;
-  return layout.groups.map((group) => ({
-    id: group.id,
-    label: group.label,
-    icon: group.icon,
-    items: group.items
-      .filter((item) => item.visible)
-      .map((item) => ({
-        ...item,
-        binding: NAVIGATION_BINDINGS.get(item.id)!,
-      })),
-  }));
+  return layout.groups
+    .filter((group) => group.visible !== false)
+    .map((group) => ({
+      id: group.id,
+      label: group.label,
+      icon: group.icon,
+      ...(group.kind ? { kind: group.kind } : {}),
+      ...(group.description ? { description: group.description } : {}),
+      ...(group.subsections ? { subsections: group.subsections.filter((sub) => sub.visible !== false) } : {}),
+      items: group.items
+        .filter((item) => item.visible)
+        .map((item) => ({
+          ...item,
+          binding:
+            item.kind === 'custom'
+              ? buildCustomItemBinding(group, item)
+              : NAVIGATION_BINDINGS.get(item.id)!,
+        })),
+    }));
 }
 
 export function resolveModuleAwareNavigationLayout(
@@ -466,5 +636,5 @@ export function resolveModuleAwareNavigationLayout(
       ...group,
       items: group.items.filter((item) => !disabledNavIds.has(item.id)),
     }))
-    .filter((group) => group.items.length > 0);
+    .filter((group) => group.items.length > 0 || group.kind === 'custom');
 }

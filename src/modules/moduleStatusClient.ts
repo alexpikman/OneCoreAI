@@ -183,6 +183,51 @@ export async function toggleBuiltinModuleEnabled(
   return next;
 }
 
+export async function uninstallModuleEntry(
+  moduleId: string,
+  options: { removeConfig?: boolean; removeData?: boolean } = {},
+): Promise<{
+  snapshot: ClientModuleSystemSnapshot;
+  uninstallResult: {
+    moduleId: string;
+    source: 'builtin' | 'external';
+    codeRemoved: boolean;
+    disabledBuiltin: boolean;
+    configRemoved: boolean;
+    dataRemoved: boolean;
+  };
+}> {
+  const res = await apiFetch(`/api/modules/${encodeURIComponent(moduleId)}/uninstall`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      removeConfig: options.removeConfig === true,
+      removeData: options.removeData === true,
+    }),
+  });
+  const data = (await res.json()) as {
+    ok?: boolean;
+    error?: string;
+    uninstallResult?: {
+      moduleId: string;
+      source: 'builtin' | 'external';
+      codeRemoved: boolean;
+      disabledBuiltin: boolean;
+      configRemoved: boolean;
+      dataRemoved: boolean;
+    };
+    modules?: ClientModuleRuntimeItem[];
+    contributions?: ClientModuleSystemSnapshot['contributions'];
+    diagnostics?: ClientModuleSystemSnapshot['diagnostics'];
+  };
+  if (!res.ok || !data.ok || !data.uninstallResult) {
+    throw new Error(data.error || `HTTP ${res.status}`);
+  }
+  const next = buildSnapshotFromPayload(data);
+  emitSnapshot(next);
+  return { snapshot: next, uninstallResult: data.uninstallResult };
+}
+
 export function getModuleSystemClientSnapshot(): ClientModuleSystemSnapshot {
   return currentSnapshot;
 }

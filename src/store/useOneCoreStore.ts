@@ -207,6 +207,7 @@ interface OneCoreStore {
   generalAgentTab: GeneralAgentTabId;
   subAgentsTab: SubAgentsTabId;
   activeNavSubItemId: string | null;
+  activeCustomPageId: string | null;
   agentTeamFocus: AgentTeamFocusId;
   ggufHubTab: GgufHubTabId;
   llamaModelsSection: LlamaModelsSectionId;
@@ -402,6 +403,7 @@ interface OneCoreStore {
   setGeneralAgentTab: (tab: GeneralAgentTabId) => void;
   setSubAgentsTab: (tab: SubAgentsTabId) => void;
   setActiveNavSubItemId: (id: string | null) => void;
+  setActiveCustomPageId: (id: string | null) => void;
   setAgentTeamFocus: (focus: AgentTeamFocusId) => void;
   setGgufHubTab: (tab: GgufHubTabId) => void;
   setLlamaModelsSection: (section: LlamaModelsSectionId) => void;
@@ -928,6 +930,7 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
   generalAgentTab: 'permissions',
   subAgentsTab: 'delegation',
   activeNavSubItemId: null,
+  activeCustomPageId: null,
   agentTeamFocus: 'permissions',
   ggufHubTab: 'search',
   llamaModelsSection: 'installed',
@@ -1720,6 +1723,7 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
   setGeneralAgentTab: (tab) => set({ generalAgentTab: tab }),
   setSubAgentsTab: (tab) => set({ subAgentsTab: tab }),
   setActiveNavSubItemId: (id) => set({ activeNavSubItemId: id }),
+  setActiveCustomPageId: (id) => set({ activeCustomPageId: id }),
   setAgentTeamFocus: (focus) => set({ agentTeamFocus: focus }),
   setGgufHubTab: (tab) => set({ ggufHubTab: tab }),
   setLlamaModelsSection: (section) => set({ llamaModelsSection: section }),

@@ -43,6 +43,7 @@ import { SystemPage } from './pages/settings/SystemPage';
 import { UpdatesSettingsPage } from './pages/settings/UpdatesSettingsPage';
 import { VoiceSettingsPage } from './pages/settings/VoiceSettingsPage';
 import { BrowserPage } from './pages/workspace/BrowserPage';
+import { CustomModularPage } from './pages/workspace/CustomModularPage';
 import { DashboardPage } from './pages/workspace/DashboardPage';
 import { NotesPage } from './pages/workspace/NotesPage';
 import { TerminalPage } from './pages/workspace/TerminalPage';
@@ -225,11 +226,26 @@ export default function App() {
   };
 
   const renderActivePage = () => {
-    const modularMatch = resolveBuiltinModuleMatch({ tab: activeTab, section: settingsSection });
+    const modularHostProps = {
+      planModalOpen: projectPlanModalOpen,
+      onClosePlanModal: () => setProjectPlanModalOpen(false),
+      projectFilterId: projectEntityFilterId,
+      onProjectFilterChange: setProjectEntityFilterId,
+      onProjectCountChange: setProjectListCount,
+    };
+    const modularMatch = resolveBuiltinModuleMatch({
+      tab: activeTab,
+      section: settingsSection,
+      hostProps: modularHostProps,
+    });
     if (modularMatch) {
       return (
         <BuiltinModulePageOutlet
-          context={{ tab: activeTab, section: settingsSection }}
+          context={{
+            tab: activeTab,
+            section: settingsSection,
+            hostProps: modularHostProps,
+          }}
           onOpenModules={() => {
             setSystemSection('modules');
             setActiveTab('system');
@@ -318,6 +334,8 @@ export default function App() {
         return <ErrorRegistryPage />;
       case 'agent-journal':
         return <AgentHistoryPage />;
+      case 'custom-page':
+        return <CustomModularPage />;
       default:
         return <DashboardPage />;
     }

@@ -26,7 +26,8 @@ export type AppTab =
   | 'permissions'
   | 'security'
   | 'debug-flow'
-  | 'one-core-construct';
+  | 'one-core-construct'
+  | 'custom-page';
 
 export type AiProviderCategory = 'local' | 'cloud' | 'compatible' | 'llama-server';
 export type SshGithubSectionId = 'ssh-keys' | 'ssh-hosts' | 'github' | 'configuration';

@@ -54,6 +54,8 @@ export const AppNavigation: React.FC = () => {
     setSubAgentsTab,
     activeNavSubItemId,
     setActiveNavSubItemId,
+    activeCustomPageId,
+    setActiveCustomPageId,
     agentTeamFocus,
     setAgentTeamFocus,
     ggufHubTab,
@@ -153,11 +155,20 @@ export const AppNavigation: React.FC = () => {
         aiSettingsCategory,
         toolsHooksSection,
         ggufHubTab,
+        activeCustomPageId,
       ) ?? 'chat-group',
     );
-  }, [activeTab, settingsSection, navigationGroups, sshGithubSection, aiSettingsCategory, toolsHooksSection, ggufHubTab]);
+  }, [activeTab, settingsSection, navigationGroups, sshGithubSection, aiSettingsCategory, toolsHooksSection, ggufHubTab, activeCustomPageId]);
 
   const handleSelectNavItem = (item: NavigationItem) => {
+    if (item.kind === 'custom') {
+      setActiveCustomPageId(item.id);
+      setActiveNavSubItemId(null);
+      setActiveTab('custom-page');
+      if (typeof window !== 'undefined' && window.innerWidth < 1024) setMobileExpanded(false);
+      return;
+    }
+    setActiveCustomPageId(null);
     if (item.section) setSettingsSection(item.section);
     if (item.providerCategory) setAiSettingsCategory(item.providerCategory);
     if (item.ggufTab) setGgufHubTab(item.ggufTab);
@@ -236,7 +247,7 @@ export const AppNavigation: React.FC = () => {
         .filter((item) => showNav(`item.${item.id}`) && (showNav(`item.${item.id}.icon`) || showNav(`item.${item.id}.label`)))
         .map((item) => ({
           item,
-          active: isNavigationItemActive(item, activeTab, settingsSection, sshGithubSection, aiSettingsCategory, toolsHooksSection, ggufHubTab),
+          active: isNavigationItemActive(item, activeTab, settingsSection, sshGithubSection, aiSettingsCategory, toolsHooksSection, ggufHubTab, activeCustomPageId),
           showIcon: showNav(`item.${item.id}.icon`),
           showLabel: showNav(`item.${item.id}.label`),
         }))
@@ -432,7 +443,7 @@ export const AppNavigation: React.FC = () => {
                   );
                   if (
                     !showNav(`group.${group.id}`) ||
-                    visibleGroupItems.length === 0 ||
+                    (visibleGroupItems.length === 0 && group.kind !== 'custom') ||
                     (!showNav(`group.${group.id}.icon`) && !showNav(`group.${group.id}.label`))
                   ) {
                     return null;

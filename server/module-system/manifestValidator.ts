@@ -37,7 +37,7 @@ function safeRoute(v:unknown):v is string{
 function validateContributions(v:unknown,errors:string[],moduleId?:string,kind?:unknown):void{
  const isBuiltin=kind==='builtin';
  if(!isObject(v)){errors.push('contributions must be an object.');return;}
- for(const key of Object.keys(v))if(!['ui','server','tools','config'].includes(key))errors.push(`contributions contains unsupported key "${key}".`);
+ for(const key of Object.keys(v))if(!['ui','server','tools','config','blocks','agent'].includes(key))errors.push(`contributions contains unsupported key "${key}".`);
  if(v.ui!==undefined){
   if(!Array.isArray(v.ui))errors.push('contributions.ui must be an array.');
   else {
@@ -56,6 +56,8 @@ function validateContributions(v:unknown,errors:string[],moduleId?:string,kind?:
      else if(navIds.has(item.navId))errors.push(`contributions.ui contains duplicate navId "${item.navId}".`);else navIds.add(item.navId);
     }
     if(item.order!==undefined&&(typeof item.order!=='number'||!Number.isFinite(item.order)))errors.push(`contributions.ui[${i}].order must be finite.`);
+    if(item.sectionId!==undefined&&!nonEmpty(item.sectionId))errors.push(`contributions.ui[${i}].sectionId is invalid.`);
+    if(item.subsectionId!==undefined&&!nonEmpty(item.subsectionId))errors.push(`contributions.ui[${i}].subsectionId is invalid.`);
    });
   }
  }
@@ -101,6 +103,29 @@ function validateContributions(v:unknown,errors:string[],moduleId?:string,kind?:
     else if(namespaces.has(item.namespace))errors.push(`contributions.config contains duplicate namespace "${item.namespace}".`);else namespaces.add(item.namespace);
     if(!Number.isInteger(item.schemaVersion)||(item.schemaVersion as number)<1)errors.push(`contributions.config[${i}].schemaVersion must be positive.`);
     if(item.defaults!==undefined&&!isObject(item.defaults))errors.push(`contributions.config[${i}].defaults must be an object.`);
+   });
+  }
+ }
+ if(v.blocks!==undefined){
+  if(!Array.isArray(v.blocks))errors.push('contributions.blocks must be an array.');
+  else {
+   const blockIds=new Set<string>();
+   v.blocks.forEach((item,i)=>{
+    if(!isObject(item)){errors.push(`contributions.blocks[${i}] must be an object.`);return;}
+    if(typeof item.id!=='string'||!/^[a-z0-9][a-z0-9._-]{0,63}$/i.test(item.id))errors.push(`contributions.blocks[${i}].id is invalid.`);
+    else if(blockIds.has(item.id))errors.push(`contributions.blocks contains duplicate id "${item.id}".`);else blockIds.add(item.id);
+    if(!nonEmpty(item.title)||item.title.length>120)errors.push(`contributions.blocks[${i}].title is invalid.`);
+    if(typeof item.portability!=='string'||!['portable','page-bound','reusable'].includes(item.portability))errors.push(`contributions.blocks[${i}].portability is invalid.`);
+   });
+  }
+ }
+ if(v.agent!==undefined){
+  if(!Array.isArray(v.agent))errors.push('contributions.agent must be an array.');
+  else {
+   v.agent.forEach((item,i)=>{
+    if(!isObject(item)){errors.push(`contributions.agent[${i}] must be an object.`);return;}
+    if(typeof item.id!=='string'||!MODULE_ID_PATTERN.test(item.id))errors.push(`contributions.agent[${i}].id is invalid.`);
+    if(!nonEmpty(item.summary)||item.summary.length>300)errors.push(`contributions.agent[${i}].summary is invalid.`);
    });
   }
  }

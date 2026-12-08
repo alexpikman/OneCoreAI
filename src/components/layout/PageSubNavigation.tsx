@@ -31,6 +31,8 @@ export const PageSubNavigation: React.FC = () => {
     setSubAgentsTab,
     setAgentTeamFocus,
     setActiveNavSubItemId,
+    activeCustomPageId,
+    setActiveCustomPageId,
     setOccSubPage,
     setErrorRegistrySection,
     setErrorRegistryTaskFilterErrorId,
@@ -46,6 +48,7 @@ export const PageSubNavigation: React.FC = () => {
     aiSettingsCategory,
     toolsHooksSection,
     ggufHubTab,
+    activeCustomPageId,
   );
   const group = navigationGroups.find((item) => item.id === activeGroupId);
   if (!group || !isNavigationVisibilityEnabled(navigationVisibility, `group.${group.id}`)) {
@@ -61,7 +64,7 @@ export const PageSubNavigation: React.FC = () => {
   });
   if (visibleItems.length === 0) return <div className="h-10 shrink-0" aria-hidden="true" />;
   const selectedItem = visibleItems.find((item) =>
-    isNavigationItemActive(item, activeTab, settingsSection, sshGithubSection, aiSettingsCategory, toolsHooksSection, ggufHubTab),
+    isNavigationItemActive(item, activeTab, settingsSection, sshGithubSection, aiSettingsCategory, toolsHooksSection, ggufHubTab, activeCustomPageId),
   );
 
   return (
@@ -82,6 +85,13 @@ export const PageSubNavigation: React.FC = () => {
         onSelect={(id) => {
           const item = visibleItems.find((candidate) => candidate.id === id);
           if (!item) return;
+          if (item.kind === 'custom') {
+            setActiveCustomPageId(item.id);
+            setActiveNavSubItemId(null);
+            setActiveTab('custom-page');
+            return;
+          }
+          setActiveCustomPageId(null);
           if (item.section) setSettingsSection(item.section);
           if (item.providerCategory) setAiSettingsCategory(item.providerCategory);
           if (item.ggufTab) setGgufHubTab(item.ggufTab);

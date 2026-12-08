@@ -94,6 +94,7 @@ export interface BuiltinServerModuleDefinition<TContext = unknown> {
 export interface BuiltinUiPageContext {
   tab: AppTab;
   section?: SettingsSectionId;
+  hostProps?: Record<string, unknown>;
 }
 
 export interface BuiltinUiPageRegistration<TElement = unknown> {
