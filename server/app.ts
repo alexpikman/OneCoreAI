@@ -2566,23 +2566,6 @@ export function createApiApp(
         return;
       }
 
-      const component = getBuiltInComponentRegistry().components.find(
-        (candidate) => candidate.id === navigationBinding.componentId,
-      );
-      if (!component) {
-        res.status(404).json({ ok: false, code: 'component_not_found', error: 'Связанная страница не найдена в реестре компонентов' });
-        return;
-      }
-      if (component.protected) {
-        res.status(403).json({
-          ok: false,
-          code: 'protected_page',
-          error: component.protectedReason || 'Перемещение этой страницы запрещено',
-          protectedReason: component.protectedReason || 'Страница защищена от перемещения',
-        });
-        return;
-      }
-
       if (typeof expectedRevisionValue !== 'string' || !/^(0|[1-9]\d*)$/.test(expectedRevisionValue)) {
         res.status(400).json({ ok: false, code: 'invalid_expected_revision', error: 'expectedRevision должна быть строкой с номером ревизии' });
         return;
@@ -2601,6 +2584,23 @@ export function createApiApp(
           code: 'configuration_revision_conflict',
           error: 'Конфигурация меню изменилась. Обновите её и повторите перенос.',
           revision: currentRevision,
+        });
+        return;
+      }
+
+      const component = getBuiltInComponentRegistry().components.find(
+        (candidate) => candidate.id === navigationBinding.componentId,
+      );
+      if (!component) {
+        res.status(404).json({ ok: false, code: 'component_not_found', error: 'Связанная страница не найдена в реестре компонентов' });
+        return;
+      }
+      if (component.protected) {
+        res.status(403).json({
+          ok: false,
+          code: 'protected_page',
+          error: component.protectedReason || 'Перемещение этой страницы запрещено',
+          protectedReason: component.protectedReason || 'Страница защищена от перемещения',
         });
         return;
       }
@@ -2675,6 +2675,8 @@ export function createApiApp(
           return group;
         }),
       };
+      if (!requireSideEffectApproval(req, res, 'configuration.apply', 'designer-navigation-move')) return;
+
       const base = createConfigurationDocument(
         scope,
         { ...(current?.config ?? {}), navigation: layout as unknown as ConfigurationObject['navigation'] },
@@ -2690,8 +2692,6 @@ export function createApiApp(
         });
         return;
       }
-
-      if (!requireSideEffectApproval(req, res, 'configuration.apply', 'designer-navigation-move')) return;
 
       const latest = readConfigurationDocument(scope);
       if ((latest?.revision ?? 0) !== expectedRevision) {
