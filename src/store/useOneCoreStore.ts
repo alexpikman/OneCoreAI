@@ -112,6 +112,7 @@ import type {
   SubagentRun,
   TrayNotification,
   UiStylePreset,
+  PageHeaderStyle,
   DebugStepRecord,
   DiagnosticError,
   LocalVoiceModel,
@@ -199,6 +200,7 @@ interface OneCoreStore {
   activeTab: AppTab;
   theme: 'dark' | 'light';
   uiStyle: UiStylePreset;
+  pageHeaderStyle: PageHeaderStyle;
   settingsSection: SettingsSectionId;
   sshGithubSection: SshGithubSectionId;
   agentTeamSection: 'roles' | 'permissions' | 'directives' | 'instructions' | 'tools' | 'pipeline' | 'delegation' | 'team-execution';
@@ -422,6 +424,7 @@ interface OneCoreStore {
   saveSettings: () => Promise<{ ok: boolean; error?: string }>;
   refreshSettings: () => Promise<void>;
   setUiStyle: (style: UiStylePreset) => void;
+  setPageHeaderStyle: (patch: Partial<PageHeaderStyle>) => void;
   updateChatVisibility: (patch: Partial<ChatVisibilitySettings>) => void;
   updateNavigationVisibility: (patch: Partial<NavigationVisibilitySettings>) => void;
   applyChatLayoutPreset: (preset: 'full' | 'cline-focus' | 'minimal') => void;
@@ -918,6 +921,7 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
   activeTab: 'workstation',
   theme: 'light',
   uiStyle: 'mica-windows',
+  pageHeaderStyle: { color: '', size: 'md', textTransform: 'uppercase' },
   settingsSection: 'ui-chat',
   sshGithubSection: 'ssh-keys',
   agentTeamSection: 'permissions',
@@ -1843,6 +1847,11 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
       set((state) => ({
         theme: saved.theme,
         uiStyle: saved.uiStyle,
+        pageHeaderStyle: {
+          color: typeof saved.pageHeaderStyle?.color === 'string' ? saved.pageHeaderStyle.color : '',
+          size: saved.pageHeaderStyle?.size === 'sm' || saved.pageHeaderStyle?.size === 'lg' ? saved.pageHeaderStyle.size : 'md',
+          textTransform: saved.pageHeaderStyle?.textTransform === 'capitalize' || saved.pageHeaderStyle?.textTransform === 'none' ? saved.pageHeaderStyle.textTransform : 'uppercase',
+        },
         settingsSection: saved.settingsSection,
         appNavigationWidth:
           typeof saved.appNavigationWidth === 'number' && Number.isFinite(saved.appNavigationWidth)
@@ -1986,6 +1995,7 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
     const settings: PersistedAppSettings = {
       theme: state.theme,
       uiStyle: state.uiStyle,
+      pageHeaderStyle: state.pageHeaderStyle,
       settingsSection: state.settingsSection,
       appNavigationWidth: state.appNavigationWidth,
       chatVisibility: state.chatVisibility,
@@ -2065,6 +2075,7 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
     }
   },
   setUiStyle: (uiStyle) => set({ uiStyle }),
+  setPageHeaderStyle: (patch) => set((state) => ({ pageHeaderStyle: { ...state.pageHeaderStyle, ...patch } })),
 
   updateChatVisibility: (patch) =>
     set((s) => ({
