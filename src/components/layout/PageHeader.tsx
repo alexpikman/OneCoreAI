@@ -6,6 +6,7 @@ import { getUiTokens } from '../../utils/uiStyle';
 import { PAGE_CONTAINER_CLASS } from './pageLayout';
 import { useDesignerNavigationGroups } from './DesignerNavigationContext';
 import { PageSubNavigation } from './PageSubNavigation';
+import { NavTablerIcon } from './NavTablerIcon';
 
 export interface PageHeaderAction {
   id: string;
@@ -26,16 +27,29 @@ interface PageHeaderProps {
   showSubNavigation?: boolean;
 }
 
-function replaceHeaderHeading(children: React.ReactNode, title: string): React.ReactNode {
+function replaceHeaderHeading(
+  children: React.ReactNode,
+  title: string,
+  groupIcon: string,
+  itemIcon: string,
+  style: { color: string; size: 'sm' | 'md' | 'lg'; textTransform: 'uppercase' | 'capitalize' | 'none' },
+): React.ReactNode {
+  const fontSize = style.size === 'sm' ? '16px' : style.size === 'lg' ? '24px' : '20px';
   return React.Children.map(children, (child) => {
-    if (!React.isValidElement<{ children?: React.ReactNode; className?: string }>(child)) return child;
+    if (!React.isValidElement<React.HTMLAttributes<HTMLHeadingElement> & { children?: React.ReactNode }>(child)) return child;
     if (child.type === 'h1') {
       return React.cloneElement(child, {
-        className: [child.props.className, 'uppercase'].filter(Boolean).join(' '),
-      }, title);
+        className: [child.props.className, 'flex items-center gap-2'].filter(Boolean).join(' '),
+        style: { ...child.props.style, color: style.color || undefined, fontSize, textTransform: style.textTransform },
+      }, <>
+        <NavTablerIcon name={groupIcon} className="h-4 w-4 shrink-0" />
+        <span className="opacity-60">|</span>
+        <NavTablerIcon name={itemIcon} className="h-4 w-4 shrink-0" />
+        <span className="truncate">{title}</span>
+      </>);
     }
     if (!('children' in child.props)) return child;
-    return React.cloneElement(child, undefined, replaceHeaderHeading(child.props.children, title));
+    return React.cloneElement(child, undefined, replaceHeaderHeading(child.props.children, title, groupIcon, itemIcon, style));
   });
 }
 
@@ -45,6 +59,7 @@ function replaceHeaderHeading(children: React.ReactNode, title: string): React.R
  */
 export const PageHeader: React.FC<PageHeaderProps> = ({ children, actions = [], status, showSave = true, showSubNavigation = true }) => {
   const uiStyle = useOneCoreStore((state) => state.uiStyle);
+  const pageHeaderStyle = useOneCoreStore((state) => state.pageHeaderStyle);
   const settingsSaveStatus = useOneCoreStore((state) => state.settingsSaveStatus);
   const settingsError = useOneCoreStore((state) => state.settingsError);
   const saveSettings = useOneCoreStore((state) => state.saveSettings);
@@ -80,7 +95,7 @@ export const PageHeader: React.FC<PageHeaderProps> = ({ children, actions = [], 
     ? `${activeGroup.label} | ${activeItem.label}`
     : null;
   const headerChildren = navigationTitle
-    ? replaceHeaderHeading(children, navigationTitle)
+    ? replaceHeaderHeading(children, navigationTitle, activeGroup?.icon ?? 'settings', activeItem?.icon ?? 'settings', pageHeaderStyle)
     : children;
   const pageSurface = getUiTokens(uiStyle).pageSurface;
 
