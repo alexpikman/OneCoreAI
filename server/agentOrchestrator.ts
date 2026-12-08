@@ -118,6 +118,15 @@ export class ContextSizeExceededError extends Error {
   }
 }
 
+export function shouldRejectFileMutationCompletion(input: {
+  unfulfilledRequestedPaths: string[];
+  hasExplicitRequestedPaths: boolean;
+  writeFailureCount: number;
+}): boolean {
+  return input.unfulfilledRequestedPaths.length > 0 ||
+    (input.writeFailureCount > 0 && !input.hasExplicitRequestedPaths);
+}
+
 export class ToolLoopLimitError extends Error {
   readonly maxToolRounds: number;
   readonly maxToolCalls: number;
@@ -3198,7 +3207,11 @@ export async function executeGeneralAgentTask(input: {
     const unfulfilledPaths = missingRequestedPaths.filter((filePath) => !pendingPaths.has(normalizeForCompare(filePath)));
     const failureDetails = fileWriteFailures.slice(-3).join(' | ');
 
-    if (unfulfilledPaths.length > 0 || fileWriteFailures.length > 0) {
+    if (shouldRejectFileMutationCompletion({
+      unfulfilledRequestedPaths: unfulfilledPaths,
+      hasExplicitRequestedPaths: requestedFilePaths.length > 0,
+      writeFailureCount: fileWriteFailures.length,
+    })) {
       const missing = unfulfilledPaths.length > 0 ? unfulfilledPaths : requestedFilePaths;
       throw new Error(
         `Verification Gate: запрошенные изменения не подтверждены фактической записью файлов${missing.length ? ` (${missing.join(', ')})` : ''}. ` +
