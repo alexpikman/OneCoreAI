@@ -12477,6 +12477,21 @@ test('built-in module tool adapter enforces permissions, PLAN/ACT guard, confirm
     /Неподдерживаемый параметр/i,
   );
 
+  // 3b. Schema validation reports the exact maxLength and a corrective action
+  await assert.rejects(
+    () =>
+      executeRegisteredBuiltinModuleTool({
+        toolName: 'notes_create',
+        rawArgs: { title: 'x'.repeat(161), content: 'test' },
+        projectId: '__global__',
+        mode: 'act',
+        authorityMode: 'standard',
+        timeoutMs: 5000,
+        rootDir: process.cwd(),
+      }),
+    /максимум 160 символов, получено 161.*Сократите значение до 160 символов и повторите вызов/i,
+  );
+
   // 4. Confirmation-gated browser_search pauses with pendingConfirmation in standard ACT mode
   const pendingConfirmations: Array<{ id: string; ruleId: string; toolName: string }> = [];
   const gateResult = await executeRegisteredBuiltinModuleTool({
