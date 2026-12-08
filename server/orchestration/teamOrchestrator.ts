@@ -66,6 +66,22 @@ export function getLatestTaskAttempts<T extends { taskId: string }>(attempts: T[
   return [...latest.values()];
 }
 
+export function resolveTeamExecutionStatus(input: {
+  cancelled: boolean;
+  managerStatus?: 'completed' | 'partial' | 'blocked' | 'failed';
+  allBlocked: boolean;
+  anyFailed: boolean;
+  anyCompleted: boolean;
+}): TeamExecutionResult['status'] {
+  if (input.cancelled) return 'cancelled';
+  if (input.managerStatus === 'failed') return 'failed';
+  if (input.managerStatus === 'blocked') return 'blocked';
+  if (input.managerStatus === 'completed' || input.managerStatus === 'partial') return 'completed';
+  if (input.allBlocked) return 'blocked';
+  if (input.anyFailed && !input.anyCompleted) return 'failed';
+  return 'completed';
+}
+
 export interface PlannedSubtask {
   taskId: string;
   roleKey: string;
@@ -941,13 +957,13 @@ export async function runTeamExecution(input: {
   const allBlocked = latestTaskAttempts.length > 0 && latestTaskAttempts.every((t) => t.result.status === 'blocked');
   const anyFailed = latestTaskAttempts.some((t) => t.result.status === 'failed');
   const anyCompleted = latestTaskAttempts.some((t) => t.result.status === 'completed');
-  const finalStatus: TeamExecutionResult['status'] = cancelled
-    ? 'cancelled'
-    : allBlocked
-      ? 'blocked'
-      : anyFailed && !anyCompleted
-        ? 'failed'
-        : 'completed';
+  const finalStatus: TeamExecutionResult['status'] = resolveTeamExecutionStatus({
+    cancelled,
+    managerStatus: managerReconciliation?.overallStatus,
+    allBlocked,
+    anyFailed,
+    anyCompleted,
+  });
 
   const summaryLines = [
     `## Отчёт Manager по командному запуску (${finalStatus.toUpperCase()})`,
