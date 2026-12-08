@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { CalendarClock, CheckCircle2, FileText, FolderKanban, Pencil, Plus, Search, Wrench } from 'lucide-react';
+import { CalendarClock, CheckCircle2, FileText, FolderKanban, Plus, Search, Trash2, Wrench } from 'lucide-react';
 import { useNavigationFacade, useProjectsFacade } from '../../store/facades';
 import type { ProjectRecord, ProjectsSectionId } from '../../types/onecore';
 import { cn } from '../../utils/cn';
@@ -12,6 +12,7 @@ import { ProjectPlanModal } from '../../components/projects/ProjectPlanModal';
 import { ProjectAllowedToolsSection } from './ProjectAllowedToolsPage';
 import { useOneCoreStore } from '../../store/useOneCoreStore';
 import { getPageUiTokens } from '../../utils/uiStyle';
+import { requestDeleteWarning } from '../../utils/deleteWarning';
 
 interface ProjectsPageProps {
   planModalOpen: boolean;
@@ -34,6 +35,7 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ planModalOpen, onClo
     projects,
     activeProjectId,
     selectProject,
+    deleteProject,
     projectsLoading,
     projectsWorkspaceLoading,
     projectWorkspace,
@@ -59,12 +61,20 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ planModalOpen, onClo
       .some((value) => value?.toLocaleLowerCase('ru-RU').includes(query));
   });
 
-  const openProjectModal = async (project: ProjectRecord | null) => {
-    if (project && project.id !== activeProjectId) {
-      await selectProject(project.id);
-    }
+  const openProjectModal = (project: ProjectRecord | null) => {
     setEditingProject(project);
     setProjectModalOpen(true);
+  };
+
+  const handleDeleteProject = async (project: ProjectRecord) => {
+    const confirmed = await requestDeleteWarning({
+      variant: 'confirmation',
+      title: 'Удалить проект?',
+      description: 'Проект будет удалён. Это действие нельзя отменить.',
+      itemName: project.name,
+      confirmLabel: 'Удалить',
+    });
+    if (confirmed) await deleteProject(project.id);
   };
 
   const handleSelectTab = (id: string) => {
@@ -136,7 +146,7 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ planModalOpen, onClo
                   </select>
                   <button
                     type="button"
-                    onClick={() => void openProjectModal(null)}
+                    onClick={() => openProjectModal(null)}
                     className="inline-flex h-8 min-w-0 items-center justify-center gap-2 rounded-lg bg-blue-600 px-2 text-xs font-medium text-white transition hover:bg-blue-500"
                   >
                     <Plus className="h-4 w-4 shrink-0" />
@@ -194,10 +204,8 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ planModalOpen, onClo
                             </span>
                             <button
                               type="button"
-                              onClick={() => {
-                                if (!selected) void selectProject(project.id);
-                              }}
-                              aria-pressed={selected}
+                              onClick={() => openProjectModal(project)}
+                              aria-label={`Открыть проект ${project.name}`}
                               className="min-w-0 flex-1 text-left"
                             >
                               <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
@@ -224,15 +232,30 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ planModalOpen, onClo
                                 </span>
                               </span>
                             </button>
-                            <button
-                              type="button"
-                              title="Настроить проект"
-                              aria-label={`Настроить проект ${project.name}`}
-                              onClick={() => void openProjectModal(project)}
-                              className="shrink-0 rounded p-1 text-zinc-400 transition-colors hover:bg-zinc-100 hover:text-zinc-700 dark:hover:bg-zinc-800 dark:hover:text-zinc-200"
-                            >
-                              <Pencil className="h-3.5 w-3.5" />
-                            </button>
+                            <div className="flex shrink-0 items-center gap-2">
+                              <button
+                                type="button"
+                                onClick={() => void selectProject(project.id)}
+                                aria-pressed={selected}
+                                className={cn(
+                                  'rounded-md px-2.5 py-1 text-[11px] font-medium transition-colors',
+                                  selected
+                                    ? 'bg-blue-100 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300'
+                                    : 'bg-zinc-100 text-zinc-600 hover:bg-blue-100 hover:text-blue-700 dark:bg-zinc-800 dark:text-zinc-300 dark:hover:bg-blue-950/60 dark:hover:text-blue-300',
+                                )}
+                              >
+                                {selected ? 'ВЫБРАН' : 'ВЫБРАТЬ'}
+                              </button>
+                              <button
+                                type="button"
+                                title="Удалить проект"
+                                aria-label={`Удалить проект ${project.name}`}
+                                onClick={() => void handleDeleteProject(project)}
+                                className="rounded p-1 text-rose-500 transition-colors hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-950/40 dark:hover:text-rose-400"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </button>
+                            </div>
                           </div>
                         </article>
                       );
