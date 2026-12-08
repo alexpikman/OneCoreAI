@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { CalendarClock, FileText, FolderKanban, Pencil, Plus, Wrench } from 'lucide-react';
+import { CalendarClock, FileText, FolderKanban, Pencil, Plus, Search, Wrench } from 'lucide-react';
 import { useNavigationFacade, useProjectsFacade } from '../../store/facades';
 import type { ProjectRecord, ProjectsSectionId } from '../../types/onecore';
 import { cn } from '../../utils/cn';
@@ -45,8 +45,15 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ planModalOpen, onClo
 
   const [projectModalOpen, setProjectModalOpen] = useState(false);
   const [editingProject, setEditingProject] = useState<ProjectRecord | null>(null);
+  const [projectSearch, setProjectSearch] = useState('');
 
   const activeProject = projects.find((project) => project.id === activeProjectId) ?? null;
+  const filteredProjects = projects.filter((project) => {
+    const query = projectSearch.trim().toLocaleLowerCase('ru-RU');
+    if (!query) return true;
+    return [project.name, project.description, project.folderPath]
+      .some((value) => value?.toLocaleLowerCase('ru-RU').includes(query));
+  });
 
   const openProjectModal = async (project: ProjectRecord | null) => {
     if (project && project.id !== activeProjectId) {
@@ -88,18 +95,41 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ planModalOpen, onClo
               <ProjectAllowedToolsSection />
             ) : (
               <div>
-                {projects.length > 0 && (
-                  <div className="mb-4 flex justify-end">
-                    <button
-                      type="button"
-                      onClick={() => void openProjectModal(null)}
-                      className="inline-flex h-9 items-center gap-2 rounded-lg bg-blue-600 px-3 text-xs font-medium text-white transition hover:bg-blue-500"
-                    >
-                      <Plus className="h-4 w-4" />
-                      Создать проект
-                    </button>
-                  </div>
-                )}
+                <div className="mb-4 grid grid-cols-[50fr_15fr_15fr_15fr] gap-x-[1.6667%]">
+                  <label className="relative min-w-0">
+                    <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-zinc-400" aria-hidden="true" />
+                    <input
+                      type="search"
+                      value={projectSearch}
+                      onChange={(event) => setProjectSearch(event.target.value)}
+                      placeholder="Поиск проектов"
+                      aria-label="Поиск проектов"
+                      className="h-10 w-full min-w-0 rounded-lg border border-slate-200 bg-white pl-9 pr-3 text-xs text-zinc-900 outline-none transition placeholder:text-zinc-400 focus:border-blue-500 dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-100"
+                    />
+                  </label>
+                  <select
+                    aria-label="Фильтр 1"
+                    defaultValue=""
+                    className="h-10 min-w-0 w-full rounded-lg border border-slate-200 bg-white px-2 text-xs text-zinc-500 outline-none focus:border-blue-500 dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-300"
+                  >
+                    <option value="" disabled>Фильтр 1</option>
+                  </select>
+                  <select
+                    aria-label="Фильтр 2"
+                    defaultValue=""
+                    className="h-10 min-w-0 w-full rounded-lg border border-slate-200 bg-white px-2 text-xs text-zinc-500 outline-none focus:border-blue-500 dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-300"
+                  >
+                    <option value="" disabled>Фильтр 2</option>
+                  </select>
+                  <button
+                    type="button"
+                    onClick={() => void openProjectModal(null)}
+                    className="inline-flex h-10 min-w-0 items-center justify-center gap-2 rounded-lg bg-blue-600 px-2 text-xs font-medium text-white transition hover:bg-blue-500"
+                  >
+                    <Plus className="h-4 w-4 shrink-0" />
+                    <span className="truncate">ДОБАВИТЬ</span>
+                  </button>
+                </div>
                 {projectsLoading ? (
                   <div className="py-12 text-center text-sm text-zinc-500">Загрузка проектов…</div>
                 ) : projects.length === 0 ? (
@@ -109,18 +139,12 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ planModalOpen, onClo
                     <p className="mt-1 max-w-md text-xs text-zinc-500 dark:text-zinc-400">
                       Создайте проект, чтобы связать с ним задачи, план и историю процессов.
                     </p>
-                    <button
-                      type="button"
-                      onClick={() => void openProjectModal(null)}
-                      className="mt-4 inline-flex h-9 items-center gap-2 rounded-lg bg-blue-600 px-3 text-xs font-medium text-white transition hover:bg-blue-500"
-                    >
-                      <Plus className="h-4 w-4" />
-                      Создать проект
-                    </button>
                   </div>
+                ) : filteredProjects.length === 0 ? (
+                  <div className="py-10 text-center text-sm text-zinc-500">По вашему запросу проекты не найдены.</div>
                 ) : (
                   <div className="divide-y divide-slate-200/80 overflow-hidden rounded-xl border border-slate-200/80 bg-white/80 dark:divide-zinc-800 dark:border-zinc-800 dark:bg-zinc-950/50">
-                    {projects.map((project) => {
+                    {filteredProjects.map((project) => {
                       const selected = project.id === activeProjectId;
                       return (
                         <div
