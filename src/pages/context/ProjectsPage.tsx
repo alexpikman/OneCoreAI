@@ -64,17 +64,7 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ planModalOpen, onClo
 
   return (
     <PageLayout>
-      <PageHeader
-        showSave={false}
-        actions={[
-          {
-            id: 'new-project',
-            label: 'Новый проект',
-            icon: <Plus className="h-3.5 w-3.5" />,
-            onClick: () => void openProjectModal(null),
-          },
-        ]}
-      >
+      <PageHeader showSave={false}>
         <div className="flex items-center gap-2 text-zinc-900 dark:text-zinc-100">
           <FolderKanban className="h-5 w-5 text-blue-600 dark:text-blue-400" aria-hidden="true" />
           <h1 className="text-xl font-semibold">Проекты</h1>
@@ -98,6 +88,18 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ planModalOpen, onClo
               <ProjectAllowedToolsSection />
             ) : (
               <div>
+                {projects.length > 0 && (
+                  <div className="mb-4 flex justify-end">
+                    <button
+                      type="button"
+                      onClick={() => void openProjectModal(null)}
+                      className="inline-flex h-9 items-center gap-2 rounded-lg bg-blue-600 px-3 text-xs font-medium text-white transition hover:bg-blue-500"
+                    >
+                      <Plus className="h-4 w-4" />
+                      Создать проект
+                    </button>
+                  </div>
+                )}
                 {projectsLoading ? (
                   <div className="py-12 text-center text-sm text-zinc-500">Загрузка проектов…</div>
                 ) : projects.length === 0 ? (
