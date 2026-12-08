@@ -3924,6 +3924,35 @@ test('6. Contract validator enforces agent-handoff.v1 and worker-result.v1 schem
   assert.ok(unconfirmedCheck.errors.some((e) => e.includes('passed')));
 });
 
+test('file mutation verification permits recovery after a failed write when requested files were later written', async () => {
+  const { shouldRejectFileMutationCompletion } = await import('../server/agentOrchestrator');
+
+  assert.equal(
+    shouldRejectFileMutationCompletion({
+      unfulfilledRequestedPaths: [],
+      hasExplicitRequestedPaths: true,
+      writeFailureCount: 1,
+    }),
+    false,
+  );
+  assert.equal(
+    shouldRejectFileMutationCompletion({
+      unfulfilledRequestedPaths: ['src/result.ts'],
+      hasExplicitRequestedPaths: true,
+      writeFailureCount: 1,
+    }),
+    true,
+  );
+  assert.equal(
+    shouldRejectFileMutationCompletion({
+      unfulfilledRequestedPaths: [],
+      hasExplicitRequestedPaths: false,
+      writeFailureCount: 1,
+    }),
+    true,
+  );
+});
+
 test('team execution status follows Manager reconciliation when worker evidence is rejected', async () => {
   const { resolveTeamExecutionStatus } = await import('../server/orchestration/teamOrchestrator');
 
