@@ -1,15 +1,13 @@
 import React, { useState } from 'react';
-import { CalendarClock, CheckCircle2, FileText, FolderKanban, Plus, Search, Trash2, Wrench } from 'lucide-react';
-import { useNavigationFacade, useProjectsFacade } from '../../store/facades';
-import type { ProjectRecord, ProjectsSectionId } from '../../types/onecore';
+import { CalendarClock, CheckCircle2, FileText, FolderKanban, Plus, Search, Trash2 } from 'lucide-react';
+import { useProjectsFacade } from '../../store/facades';
+import type { ProjectRecord } from '../../types/onecore';
 import { cn } from '../../utils/cn';
 import { PageContent } from '../../components/layout/PageContent';
 import { PageHeader } from '../../components/layout/PageHeader';
-import { SecondaryTabBar } from '../../components/layout/SecondaryTabBar';
 import { PageLayout } from '../../components/layout/StandardPageLayout';
 import { ProjectModal } from '../../components/workstation/ProjectModal';
 import { ProjectPlanModal } from '../../components/projects/ProjectPlanModal';
-import { ProjectAllowedToolsSection } from './ProjectAllowedToolsPage';
 import { useOneCoreStore } from '../../store/useOneCoreStore';
 import { getPageUiTokens } from '../../utils/uiStyle';
 import { requestDeleteWarning } from '../../utils/deleteWarning';
@@ -41,11 +39,6 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ planModalOpen, onClo
     projectWorkspace,
     projectWorkspaceError,
   } = useProjectsFacade();
-  const {
-    projectsSection,
-    setProjectsSection,
-    setActiveNavSubItemId,
-  } = useNavigationFacade();
 
   const [projectModalOpen, setProjectModalOpen] = useState(false);
   const [editingProject, setEditingProject] = useState<ProjectRecord | null>(null);
@@ -77,12 +70,6 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ planModalOpen, onClo
     if (confirmed) await deleteProject(project.id);
   };
 
-  const handleSelectTab = (id: string) => {
-    const nextSection = id as ProjectsSectionId;
-    setProjectsSection(nextSection);
-    setActiveNavSubItemId(nextSection === 'allowed-tools' ? 'sub-projects-tools' : 'sub-projects-list');
-  };
-
   return (
     <PageLayout>
       <PageHeader showSave={false}>
@@ -94,21 +81,8 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ planModalOpen, onClo
 
       <PageContent scrollable={false} contentClassName="flex min-h-0 flex-1 flex-col">
         <div className="flex h-full min-h-0 flex-col overflow-hidden">
-          <SecondaryTabBar
-            ariaLabel="Подразделы проектов"
-            selectedId={projectsSection}
-            onSelect={handleSelectTab}
-            items={[
-              { id: 'list', label: 'Список проектов', icon: <FolderKanban className="h-3.5 w-3.5" /> },
-              { id: 'allowed-tools', label: 'Разрешённые инструменты', icon: <Wrench className="h-3.5 w-3.5" /> },
-            ]}
-          />
-
           <div className="min-h-0 flex-1 overflow-y-auto py-5 space-y-5">
-            {projectsSection === 'allowed-tools' ? (
-              <ProjectAllowedToolsSection />
-            ) : (
-              <div>
+            <div>
                 <div className="mb-3 grid grid-cols-[50fr_15fr_15fr_15fr] gap-x-[1.6667%]">
                   <label className="relative min-w-0">
                     <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-zinc-400" aria-hidden="true" />
@@ -279,8 +253,7 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ planModalOpen, onClo
                     Для SSH-проектов сейчас поддерживается проверка подключения; чтение/изменение файлов и терминал агента выполняются только при наличии локальной папки.
                   </p>
                 )}
-              </div>
-            )}
+            </div>
           </div>
         </div>
       </PageContent>
