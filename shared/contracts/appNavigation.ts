@@ -88,11 +88,6 @@ export const NAV_GROUPS: NavigationGroup[] = [
         label: 'Проекты',
         icon: 'folder',
         tab: 'projects',
-        projectsSection: 'list',
-        subItems: [
-          { id: 'sub-projects-list', label: 'Список проектов', icon: 'folder', tab: 'projects', projectsSection: 'list' },
-          { id: 'sub-projects-tools', label: 'Разрешённые инструменты', icon: 'tool', tab: 'projects', projectsSection: 'allowed-tools' },
-        ],
       },
       { id: 'tasks', label: 'Задачи', icon: 'tasks', tab: 'tasks' },
       { id: 'processes', label: 'Процессы', icon: 'workflow', tab: 'processes' },
