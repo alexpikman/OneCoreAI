@@ -510,6 +510,29 @@ test('llama.cpp API reports stopped state and rejects start without an active GG
   assert.equal(startPreview.data.challenge?.preview?.title, 'Запустить локальный llama-server');
   assert.ok(startPreview.data.challenge?.preview?.details.some((detail) => /активная GGUF-модель/i.test(detail)));
 
+  const modelLoadPreview = await jsonReq<{
+    ok: boolean;
+    challenge?: { preview?: { title: string; details: string[] } };
+  }>('/api/models/local/missing-model/load', {
+    method: 'POST',
+    body: JSON.stringify({}),
+  });
+  assert.equal(modelLoadPreview.status, 403);
+  assert.equal(modelLoadPreview.data.challenge?.preview?.title, 'Загрузить GGUF-модель и запустить llama-server');
+  assert.ok(modelLoadPreview.data.challenge?.preview?.details.some((detail) => detail.includes('missing-model')));
+
+  const modelLoadOnce = await jsonReqApproved<{ ok: boolean; error: string }>(
+    '/api/models/local/missing-model/load',
+    'model.manage',
+    'missing-model',
+    {
+      method: 'POST',
+      body: JSON.stringify({}),
+    },
+  );
+  assert.equal(modelLoadOnce.status, 400);
+  assert.equal(modelLoadOnce.data.ok, false);
+
   const downloadPreview = await jsonReq<{
     ok: boolean;
     challenge?: { preview?: { title: string; details: string[] } };
