@@ -28,8 +28,12 @@ interface PageHeaderProps {
 
 function replaceHeaderHeading(children: React.ReactNode, title: string): React.ReactNode {
   return React.Children.map(children, (child) => {
-    if (!React.isValidElement<{ children?: React.ReactNode }>(child)) return child;
-    if (child.type === 'h1') return React.cloneElement(child, undefined, title);
+    if (!React.isValidElement<{ children?: React.ReactNode; className?: string }>(child)) return child;
+    if (child.type === 'h1') {
+      return React.cloneElement(child, {
+        className: [child.props.className, 'uppercase'].filter(Boolean).join(' '),
+      }, title);
+    }
     if (!('children' in child.props)) return child;
     return React.cloneElement(child, undefined, replaceHeaderHeading(child.props.children, title));
   });
