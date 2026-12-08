@@ -4,7 +4,7 @@ import { getActiveNavigationGroupId, isNavigationItemActive } from '../../data/a
 import { useOneCoreStore } from '../../store/useOneCoreStore';
 import { getUiTokens } from '../../utils/uiStyle';
 import { PAGE_CONTAINER_CLASS } from './pageLayout';
-import { DesignerNavigationContext, useDesignerNavigationGroups } from './DesignerNavigationContext';
+import { useDesignerNavigationGroups } from './DesignerNavigationContext';
 import { PageSubNavigation } from './PageSubNavigation';
 
 export interface PageHeaderAction {
