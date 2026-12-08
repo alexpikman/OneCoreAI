@@ -959,8 +959,8 @@ test('remaining non-chat pages use the shared layout and explicit scroll ownersh
   assert.match(modelsModalSource, /Сделать активной для роли/);
 
   const llamaWorkspaceSource = readSource('src/components/settings/LlamaServerWorkspace.tsx');
-  assert.match(llamaWorkspaceSource, /api\/models\/local/);
-  assert.match(llamaWorkspaceSource, /api\/models\/llama-cpp\/start/);
+  assert.match(llamaWorkspaceSource, /api\/models\/local\/.*\/load/);
+  assert.doesNotMatch(llamaWorkspaceSource, /api\/models\/llama-cpp\/start/);
   assert.match(llamaWorkspaceSource, /api\/models\/llama-cpp\/stop/);
   assert.match(llamaWorkspaceSource, /providerProfilesByRole/);
   assert.match(llamaWorkspaceSource, /Внешние клиенты: нет телеметрии/);
