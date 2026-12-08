@@ -2677,6 +2677,17 @@ export function createApiApp(
       };
       if (!requireSideEffectApproval(req, res, 'configuration.apply', 'designer-navigation-move')) return;
 
+      const latest = readConfigurationDocument(scope);
+      if ((latest?.revision ?? 0) !== expectedRevision) {
+        res.status(409).json({
+          ok: false,
+          code: 'configuration_revision_conflict',
+          error: 'Конфигурация меню изменилась после подтверждения. Перенос не применён.',
+          revision: latest?.revision ?? 0,
+        });
+        return;
+      }
+
       const base = createConfigurationDocument(
         scope,
         { ...(current?.config ?? {}), navigation: layout as unknown as ConfigurationObject['navigation'] },
@@ -2689,17 +2700,6 @@ export function createApiApp(
           ok: false,
           code: 'configuration_validation_failed',
           error: analysis.diagnostics.map((item) => item.message).join('; '),
-        });
-        return;
-      }
-
-      const latest = readConfigurationDocument(scope);
-      if ((latest?.revision ?? 0) !== expectedRevision) {
-        res.status(409).json({
-          ok: false,
-          code: 'configuration_revision_conflict',
-          error: 'Конфигурация меню изменилась после подтверждения. Перенос не применён.',
-          revision: latest?.revision ?? 0,
         });
         return;
       }
