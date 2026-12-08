@@ -3924,6 +3924,51 @@ test('6. Contract validator enforces agent-handoff.v1 and worker-result.v1 schem
   assert.ok(unconfirmedCheck.errors.some((e) => e.includes('passed')));
 });
 
+test('team execution status follows Manager reconciliation when worker evidence is rejected', async () => {
+  const { resolveTeamExecutionStatus } = await import('../server/orchestration/teamOrchestrator');
+
+  assert.equal(
+    resolveTeamExecutionStatus({
+      cancelled: false,
+      managerStatus: 'failed',
+      allBlocked: false,
+      anyFailed: false,
+      anyCompleted: true,
+    }),
+    'failed',
+  );
+  assert.equal(
+    resolveTeamExecutionStatus({
+      cancelled: false,
+      managerStatus: 'blocked',
+      allBlocked: false,
+      anyFailed: false,
+      anyCompleted: true,
+    }),
+    'blocked',
+  );
+  assert.equal(
+    resolveTeamExecutionStatus({
+      cancelled: false,
+      managerStatus: 'partial',
+      allBlocked: false,
+      anyFailed: false,
+      anyCompleted: true,
+    }),
+    'completed',
+  );
+  assert.equal(
+    resolveTeamExecutionStatus({
+      cancelled: true,
+      managerStatus: 'completed',
+      allBlocked: false,
+      anyFailed: false,
+      anyCompleted: true,
+    }),
+    'cancelled',
+  );
+});
+
 test('7. Knowledge schemas, approved-only document isolation, and multi-agent team execution', async () => {
   const schemasRes = await jsonReq<{
     ok: boolean;
