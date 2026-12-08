@@ -73,8 +73,7 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ planModalOpen, onClo
   return (
     <PageLayout>
       <PageHeader showSave={false}>
-        <div className="flex items-center gap-2 text-zinc-900 dark:text-zinc-100">
-          <FolderKanban className="h-5 w-5 text-blue-600 dark:text-blue-400" aria-hidden="true" />
+        <div className="flex items-center text-zinc-900 dark:text-zinc-100">
           <h1 className="text-xl font-semibold">Проекты</h1>
         </div>
       </PageHeader>
