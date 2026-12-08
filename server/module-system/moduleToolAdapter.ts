@@ -82,7 +82,9 @@ function validateToolArguments(
         throw new Error(`Параметр "${key}" инструмента "${spec.name}" должен быть строкой.`);
       }
       if (typeof propSchema.maxLength === 'number' && val.length > propSchema.maxLength) {
-        throw new Error(`Параметр "${key}" инструмента "${spec.name}" превышает допустимую длину.`);
+        throw new Error(
+          `Параметр "${key}" инструмента "${spec.name}" превышает допустимую длину: максимум ${propSchema.maxLength} символов, получено ${val.length}. Сократите значение до ${propSchema.maxLength} символов и повторите вызов.`,
+        );
       }
     } else if (expectedType === 'integer') {
       if (typeof val !== 'number' || !Number.isInteger(val)) {
