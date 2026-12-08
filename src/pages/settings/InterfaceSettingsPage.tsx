@@ -233,6 +233,8 @@ export const InterfaceSettingsPage: React.FC = () => {
     setAppNavigationWidth,
     uiStyle,
     setUiStyle,
+    pageHeaderStyle,
+    setPageHeaderStyle,
     chatVisibility,
     updateChatVisibility,
     navigationVisibility,
@@ -317,6 +319,39 @@ export const InterfaceSettingsPage: React.FC = () => {
                 </button>
               );
             })}
+          </div>
+        </div>
+
+        <div className={cn('p-5 border space-y-4', tokens.cardRadius, tokens.cardBg, tokens.cardBorder)}>
+          <div>
+            <h2 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">Шапка страниц</h2>
+          </div>
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+            <label className="flex flex-col gap-1.5 text-xs text-zinc-600 dark:text-zinc-400">
+              Цвет текста
+              <input
+                type="color"
+                value={pageHeaderStyle.color || (document.documentElement.classList.contains('dark') ? '#f4f4f5' : '#18181b')}
+                onChange={(event) => setPageHeaderStyle({ color: event.target.value })}
+                className="h-8 w-full cursor-pointer rounded border border-zinc-200 bg-transparent dark:border-zinc-700"
+              />
+            </label>
+            <label className="flex flex-col gap-1.5 text-xs text-zinc-600 dark:text-zinc-400">
+              Размер
+              <select value={pageHeaderStyle.size} onChange={(event) => setPageHeaderStyle({ size: event.target.value as 'sm' | 'md' | 'lg' })} className="h-8 rounded border border-zinc-200 bg-white px-2 text-xs dark:border-zinc-700 dark:bg-zinc-950">
+                <option value="sm">Маленький</option>
+                <option value="md">Средний</option>
+                <option value="lg">Большой</option>
+              </select>
+            </label>
+            <label className="flex flex-col gap-1.5 text-xs text-zinc-600 dark:text-zinc-400">
+              Регистр
+              <select value={pageHeaderStyle.textTransform} onChange={(event) => setPageHeaderStyle({ textTransform: event.target.value as 'uppercase' | 'capitalize' | 'none' })} className="h-8 rounded border border-zinc-200 bg-white px-2 text-xs dark:border-zinc-700 dark:bg-zinc-950">
+                <option value="uppercase">ЗАГЛАВНЫЕ</option>
+                <option value="capitalize">С Заглавной</option>
+                <option value="none">Как в названии</option>
+              </select>
+            </label>
           </div>
         </div>
 
