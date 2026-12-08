@@ -436,6 +436,17 @@ export function createApiApp(
       return { title: 'Отправить изменения в GitHub', details };
     }
 
+    const localModelLoadMatch = req.path.match(/^\\/api\\/models\\/local\\/([^/]+)\\/load$/);
+    if (localModelLoadMatch && req.method === 'POST') {
+      return {
+        title: 'Загрузить GGUF-модель и запустить llama-server',
+        details: [
+          `Модель ID: ${normalizeApprovalResource(decodeURIComponent(localModelLoadMatch[1]))}`,
+          'Модель будет активирована, а llama-server запущен или переключён на неё',
+        ],
+      };
+    }
+
     const llamaCppActions: Record<string, { title: string; details: string[] }> = {
       '/api/models/llama-cpp/start': {
         title: 'Запустить локальный llama-server',
@@ -3723,6 +3734,60 @@ export function createApiApp(
       }
     }
     res.json(result);
+  });
+
+  app.post('/api/models/local/:id/load', async (req, res) => {
+    if (!requireSideEffectApproval(req, res, 'model.manage', req.params.id)) return;
+    const previousActiveModelId = listLocalModels().activeModelId;
+    const result = activateLocalModel(req.params.id);
+    if (!result.ok) {
+      res.status(400).json(result);
+      return;
+    }
+
+    const runtime = getLlamaCppStatus();
+    if (runtime.modelId && runtime.modelId !== req.params.id && runtime.status !== 'stopped') {
+      try {
+        await stopLlamaCppServer();
+      } catch (error) {
+        if (previousActiveModelId) activateLocalModel(previousActiveModelId);
+        res.status(500).json({
+          ok: false,
+          error: error instanceof Error ? error.message : 'Не удалось остановить текущий llama-server.',
+        });
+        return;
+      }
+    }
+
+    updateLlamaCppOperationProgress({
+      active: true,
+      action: 'start',
+      phase: 'starting',
+      message: 'Запускаю выбранную GGUF-модель в llama-server…',
+      sourcePath: null,
+      targetPath: null,
+      percent: null,
+    });
+    try {
+      const state = await startLlamaCppServer();
+      updateLlamaCppOperationProgress({
+        active: false,
+        action: null,
+        phase: 'completed',
+        message: 'Выбранная GGUF-модель загружена и llama-server готов.',
+      });
+      res.json({ ok: true, activeModelId: req.params.id, ...state });
+    } catch (error) {
+      const state = getLlamaCppStatus();
+      const message = error instanceof Error ? error.message : 'Не удалось загрузить модель в llama-server.';
+      updateLlamaCppOperationProgress({
+        active: false,
+        action: null,
+        phase: 'error',
+        message,
+      });
+      res.status(400).json({ ok: false, ...state, error: message });
+    }
   });
 
   app.delete('/api/models/local/:id', async (req, res) => {
