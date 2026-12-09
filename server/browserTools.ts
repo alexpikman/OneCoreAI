@@ -2,9 +2,8 @@ import {
   fetchPinnedModuleNetworkUrl,
   validateSafeModuleNetworkUrl,
 } from './module-system/moduleCapabilities';
+import { readCurrentSystemConfig } from './settingsManager';
 
-const MAX_HTML_BYTES = 1024 * 1024;
-const MAX_PAGE_TEXT = 12000;
 const SEARCH_URL = 'https://html.duckduckgo.com/html/';
 
 export interface PublicSearchResult {
@@ -57,10 +56,13 @@ function extractTitle(html: string): string {
 }
 
 async function fetchPublicHtml(input: string): Promise<{ url: string; html: string }> {
+  const systemConfig = readCurrentSystemConfig();
   const result = await fetchPinnedModuleNetworkUrl(input, {
     allowHttp: false,
-    timeoutMs: 12000,
-    maxBytes: MAX_HTML_BYTES,
+    timeoutMs: systemConfig.browserFetchTimeoutMs,
+    maxBytes: systemConfig.browserMaxHtmlBytes,
+    unboundedTimeout: systemConfig.unlimited.browserFetchTimeoutMs,
+    unboundedBytes: systemConfig.unlimited.browserMaxHtmlBytes,
     accept: 'text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.1',
     userAgent: 'OneCoreAI/1.0 (public read-only web viewer)',
   });
@@ -73,11 +75,11 @@ async function fetchPublicHtml(input: string): Promise<{ url: string; html: stri
   return { url: result.url, html: result.body };
 }
 
-function parseSearchResults(html: string): PublicSearchResult[] {
+function parseSearchResults(html: string, maxResults: number): PublicSearchResult[] {
   const anchors = [...html.matchAll(/<a\b([^>]*class=["'][^"']*result__a[^"']*["'][^>]*)>([\s\S]*?)<\/a\s*>/gi)];
   const results: PublicSearchResult[] = [];
 
-  for (let index = 0; index < anchors.length && results.length < 6; index++) {
+  for (let index = 0; index < anchors.length && results.length < maxResults; index++) {
     const match = anchors[index];
     const attributes = match[1];
     const hrefMatch = attributes.match(/\bhref=["']([^"']+)["']/i);
@@ -117,15 +119,23 @@ export async function searchPublicWeb(query: string): Promise<PublicSearchResult
     throw new Error('Введите поисковый запрос длиной до 300 символов.');
   }
 
+  const systemConfig = readCurrentSystemConfig();
+  const maxResults = systemConfig.unlimited.browserMaxSearchResults
+    ? Number.POSITIVE_INFINITY
+    : systemConfig.browserMaxSearchResults;
   const url = new URL(SEARCH_URL);
   url.searchParams.set('q', trimmed);
   const { html } = await fetchPublicHtml(url.toString());
-  return parseSearchResults(html);
+  return parseSearchResults(html, maxResults);
 }
 
 export async function readPublicWebPage(input: string): Promise<PublicPageResult> {
+  const systemConfig = readCurrentSystemConfig();
   const { url, html } = await fetchPublicHtml(input);
-  const text = htmlToText(html).slice(0, MAX_PAGE_TEXT);
+  const fullText = htmlToText(html);
+  const text = systemConfig.unlimited.browserMaxPageTextChars
+    ? fullText
+    : fullText.slice(0, systemConfig.browserMaxPageTextChars);
   if (!text) throw new Error('На странице не найден читаемый текст.');
   return { title: extractTitle(html) || url, url, text };
 }

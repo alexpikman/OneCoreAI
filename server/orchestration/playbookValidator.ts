@@ -7,6 +7,7 @@ import {
   type RoleCapabilityContract,
 } from './roleContracts';
 import { formatSchemaRefKey, hasPayloadSchemaRef } from './playbookSchemaRegistry';
+import { readCurrentSystemConfig } from '../settingsManager';
 
 export type PlaybookTerminalState =
   | 'completed'
@@ -786,19 +787,34 @@ export function validatePlaybook(
 
     if (phase.fan_out) {
       const fanOut = phase.fan_out;
+      const sysCfg = readCurrentSystemConfig();
+      const maxFanOutConcurrency = sysCfg.unlimited.playbookMaxFanOutConcurrency
+        ? Number.POSITIVE_INFINITY
+        : sysCfg.playbookMaxFanOutConcurrency;
+      const maxFanOutBranches = sysCfg.unlimited.playbookMaxFanOutBranches
+        ? Number.POSITIVE_INFINITY
+        : sysCfg.playbookMaxFanOutBranches;
       if (fanOut.allow_nested !== undefined && fanOut.allow_nested !== false) {
         errors.push(
           `Фаза "${phase.id}": вложенный fan_out запрещён (allow_nested должен быть false, max depth=${MAX_FAN_OUT_DEPTH}).`,
         );
       }
-      if (!Number.isInteger(fanOut.max_concurrency) || fanOut.max_concurrency < 1 || fanOut.max_concurrency > MAX_FAN_OUT_CONCURRENCY) {
+      if (
+        !Number.isInteger(fanOut.max_concurrency) ||
+        fanOut.max_concurrency < 1 ||
+        (Number.isFinite(maxFanOutConcurrency) && fanOut.max_concurrency > maxFanOutConcurrency)
+      ) {
         errors.push(
-          `Фаза "${phase.id}": fan_out.max_concurrency (${String(fanOut.max_concurrency)}) должен быть в диапазоне 1..${MAX_FAN_OUT_CONCURRENCY}.`,
+          `Фаза "${phase.id}": fan_out.max_concurrency (${String(fanOut.max_concurrency)}) должен быть в диапазоне 1..${Number.isFinite(maxFanOutConcurrency) ? maxFanOutConcurrency : '∞'}.`,
         );
       }
-      if (!Number.isInteger(fanOut.max_branches) || fanOut.max_branches < 1 || fanOut.max_branches > MAX_FAN_OUT_BRANCHES) {
+      if (
+        !Number.isInteger(fanOut.max_branches) ||
+        fanOut.max_branches < 1 ||
+        (Number.isFinite(maxFanOutBranches) && fanOut.max_branches > maxFanOutBranches)
+      ) {
         errors.push(
-          `Фаза "${phase.id}": fan_out.max_branches (${String(fanOut.max_branches)}) должен быть в диапазоне 1..${MAX_FAN_OUT_BRANCHES}.`,
+          `Фаза "${phase.id}": fan_out.max_branches (${String(fanOut.max_branches)}) должен быть в диапазоне 1..${Number.isFinite(maxFanOutBranches) ? maxFanOutBranches : '∞'}.`,
         );
       }
       if (fanOut.max_concurrency > fanOut.max_branches) {

@@ -3,6 +3,7 @@ import fs from 'fs';
 import path from 'path';
 import { Readable } from 'stream';
 import { ensureOneCoreDirs, expandUserPath, getModelsManifestPath } from './paths';
+import { readCurrentSystemConfig } from './settingsManager';
 
 export type ManagedModelStatus =
   | 'queued'
@@ -49,7 +50,11 @@ interface ModelsManifest {
   models: ManagedModelRecord[];
 }
 
-const MAX_CONCURRENT_DOWNLOADS = 2;
+function getMaxConcurrentDownloads(): number {
+  const cfg = readCurrentSystemConfig();
+  return cfg.unlimited.maxConcurrentDownloads ? Number.POSITIVE_INFINITY : cfg.maxConcurrentDownloads;
+}
+
 const activeControllers = new Map<string, AbortController>();
 
 function readManifest(): ModelsManifest {
@@ -198,7 +203,7 @@ function activeDownloadingCount(): number {
 
 function pumpDownloadQueue(): void {
   const running = activeDownloadingCount();
-  if (running >= MAX_CONCURRENT_DOWNLOADS) return;
+  if (running >= getMaxConcurrentDownloads()) return;
   const manifest = readManifest();
   const nextQueued = manifest.models.find((m) => m.status === 'queued');
   if (nextQueued) {
@@ -516,7 +521,7 @@ export function startModelDownload(input: {
       : 0;
 
   const id = `mdl-${Date.now().toString(36)}-${crypto.randomBytes(3).toString('hex')}`;
-  const shouldQueue = activeDownloadingCount() >= MAX_CONCURRENT_DOWNLOADS;
+  const shouldQueue = activeDownloadingCount() >= getMaxConcurrentDownloads();
   const now = new Date().toISOString();
 
   const record: ManagedModelRecord = {
@@ -591,7 +596,7 @@ export function resumeModelDownload(id: string): ManagedModelRecord | null {
     return startOllamaModelPull({ modelName: record.name, existingId: record.id });
   }
 
-  if (activeDownloadingCount() >= MAX_CONCURRENT_DOWNLOADS) {
+  if (activeDownloadingCount() >= getMaxConcurrentDownloads()) {
     return mutateModel(id, (m) => ({ ...m, status: 'queued', errorMessage: undefined }));
   }
 

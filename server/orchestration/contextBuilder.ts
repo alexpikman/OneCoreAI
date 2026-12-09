@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import path from 'node:path';
 import type { AgentHandoffFileEntry } from '../../src/types/onecore';
+import { readCurrentSystemConfig } from '../settingsManager';
 
 export const MAX_SOURCE_FILE_BYTES = 2 * 1024 * 1024;
 export const MAX_SEARCH_FILE_BYTES = 512 * 1024;
@@ -248,29 +249,50 @@ export function buildProvisionedWorkerContext(input: {
   taskId?: string;
   files: AgentHandoffFileEntry[];
 }): ProvisionedWorkerContext {
+  const sysCfg = readCurrentSystemConfig();
+  const maxHandoffFiles = sysCfg.unlimited.workerMaxHandoffFiles
+    ? Number.POSITIVE_INFINITY
+    : sysCfg.workerMaxHandoffFiles;
+  const maxHandoffExcerptChars = sysCfg.unlimited.workerMaxHandoffExcerptChars
+    ? Number.POSITIVE_INFINITY
+    : sysCfg.workerMaxHandoffExcerptChars;
+  const maxSingleExcerptChars = sysCfg.unlimited.workerMaxHandoffExcerptChars
+    ? Number.POSITIVE_INFINITY
+    : sysCfg.workerMaxHandoffExcerptChars === MAX_HANDOFF_EXCERPT_CHARS
+      ? MAX_EXCERPT_CHARS
+      : Math.max(MAX_EXCERPT_CHARS, sysCfg.workerMaxHandoffExcerptChars);
+  const maxWorkerTotalChars = sysCfg.unlimited.workerMaxTotalChars
+    ? Number.POSITIVE_INFINITY
+    : sysCfg.workerMaxTotalChars;
+
   const files: AgentHandoffFileEntry[] = [];
   const providedFiles: string[] = [];
   const omittedFiles: Array<{ path: string; reason: string }> = [];
-  let remainingChars = MAX_HANDOFF_EXCERPT_CHARS;
+  let remainingChars = maxHandoffExcerptChars;
   let initialChars = 0;
 
-  for (const file of input.files.slice(0, MAX_HANDOFF_FILES)) {
+  const includedFiles = Number.isFinite(maxHandoffFiles) ? input.files.slice(0, maxHandoffFiles) : input.files;
+  for (const file of includedFiles) {
     const excerpts: NonNullable<AgentHandoffFileEntry['excerpts']> = [];
-    let remainingFileChars = MAX_EXCERPT_CHARS;
+    let remainingFileChars = maxSingleExcerptChars;
     for (const sourceExcerpt of file.excerpts ?? []) {
       if (remainingChars <= 0 || remainingFileChars <= 0) {
-        omittedFiles.push({ path: file.path, reason: 'Исчерпан лимит фрагментов: 6 000 символов на файл и 16 000 символов на handoff.' });
+        omittedFiles.push({
+          path: file.path,
+          reason: `Исчерпан лимит фрагментов: ${Number.isFinite(maxSingleExcerptChars) ? maxSingleExcerptChars.toLocaleString('ru-RU') : '∞'} символов на файл и ${Number.isFinite(maxHandoffExcerptChars) ? maxHandoffExcerptChars.toLocaleString('ru-RU') : '∞'} символов на handoff.`,
+        });
         break;
       }
-      const excerpt = sourceExcerpt.content.slice(0, Math.min(remainingFileChars, remainingChars));
+      const sliceLimit = Math.min(remainingFileChars, remainingChars);
+      const excerpt = Number.isFinite(sliceLimit) ? sourceExcerpt.content.slice(0, sliceLimit) : sourceExcerpt.content;
       if (excerpt.length > 0) {
         excerpts.push({ ...sourceExcerpt, content: excerpt });
-        remainingChars -= excerpt.length;
-        remainingFileChars -= excerpt.length;
+        if (Number.isFinite(remainingChars)) remainingChars -= excerpt.length;
+        if (Number.isFinite(remainingFileChars)) remainingFileChars -= excerpt.length;
         initialChars += excerpt.length;
       }
       if (excerpt.length < sourceExcerpt.content.length) {
-        omittedFiles.push({ path: file.path, reason: 'Фрагмент усечён лимитом 6 000 символов на файл или общим лимитом handoff.' });
+        omittedFiles.push({ path: file.path, reason: 'Фрагмент усечён лимитом handoff.' });
       }
     }
     files.push({ ...file, ...(excerpts.length > 0 ? { excerpts } : {}) });
@@ -280,15 +302,17 @@ export function buildProvisionedWorkerContext(input: {
     }
   }
 
-  for (const file of input.files.slice(MAX_HANDOFF_FILES)) {
-    omittedFiles.push({ path: file.path, reason: 'Превышен лимит handoff: максимум 8 файлов.' });
+  if (Number.isFinite(maxHandoffFiles)) {
+    for (const file of input.files.slice(maxHandoffFiles)) {
+      omittedFiles.push({ path: file.path, reason: `Превышен лимит handoff: максимум ${maxHandoffFiles} файлов.` });
+    }
   }
 
   const context = [
     '## Evidence Registry Worker',
     `Worker ID: ${input.workerId}`,
     'Предоставленные фрагменты перечислены в Handoff (JSON). Они не являются подтверждением самостоятельного чтения Worker и не добавляются в filesInspected.',
-    `Начальный контекст: ${initialChars} символов. Общий бюджет: ${MAX_WORKER_TOTAL_CHARS} символов.`,
+    `Начальный контекст: ${initialChars} символов. Общий бюджет: ${Number.isFinite(maxWorkerTotalChars) ? `${maxWorkerTotalChars} символов` : 'без ограничений'}.`,
     omittedFiles.length > 0
       ? `## Файлы и фрагменты, не включённые полностью\n${omittedFiles.map((file) => `- ${file.path}: ${file.reason}`).join('\n')}`
       : '',
@@ -302,6 +326,6 @@ export function buildProvisionedWorkerContext(input: {
     providedFiles,
     omittedFiles,
     initialChars,
-    maxTotalChars: MAX_WORKER_TOTAL_CHARS,
+    maxTotalChars: maxWorkerTotalChars,
   };
 }

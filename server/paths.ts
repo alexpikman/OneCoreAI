@@ -62,15 +62,37 @@ function getApplicationRoot(): string {
 
 function getDefaultDataRoot(): string {
   const configured = process.env.ONECORE_DATA_DIR?.trim() || process.env.ONECORE_HOME?.trim();
-  if (configured) return expandUserPath(configured);
-  const applicationRoot = getApplicationRoot();
-  const parent = path.dirname(applicationRoot);
-  const projectName = path.basename(applicationRoot);
-  if (parent === os.homedir() && projectName.toLowerCase() === 'onecoreai') {
-    return path.join(os.homedir(), 'OneCore_AI', 'DATA');
+  let root: string;
+  if (configured) {
+    root = expandUserPath(configured);
+  } else {
+    const applicationRoot = getApplicationRoot();
+    const parent = path.dirname(applicationRoot);
+    const projectName = path.basename(applicationRoot);
+    if (parent === os.homedir() && projectName.toLowerCase() === 'onecoreai') {
+      root = path.join(os.homedir(), 'OneCore_AI', 'DATA');
+    } else if (projectName.toLowerCase() === 'onecoreai') {
+      root = path.join(parent, 'DATA');
+    } else {
+      root = path.join(parent, `${projectName}-DATA`);
+    }
   }
-  if (projectName.toLowerCase() === 'onecoreai') return path.join(parent, 'DATA');
-  return path.join(parent, `${projectName}-DATA`);
+
+  try {
+    fs.mkdirSync(root, { recursive: true });
+    const probe = path.join(root, `.onecoreai-write-probe-${process.pid}`);
+    fs.writeFileSync(probe, '');
+    fs.unlinkSync(probe);
+    return root;
+  } catch {
+    const fallback = path.join(os.tmpdir(), 'onecoreai-data');
+    try {
+      fs.mkdirSync(fallback, { recursive: true });
+      return fallback;
+    } catch {
+      return root;
+    }
+  }
 }
 
 export function getStorageConfigPath(): string {

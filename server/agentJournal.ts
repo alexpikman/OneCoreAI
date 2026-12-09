@@ -3,6 +3,7 @@ import fs from 'fs';
 import path from 'path';
 import type { ServerResponse } from 'http';
 import { ensureOneCoreDirs } from './paths';
+import { readCurrentSystemConfig } from './settingsManager';
 import type { DiagnosticError } from '../src/types/onecore';
 
 export type AgentJournalCategory =
@@ -116,7 +117,6 @@ export interface AgentJournalEvent {
   correlationId?: string;
 }
 
-const MAX_EVENTS = 5000;
 const subscribers = new Set<ServerResponse>();
 let eventsCache: AgentJournalEvent[] | null = null;
 let persistenceRequested = false;
@@ -222,7 +222,11 @@ function persistEventsAsync(): void {
       try {
         const journalPath = getJournalPath();
         const temporaryPath = `${journalPath}.${process.pid}.tmp`;
-        const snapshot = JSON.stringify(getEventsCache().slice(-MAX_EVENTS));
+        const cfg = readCurrentSystemConfig();
+        const cachedEvents = getEventsCache();
+        const snapshot = JSON.stringify(
+          cfg.unlimited.maxJournalEvents ? cachedEvents : cachedEvents.slice(-cfg.maxJournalEvents),
+        );
         await fs.promises.writeFile(temporaryPath, snapshot, 'utf-8');
         await fs.promises.rename(temporaryPath, journalPath);
         persistenceError = null;
@@ -303,7 +307,10 @@ export function recordAgentEvent(
   const existingIndex = events.findIndex((item) => item.id === fullEvent.id);
   if (existingIndex >= 0) events[existingIndex] = fullEvent;
   else events.push(fullEvent);
-  if (events.length > MAX_EVENTS) events.splice(0, events.length - MAX_EVENTS);
+  const cfg = readCurrentSystemConfig();
+  if (!cfg.unlimited.maxJournalEvents && events.length > cfg.maxJournalEvents) {
+    events.splice(0, events.length - cfg.maxJournalEvents);
+  }
   persistEventsAsync();
   publish(fullEvent);
   return fullEvent;
@@ -352,9 +359,12 @@ export function finishAgentEvent(
 }
 
 export function readAgentJournal(limit = 500): AgentJournalEvent[] {
-  return [...getEventsCache()]
+  const cfg = readCurrentSystemConfig();
+  const cached = getEventsCache();
+  const maxAllowed = cfg.unlimited.maxJournalEvents ? Math.max(limit, cached.length, 1) : cfg.maxJournalEvents;
+  return [...cached]
     .sort((a, b) => b.timestamp.localeCompare(a.timestamp))
-    .slice(0, Math.max(1, Math.min(limit, MAX_EVENTS)));
+    .slice(0, Math.max(1, Math.min(limit, maxAllowed)));
 }
 
 export function deleteAgentJournalEventsForProject(projectId: string): void {

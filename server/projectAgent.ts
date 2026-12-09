@@ -11,6 +11,7 @@ import { PROJECT_AGENT_INSTRUCTIONS } from '../src/data/projectAgentInstructions
 import type { Checkpoint, ProjectTaskProposal } from '../src/types/onecore';
 import { assertProjectToolAllowed, isProjectToolAllowed } from './permissionManager';
 import { recordAgentEvent } from './agentJournal';
+import { readCurrentSystemConfig } from './settingsManager';
 import { verifyCommandResult, verifyFileContent, verifyFileRemoved, type VerificationReport } from './verificationGate';
 
 const execFileAsync = promisify(execFile);
@@ -510,7 +511,8 @@ export function readProjectFile(projectId: string, relPath: string, signal?: Abo
     throw formatProjectReadError(error, relPath);
   }
   if (!stat.isFile()) throw new Error(`Указанный путь не является файлом проекта: ${relPath}`);
-  if (stat.size > 2 * 1024 * 1024) {
+  const sysCfg = readCurrentSystemConfig();
+  if (!sysCfg.unlimited.maxProjectReadFileBytes && stat.size > sysCfg.maxProjectReadFileBytes) {
     throw new Error(`Файл слишком большой для чтения в контекст (${stat.size} байт)`);
   }
   assertReadNotAborted(signal);
@@ -770,7 +772,8 @@ function readProjectFileTextForSearch(
   if (!stat.isFile()) {
     throw new Error(`Указанный путь не является файлом проекта: ${relPath}`);
   }
-  if (stat.size > 512 * 1024) {
+  const sysCfg = readCurrentSystemConfig();
+  if (!sysCfg.unlimited.maxSearchFileBytes && stat.size > sysCfg.maxSearchFileBytes) {
     throw new Error(`Файл слишком большой для поиска (${stat.size} байт)`);
   }
   assertReadNotAborted(signal);
@@ -786,19 +789,26 @@ export function searchProjectCode(
   if (!q) return [];
   if (signal?.aborted) throw new Error('Поиск файлов отменён.');
   assertProjectToolAllowed(projectId, 'search_code');
+  const sysCfg = readCurrentSystemConfig();
+  const maxSearchFileBytes = sysCfg.unlimited.maxSearchFileBytes
+    ? Number.POSITIVE_INFINITY
+    : sysCfg.maxSearchFileBytes;
+  const maxSearchMatches = sysCfg.unlimited.maxSearchMatches
+    ? Number.POSITIVE_INFINITY
+    : sysCfg.maxSearchMatches;
   const files = listProjectFiles(projectId);
   const matches: Array<{ path: string; line: number; text: string }> = [];
   const qLower = q.toLowerCase();
 
   for (const file of files) {
     if (signal?.aborted) throw new Error('Поиск файлов отменён.');
-    if (file.sizeBytes > 512 * 1024) continue;
+    if (file.sizeBytes > maxSearchFileBytes) continue;
     try {
       const content = readProjectFileTextForSearch(projectId, file.path, signal);
       if (signal?.aborted) throw new Error('Поиск файлов отменён.');
       const lines = content.split(/\r?\n/);
       for (let i = 0; i < lines.length; i++) {
-        if (matches.length < 60 && lines[i].toLowerCase().includes(qLower)) {
+        if (matches.length < maxSearchMatches && lines[i].toLowerCase().includes(qLower)) {
           matches.push({
             path: file.path,
             line: i + 1,
@@ -952,11 +962,16 @@ export async function execProjectCommand(
       if (cancelled || timedOut) terminateProcessTree();
     });
 
+    const sysCfg = readCurrentSystemConfig();
+    const maxOutputBuffer = sysCfg.unlimited.maxCommandOutputChars
+      ? Number.POSITIVE_INFINITY
+      : Math.max(128 * 1024, sysCfg.maxCommandOutputChars * 2);
+
     child.stdout?.on('data', (chunk: Buffer) => {
-      if (stdout.length < 128 * 1024) stdout += chunk.toString('utf-8');
+      if (stdout.length < maxOutputBuffer) stdout += chunk.toString('utf-8');
     });
     child.stderr?.on('data', (chunk: Buffer) => {
-      if (stderr.length < 128 * 1024) stderr += chunk.toString('utf-8');
+      if (stderr.length < maxOutputBuffer) stderr += chunk.toString('utf-8');
     });
 
     child.on('error', (err) => {

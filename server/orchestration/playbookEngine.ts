@@ -5,6 +5,7 @@ import { cancelOperation, finishOperation, startOperation } from '../operationRe
 import { isProjectToolAllowed } from '../permissionManager';
 import { getProjectById } from '../projectsManager';
 import { readOccConfig } from '../occ/occManager';
+import { readCurrentSystemConfig } from '../settingsManager';
 import type { AgentHandoffContract, AgentHandoffFileEntry, WorkerResultContract } from '../../src/types/onecore';
 import { validateAgentHandoff, validateWorkerResult } from './contractValidator';
 import { validatePayloadAgainstSchemaRef } from './playbookSchemaRegistry';
@@ -1861,10 +1862,23 @@ export async function runPlaybook(input: RunPlaybookInput): Promise<PlaybookRunS
     }));
   }
 
+  const sysCfg = readCurrentSystemConfig();
   const occLimits = readOccConfig().orchestrationLimits;
-  const effectiveMaxPhases = Math.min(playbook.budgets.max_phases, Math.max(1, occLimits.playbookDefaultMaxPhases));
-  const effectiveMaxToolCalls = Math.min(playbook.budgets.max_tool_calls, Math.max(1, occLimits.playbookDefaultMaxToolCalls));
-  const effectiveMaxDurationMs = Math.min(playbook.budgets.max_duration_ms, Math.max(1000, occLimits.playbookDefaultMaxDurationMs));
+  const effectiveMaxPhases = sysCfg.unlimited.playbookMaxPhases
+    ? 1_000_000
+    : sysCfg.playbookMaxPhases !== 24
+      ? Math.min(playbook.budgets.max_phases, Math.max(1, sysCfg.playbookMaxPhases))
+      : Math.min(playbook.budgets.max_phases, Math.max(1, occLimits.playbookDefaultMaxPhases));
+  const effectiveMaxToolCalls = sysCfg.unlimited.playbookMaxToolCalls
+    ? 1_000_000
+    : sysCfg.playbookMaxToolCalls !== 25
+      ? Math.min(playbook.budgets.max_tool_calls, Math.max(1, sysCfg.playbookMaxToolCalls))
+      : Math.min(playbook.budgets.max_tool_calls, Math.max(1, occLimits.playbookDefaultMaxToolCalls));
+  const effectiveMaxDurationMs = sysCfg.unlimited.playbookMaxDurationMs
+    ? 86_400_000
+    : sysCfg.playbookMaxDurationMs !== 120000
+      ? Math.min(playbook.budgets.max_duration_ms, Math.max(1000, sysCfg.playbookMaxDurationMs))
+      : Math.min(playbook.budgets.max_duration_ms, Math.max(1000, occLimits.playbookDefaultMaxDurationMs));
 
   const state: PlaybookRunState = {
     runId,
@@ -1950,6 +1964,7 @@ export async function runPlaybook(input: RunPlaybookInput): Promise<PlaybookRunS
   };
 
   const resumeBudgetTimer = () => {
+    if (sysCfg.unlimited.playbookMaxDurationMs) return;
     if (timeoutHandle || localController.signal.aborted) return;
     const remainingMs = Math.max(1, effectiveMaxDurationMs - accumulatedActiveMs);
     activeRunSegmentStartMs = Date.now();
@@ -3062,13 +3077,26 @@ export async function runPlaybook(input: RunPlaybookInput): Promise<PlaybookRunS
           // Controlled parallel fan_out branch execution when phase.fan_out is configured
           if (phase.fan_out) {
             const fanOutSpec = phase.fan_out;
+            const latestSysCfg = readCurrentSystemConfig();
+            const maxFanOutConcurrencyCap = latestSysCfg.unlimited.playbookMaxFanOutConcurrency
+              ? Number.POSITIVE_INFINITY
+              : latestSysCfg.playbookMaxFanOutConcurrency !== MAX_FAN_OUT_CONCURRENCY
+                ? latestSysCfg.playbookMaxFanOutConcurrency
+                : MAX_FAN_OUT_CONCURRENCY;
+            const maxFanOutBranchesCap = latestSysCfg.unlimited.playbookMaxFanOutBranches
+              ? Number.POSITIVE_INFINITY
+              : latestSysCfg.playbookMaxFanOutBranches !== MAX_FAN_OUT_BRANCHES
+                ? latestSysCfg.playbookMaxFanOutBranches
+                : MAX_FAN_OUT_BRANCHES;
             const effectiveMaxConcurrency = Math.min(
               fanOutSpec.max_concurrency,
-              MAX_FAN_OUT_CONCURRENCY,
+              maxFanOutConcurrencyCap,
               fanOutSpec.max_branches,
-              MAX_FAN_OUT_BRANCHES,
+              maxFanOutBranchesCap,
             );
-            const effectiveMaxBranches = Math.min(fanOutSpec.max_branches, MAX_FAN_OUT_BRANCHES);
+            const effectiveMaxBranches = latestSysCfg.unlimited.playbookMaxFanOutBranches
+              ? Number.POSITIVE_INFINITY
+              : Math.min(fanOutSpec.max_branches, maxFanOutBranchesCap);
 
             type PlannedBranch = {
               id: string;

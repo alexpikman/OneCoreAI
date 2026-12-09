@@ -4,7 +4,7 @@ import path from 'path';
 import { getDefaultModelsDir, getDefaultVoiceModelsDir, getSettingsManifestPath } from './paths';
 import { deleteSecret, getSecret, setSecret } from './vault';
 import type { PersistedAppSettings } from '../src/types/onecore';
-import { normalizeSystemConfig } from '../src/data/systemConfig';
+import { normalizeSystemConfig, type SystemConfig } from '../src/data/systemConfig';
 import { normalizeTokenBudget } from '../src/utils/tokenEstimator';
 import { normalizeVoiceConfig } from '../src/data/voiceModelsCatalog';
 
@@ -229,6 +229,15 @@ export async function readAppSettings(): Promise<SettingsManifest | null> {
       security: { cloudFallbackConfigured: Boolean(cloudFallbackKey), githubTokenConfigured: Boolean(githubToken) },
     } as SettingsManifest['settings'],
   };
+}
+
+export function readCurrentSystemConfig(): SystemConfig {
+  try {
+    const manifest = readSettingsManifest();
+    return normalizeSystemConfig(manifest?.settings.systemConfig);
+  } catch {
+    return normalizeSystemConfig(undefined);
+  }
 }
 
 export async function getVoiceRuntimeSecrets(): Promise<{ sttApiKey: string | null; ttsApiKey: string | null }> {

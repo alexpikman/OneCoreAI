@@ -12,16 +12,22 @@ import type {
 } from '../src/types/onecore';
 import { DEFAULT_VOICE_CONFIG, normalizeVoiceConfig } from '../src/data/voiceModelsCatalog';
 import { ensureOneCoreDirs } from './paths';
-import { getVoiceRuntimeSecrets, readAppSettings } from './settingsManager';
+import { getVoiceRuntimeSecrets, readAppSettings, readCurrentSystemConfig } from './settingsManager';
 import { getVoiceModel, listVoiceModels } from './voiceModelsManager';
 import { findVoiceBinary } from './voiceInstaller';
 
 const execFileAsync = promisify(execFile);
 
 const MAX_AUDIO_INPUT_BYTES = 20 * 1024 * 1024;
-const MAX_TTS_TEXT_CHARS = 3500;
 const PROBE_TIMEOUT_MS = 1_500;
-const INFERENCE_TIMEOUT_MS = 60_000;
+
+function resolveVoiceRuntimeLimits(): { maxTtsTextChars: number; inferenceTimeoutMs: number | undefined } {
+  const cfg = readCurrentSystemConfig();
+  return {
+    maxTtsTextChars: cfg.unlimited.voiceMaxTtsTextChars ? Number.POSITIVE_INFINITY : cfg.voiceMaxTtsTextChars,
+    inferenceTimeoutMs: cfg.unlimited.voiceInferenceTimeoutMs ? undefined : cfg.voiceInferenceTimeoutMs,
+  };
+}
 
 function isLoopbackHost(hostname: string): boolean {
   const clean = hostname.trim().toLowerCase().replace(/^\[|\]$/g, '');
@@ -499,13 +505,14 @@ export async function transcribeAudioBuffer(input: {
       headers.Authorization = `Bearer ${sttApiKey.trim()}`;
     }
 
+    const { inferenceTimeoutMs } = resolveVoiceRuntimeLimits();
     let response: Response;
     try {
       response = await fetchWithValidatedServiceRedirects(targetUrl, {
         method: 'POST',
         headers,
         body: form,
-        signal: AbortSignal.timeout(INFERENCE_TIMEOUT_MS),
+        ...(inferenceTimeoutMs !== undefined ? { signal: AbortSignal.timeout(inferenceTimeoutMs) } : {}),
       });
     } catch (err) {
       throw new Error(
@@ -552,11 +559,12 @@ export async function transcribeAudioBuffer(input: {
       args.push('-l', 'auto');
     }
 
+    const { inferenceTimeoutMs } = resolveVoiceRuntimeLimits();
     const { stdout } = await execFileAsync(binary.resolvedPath, args, {
       cwd: path.dirname(binary.resolvedPath),
       env: buildVoiceBinaryEnv(binary.resolvedPath),
       windowsHide: true,
-      timeout: INFERENCE_TIMEOUT_MS,
+      ...(inferenceTimeoutMs !== undefined ? { timeout: inferenceTimeoutMs } : {}),
       maxBuffer: 2 * 1024 * 1024,
     });
     const text = stdout
@@ -577,15 +585,16 @@ export async function transcribeAudioBuffer(input: {
 }
 
 function sanitizeTextForSpeech(rawText: string): string {
-  return rawText
+  const { maxTtsTextChars } = resolveVoiceRuntimeLimits();
+  const normalized = rawText
     .replace(/```[\s\S]*?```/g, ' (блок кода опущен) ')
     .replace(/`([^`]+)`/g, '$1')
     .replace(/!\[[^\]]*\]\([^)]+\)/g, '')
     .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
     .replace(/[#>*_~|-]+/g, ' ')
     .replace(/\s+/g, ' ')
-    .trim()
-    .slice(0, MAX_TTS_TEXT_CHARS);
+    .trim();
+  return Number.isFinite(maxTtsTextChars) ? normalized.slice(0, maxTtsTextChars) : normalized;
 }
 
 export async function synthesizeSpeechAudio(input: {
@@ -618,6 +627,7 @@ export async function synthesizeSpeechAudio(input: {
       headers.Authorization = `Bearer ${ttsApiKey.trim()}`;
     }
 
+    const { inferenceTimeoutMs } = resolveVoiceRuntimeLimits();
     let response: Response;
     try {
       response = await fetchWithValidatedServiceRedirects(targetUrl, {
@@ -631,7 +641,7 @@ export async function synthesizeSpeechAudio(input: {
           response_format: format,
           ...(stylePrompt && config.ttsProvider === 'openai-compatible' ? { instructions: stylePrompt } : {}),
         }),
-        signal: AbortSignal.timeout(INFERENCE_TIMEOUT_MS),
+        ...(inferenceTimeoutMs !== undefined ? { signal: AbortSignal.timeout(inferenceTimeoutMs) } : {}),
       });
     } catch (err) {
       throw new Error(
@@ -702,6 +712,7 @@ export async function synthesizeSpeechAudio(input: {
     ];
 
     await new Promise<void>((resolve, reject) => {
+      const { inferenceTimeoutMs } = resolveVoiceRuntimeLimits();
       const proc = execFile(
         binary.resolvedPath!,
         args,
@@ -709,7 +720,7 @@ export async function synthesizeSpeechAudio(input: {
           cwd: path.dirname(binary.resolvedPath!),
           env: buildVoiceBinaryEnv(binary.resolvedPath!),
           windowsHide: true,
-          timeout: INFERENCE_TIMEOUT_MS,
+          ...(inferenceTimeoutMs !== undefined ? { timeout: inferenceTimeoutMs } : {}),
         },
         (error, _stdout, stderr) => {
           if (error) {

@@ -3172,6 +3172,8 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
       .filter(Boolean)
       .join('\n\n');
 
+    const unlimitedHistory =
+      options?.historyLimitOverride === undefined && state.systemConfig.unlimited.maxHistoryMessages;
     const historyLimit = options?.historyLimitOverride ?? effectiveTokenBudget.maxHistoryMessages;
     const isRetryOrErrorFollowup =
       /(?:повтор|попроб|ещ[её]\s*раз|продолж|почему\s*ошиб|исправь\s*ошиб|разбери\s*ошиб|retry|try\s*again|continue|why\s*did\s*it\s*fail)/iu.test(
@@ -3195,7 +3197,11 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
           acc.push(message);
           return acc;
         }, []);
-    const history = (historyLimit > 0 ? cleanedSessionMessages.slice(-historyLimit) : [])
+    const history = (unlimitedHistory
+      ? cleanedSessionMessages
+      : historyLimit > 0
+        ? cleanedSessionMessages.slice(-historyLimit)
+        : [])
       .map((message) => ({ role: message.role, content: message.content }));
 
     const agentPersonaPrefix = options?.agentOverride
@@ -3246,17 +3252,20 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
       return;
     }
 
+    const effectiveReserveTokens = state.systemConfig.unlimited.responseReserveTokens
+      ? 0
+      : effectiveTokenBudget.responseReserveTokens;
     const requiresPreflightAdvisory =
       !options?.bypassPreflight &&
       !trimmed.startsWith('/') &&
       (estimatedContextTokens >= Math.floor(activeContextSize * 0.95) ||
-        estimatedContextTokens + effectiveTokenBudget.responseReserveTokens > activeContextSize);
+        estimatedContextTokens + effectiveReserveTokens > activeContextSize);
 
     if (requiresPreflightAdvisory) {
-      const neededTotal = estimatedContextTokens + effectiveTokenBudget.responseReserveTokens;
+      const neededTotal = estimatedContextTokens + effectiveReserveTokens;
       const recommendedCtx = recommendContextSize(neededTotal);
       const recommendations: string[] = [
-        `Прогноз нагрузки: ~${estimatedContextTokens.toLocaleString('ru-RU')} входных токенов + ${effectiveTokenBudget.responseReserveTokens.toLocaleString('ru-RU')} резерв на полный ответ = ${neededTotal.toLocaleString('ru-RU')} при лимите ${activeContextSize.toLocaleString('ru-RU')} (${Math.round((estimatedContextTokens / activeContextSize) * 100)}%).`,
+        `Прогноз нагрузки: ~${estimatedContextTokens.toLocaleString('ru-RU')} входных токенов + ${effectiveReserveTokens.toLocaleString('ru-RU')} резерв на полный ответ = ${neededTotal.toLocaleString('ru-RU')} при лимите ${activeContextSize.toLocaleString('ru-RU')} (${Math.round((estimatedContextTokens / activeContextSize) * 100)}%).`,
       ];
       if (recommendedCtx > activeContextSize) {
         recommendations.push(`Увеличьте лимит контекста (n_ctx) минимум до ${recommendedCtx.toLocaleString('ru-RU')} ползунком ниже, чтобы запрос и ответ поместились без обрезки.`);
@@ -3630,7 +3639,7 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
           if (errorPayload?.code === 'exceed_context_size_error' || parsedCtxErr.isContextExceeded) {
             const actualPrompt = errorPayload?.nPromptTokens ?? parsedCtxErr.nPromptTokens ?? estimatedContextTokens;
             const actualCtx = errorPayload?.nCtx ?? parsedCtxErr.nCtx ?? activeContextSize;
-            const suggestedCtx = recommendContextSize(actualPrompt + effectiveTokenBudget.responseReserveTokens);
+            const suggestedCtx = recommendContextSize(actualPrompt + effectiveReserveTokens);
             set({
               contextBudgetAdvisory: {
                 open: true,
@@ -3913,7 +3922,7 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
             if (parsedStreamCtx.isContextExceeded) {
               const actualPrompt = parsedStreamCtx.nPromptTokens ?? estimatedContextTokens;
               const actualCtx = parsedStreamCtx.nCtx ?? activeContextSize;
-              const suggestedCtx = recommendContextSize(actualPrompt + effectiveTokenBudget.responseReserveTokens);
+              const suggestedCtx = recommendContextSize(actualPrompt + effectiveReserveTokens);
               set({
                 contextBudgetAdvisory: {
                   open: true,
@@ -4918,7 +4927,15 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
     })),
 
   updateSystemConfig: (patch) =>
-    set((s) => ({ systemConfig: { ...s.systemConfig, ...patch } })),
+    set((s) => ({
+      systemConfig: normalizeSystemConfig({
+        ...s.systemConfig,
+        ...patch,
+        unlimited: patch.unlimited
+          ? { ...s.systemConfig.unlimited, ...patch.unlimited }
+          : s.systemConfig.unlimited,
+      }),
+    })),
 
   updateTokenBudget: (patch) =>
     set((s) => ({
@@ -5006,10 +5023,12 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
       activeSkills.map((s) => s.contentMarkdown).join('\n\n'),
     ].filter(Boolean).join('\n\n');
 
-    const historyMsgs = (activeSession?.messages ?? [])
-      .filter((m) => m.role === 'user' || m.role === 'assistant')
-      .slice(-state.tokenBudget.maxHistoryMessages)
-      .map((m) => ({ role: m.role, content: m.content }));
+    const rawHistoryMsgs = (activeSession?.messages ?? [])
+      .filter((m) => m.role === 'user' || m.role === 'assistant');
+    const historyMsgs = (state.systemConfig.unlimited.maxHistoryMessages
+      ? rawHistoryMsgs
+      : rawHistoryMsgs.slice(-state.tokenBudget.maxHistoryMessages)
+    ).map((m) => ({ role: m.role, content: m.content }));
     const inContextFilesTokens = state.files.filter((f) => f.inContext).reduce((sum, f) => sum + f.tokensEstimate, 0);
     const autoProjTokens = activeProj ? Math.ceil(state.tokenBudget.maxInitialContextChars / 3.2) : 0;
     const filesTokens =
@@ -5023,7 +5042,8 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
     const total = systemTokens + filesTokens + historyTokens + draftTokens + toolSchemaTokens;
     const ctx = state.inferenceSettings.contextSize;
     const pct = Math.round((total / Math.max(1, ctx)) * 100);
-    const suggestedCtx = recommendContextSize(total + state.tokenBudget.responseReserveTokens);
+    const modalReserve = state.systemConfig.unlimited.responseReserveTokens ? 0 : state.tokenBudget.responseReserveTokens;
+    const suggestedCtx = recommendContextSize(total + modalReserve);
 
     const recommendations: string[] = [];
     if (opts?.serverReportedPromptTokens && opts?.serverReportedCtx) {

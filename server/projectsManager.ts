@@ -4,6 +4,7 @@ import fs from 'fs';
 import path from 'path';
 import { promisify } from 'util';
 import { ensureOneCoreDirs, getProjectsManifestPath } from './paths';
+import { readCurrentSystemConfig } from './settingsManager';
 import { deleteSecret, getSecret, setSecret } from './vault';
 import type { ProjectPlan, ProjectTask, ProjectTaskStatus, ProjectWorkspaceData } from '../src/types/onecore';
 
@@ -401,9 +402,13 @@ export async function verifySshConnectionAndPath(input: {
 
   args.push(`${user}@${host}`, `test -d '${escapedPath}' && test -w '${escapedPath}' && echo OK`);
 
+  const sysCfg = readCurrentSystemConfig();
+  const sshTimeout = sysCfg.unlimited.gitRemoteTimeoutMs
+    ? undefined
+    : Math.min(sysCfg.gitRemoteTimeoutMs, sysCfg.gitRemoteTimeoutMs === 60000 ? 8500 : sysCfg.gitRemoteTimeoutMs);
   const start = Date.now();
   try {
-    const { stdout, stderr } = await execFileAsync('ssh', args, { timeout: 8500 });
+    const { stdout, stderr } = await execFileAsync('ssh', args, sshTimeout !== undefined ? { timeout: sshTimeout } : {});
     if (stdout.includes('OK')) {
       return { ok: true, latencyMs: Date.now() - start };
     }
@@ -453,8 +458,12 @@ export async function verifyAndCloneGithubRepo(input: {
     headers.Authorization = `Bearer ${input.token.trim()}`;
   }
 
+  const sysCfg = readCurrentSystemConfig();
+  const apiTimeoutMs = sysCfg.unlimited.gitRemoteTimeoutMs
+    ? null
+    : Math.min(sysCfg.gitRemoteTimeoutMs, sysCfg.gitRemoteTimeoutMs === 60000 ? 9000 : sysCfg.gitRemoteTimeoutMs);
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 9000);
+  const timer = apiTimeoutMs === null ? undefined : setTimeout(() => controller.abort(), apiTimeoutMs);
   let repoInfo: { full_name?: string; private?: boolean; default_branch?: string };
 
   try {
@@ -462,7 +471,7 @@ export async function verifyAndCloneGithubRepo(input: {
       `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repoName)}`,
       { headers, signal: controller.signal },
     );
-    clearTimeout(timer);
+    if (timer) clearTimeout(timer);
 
     if (!resp.ok) {
       throw new Error(
@@ -473,7 +482,7 @@ export async function verifyAndCloneGithubRepo(input: {
     }
     repoInfo = (await resp.json()) as typeof repoInfo;
   } catch (err) {
-    clearTimeout(timer);
+    if (timer) clearTimeout(timer);
     if (err instanceof Error && err.message.startsWith('Репозиторий')) throw err;
     throw new Error(
       `Не удалось проверить репозиторий ${cleanRepo}: ${err instanceof Error ? err.message : String(err)}`,
@@ -494,11 +503,20 @@ export async function verifyAndCloneGithubRepo(input: {
         ? `https://x-access-token:${encodeURIComponent(input.token.trim())}@github.com/${cleanRepo}.git`
         : `https://github.com/${cleanRepo}.git`;
 
+  const gitRemoteTimeout = sysCfg.unlimited.gitRemoteTimeoutMs ? undefined : sysCfg.gitRemoteTimeoutMs;
   if (fs.existsSync(path.join(destDir, '.git'))) {
-    await execFileAsync('git', ['-C', destDir, 'fetch', '--all', '--prune'], { timeout: 25000 });
+    await execFileAsync(
+      'git',
+      ['-C', destDir, 'fetch', '--all', '--prune'],
+      gitRemoteTimeout !== undefined ? { timeout: gitRemoteTimeout } : {},
+    );
   } else {
     fs.mkdirSync(path.dirname(destDir), { recursive: true });
-    await execFileAsync('git', ['clone', '--branch', branch, cloneUrl, destDir], { timeout: 60000 });
+    await execFileAsync(
+      'git',
+      ['clone', '--branch', branch, cloneUrl, destDir],
+      gitRemoteTimeout !== undefined ? { timeout: gitRemoteTimeout } : {},
+    );
   }
 
   return {

@@ -67,7 +67,17 @@ import { listKnowledgeDocuments, readApprovedKnowledgeDocument } from '../server
 import { deleteExternalReference, listExternalReferences, saveExternalReference } from '../server/externalReferences';
 import { listProjectFiles, readProjectFile, recordProjectMemory, safeResolveInside, searchProjectCode, writeProjectFile } from '../server/projectAgent';
 import { verifyCommandResult, verifyFileContent, verifyFileRemoved } from '../server/verificationGate';
-import { normalizeSystemConfig } from '../src/data/systemConfig';
+import {
+  ALL_SYSTEM_UNLIMITED_KEYS,
+  countUnlimitedSystemLimits,
+  DEFAULT_SYSTEM_CONFIG,
+  normalizeSystemConfig,
+  setAllSystemLimitsUnlimited,
+  SYSTEM_LIMIT_DEFINITIONS,
+  TOKEN_BUDGET_UNLIMITED_DEFINITIONS,
+} from '../src/data/systemConfig';
+import { readAppSettings, saveAppSettings } from '../server/settingsManager';
+import { readChatHistory, saveChatHistory } from '../server/chatHistoryManager';
 import { inferAgentMode, isClearlyGeneralChatPrompt, isPureConversationalGreeting, routeAgentPrompt } from '../src/utils/agentRouter';
 import { createChatSession, selectChatForProject } from '../src/utils/projectChatSessions';
 import {
@@ -1944,24 +1954,7 @@ test('settings can be saved and loaded from the local settings store', async () 
     githubAccess: { tokenInput: '' },
     freeProviders: [{ id: 'settings-test-provider', apiKey: '', secretConfigured: true }],
     gateways: [{ id: 'settings-test-gateway', botToken: '', secretConfigured: true }],
-    systemConfig: {
-      providerRequestTimeoutMs: 30000,
-      providerStreamIdleTimeoutMs: 60000,
-      agentOperationTimeoutMs: 300000,
-      modelFallbackAttempts: 5,
-      maxToolRounds: 6,
-      maxToolCalls: 12,
-      toolExecutionTimeoutMs: 30000,
-      unlimited: {
-        providerRequestTimeoutMs: false,
-        providerStreamIdleTimeoutMs: false,
-        agentOperationTimeoutMs: false,
-        modelFallbackAttempts: false,
-        maxToolRounds: false,
-        maxToolCalls: false,
-        toolExecutionTimeoutMs: false,
-      },
-    },
+    systemConfig: DEFAULT_SYSTEM_CONFIG,
     security: { cloudFallbackConfigured: false, githubTokenConfigured: false },
   });
   assert.equal(loaded.data.savedAt, saved.data.savedAt);
@@ -1975,21 +1968,129 @@ test('SystemConfig unlimited switches are independent and preserve their numeric
     providerRequestTimeoutMs: 12000,
     maxToolRounds: 4,
     toolExecutionTimeoutMs: 90000,
+    maxSearchMatches: 120,
     unlimited: {
       providerRequestTimeoutMs: true,
       maxToolRounds: true,
       toolExecutionTimeoutMs: true,
+      responseReserveTokens: true,
     },
   });
 
   assert.equal(config.providerRequestTimeoutMs, 12000);
   assert.equal(config.maxToolRounds, 4);
   assert.equal(config.toolExecutionTimeoutMs, 90000);
+  assert.equal(config.maxSearchMatches, 120);
   assert.equal(config.unlimited.providerRequestTimeoutMs, true);
   assert.equal(config.unlimited.maxToolRounds, true);
   assert.equal(config.unlimited.toolExecutionTimeoutMs, true);
+  assert.equal(config.unlimited.responseReserveTokens, true);
   assert.equal(config.unlimited.maxToolCalls, false);
   assert.equal(normalizeSystemConfig({}).unlimited.agentOperationTimeoutMs, false);
+});
+
+test('SystemConfig supports global unlimited toggle across all limits and subsystem enforcement', async () => {
+  assert.equal(
+    ALL_SYSTEM_UNLIMITED_KEYS.length,
+    SYSTEM_LIMIT_DEFINITIONS.length + TOKEN_BUDGET_UNLIMITED_DEFINITIONS.length,
+  );
+  const custom = normalizeSystemConfig({
+    maxSearchMatches: 15,
+    workerMaxHandoffFiles: 2,
+    maxChatSessions: 10,
+  });
+  const allOn = setAllSystemLimitsUnlimited(custom, true);
+  const summaryOn = countUnlimitedSystemLimits(allOn);
+  assert.equal(summaryOn.allUnlimited, true);
+  assert.equal(summaryOn.active, ALL_SYSTEM_UNLIMITED_KEYS.length);
+  assert.equal(allOn.maxSearchMatches, 15);
+  assert.equal(allOn.workerMaxHandoffFiles, 2);
+
+  const allOff = setAllSystemLimitsUnlimited(allOn, false);
+  const summaryOff = countUnlimitedSystemLimits(allOff);
+  assert.equal(summaryOff.allUnlimited, false);
+  assert.equal(summaryOff.active, 0);
+  assert.equal(allOff.maxSearchMatches, 15);
+
+  const previousSettings = await readAppSettings();
+  if (!previousSettings) {
+    throw new Error('Expected persisted settings before running SystemConfig enforcement test');
+  }
+  const tempProjDir = fs.mkdtempSync(path.join(os.tmpdir(), 'onecore-syscfg-proj-'));
+  const previousChat = readChatHistory();
+  let projId = '';
+
+  try {
+    const manyLines = Array.from({ length: 25 }, (_, i) => `const matchTokenLine${i} = "needle";`).join('\n');
+    fs.writeFileSync(path.join(tempProjDir, 'sample.ts'), manyLines, 'utf-8');
+    const createdProj = await jsonReq<{ ok: boolean; project: { id: string } }>('/api/projects', {
+      method: 'POST',
+      body: JSON.stringify({
+        name: 'SystemConfig Test Project',
+        folderSource: 'local',
+        folderPath: tempProjDir,
+      }),
+    });
+    assert.equal(createdProj.status, 201);
+    projId = createdProj.data.project.id;
+
+    // Limited mode: maxSearchMatches = 10 & workerMaxHandoffFiles = 1
+    await saveAppSettings({
+      ...previousSettings.settings,
+      systemConfig: normalizeSystemConfig({
+        maxSearchMatches: 10,
+        workerMaxHandoffFiles: 1,
+        maxChatSessions: 10,
+      }),
+    });
+    assert.equal(searchProjectCode(projId, 'needle').length, 10);
+    const limitedWorkerCtx = buildProvisionedWorkerContext({
+      workerId: 'w-lim',
+      files: [
+        { path: 'a.ts', purpose: 'a', evidence: 'read', excerpts: [{ startLine: 1, content: 'A' }] },
+        { path: 'b.ts', purpose: 'b', evidence: 'read', excerpts: [{ startLine: 1, content: 'B' }] },
+      ],
+    });
+    assert.equal(limitedWorkerCtx.providedFiles.length, 1);
+    const excessSessions = Array.from({ length: 11 }, (_, idx) => ({
+      id: `sess-${idx}`,
+      title: `Session ${idx}`,
+      updatedAt: new Date().toISOString(),
+      mode: 'plan' as const,
+      messages: [],
+    }));
+    assert.throws(() => saveChatHistory({ activeSessionId: 'sess-0', sessions: excessSessions }));
+
+    // Global unlimited mode lifts search, handoff, and chat session limits
+    await saveAppSettings({
+      ...previousSettings.settings,
+      systemConfig: setAllSystemLimitsUnlimited(DEFAULT_SYSTEM_CONFIG, true),
+    });
+    assert.equal(searchProjectCode(projId, 'needle').length, 25);
+    const unlimitedWorkerCtx = buildProvisionedWorkerContext({
+      workerId: 'w-unlim',
+      files: [
+        { path: 'a.ts', purpose: 'a', evidence: 'read', excerpts: [{ startLine: 1, content: 'A' }] },
+        { path: 'b.ts', purpose: 'b', evidence: 'read', excerpts: [{ startLine: 1, content: 'B' }] },
+      ],
+    });
+    assert.equal(unlimitedWorkerCtx.providedFiles.length, 2);
+    const savedHistory = saveChatHistory({ activeSessionId: 'sess-0', sessions: excessSessions });
+    assert.equal(savedHistory.sessions.length, 11);
+  } finally {
+    if (projId) {
+      await jsonReq(`/api/projects/${encodeURIComponent(projId)}`, { method: 'DELETE' });
+    }
+    if (previousChat) {
+      saveChatHistory({ activeSessionId: previousChat.activeSessionId, sessions: previousChat.sessions });
+    } else {
+      saveChatHistory({ activeSessionId: '', sessions: [] });
+    }
+    if (previousSettings) {
+      await saveAppSettings(previousSettings.settings);
+    }
+    fs.rmSync(tempProjDir, { recursive: true, force: true });
+  }
 });
 
 test('agent documentation diagnostics repair formatting but leave metadata problems untouched', async () => {
@@ -13512,3 +13613,253 @@ test('journalTraceTree handles legacy events without trace or correlationId and 
   assert.equal(trees[0].metrics.longestPauseMs, null);
   assert.equal(formatTraceDuration(trees[0].metrics.contextPrepMs), 'неизвестно');
 });
+
+test('general agent avoids 2048-token truncation, recovers from LlamaServer tool-call JSON 500/SSE errors, and classifies them as MODEL_ERROR', async () => {
+  const llamaParseError =
+    'Failed to parse tool call arguments as JSON: [json.exception.parse_error.101: parse error at line 1, column 5996: syntax error while parsing value - invalid string: missing closing quote]';
+  const diagnostic = createDiagnosticError(new Error(llamaParseError), {
+    component: 'Model Provider',
+    executionStage: 'provider-request',
+  });
+  assert.equal(diagnostic.category, 'MODEL_ERROR');
+  assert.ok(diagnostic.rootCause && diagnostic.rootCause.includes('LlamaServer'));
+
+  const projectDir = fs.mkdtempSync(path.join(os.tmpdir(), 'onecore-llama-tool-json-'));
+  const projectResponse = await jsonReq<{ ok: boolean; project: { id: string } }>('/api/projects', {
+    method: 'POST',
+    body: JSON.stringify({
+      name: 'LlamaServer Tool JSON Recovery Test',
+      folderSource: 'local',
+      folderPath: projectDir,
+    }),
+  });
+  assert.equal(projectResponse.status, 201);
+  const projectId = projectResponse.data.project.id;
+
+  const observedRequests: Array<{
+    max_tokens?: number;
+    stream?: boolean;
+    messages: Array<{ role: string; content: string | null; tool_calls?: Array<{ function: { name: string; arguments: string } }> }>;
+  }> = [];
+  let mode: 'http500-recover' | 'sse-recover' | 'truncated-args-sanitize' = 'http500-recover';
+  let stageCall = 0;
+
+  const providerServer = http.createServer((req, res) => {
+    let body = '';
+    req.setEncoding('utf8');
+    req.on('data', (chunk) => { body += chunk; });
+    req.on('end', () => {
+      const request = JSON.parse(body) as (typeof observedRequests)[number];
+      observedRequests.push(request);
+      stageCall += 1;
+
+      if (mode === 'http500-recover') {
+        if (stageCall === 1) {
+          res.writeHead(500, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ error: { code: 500, message: llamaParseError } }));
+          return;
+        }
+        if (stageCall === 2) {
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({
+            choices: [{
+              message: {
+                content: null,
+                tool_calls: [{
+                  id: 'write-html-1',
+                  type: 'function',
+                  function: {
+                    name: 'write_project_file',
+                    arguments: JSON.stringify({
+                      path: 'index.html',
+                      content: '<!DOCTYPE html><html><body><h1>OK</h1></body></html>',
+                      summary: 'Create index.html',
+                    }),
+                  },
+                }],
+              },
+            }],
+          }));
+          return;
+        }
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({
+          choices: [{ message: { content: 'Файл index.html успешно создан после повтора.' } }],
+        }));
+        return;
+      }
+
+      if (mode === 'sse-recover') {
+        res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8' });
+        if (stageCall === 1) {
+          res.write(`data: ${JSON.stringify({ error: { code: 500, message: llamaParseError } })}\n\n`);
+          res.end('data: [DONE]\n\n');
+          return;
+        }
+        if (stageCall === 2) {
+          res.write(`data: ${JSON.stringify({
+            choices: [{
+              delta: {
+                tool_calls: [{
+                  index: 0,
+                  id: 'write-html-sse-1',
+                  type: 'function',
+                  function: {
+                    name: 'write_project_file',
+                    arguments: JSON.stringify({
+                      path: 'page.html',
+                      content: '<!DOCTYPE html><html><body><p>SSE OK</p></body></html>',
+                    }),
+                  },
+                }],
+              },
+            }],
+          })}\n\n`);
+          res.write(`data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: 'tool_calls' }] })}\n\n`);
+          res.end('data: [DONE]\n\n');
+          return;
+        }
+        res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: 'Файл page.html создан через SSE.' } }] })}\n\n`);
+        res.write(`data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: 'stop' }] })}\n\n`);
+        res.end('data: [DONE]\n\n');
+        return;
+      }
+
+      // mode === 'truncated-args-sanitize'
+      if (stageCall === 1) {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({
+          choices: [{
+            finish_reason: 'length',
+            message: {
+              content: null,
+              tool_calls: [{
+                id: 'broken-call-1',
+                type: 'function',
+                function: {
+                  name: 'write_project_file',
+                  arguments: '{"path":"broken.html","content":"<!DOCTYPE html><html><body>unterminated',
+                },
+              }],
+            },
+          }],
+        }));
+        return;
+      }
+      if (stageCall === 2) {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({
+          choices: [{
+            message: {
+              content: null,
+              tool_calls: [{
+                id: 'fixed-call-2',
+                type: 'function',
+                function: {
+                  name: 'write_project_file',
+                  arguments: JSON.stringify({
+                    path: 'broken.html',
+                    content: '<!DOCTYPE html><html><body>Fixed</body></html>',
+                  }),
+                },
+              }],
+            },
+          }],
+        }));
+        return;
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({
+        choices: [{ message: { content: 'Файл broken.html записан после исправления JSON.' } }],
+      }));
+    });
+  });
+  await new Promise<void>((resolve) => providerServer.listen(0, '127.0.0.1', resolve));
+  const address = providerServer.address();
+  if (!address || typeof address === 'string') throw new Error('Mock LlamaServer provider did not bind');
+
+  try {
+    await configureTestProvider('llama-tool-json-test', `http://127.0.0.1:${address.port}/v1`);
+
+    // 1. Non-streaming HTTP 500 recovery + dynamic max_tokens > 2048
+    mode = 'http500-recover';
+    stageCall = 0;
+    observedRequests.length = 0;
+    const res1 = await jsonReq<{ ok: boolean; content: string; writtenFiles?: string[] }>('/api/agents/chat', {
+      method: 'POST',
+      body: JSON.stringify({
+        projectId,
+        mode: 'act',
+        authorityMode: 'god-pro',
+        contextSize: 16384,
+        tokenBudget: { responseReserveTokens: 2048 },
+        provider: { providerId: 'llama-tool-json-test', model: 'mock-llama-gguf' },
+        messages: [{ role: 'user', content: 'Create index.html with full HTML.' }],
+      }),
+    });
+    assert.equal(res1.status, 200);
+    assert.equal(res1.data.ok, true);
+    assert.ok((observedRequests[0].max_tokens ?? 0) > 2048, 'max_tokens should scale with remaining context instead of capping at 2048');
+    assert.ok(fs.existsSync(path.join(projectDir, 'index.html')));
+
+    // 2. Streaming SSE error chunk recovery
+    mode = 'sse-recover';
+    stageCall = 0;
+    observedRequests.length = 0;
+    const sseResp = await fetch(`${apiBaseUrl}/api/agents/chat`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Origin: new URL(apiBaseUrl).origin,
+        Authorization: `Bearer ${testApiToken}`,
+      },
+      body: JSON.stringify({
+        projectId,
+        mode: 'act',
+        authorityMode: 'god-pro',
+        stream: true,
+        contextSize: 16384,
+        provider: { providerId: 'llama-tool-json-test', model: 'mock-llama-gguf' },
+        messages: [{ role: 'user', content: 'Create page.html' }],
+      }),
+    });
+    assert.equal(sseResp.status, 200);
+    const sseBody = await sseResp.text();
+    assert.match(sseBody, /Файл page\.html создан через SSE/);
+    assert.ok(fs.existsSync(path.join(projectDir, 'page.html')));
+
+    // 3. Truncated tool_calls arguments are sanitized before sending history back to LlamaServer
+    mode = 'truncated-args-sanitize';
+    stageCall = 0;
+    observedRequests.length = 0;
+    const res3 = await jsonReq<{ ok: boolean; content: string }>('/api/agents/chat', {
+      method: 'POST',
+      body: JSON.stringify({
+        projectId,
+        mode: 'act',
+        authorityMode: 'god-pro',
+        contextSize: 16384,
+        provider: { providerId: 'llama-tool-json-test', model: 'mock-llama-gguf' },
+        messages: [{ role: 'user', content: 'Create broken.html' }],
+      }),
+    });
+    assert.equal(res3.status, 200);
+    assert.equal(res3.data.ok, true);
+    const assistantHistoryCall = observedRequests[1].messages.find((m) => m.role === 'assistant' && m.tool_calls?.length);
+    assert.ok(assistantHistoryCall);
+    assert.doesNotThrow(() => JSON.parse(assistantHistoryCall!.tool_calls![0].function.arguments));
+    assert.ok(fs.existsSync(path.join(projectDir, 'broken.html')));
+  } finally {
+    await new Promise<void>((resolve, reject) =>
+      providerServer.close((error) => (error ? reject(error) : resolve())),
+    );
+    await jsonReqApproved(
+      `/api/projects/${encodeURIComponent(projectId)}`,
+      'project.delete',
+      projectId,
+      { method: 'DELETE' },
+    );
+    fs.rmSync(projectDir, { recursive: true, force: true });
+  }
+});
+

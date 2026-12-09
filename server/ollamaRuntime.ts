@@ -1,4 +1,4 @@
-import { readAppSettings } from './settingsManager';
+import { readAppSettings, readCurrentSystemConfig } from './settingsManager';
 
 interface OllamaProviderConfig {
   id: string;
@@ -7,7 +7,6 @@ interface OllamaProviderConfig {
   selectedModel: string;
 }
 
-const WARMUP_TIMEOUT_MS = 120_000;
 const MODEL_KEEP_ALIVE = '30m';
 const warmups = new Map<string, Promise<void>>();
 
@@ -32,6 +31,7 @@ export async function warmOllamaModel(
   const existing = warmups.get(key);
   if (existing) return existing;
 
+  const cfg = readCurrentSystemConfig();
   const warmup = (async () => {
     const response = await fetcher(`${base}/api/generate`, {
       method: 'POST',
@@ -42,7 +42,7 @@ export async function warmOllamaModel(
         stream: false,
         keep_alive: MODEL_KEEP_ALIVE,
       }),
-      signal: AbortSignal.timeout(WARMUP_TIMEOUT_MS),
+      ...(cfg.unlimited.ollamaWarmupTimeoutMs ? {} : { signal: AbortSignal.timeout(cfg.ollamaWarmupTimeoutMs) }),
     });
     if (!response.ok) {
       const body = await response.text().catch(() => '');

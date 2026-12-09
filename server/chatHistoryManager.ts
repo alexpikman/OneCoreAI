@@ -1,6 +1,7 @@
 import fs from 'fs';
 import type { AgentMessage, ChatSession } from '../src/types/onecore';
 import { getChatHistoryPath as getChatHistoryFilePath } from './paths';
+import { readCurrentSystemConfig } from './settingsManager';
 
 interface ChatHistoryManifest {
   version: 1;
@@ -9,9 +10,6 @@ interface ChatHistoryManifest {
   savedAt: string;
 }
 
-const MAX_SESSIONS = 500;
-const MAX_MESSAGES_PER_SESSION = 2000;
-const MAX_MESSAGE_CHARS = 250000;
 const MAX_HISTORY_BYTES = 4 * 1024 * 1024;
 const INTERRUPTED_MESSAGE_SUFFIX = '\n\n[Генерация прервана при завершении приложения.]';
 
@@ -23,7 +21,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 }
 
-function isAgentMessage(value: unknown): value is AgentMessage {
+function isAgentMessage(value: unknown, maxMessageChars: number): value is AgentMessage {
   if (!isRecord(value)) return false;
   return (
     typeof value.id === 'string' &&
@@ -31,13 +29,16 @@ function isAgentMessage(value: unknown): value is AgentMessage {
     (value.mode === 'plan' || value.mode === 'act') &&
     typeof value.timestamp === 'string' &&
     typeof value.content === 'string' &&
-    value.content.length <= MAX_MESSAGE_CHARS
+    (!Number.isFinite(maxMessageChars) || value.content.length <= maxMessageChars)
   );
 }
 
-function normalizeSessions(value: unknown): ChatSession[] {
-  if (!Array.isArray(value) || value.length > MAX_SESSIONS) {
-    throw new Error(`История чатов должна содержать не более ${MAX_SESSIONS} сессий.`);
+function normalizeSessions(
+  value: unknown,
+  limits: { maxSessions: number; maxMessagesPerSession: number; maxMessageChars: number },
+): ChatSession[] {
+  if (!Array.isArray(value) || (Number.isFinite(limits.maxSessions) && value.length > limits.maxSessions)) {
+    throw new Error(`История чатов должна содержать не более ${limits.maxSessions} сессий.`);
   }
 
   const sessionIds = new Set<string>();
@@ -53,8 +54,8 @@ function normalizeSessions(value: unknown): ChatSession[] {
       typeof entry.updatedAt !== 'string' ||
       (entry.mode !== 'plan' && entry.mode !== 'act') ||
       !Array.isArray(entry.messages) ||
-      entry.messages.length > MAX_MESSAGES_PER_SESSION ||
-      !entry.messages.every(isAgentMessage)
+      (Number.isFinite(limits.maxMessagesPerSession) && entry.messages.length > limits.maxMessagesPerSession) ||
+      !entry.messages.every((item) => isAgentMessage(item, limits.maxMessageChars))
     ) {
       throw new Error('В истории чатов обнаружена запись с неверным форматом.');
     }
@@ -63,7 +64,7 @@ function normalizeSessions(value: unknown): ChatSession[] {
     const messages = (entry.messages as AgentMessage[]).map((message) => ({
       ...message,
       content: message.isStreaming
-        ? `${message.content.slice(0, MAX_MESSAGE_CHARS - INTERRUPTED_MESSAGE_SUFFIX.length)}${INTERRUPTED_MESSAGE_SUFFIX}`
+        ? `${Number.isFinite(limits.maxMessageChars) ? message.content.slice(0, Math.max(0, limits.maxMessageChars - INTERRUPTED_MESSAGE_SUFFIX.length)) : message.content}${INTERRUPTED_MESSAGE_SUFFIX}`
         : message.content,
       isStreaming: false,
       ...(message.subagentRun?.status === 'running'
@@ -95,7 +96,12 @@ export function readChatHistory(): ChatHistoryManifest | null {
     throw new Error('Файл истории чатов имеет неверный формат.');
   }
 
-  const sessions = normalizeSessions(parsed.sessions);
+  const cfg = readCurrentSystemConfig();
+  const sessions = normalizeSessions(parsed.sessions, {
+    maxSessions: cfg.unlimited.maxChatSessions ? Number.POSITIVE_INFINITY : cfg.maxChatSessions,
+    maxMessagesPerSession: cfg.unlimited.maxMessagesPerSession ? Number.POSITIVE_INFINITY : cfg.maxMessagesPerSession,
+    maxMessageChars: cfg.unlimited.maxChatMessageChars ? Number.POSITIVE_INFINITY : cfg.maxChatMessageChars,
+  });
   const activeSessionId = sessions.some((session) => session.id === parsed.activeSessionId)
     ? parsed.activeSessionId
     : sessions[0]?.id ?? '';
@@ -116,7 +122,12 @@ export function saveChatHistory(input: {
     throw new Error('Некорректный идентификатор активного чата.');
   }
 
-  const sessions = normalizeSessions(input.sessions);
+  const cfg = readCurrentSystemConfig();
+  const sessions = normalizeSessions(input.sessions, {
+    maxSessions: cfg.unlimited.maxChatSessions ? Number.POSITIVE_INFINITY : cfg.maxChatSessions,
+    maxMessagesPerSession: cfg.unlimited.maxMessagesPerSession ? Number.POSITIVE_INFINITY : cfg.maxMessagesPerSession,
+    maxMessageChars: cfg.unlimited.maxChatMessageChars ? Number.POSITIVE_INFINITY : cfg.maxChatMessageChars,
+  });
   const activeSessionId = sessions.some((session) => session.id === input.activeSessionId)
     ? input.activeSessionId
     : sessions[0]?.id ?? '';
@@ -127,7 +138,9 @@ export function saveChatHistory(input: {
     savedAt: new Date().toISOString(),
   };
   const serialized = JSON.stringify(manifest, null, 2);
-  if (Buffer.byteLength(serialized, 'utf-8') > MAX_HISTORY_BYTES) {
+  const unlimitedHistorySize =
+    cfg.unlimited.maxChatSessions || cfg.unlimited.maxMessagesPerSession || cfg.unlimited.maxChatMessageChars;
+  if (!unlimitedHistorySize && Buffer.byteLength(serialized, 'utf-8') > MAX_HISTORY_BYTES) {
     throw new Error('История чатов превышает допустимый размер 4 МБ. Удалите крупные вложенные результаты или старые сессии.');
   }
 

@@ -3,7 +3,7 @@ import { getProjectById, getProjectWorkspaceData } from '../projectsManager';
 import { listProjectFiles, readProjectFile, type RealProjectFileInfo } from '../projectAgent';
 import { isProjectToolAllowed } from '../permissionManager';
 import { readApprovedKnowledgeDocument, type KnowledgeDocument } from '../knowledgeManager';
-import { getProviderConnection, readAppSettings } from '../settingsManager';
+import { getProviderConnection, readAppSettings, readCurrentSystemConfig } from '../settingsManager';
 import { executeGeneralAgentTask } from '../agentOrchestrator';
 import { recordAgentEvent } from '../agentJournal';
 import { createDiagnosticError } from '../errorDiagnostics';
@@ -40,8 +40,19 @@ export function registerNeedsMoreContextRetry(
   retryCounts: Map<string, number>,
   limitOverride?: number,
 ): { retryAllowed: boolean; retryCount: number } {
-  const maxRetries = limitOverride ?? readOccConfig().orchestrationLimits.teamMaxContextRetries ?? MAX_NEEDS_MORE_CONTEXT_RETRIES;
+  const sysCfg = readCurrentSystemConfig();
   const retryCount = retryCounts.get(taskId) ?? 0;
+  if (limitOverride === undefined && sysCfg.unlimited.teamMaxContextRetries) {
+    const nextRetryCount = retryCount + 1;
+    retryCounts.set(taskId, nextRetryCount);
+    return { retryAllowed: true, retryCount: nextRetryCount };
+  }
+  const occRetries = readOccConfig().orchestrationLimits.teamMaxContextRetries;
+  const maxRetries =
+    limitOverride ??
+    (sysCfg.teamMaxContextRetries !== 2
+      ? sysCfg.teamMaxContextRetries
+      : occRetries ?? MAX_NEEDS_MORE_CONTEXT_RETRIES);
   if (retryCount >= maxRetries) return { retryAllowed: false, retryCount };
   const nextRetryCount = retryCount + 1;
   retryCounts.set(taskId, nextRetryCount);
@@ -211,10 +222,28 @@ export async function runTeamExecution(input: {
   const project = getProjectById(projectId);
   if (!project) throw new Error(`Проект ${projectId} не найден.`);
 
+  const sysCfg = readCurrentSystemConfig();
   const occLimits = readOccConfig().orchestrationLimits;
-  const maxCyclesLimit = Math.max(1, occLimits.teamMaxCycles || MAX_CYCLES);
-  const maxTasksPerCycleLimit = Math.max(1, occLimits.teamMaxTasksPerCycle || MAX_TASKS_PER_CYCLE);
-  const maxCycles = Math.min(Math.max(Number(input.maxCycles ?? 1), 1), maxCyclesLimit);
+  const maxCyclesLimit = sysCfg.unlimited.teamMaxCycles
+    ? Number.POSITIVE_INFINITY
+    : Math.max(1, sysCfg.teamMaxCycles !== MAX_CYCLES ? sysCfg.teamMaxCycles : occLimits.teamMaxCycles || MAX_CYCLES);
+  const maxTasksPerCycleLimit = sysCfg.unlimited.teamMaxTasksPerCycle
+    ? Number.POSITIVE_INFINITY
+    : Math.max(
+        1,
+        sysCfg.teamMaxTasksPerCycle !== MAX_TASKS_PER_CYCLE
+          ? sysCfg.teamMaxTasksPerCycle
+          : occLimits.teamMaxTasksPerCycle || MAX_TASKS_PER_CYCLE,
+      );
+  const maxContextRetriesLimit = sysCfg.unlimited.teamMaxContextRetries
+    ? Number.POSITIVE_INFINITY
+    : sysCfg.teamMaxContextRetries !== MAX_NEEDS_MORE_CONTEXT_RETRIES
+      ? sysCfg.teamMaxContextRetries
+      : occLimits.teamMaxContextRetries;
+  const requestedMaxCycles = Math.max(Number(input.maxCycles ?? 1), 1);
+  const maxCycles = Number.isFinite(maxCyclesLimit)
+    ? Math.min(requestedMaxCycles, maxCyclesLimit)
+    : requestedMaxCycles;
   const knowledgeRoot = path.join(input.rootDir, 'docs', 'knowledge');
   const rootOpId = input.parentOperationId || `team-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
   let cancelled = Boolean(input.signal?.aborted);
@@ -262,13 +291,21 @@ export async function runTeamExecution(input: {
 
   const initialFilesManifest: AgentHandoffFileEntry[] = [];
   const verifiedReadPaths = new Set<string>();
-  let remainingExcerptChars = 16000;
-  for (const file of rankedFiles.slice(0, 8)) {
+  const handoffMaxFiles = sysCfg.unlimited.workerMaxHandoffFiles
+    ? rankedFiles.length
+    : sysCfg.workerMaxHandoffFiles;
+  const maxSearchBytes = sysCfg.unlimited.maxSearchFileBytes
+    ? Number.POSITIVE_INFINITY
+    : sysCfg.maxSearchFileBytes;
+  let remainingExcerptChars = sysCfg.unlimited.workerMaxHandoffExcerptChars
+    ? Number.POSITIVE_INFINITY
+    : sysCfg.workerMaxHandoffExcerptChars;
+  for (const file of rankedFiles.slice(0, handoffMaxFiles)) {
     if (input.signal?.aborted) {
       cancelled = true;
       break;
     }
-    if (canRead && file.sizeBytes <= 512 * 1024 && remainingExcerptChars > 0) {
+    if (canRead && file.sizeBytes <= maxSearchBytes && remainingExcerptChars > 0) {
       try {
         const read = readProjectFile(projectId, file.path, input.signal);
         if (input.signal?.aborted) {
@@ -276,8 +313,10 @@ export async function runTeamExecution(input: {
           break;
         }
         verifiedReadPaths.add(read.path);
-        const snippet = read.content.slice(0, Math.min(3000, remainingExcerptChars));
-        remainingExcerptChars -= snippet.length;
+        const snippet = Number.isFinite(remainingExcerptChars)
+          ? read.content.slice(0, Math.min(3000, remainingExcerptChars))
+          : read.content;
+        if (Number.isFinite(remainingExcerptChars)) remainingExcerptChars -= snippet.length;
         initialFilesManifest.push({
           path: read.path,
           purpose: `Релевантный файл (${file.language}, ${file.sizeBytes} байт)`,
@@ -305,7 +344,9 @@ export async function runTeamExecution(input: {
   }
 
   const defaultRoles = Array.isArray(input.requestedRoles) && input.requestedRoles.length > 0
-    ? input.requestedRoles.slice(0, MAX_TASKS_PER_CYCLE)
+    ? Number.isFinite(maxTasksPerCycleLimit)
+      ? input.requestedRoles.slice(0, maxTasksPerCycleLimit)
+      : input.requestedRoles
     : ['researcher', 'architect', 'qa'];
 
   let riskLevel: 'low' | 'medium' | 'high' = 'medium';
@@ -497,8 +538,8 @@ export async function runTeamExecution(input: {
 
     // Execute specialists strictly sequentially
     for (const task of plannedSubtasks) {
-      if ((needsMoreContextRetries.get(task.taskId) ?? 0) > occLimits.teamMaxContextRetries) {
-        globalLimitations.add(`Подзадача ${task.taskId} достигла лимита повторных запросов контекста (${occLimits.teamMaxContextRetries}).`);
+      if (Number.isFinite(maxContextRetriesLimit) && (needsMoreContextRetries.get(task.taskId) ?? 0) > maxContextRetriesLimit) {
+        globalLimitations.add(`Подзадача ${task.taskId} достигла лимита повторных запросов контекста (${maxContextRetriesLimit}).`);
         continue;
       }
       if (input.signal?.aborted) {
@@ -564,8 +605,16 @@ export async function runTeamExecution(input: {
         permissionScope: delegatedScope,
         budget: {
           maxTokens: workerContextBuild.package.token_budget.total_limit,
-          maxToolCalls: occLimits.playbookDefaultMaxToolCalls || 20,
-          maxDurationMs: occLimits.playbookDefaultMaxDurationMs || 60000,
+          maxToolCalls: sysCfg.unlimited.playbookMaxToolCalls
+            ? 100000
+            : sysCfg.playbookMaxToolCalls !== 25
+              ? sysCfg.playbookMaxToolCalls
+              : occLimits.playbookDefaultMaxToolCalls || 20,
+          maxDurationMs: sysCfg.unlimited.playbookMaxDurationMs
+            ? 3600000
+            : sysCfg.playbookMaxDurationMs !== 120000
+              ? sysCfg.playbookMaxDurationMs
+              : occLimits.playbookDefaultMaxDurationMs || 60000,
         },
         cancellationPolicy: 'cascade_children',
         depth: 1,

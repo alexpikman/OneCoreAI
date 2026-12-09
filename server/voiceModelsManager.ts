@@ -5,12 +5,17 @@ import path from 'path';
 import { Readable } from 'stream';
 import type { LocalVoiceModel, VoiceEngineAdapterId, VoiceModelKind } from '../src/types/onecore';
 import { ensureOneCoreDirs, expandUserPath, getVoiceModelsManifestPath } from './paths';
+import { readCurrentSystemConfig } from './settingsManager';
 
 interface VoiceModelsManifest {
   models: LocalVoiceModel[];
 }
 
-const MAX_CONCURRENT_VOICE_DOWNLOADS = 2;
+function getMaxConcurrentVoiceDownloads(): number {
+  const cfg = readCurrentSystemConfig();
+  return cfg.unlimited.maxConcurrentDownloads ? Number.POSITIVE_INFINITY : cfg.maxConcurrentDownloads;
+}
+
 const ALLOWED_VOICE_MODEL_EXTENSIONS = new Set(['.bin', '.onnx', '.gguf', '.safetensors', '.pth', '.pt']);
 const activeControllers = new Map<string, AbortController>();
 
@@ -317,7 +322,7 @@ function activeDownloadingCount(): number {
 }
 
 function pumpDownloadQueue(): void {
-  if (activeDownloadingCount() >= MAX_CONCURRENT_VOICE_DOWNLOADS) return;
+  if (activeDownloadingCount() >= getMaxConcurrentVoiceDownloads()) return;
   const manifest = readManifest();
   const nextQueued = manifest.models.find((m) => m.status === 'queued');
   if (nextQueued) {
@@ -741,7 +746,7 @@ export function startVoiceModelDownload(input: {
 
   const totalBytes = input.sizeMb && input.sizeMb > 0 ? Math.round(input.sizeMb * 1024 * 1024) : 0;
   const id = `vmdl-${Date.now().toString(36)}-${crypto.randomBytes(3).toString('hex')}`;
-  const shouldQueue = activeDownloadingCount() >= MAX_CONCURRENT_VOICE_DOWNLOADS;
+  const shouldQueue = activeDownloadingCount() >= getMaxConcurrentVoiceDownloads();
   const now = new Date().toISOString();
 
   const record: LocalVoiceModel = {
@@ -812,7 +817,7 @@ export function resumeVoiceModelDownload(id: string): LocalVoiceModel | null {
   if (activeControllers.has(id)) return record;
   if (!record.downloadUrl) return record;
 
-  if (activeDownloadingCount() >= MAX_CONCURRENT_VOICE_DOWNLOADS) {
+  if (activeDownloadingCount() >= getMaxConcurrentVoiceDownloads()) {
     return mutateVoiceModel(id, (m) => ({ ...m, status: 'queued', errorMessage: undefined }));
   }
 

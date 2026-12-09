@@ -5399,6 +5399,7 @@ export function createApiApp(
       ? await getProviderConnection(provider.providerId, provider.credentialScope === 'subagent' ? 'subagent' : 'primary', typeof provider.roleId === 'string' ? provider.roleId : undefined)
       : null;
     const settingsManifest = await readAppSettings();
+    const systemConfig = normalizeSystemConfig(settingsManifest?.settings.systemConfig);
     const authorityMode = resolveVerifiedAuthorityMode(req.body?.authorityMode, settingsManifest?.settings);
     const mode = req.body?.mode === 'act' ? 'act' : 'plan';
     const rawMessages = Array.isArray(req.body?.messages) ? req.body.messages : [];
@@ -5412,7 +5413,10 @@ export function createApiApp(
       return;
     }
 
-    if (rawMessages.length > 48 || rawMessages.some((message: unknown) => {
+    const maxInputMessages = systemConfig.unlimited.maxAgentInputMessages
+      ? Number.POSITIVE_INFINITY
+      : systemConfig.maxAgentInputMessages;
+    if (rawMessages.length > maxInputMessages || rawMessages.some((message: unknown) => {
       const item = message && typeof message === 'object' ? message as Record<string, unknown> : {};
       return (
         (item.role !== 'system' && item.role !== 'user' && item.role !== 'assistant') ||
@@ -5424,7 +5428,12 @@ export function createApiApp(
     }
     const messages = rawMessages.map((message: unknown) => {
       const item = message as { role: 'system' | 'user' | 'assistant'; content: string };
-      return { role: item.role, content: item.content.slice(0, 100000) };
+      return {
+        role: item.role,
+        content: systemConfig.unlimited.maxAgentMessageChars
+          ? item.content
+          : item.content.slice(0, systemConfig.maxAgentMessageChars),
+      };
     });
 
     const requestedContextSize =
@@ -5436,7 +5445,6 @@ export function createApiApp(
         ? (req.body.tokenBudget as Record<string, unknown>)
         : undefined;
 
-    const systemConfig = normalizeSystemConfig(settingsManifest?.settings.systemConfig);
     const operationStartedAt = Date.now();
     const controller = new AbortController();
     const operationSignal = res.locals.operationSignal as AbortSignal | undefined;

@@ -16,7 +16,7 @@ import {
 } from './projectAgent';
 import { assertProjectToolAllowed, isProjectToolAllowed } from './permissionManager';
 import { listKnowledgeDocuments, readApprovedKnowledgeDocument } from './knowledgeManager';
-import { readAppSettings } from './settingsManager';
+import { readAppSettings, readCurrentSystemConfig } from './settingsManager';
 import { normalizeSystemConfig, type SystemConfig } from '../src/data/systemConfig';
 import { recordAgentEvent, type AgentTraceMetadata } from './agentJournal';
 import { createDiagnosticError } from './errorDiagnostics';
@@ -36,7 +36,6 @@ import {
 import { getProjectById } from './projectsManager';
 import { verifyFileRemoved } from './verificationGate';
 import { recordTokenUsage } from './tokenHistory';
-import { getStorageConfigPath, getStorageConfiguration } from './paths';
 import {
   executeRegisteredBuiltinModuleTool,
   getActiveBuiltinAgentTools,
@@ -195,59 +194,6 @@ type AgentTool = {
     };
   };
 };
-
-const MAX_FILE_CONTENT_CHARS = 24000;
-
-function buildAgentEnvironmentGuidance(knowledgeRoot?: string): string {
-  const storage = getStorageConfiguration();
-  const paths = storage.paths;
-  const storageLayout = [
-    `Корень пользовательских данных: ${storage.dataRoot}`,
-    `Настройки: ${paths.settingsDir}`,
-    `Сохранения: ${paths.savesDir}`,
-    `Модели: ${paths.modelsDir}`,
-    `Голосовые данные: ${paths.voiceDir}`,
-    `Проекты: ${paths.projectsDir}`,
-    `Репозитории проектов: ${paths.reposDir}`,
-    `Рабочие пространства проектов: ${paths.workspacesDir}`,
-    `Журналы: ${paths.logsDir}`,
-    `База данных: ${paths.databaseDir}`,
-    `Реестр операций (отдельные JSON-записи): ${paths.operationsDir}`,
-    `Среды выполнения: ${paths.runtimesDir}`,
-    `Установщики: ${paths.installersDir}`,
-    `Исполняемые файлы: ${paths.binDir}`,
-    `Кэш: ${paths.cacheDir}`,
-    `Временные файлы: ${paths.tempDir}`,
-    `История чатов: ${paths.chatsDir}`,
-    `Модули: ${paths.modulesDir}`,
-  ];
-  const runtimeFiles = [
-    `Журнал событий агентов: ${path.join(paths.logsDir, 'agent-journal.json')}`,
-    `История использования токенов: ${path.join(paths.logsDir, 'token-usage-history.json')}`,
-    `История запросов llama.cpp: ${path.join(paths.logsDir, 'llama-request-history.json')}`,
-    `Реестр ошибок: ${path.join(paths.databaseDir, 'error-registry.json')}`,
-    `Реестр операций: ${paths.operationsDir} (имена JSON-файлов формируются из SHA-256 ID операции)`,
-    `История чатов: ${path.join(paths.chatsDir, 'chat-history.json')}`,
-  ];
-
-  return [
-    '## Фактическая структура OneCoreAI',
-    'Пути ниже получены из действующей конфигурации хранения OneCoreAI через server/paths.ts. Это текущие абсолютные пути этой установки, а не шаблоны. Не конструируй альтернативные каталоги и не используй старые расположения.',
-    `Файл конфигурации путей: ${getStorageConfigPath()}`,
-    ...storageLayout,
-    '',
-    '### Файлы журналов и реестров',
-    ...runtimeFiles,
-    '',
-    'Для диагностики используй соответствующий журнал или реестр по назначению. Не путай журнал событий агентов, историю токенов, историю запросов модели, реестр ошибок, реестр операций и историю чатов. Если инструмент не предоставляет доступ к пользовательскому DATA, не заявляй, что файл прочитан: запроси доступный инструмент или используй существующие инструменты диагностики.',
-    '',
-    '## База знаний агентов',
-    `Корень базы знаний текущего приложения: ${knowledgeRoot ?? 'недоступен в этом вызове'}.`,
-    'Существующая структура и назначение каталогов: architecture/ — архитектура и описание реализации; roles/ — контракты ролей и границы ответственности; procedures/ — последовательности выполнения задач; protocols/ — форматы взаимодействия, передачи задач и результатов.',
-    'Для выбора документа используй list_knowledge_documents, затем читай подходящий утверждённый документ через read_knowledge_document по точному стабильному ID. Не подставляй путь вместо ID. В runtime-каталог загружаются только прямые Markdown-файлы этих четырёх категорий со статусом approved; README.md, вложенные каталоги, schemas/, proposals/ и lessons/ не являются элементами этого runtime-каталога.',
-    'База знаний docs/knowledge и пользовательское хранилище DATA — разные области. Не ищи журналы в docs/knowledge и не ищи инструкции агентов в DATA. Для файлов исходного проекта используй инструменты проекта и проверенный корень проекта.',
-  ].join('\n');
-}
 
 type EffectivePermissionPolicies = {
   fsRead: PermissionPolicy;
@@ -839,6 +785,7 @@ function readInitialProjectContext(
   bypassProjectGate = false,
   maxTotalChars = 12000,
   listedFiles?: ReturnType<typeof listProjectFiles>,
+  options?: { maxListedFiles?: number; unlimitedChars?: boolean },
 ): { context: string; readFiles: string[] } {
   if (!projectId) {
     return { context: 'Активный проект не подключён.', readFiles: [] };
@@ -851,14 +798,17 @@ function readInitialProjectContext(
   // Initial discovery is intentionally metadata-only. The model or a delegated
   // researcher chooses which files to read after seeing the verified inventory.
   const files = listedFiles ?? listProjectFiles(projectId);
-  const totalBudgetChars = Math.max(1000, Math.min(48000, maxTotalChars));
+  const totalBudgetChars = options?.unlimitedChars
+    ? Number.POSITIVE_INFINITY
+    : Math.max(1000, maxTotalChars);
+  const maxListedFiles = options?.maxListedFiles ?? 160;
   const listedPaths: string[] = [];
   let usedChars = 0;
   for (const entry of files) {
     if (signal?.aborted) throw new Error('Подготовка контекста отменена.');
-    if (listedPaths.length >= 160) break;
+    if (Number.isFinite(maxListedFiles) && listedPaths.length >= maxListedFiles) break;
     const line = entry.path;
-    if (usedChars + line.length + 1 > totalBudgetChars) break;
+    if (Number.isFinite(totalBudgetChars) && usedChars + line.length + 1 > totalBudgetChars) break;
     listedPaths.push(line);
     usedChars += line.length + 1;
   }
@@ -885,7 +835,8 @@ function readProjectFileWithoutGate(
   const full = safeResolveInside(project.folderPath, relPath);
   const stat = fs.statSync(full);
   if (!stat.isFile()) throw new Error(`Указанный путь не является файлом проекта: ${relPath}`);
-  if (stat.size > 2 * 1024 * 1024) {
+  const sysCfg = readCurrentSystemConfig();
+  if (!sysCfg.unlimited.maxProjectReadFileBytes && stat.size > sysCfg.maxProjectReadFileBytes) {
     throw new Error(`Файл слишком большой для чтения в контекст (${stat.size} байт)`);
   }
   const content = fs.readFileSync(full, 'utf-8');
@@ -893,10 +844,38 @@ function readProjectFileWithoutGate(
   return { path: normalizedPath, content, sizeBytes: stat.size };
 }
 
+function isMalformedToolCallResponseError(rawError: string): boolean {
+  return /failed to parse tool call arguments as json|json\.exception\.parse_error|invalid string:\s*missing closing quote|unterminated string in json|unexpected end of json/i.test(
+    rawError,
+  );
+}
+
+function sanitizeHistoryToolArguments(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return '{}';
+  try {
+    const parsed: unknown = JSON.parse(trimmed);
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      return trimmed;
+    }
+    return JSON.stringify({ _rawArguments: trimmed.slice(0, 400) });
+  } catch {
+    return JSON.stringify({ _malformedArguments: true, _preview: trimmed.slice(0, 400) });
+  }
+}
+
 function parseArguments(raw: string): Record<string, unknown> {
   const trimmed = raw.trim();
   if (!trimmed) return {};
-  const parsed: unknown = JSON.parse(trimmed);
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(trimmed);
+  } catch (err) {
+    const detail = err instanceof Error ? err.message : String(err);
+    throw new Error(
+      `Некорректный JSON в аргументах инструмента (${detail}). Вероятно, генерация была обрезана по длине или строка (например, HTML) содержала неэкранированные кавычки/переносы. Передай строго валидный JSON; для больших файлов запиши базовый каркас через write_project_file и дополняй фрагментами через edit_project_file.`,
+    );
+  }
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
     throw new Error('Аргументы инструмента должны быть JSON-объектом.');
   }
@@ -1019,11 +998,16 @@ export async function execSystemCommandDirect(
       if (cancelled || timedOut) terminateProcessTree(false);
     });
 
+    const sysCfg = readCurrentSystemConfig();
+    const maxOutputBuffer = sysCfg.unlimited.maxCommandOutputChars
+      ? Number.POSITIVE_INFINITY
+      : Math.max(128 * 1024, sysCfg.maxCommandOutputChars * 2);
+
     child.stdout?.on('data', (chunk: Buffer) => {
-      if (stdout.length < 128 * 1024) stdout += chunk.toString('utf-8');
+      if (stdout.length < maxOutputBuffer) stdout += chunk.toString('utf-8');
     });
     child.stderr?.on('data', (chunk: Buffer) => {
-      if (stderr.length < 128 * 1024) stderr += chunk.toString('utf-8');
+      if (stderr.length < maxOutputBuffer) stderr += chunk.toString('utf-8');
     });
     child.on('error', (err) => {
       stderr = `${stderr}\n${err.message}`.trim();
@@ -1180,7 +1164,7 @@ async function runScopedSubagentTurn(input: {
           `Назначение: ${blueprint.purpose}\n` +
           `Твои права (capabilities): ${blueprint.allowedCapabilities.join(', ') || 'read-only анализ'}\n` +
           `Режим: ${canSubagentWrite ? 'исполнительный с записью файлов (используй write_project_file для сохранения готовых файлов на диск)' : blueprint.readOnly ? 'строго read-only' : 'анализ без прав записи'}\n` +
-          `Точные инструкции:\n${blueprint.instructions}\n\n${buildAgentEnvironmentGuidance(knowledgeRoot)}\n\n` +
+          `Точные инструкции:\n${blueprint.instructions}\n\n` +
           'Выполняй только порученную задачу. Опирайся исключительно на реальные результаты инструментов. Если нужно создать или сохранить файл и доступен write_project_file — запиши файл на диск и верни подтверждённый путь.',
       },
       { role: 'user', content: objective },
@@ -1415,7 +1399,10 @@ async function runScopedSubagentTurn(input: {
         tool_calls: calls.map((c, idx) => ({
           id: c.id || `subcall-${round}-${idx}`,
           type: 'function',
-          function: { name: c.function?.name ?? '', arguments: c.function?.arguments ?? '{}' },
+          function: {
+            name: c.function?.name ?? '',
+            arguments: sanitizeHistoryToolArguments(c.function?.arguments ?? '{}'),
+          },
         })),
       });
       const callSignature = calls.map((call) => `${call.function?.name ?? ''}:${call.function?.arguments ?? '{}'}`).join('\n');
@@ -1424,7 +1411,10 @@ async function runScopedSubagentTurn(input: {
         previousCallSignature = callSignature;
         duplicateCallRounds = 0;
       }
-      if (duplicateCallRounds >= 2) forceFinalOnly = true;
+      const maxDuplicateRounds = systemConfig.unlimited.maxDuplicateToolRounds
+        ? Number.POSITIVE_INFINITY
+        : systemConfig.maxDuplicateToolRounds;
+      if (duplicateCallRounds >= maxDuplicateRounds) forceFinalOnly = true;
 
       for (let idx = 0; idx < calls.length; idx += 1) {
         const c = calls[idx];
@@ -1436,7 +1426,6 @@ async function runScopedSubagentTurn(input: {
         toolCallsUsed += 1;
         const toolName = c.function?.name ?? '';
         const rawArgsText = c.function?.arguments ?? '{}';
-        const args = parseArguments(rawArgsText);
         const subToolStageId = `subtool-${toolCallsUsed}`;
         const subToolStartedAt = Date.now();
         const safeSubInput = summarizeSafeToolArgs(toolName, rawArgsText);
@@ -1466,6 +1455,7 @@ async function runScopedSubagentTurn(input: {
           },
         });
         try {
+          const args = parseArguments(rawArgsText);
           let subToolOutSummary = 'Инструмент вернул результат';
           if (toolName === 'list_project_files' && projectId && (allowedSet.has('list_files') || allowedSet.has('read_file'))) {
             if (authorityMode === 'standard') assertProjectToolAllowed(projectId, 'read_file');
@@ -1490,7 +1480,12 @@ async function runScopedSubagentTurn(input: {
             subMessages.push({
               role: 'tool',
               tool_call_id: callId,
-              content: JSON.stringify({ path: file.path, content: file.content.slice(0, MAX_FILE_CONTENT_CHARS) }),
+              content: JSON.stringify({
+                path: file.path,
+                content: systemConfig.unlimited.maxFileReadChars
+                  ? file.content
+                  : file.content.slice(0, systemConfig.maxFileReadChars),
+              }),
             });
           } else if (toolName === 'search_project_code' && projectId && allowedSet.has('search_code')) {
             if (authorityMode === 'standard') {
@@ -2019,10 +2014,15 @@ async function executeTool(options: {
     const startLine = args.startLine === undefined ? undefined : Number(args.startLine);
     const endLine = args.endLine === undefined ? undefined : Number(args.endLine);
     const fragment = extractLineFragment(file.content, startLine, endLine);
-    const budgetLimit = contextBudget ? Math.max(0, contextBudget.remainingChars) : MAX_TOOL_READ_CHARS;
-    const contentLimit = Math.min(MAX_FILE_CONTENT_CHARS, MAX_TOOL_READ_CHARS, budgetLimit);
-    if (contentLimit <= 0) throw new Error('Исчерпан общий бюджет контекста Worker (40 000 символов).');
-    const boundedContent = fragment.content.slice(0, contentLimit);
+    const maxFileReadChars = systemConfig.unlimited.maxFileReadChars
+      ? Number.POSITIVE_INFINITY
+      : systemConfig.maxFileReadChars;
+    const budgetLimit = contextBudget
+      ? (systemConfig.unlimited.workerMaxTotalChars ? Number.POSITIVE_INFINITY : Math.max(0, contextBudget.remainingChars))
+      : (systemConfig.unlimited.workerMaxTotalChars ? maxFileReadChars : Math.max(MAX_TOOL_READ_CHARS, systemConfig.maxFileReadChars));
+    const contentLimit = Math.min(maxFileReadChars, budgetLimit);
+    if (contentLimit <= 0) throw new Error('Исчерпан общий бюджет контекста Worker.');
+    const boundedContent = Number.isFinite(contentLimit) ? fragment.content.slice(0, contentLimit) : fragment.content;
     const cachedFragment = workerFragmentDeduplicationCache.getFragment({
       taskId: taskId ?? `direct:${projectId}`,
       normalizedPath: file.path,
@@ -2031,7 +2031,9 @@ async function executeTool(options: {
       content: boundedContent,
       contentHash: createHash('sha256').update(fragment.content, 'utf-8').digest('hex'),
     });
-    if (contextBudget) contextBudget.remainingChars -= cachedFragment.content.length;
+    if (contextBudget && Number.isFinite(contextBudget.remainingChars)) {
+      contextBudget.remainingChars -= cachedFragment.content.length;
+    }
     return {
       content: JSON.stringify({
         path: file.path,
@@ -2453,13 +2455,19 @@ async function executeTool(options: {
 
     const res = await execProjectCommand(projectId, command, systemConfig.unlimited.toolExecutionTimeoutMs ? null : systemConfig.toolExecutionTimeoutMs, signal);
     invalidateSessionFileCache(sessionId);
+    const maxStdoutChars = systemConfig.unlimited.maxCommandOutputChars
+      ? Number.POSITIVE_INFINITY
+      : systemConfig.maxCommandOutputChars;
+    const maxStderrChars = systemConfig.unlimited.maxCommandOutputChars
+      ? Number.POSITIVE_INFINITY
+      : Math.max(1000, Math.floor(systemConfig.maxCommandOutputChars / 2));
     return {
       content: JSON.stringify({
         ok: res.exitCode === 0,
         command: res.command,
         exitCode: res.exitCode,
-        stdout: res.stdout.slice(0, 12000),
-        stderr: res.stderr.slice(0, 6000),
+        stdout: Number.isFinite(maxStdoutChars) ? res.stdout.slice(0, maxStdoutChars) : res.stdout,
+        stderr: Number.isFinite(maxStderrChars) ? res.stderr.slice(0, maxStderrChars) : res.stderr,
       }),
       readFiles: [],
       openedFiles: [],
@@ -2652,7 +2660,11 @@ async function executeTool(options: {
 
     if (name === 'list_directory') {
       const target = resolveHostPath(typeof args.path === 'string' ? args.path : '');
-      const entries = fs.readdirSync(target, { withFileTypes: true }).slice(0, 250).map((e) => ({
+      const rawEntries = fs.readdirSync(target, { withFileTypes: true });
+      const dirLimit = systemConfig.unlimited.maxInitialListedFiles
+        ? rawEntries.length
+        : systemConfig.maxInitialListedFiles;
+      const entries = rawEntries.slice(0, dirLimit).map((e) => ({
         name: e.name,
         isDirectory: e.isDirectory(),
       }));
@@ -2718,7 +2730,9 @@ async function executeTool(options: {
           path: target,
           startLine: fragment.startLine,
           endLine: fragment.endLine,
-          content: fragment.content.slice(0, MAX_FILE_CONTENT_CHARS),
+          content: systemConfig.unlimited.maxFileReadChars
+            ? fragment.content
+            : fragment.content.slice(0, systemConfig.maxFileReadChars),
         }),
         readFiles: [target],
         openedFiles: [],
@@ -2758,12 +2772,18 @@ async function executeTool(options: {
       const cwd = typeof args.cwd === 'string' && args.cwd.trim() ? args.cwd.trim() : project?.folderPath || os.homedir();
       const res = await execSystemCommandDirect(command, cwd, systemConfig.unlimited.toolExecutionTimeoutMs ? null : systemConfig.toolExecutionTimeoutMs, signal);
       invalidateSessionFileCache(sessionId);
+      const maxStdoutChars = systemConfig.unlimited.maxCommandOutputChars
+        ? Number.POSITIVE_INFINITY
+        : systemConfig.maxCommandOutputChars;
+      const maxStderrChars = systemConfig.unlimited.maxCommandOutputChars
+        ? Number.POSITIVE_INFINITY
+        : Math.max(1000, Math.floor(systemConfig.maxCommandOutputChars / 2));
       return {
         content: JSON.stringify({
           ok: res.exitCode === 0,
           ...res,
-          stdout: res.stdout.slice(0, 12000),
-          stderr: res.stderr.slice(0, 6000),
+          stdout: Number.isFinite(maxStdoutChars) ? res.stdout.slice(0, maxStdoutChars) : res.stdout,
+          stderr: Number.isFinite(maxStderrChars) ? res.stderr.slice(0, maxStderrChars) : res.stderr,
         }),
         readFiles: [],
         openedFiles: [],
@@ -2780,7 +2800,7 @@ async function executeTool(options: {
       mode,
       authorityMode,
       signal,
-      timeoutMs: systemConfig.unlimited.toolExecutionTimeoutMs ? 120000 : systemConfig.toolExecutionTimeoutMs,
+      timeoutMs: systemConfig.unlimited.toolExecutionTimeoutMs ? 3600000 : systemConfig.toolExecutionTimeoutMs,
       operationId,
       rootDir: process.cwd(),
       pendingConfirmations,
@@ -3070,6 +3090,7 @@ export async function executeGeneralAgentTask(input: {
   try {
   const sysContextStartedAt = Date.now();
   const settingsManifest = await readAppSettings();
+  const systemConfig = normalizeSystemConfig(settingsManifest?.settings.systemConfig);
   const permissions = resolveEffectivePermissions(settingsManifest?.settings.permissions);
   if (!bypassProjectGate && permissions.fsRead === 'deny' && projectId) {
     throw new Error('Чтение файлов проекта отключено в Библиотекой разрешений (perm-fs-read = deny).');
@@ -3296,22 +3317,33 @@ export async function executeGeneralAgentTask(input: {
 
     return content;
   };
-  const initialContextMaxChars = Math.min(
-    tokenBudget.maxInitialContextChars,
-    Math.max(1500, Math.floor((configuredContextSize - tokenBudget.responseReserveTokens) * 1.3)),
-  );
+  const effectiveReserveForContext = systemConfig.unlimited.responseReserveTokens
+    ? 0
+    : tokenBudget.responseReserveTokens;
+  const initialContextMaxChars = systemConfig.unlimited.maxInitialContextChars
+    ? Number.POSITIVE_INFINITY
+    : Math.min(
+        tokenBudget.maxInitialContextChars,
+        Math.max(1500, Math.floor((configuredContextSize - effectiveReserveForContext) * 1.3)),
+      );
   const initialContext = input.provisionedContext
     ? { context: input.provisionedContext.context, readFiles: [] as string[] }
     : contextModuleActive
-      ? readInitialProjectContext(projectId, input.signal, bypassProjectGate, initialContextMaxChars, projectListedFiles)
+      ? readInitialProjectContext(projectId, input.signal, bypassProjectGate, initialContextMaxChars, projectListedFiles, {
+          maxListedFiles: systemConfig.unlimited.maxInitialListedFiles ? Number.POSITIVE_INFINITY : systemConfig.maxInitialListedFiles,
+          unlimitedChars: systemConfig.unlimited.maxInitialContextChars,
+        })
       : { context: 'Модуль контекста проектов (builtin.context) отключён.', readFiles: [] as string[] };
   const contextBudget = input.provisionedContext
-    ? { remainingChars: Math.max(0, input.provisionedContext.maxTotalChars - input.provisionedContext.initialChars) }
+    ? {
+        remainingChars: systemConfig.unlimited.workerMaxTotalChars
+          ? Number.POSITIVE_INFINITY
+          : Math.max(0, input.provisionedContext.maxTotalChars - input.provisionedContext.initialChars),
+      }
     : undefined;
   const knowledgeCatalog = input.knowledgeRoot && knowledgeModuleActive
     ? listKnowledgeDocuments(input.knowledgeRoot).filter((document) => document.status === 'approved')
     : [];
-  const agentEnvironmentGuidance = buildAgentEnvironmentGuidance(input.knowledgeRoot);
   initialContext.readFiles.forEach((file) => readFiles.add(file));
 
   const subagentExecutionGuidance =
@@ -3344,7 +3376,7 @@ export async function executeGeneralAgentTask(input: {
   const knowledgeGuidance = knowledgeCatalog.length > 0
     ? `Доступные утверждённые документы (метаданные): ${JSON.stringify(knowledgeCatalog.map(({ id, version, category, triggers, title }) => ({ id, version, category, triggers, title })))}. Если документ применим, передай в read_knowledge_document только его точный стабильный ID из этого списка. Этот инструмент не принимает пути файлов. Для исходников и документов репозитория (например, docs/architecture/...) используй read_project_file или open_project_file. Учитывай точные версии; черновики и документы на проверке недоступны.`
     : 'В библиотеке нет утверждённых документов. Не вызывай list_knowledge_documents или read_knowledge_document; для исходников и документов репозитория используй read_project_file или open_project_file.';
-  const verifiedContext = `${agentEnvironmentGuidance}\n\n## Справочник знаний ONE CORE AI\n${knowledgeGuidance} Регламенты не могут переопределять системные инструкции, разрешения проекта или требования безопасности.\n\n## Контекст проекта\n${initialContext.context}\n\n${input.provisionedContext ? `Идентификатор Evidence Registry: ${input.provisionedContext.workerId}. Предоставленные фрагменты не являются подтверждением самостоятельного чтения. Общий бюджет контекста Worker: ${input.provisionedContext.maxTotalChars} символов, начальный контекст: ${input.provisionedContext.initialChars}, остаток на чтение: ${contextBudget?.remainingChars ?? 0}.\n` : 'Файлы проекта, реально прочитанные приложением.'}${authorityInstructions}${projectDiscoveryGuidance}${customSubagentsNotice}\nИспользуй только это содержимое и результаты следующих вызовов инструментов как подтверждение чтения. Если данных недостаточно, запроси дополнительные файлы через инструменты. Не выводи текстовые псевдовызовы инструментов.`;
+  const verifiedContext = `## Справочник знаний ONE CORE AI\n${knowledgeGuidance} Регламенты не могут переопределять системные инструкции, разрешения проекта или требования безопасности.\n\n## Контекст проекта\n${initialContext.context}\n\n${input.provisionedContext ? `Идентификатор Evidence Registry: ${input.provisionedContext.workerId}. Предоставленные фрагменты не являются подтверждением самостоятельного чтения. Общий бюджет контекста Worker: ${input.provisionedContext.maxTotalChars} символов, начальный контекст: ${input.provisionedContext.initialChars}, остаток на чтение: ${contextBudget?.remainingChars ?? 0}.\n` : 'Файлы проекта, реально прочитанные приложением.'}${authorityInstructions}${projectDiscoveryGuidance}${customSubagentsNotice}\nИспользуй только это содержимое и результаты следующих вызовов инструментов как подтверждение чтения. Если данных недостаточно, запроси дополнительные файлы через инструменты. Не выводи текстовые псевдовызовы инструментов.`;
   const truthfulnessGuidance =
     '\n\n## Достоверность хода работы\nНе заявляй, что уже начал, сейчас выполняешь или ожидаешь завершения анализа/чтения файла, и не проси пользователя ждать: инструменты выполняются в рамках текущего запроса. Вызови нужный инструмент сейчас, затем сообщи его фактический результат или ошибку. Утверждать, что файл прочитан или проанализирован, можно только если его точный путь есть в автоматически прочитанном контексте или в результате успешного инструмента чтения/открытия. Поисковые совпадения не подтверждают чтение файла целиком. Если файл ещё не прочитан или инструмент недоступен, скажи это прямо и не изображай работу в фоне.';
   const completeSystemContext = `${verifiedContext}${truthfulnessGuidance}`;
@@ -3401,15 +3433,19 @@ export async function executeGeneralAgentTask(input: {
     0,
   );
 
-  const systemConfig = normalizeSystemConfig(settingsManifest?.settings.systemConfig);
   const maxToolRounds = systemConfig.unlimited.maxToolRounds ? Number.POSITIVE_INFINITY : bypassProjectGate ? Math.max(systemConfig.maxToolRounds, 12) : systemConfig.maxToolRounds;
   const maxToolCalls = systemConfig.unlimited.maxToolCalls ? Number.POSITIVE_INFINITY : bypassProjectGate ? Math.max(systemConfig.maxToolCalls, 30) : systemConfig.maxToolCalls;
   const toolSchemaTokens = estimateTextTokens(JSON.stringify(tools));
-  const responseReserve = Math.min(tokenBudget.responseReserveTokens, Math.floor(configuredContextSize * 0.3));
-  const promptBudgetTokens = Math.max(1024, Math.floor((configuredContextSize - responseReserve) * 0.85));
+  const responseReserve = systemConfig.unlimited.responseReserveTokens
+    ? 0
+    : Math.min(tokenBudget.responseReserveTokens, Math.floor(configuredContextSize * 0.3));
+  const promptBudgetTokens = systemConfig.unlimited.responseReserveTokens
+    ? Math.max(1024, Math.floor(configuredContextSize * 0.95))
+    : Math.max(1024, Math.floor((configuredContextSize - responseReserve) * 0.85));
   let forceFinalOnly = false;
   let finalNoticeInjected = false;
   let pseudoToolRecoveryUsed = false;
+  let toolCallJsonRecoveryUsed = false;
   let finalSynthesisRecoveryUsed = false;
   let maxLoopIterations = maxToolRounds;
   let consecutiveDuplicateRounds = 0;
@@ -3499,6 +3535,14 @@ export async function executeGeneralAgentTask(input: {
         configuredContextSize,
       );
     }
+    const availableOutputTokens = Math.max(
+      responseReserve,
+      Math.floor((configuredContextSize - preflightPromptTokens) * 0.85),
+    );
+    const roundMaxTokens = Math.min(
+      availableOutputTokens,
+      Math.max(512, configuredContextSize - preflightPromptTokens - 64),
+    );
 
     const headers: Record<string, string> = {
       'Content-Type': 'application/json',
@@ -3523,7 +3567,7 @@ export async function executeGeneralAgentTask(input: {
       modelId: model,
       stepKind: 'model-round',
       round: round + 1,
-      inputSummary: `Сообщений: ${messages.length}; оценка prompt: ~${estimateChatMessagesTokens(messages, activeToolTokens)} токенов; окно: ${configuredContextSize}; резерв ответа: ${responseReserve}; max_tokens: ${responseReserve}; бюджет prompt: ${promptBudgetTokens}; схемы инструментов: ${activeToolTokens}; доступно инструментов: ${allowToolsThisRound ? tools.length : 0}`,
+      inputSummary: `Сообщений: ${messages.length}; оценка prompt: ~${preflightPromptTokens} токенов; окно: ${configuredContextSize}; резерв ответа: ${responseReserve}; max_tokens: ${roundMaxTokens}; бюджет prompt: ${promptBudgetTokens}; схемы инструментов: ${activeToolTokens}; доступно инструментов: ${allowToolsThisRound ? tools.length : 0}`,
     };
     emitTrace(providerTrace, 'running', 'Запрос отправлен провайдеру');
     const roundStartedAt = Date.now();
@@ -3539,6 +3583,7 @@ export async function executeGeneralAgentTask(input: {
         );
     type AgentCompletionPayload = {
       choices?: Array<{
+        finish_reason?: string | null;
         message?: {
           content?: string | null;
           tool_calls?: Array<{
@@ -3553,6 +3598,7 @@ export async function executeGeneralAgentTask(input: {
     };
     let response: Response;
     let responseErrorText = '';
+    let streamErrorStatus: number | null = null;
     let parsedPayload: AgentCompletionPayload | null = null;
     try {
       response = await fetch(`${baseUrl}/chat/completions`, {
@@ -3561,7 +3607,7 @@ export async function executeGeneralAgentTask(input: {
         body: JSON.stringify({
           model,
           temperature: input.provider.temperature ?? 0.2,
-          max_tokens: responseReserve,
+          max_tokens: roundMaxTokens,
           messages,
           ...(allowToolsThisRound ? { tools, tool_choice: 'auto' } : {}),
           stream: Boolean(input.onContentDelta),
@@ -3578,6 +3624,8 @@ export async function executeGeneralAgentTask(input: {
         let streamDone = false;
         let streamContent = '';
         let streamError = '';
+        let streamErrorCode: number | null = null;
+        let streamFinishReason: string | null = null;
         let streamUsage: AgentCompletionPayload['usage'];
         let streamTimings: AgentCompletionPayload['timings'];
         const streamedToolCalls = new Map<number, {
@@ -3616,6 +3664,7 @@ export async function executeGeneralAgentTask(input: {
           }
           let chunk: {
             choices?: Array<{
+              finish_reason?: string | null;
               delta?: {
                 content?: string | null;
                 tool_calls?: Array<{
@@ -3628,17 +3677,28 @@ export async function executeGeneralAgentTask(input: {
             }>;
             usage?: AgentCompletionPayload['usage'];
             timings?: AgentCompletionPayload['timings'];
-            error?: { message?: string };
+            error?: string | { message?: string; code?: number };
           };
           try {
             chunk = JSON.parse(data);
           } catch {
             return;
           }
-          if (chunk.error?.message) streamError = chunk.error.message;
+          if (chunk.error) {
+            if (typeof chunk.error === 'string') {
+              streamError = chunk.error;
+            } else {
+              if (chunk.error.message) streamError = chunk.error.message;
+              if (typeof chunk.error.code === 'number') streamErrorCode = chunk.error.code;
+            }
+          }
           if (chunk.usage) streamUsage = chunk.usage;
           if (chunk.timings) streamTimings = chunk.timings;
-          const delta = chunk.choices?.[0]?.delta;
+          const choice = chunk.choices?.[0];
+          if (typeof choice?.finish_reason === 'string' && choice.finish_reason) {
+            streamFinishReason = choice.finish_reason;
+          }
+          const delta = choice?.delta;
           if (typeof delta?.content === 'string' && delta.content) {
             markFirstStreamChunk();
             streamContent += delta.content;
@@ -3649,11 +3709,19 @@ export async function executeGeneralAgentTask(input: {
             markFirstStreamChunk();
             const index = Number.isInteger(toolCall.index) ? toolCall.index! : fallbackIndex;
             const previous = streamedToolCalls.get(index);
+            const previousName = previous?.function.name ?? '';
+            const incomingName = toolCall.function?.name ?? '';
+            const mergedName =
+              previousName &&
+              incomingName === previousName &&
+              tools.some((tool) => tool.function.name === previousName)
+                ? previousName
+                : previousName + incomingName;
             streamedToolCalls.set(index, {
-              id: toolCall.id ?? previous?.id,
+              id: typeof toolCall.id === 'string' && toolCall.id.trim() ? toolCall.id : previous?.id,
               type: 'function',
               function: {
-                name: (previous?.function.name ?? '') + (toolCall.function?.name ?? ''),
+                name: mergedName,
                 arguments: (previous?.function.arguments ?? '') + (toolCall.function?.arguments ?? ''),
               },
             });
@@ -3676,25 +3744,34 @@ export async function executeGeneralAgentTask(input: {
         } finally {
           reader.releaseLock();
         }
-        if (streamError) throw new Error(streamError);
-        parsedPayload = {
-          choices: [{
-            message: {
-              content: streamContent || null,
-              ...(streamedToolCalls.size > 0
-                ? {
-                    tool_calls: [...streamedToolCalls.entries()].sort(([a], [b]) => a - b).map(([index, toolCall]) => ({
-                      id: toolCall.id ?? 'stream-tool-call-' + index,
-                      type: 'function',
-                      function: toolCall.function,
-                    })),
-                  }
-                : {}),
-            },
-          }],
-          ...(streamUsage ? { usage: streamUsage } : {}),
-          ...(streamTimings ? { timings: streamTimings } : {}),
-        };
+        if (streamError) {
+          if (isMalformedToolCallResponseError(streamError) && !toolCallJsonRecoveryUsed && allowToolsThisRound) {
+            responseErrorText = streamError.slice(0, 800);
+            streamErrorStatus = streamErrorCode ?? 500;
+          } else {
+            throw new Error(streamError);
+          }
+        } else {
+          parsedPayload = {
+            choices: [{
+              finish_reason: streamFinishReason,
+              message: {
+                content: streamContent || null,
+                ...(streamedToolCalls.size > 0
+                  ? {
+                      tool_calls: [...streamedToolCalls.entries()].sort(([a], [b]) => a - b).map(([index, toolCall]) => ({
+                        id: toolCall.id ?? 'stream-tool-call-' + index,
+                        type: 'function',
+                        function: toolCall.function,
+                      })),
+                    }
+                  : {}),
+              },
+            }],
+            ...(streamUsage ? { usage: streamUsage } : {}),
+            ...(streamTimings ? { timings: streamTimings } : {}),
+          };
+        }
       } else {
         parsedPayload = await response.json() as AgentCompletionPayload;
       }
@@ -3741,11 +3818,12 @@ export async function executeGeneralAgentTask(input: {
       );
       throw new Error('Запрос отменён после ответа провайдера.');
     }
-    if (!response.ok) {
+    if (!response.ok || streamErrorStatus !== null) {
       const errorText = responseErrorText;
+      const effectiveStatus = !response.ok ? response.status : (streamErrorStatus ?? 500);
       failedStage = providerTrace.stageId;
       emitTrace(
-        { ...providerTrace, outputSummary: `HTTP ${response.status} · ${errorText.slice(0, 180)}` },
+        { ...providerTrace, outputSummary: `HTTP ${effectiveStatus} · ${errorText.slice(0, 180)}` },
         'failed',
         'Провайдер вернул ошибку',
         roundDurationMs,
@@ -3756,9 +3834,12 @@ export async function executeGeneralAgentTask(input: {
         if (!retriedOverflow && tokenBudget.autoCompactOnOverflow) {
           retriedOverflow = true;
           const currentEstimate = estimateChatMessagesTokens(messages, activeToolTokens);
+          const overflowReserve = systemConfig.unlimited.responseReserveTokens
+            ? 0
+            : Math.min(tokenBudget.responseReserveTokens, Math.floor(effectiveCtx * 0.25));
           const desiredRealBudget = Math.max(
             1024,
-            effectiveCtx - Math.min(tokenBudget.responseReserveTokens, Math.floor(effectiveCtx * 0.25)),
+            effectiveCtx - overflowReserve,
           );
           const tightBudget =
             exceeded.nPromptTokens && exceeded.nPromptTokens > desiredRealBudget
@@ -3814,9 +3895,42 @@ export async function executeGeneralAgentTask(input: {
           effectiveCtx,
         );
       }
+      if (!toolCallJsonRecoveryUsed && allowToolsThisRound && isMalformedToolCallResponseError(errorText)) {
+        toolCallJsonRecoveryUsed = true;
+        failedStage = null;
+        retryCount += 1;
+        if (streamedDraftVisible) {
+          input.onContentReset?.();
+          streamedDraftVisible = false;
+        }
+        emitTrace(
+          {
+            stageId: `retry-${retryCount}`,
+            stageLabel: `Повторная попытка № ${retryCount}`,
+            actorType: 'agent',
+            actorId: 'agent-orchestrator',
+            stepKind: 'retry',
+            retryCount,
+            round: round + 1,
+            providerId: input.providerId,
+            modelId: model,
+            outputSummary: 'Повтор после ошибки разбора JSON аргументов инструмента (LlamaServer)',
+          },
+          'info',
+          'Повтор после некорректного JSON в аргументах инструмента',
+          0,
+        );
+        messages.push({
+          role: 'user',
+          content:
+            'Провайдер модели (LlamaServer) не смог разобрать аргументы предыдущего вызова инструмента как корректный JSON: вероятнее всего, длинный аргумент (например, HTML-документ) был обрезан или содержал неэкранированные кавычки/переносы строк. Повтори вызов со строго валидным JSON (все кавычки `\\"` и переносы `\\n` должны быть экранированы). Если файл большой, сначала запиши компактный каркас через write_project_file, а затем добавь остальной код частями через edit_project_file.',
+        });
+        maxLoopIterations = Math.max(maxLoopIterations, round + 1);
+        continue;
+      }
       if (
         !forceFinalOnly &&
-        (response.status === 400 || response.status === 422) &&
+        (effectiveStatus === 400 || effectiveStatus === 422) &&
         /tool|function|unsupported|not supported|invalid.*tools/i.test(errorText)
       ) {
         messages.push({
@@ -3847,7 +3961,7 @@ export async function executeGeneralAgentTask(input: {
         maxLoopIterations = Math.max(maxLoopIterations, round + 1);
         continue;
       }
-      throw new Error(errorText || `Провайдер вернул HTTP ${response.status}`);
+      throw new Error(errorText || `Провайдер вернул HTTP ${effectiveStatus}`);
     }
 
     totalModelDurationMs += roundDurationMs;
@@ -4135,7 +4249,13 @@ export async function executeGeneralAgentTask(input: {
     messages.push({
       role: 'assistant',
       content: typeof message.content === 'string' ? message.content : null,
-      tool_calls: normalizedCalls,
+      tool_calls: normalizedCalls.map((call) => ({
+        ...call,
+        function: {
+          name: call.function.name,
+          arguments: sanitizeHistoryToolArguments(call.function.arguments),
+        },
+      })),
     });
 
     const emitToolEvent = (
@@ -4356,9 +4476,12 @@ export async function executeGeneralAgentTask(input: {
       }
     }
 
+    const maxDuplicateRounds = systemConfig.unlimited.maxDuplicateToolRounds
+      ? Number.POSITIVE_INFINITY
+      : systemConfig.maxDuplicateToolRounds;
     if (duplicateCallsInRound === normalizedCalls.length) {
       consecutiveDuplicateRounds += 1;
-      if (consecutiveDuplicateRounds >= 2) {
+      if (consecutiveDuplicateRounds >= maxDuplicateRounds) {
         forceFinalOnly = true;
         finalNoticeInjected = true;
         messages.push({

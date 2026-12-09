@@ -43,6 +43,8 @@ export interface PinnedNetworkFetchOptions {
   allowHttp?: boolean;
   timeoutMs?: number;
   maxBytes?: number;
+  unboundedTimeout?: boolean;
+  unboundedBytes?: boolean;
   signal?: AbortSignal;
   accept?: string;
   userAgent?: string;
@@ -272,7 +274,7 @@ function readLimitedIncomingMessageText(
   return new Promise((resolve, reject) => {
     const lengthHeader = res.headers['content-length'];
     const rawLength = Array.isArray(lengthHeader) ? Number(lengthHeader[0]) : Number(lengthHeader);
-    if (Number.isFinite(rawLength) && rawLength > maxBytes) {
+    if (Number.isFinite(maxBytes) && Number.isFinite(rawLength) && rawLength > maxBytes) {
       res.destroy();
       reject(new Error('Ответ удалённого сервера превышает допустимый размер.'));
       return;
@@ -288,7 +290,7 @@ function readLimitedIncomingMessageText(
       const gunzip = zlib.createGunzip();
       res.on('data', (chunk: Buffer) => {
         compressedTotal += chunk.byteLength;
-        if (compressedTotal > maxBytes) {
+        if (Number.isFinite(maxBytes) && compressedTotal > maxBytes) {
           res.destroy();
           gunzip.destroy(new Error('Ответ удалённого сервера превышает допустимый размер.'));
         }
@@ -299,7 +301,7 @@ function readLimitedIncomingMessageText(
       const inflate = zlib.createInflate();
       res.on('data', (chunk: Buffer) => {
         compressedTotal += chunk.byteLength;
-        if (compressedTotal > maxBytes) {
+        if (Number.isFinite(maxBytes) && compressedTotal > maxBytes) {
           res.destroy();
           inflate.destroy(new Error('Ответ удалённого сервера превышает допустимый размер.'));
         }
@@ -310,7 +312,7 @@ function readLimitedIncomingMessageText(
       const brotli = zlib.createBrotliDecompress();
       res.on('data', (chunk: Buffer) => {
         compressedTotal += chunk.byteLength;
-        if (compressedTotal > maxBytes) {
+        if (Number.isFinite(maxBytes) && compressedTotal > maxBytes) {
           res.destroy();
           brotli.destroy(new Error('Ответ удалённого сервера превышает допустимый размер.'));
         }
@@ -345,7 +347,7 @@ function readLimitedIncomingMessageText(
     stream.on('data', (chunk: Buffer | string) => {
       const buf = typeof chunk === 'string' ? Buffer.from(chunk, 'utf8') : chunk;
       total += buf.byteLength;
-      if (total > maxBytes) {
+      if (Number.isFinite(maxBytes) && total > maxBytes) {
         finishError(new Error('Ответ удалённого сервера превышает допустимый размер.'));
         return;
       }
@@ -445,8 +447,12 @@ export async function fetchPinnedModuleNetworkUrl(
   fetchOptions: PinnedNetworkFetchOptions = {},
 ): Promise<BuiltinModuleNetworkResponse> {
   const allowHttp = fetchOptions.allowHttp === true;
-  const timeoutMs = Math.max(1000, Math.min(60000, fetchOptions.timeoutMs ?? DEFAULT_NETWORK_TIMEOUT_MS));
-  const maxBytes = Math.max(1024, Math.min(5 * 1024 * 1024, fetchOptions.maxBytes ?? DEFAULT_MAX_NETWORK_BYTES));
+  const timeoutMs = fetchOptions.unboundedTimeout
+    ? null
+    : Math.max(1000, Math.min(300000, fetchOptions.timeoutMs ?? DEFAULT_NETWORK_TIMEOUT_MS));
+  const maxBytes = fetchOptions.unboundedBytes
+    ? Number.POSITIVE_INFINITY
+    : Math.max(1024, Math.min(52428800, fetchOptions.maxBytes ?? DEFAULT_MAX_NETWORK_BYTES));
   let target = await validateAndResolveSafeModuleNetworkUrl(input, {
     allowHttp,
     lookupFn: fetchOptions.lookupFn,
@@ -457,7 +463,9 @@ export async function fetchPinnedModuleNetworkUrl(
     const combinedSignal = fetchOptions.signal
       ? AbortSignal.any([fetchOptions.signal, timeoutController.signal])
       : timeoutController.signal;
-    const timer = setTimeout(() => timeoutController.abort(new Error('Тайм-аут сетевого запроса модуля.')), timeoutMs);
+    const timer = timeoutMs === null
+      ? undefined
+      : setTimeout(() => timeoutController.abort(new Error('Тайм-аут сетевого запроса модуля.')), timeoutMs);
     try {
       const { status, headers, response } = await sendPinnedHttpGet(
         target,
@@ -493,7 +501,7 @@ export async function fetchPinnedModuleNetworkUrl(
         body,
       };
     } finally {
-      clearTimeout(timer);
+      if (timer) clearTimeout(timer);
     }
   }
   throw new Error('Не удалось выполнить сетевой запрос модуля.');
