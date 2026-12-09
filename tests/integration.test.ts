@@ -13863,3 +13863,169 @@ test('general agent avoids 2048-token truncation, recovers from LlamaServer tool
   }
 });
 
+test('write_project_file repairs malformed non-truncated JSON, supports chunked append recovery, and clears resolved parse failures', async () => {
+  const { parseToolCallArguments, ToolArgumentsParseError } = await import('../server/agentOrchestrator');
+
+  // 1. Repairs literal newlines, trailing commas, markdown fences, and unescaped HTML attribute quotes in complete JSON
+  const fencedHtmlArgs = '```json\n{\n  "path": "card.html",\n  "content": "<div class="card">\n  <span>Hello</span>\n</div>",\n}\n```';
+  const repaired = parseToolCallArguments(fencedHtmlArgs, { finishReason: 'tool_calls', toolName: 'write_project_file' });
+  assert.equal(repaired.path, 'card.html');
+  assert.equal(repaired.content, '<div class="card">\n  <span>Hello</span>\n</div>');
+
+  // 2. Detects truncated JSON at EOF (like position ~64929), preserves path/length diagnostics, and triggers MODEL_ERROR
+  const largeHtmlPrefix = '<!DOCTYPE html><html><body>' + 'x'.repeat(2000);
+  const truncatedArgs = `{"path":"big-page.html","content":"${largeHtmlPrefix}`;
+  let caughtErr: unknown = null;
+  try {
+    parseToolCallArguments(truncatedArgs, { finishReason: 'length', toolName: 'write_project_file' });
+  } catch (err) {
+    caughtErr = err;
+  }
+  assert.ok(caughtErr instanceof ToolArgumentsParseError);
+  assert.equal(caughtErr.truncated, true);
+  assert.equal(caughtErr.extractedPath, 'big-page.html');
+  assert.equal(caughtErr.generatedChars, truncatedArgs.length);
+  assert.match(caughtErr.message, /append:\s*true/);
+  const parseDiagnostic = createDiagnosticError(caughtErr, { component: 'Model Provider', executionStage: 'tool:write_project_file' });
+  assert.equal(parseDiagnostic.category, 'MODEL_ERROR');
+  assert.ok(parseDiagnostic.rootCause?.includes('JSON'));
+
+  // 3. End-to-end recovery when prompt has NO explicit filename: Round 1 truncates write_project_file, Round 2-3 recover with chunked append:true
+  const projectDir = fs.mkdtempSync(path.join(os.tmpdir(), 'onecore-chunked-write-'));
+  const projectResponse = await jsonReq<{ ok: boolean; project: { id: string } }>('/api/projects', {
+    method: 'POST',
+    body: JSON.stringify({
+      name: 'Chunked Write Recovery Test',
+      folderSource: 'local',
+      folderPath: projectDir,
+    }),
+  });
+  assert.equal(projectResponse.status, 201);
+  const projectId = projectResponse.data.project.id;
+
+  let callNum = 0;
+  let observedToolRecoveryHint = '';
+  const mockServer = http.createServer((req, res) => {
+    let body = '';
+    req.setEncoding('utf8');
+    req.on('data', (chunk) => { body += chunk; });
+    req.on('end', () => {
+      const parsedBody = JSON.parse(body) as { messages: Array<{ role: string; content?: string | null }> };
+      callNum += 1;
+      if (callNum === 1) {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({
+          choices: [{
+            finish_reason: 'length',
+            message: {
+              content: null,
+              tool_calls: [{
+                id: 'trunc-1',
+                type: 'function',
+                function: {
+                  name: 'write_project_file',
+                  arguments: '{"path":"dashboard.html","content":"<!DOCTYPE html><html><body>' + 'a'.repeat(500),
+                },
+              }],
+            },
+          }],
+        }));
+        return;
+      }
+      if (callNum === 2) {
+        const lastToolMsg = [...parsedBody.messages].reverse().find((m) => m.role === 'tool');
+        observedToolRecoveryHint = lastToolMsg?.content ?? '';
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({
+          choices: [{
+            finish_reason: 'tool_calls',
+            message: {
+              content: null,
+              tool_calls: [{
+                id: 'chunk-1',
+                type: 'function',
+                function: {
+                  name: 'write_project_file',
+                  arguments: JSON.stringify({
+                    path: 'dashboard.html',
+                    content: '<!DOCTYPE html><html><body><h1>Part 1</h1>',
+                    append: false,
+                    summary: 'Write initial HTML skeleton',
+                  }),
+                },
+              }],
+            },
+          }],
+        }));
+        return;
+      }
+      if (callNum === 3) {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({
+          choices: [{
+            finish_reason: 'tool_calls',
+            message: {
+              content: null,
+              tool_calls: [{
+                id: 'chunk-2',
+                type: 'function',
+                function: {
+                  name: 'write_project_file',
+                  arguments: JSON.stringify({
+                    path: 'dashboard.html',
+                    content: '<p>Part 2</p></body></html>',
+                    append: true,
+                    summary: 'Append remaining HTML body',
+                  }),
+                },
+              }],
+            },
+          }],
+        }));
+        return;
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({
+        choices: [{ finish_reason: 'stop', message: { content: 'Файл dashboard.html успешно собран по частям.' } }],
+      }));
+    });
+  });
+  await new Promise<void>((resolve) => mockServer.listen(0, '127.0.0.1', resolve));
+  const address = mockServer.address();
+  if (!address || typeof address === 'string') throw new Error('Mock server failed to bind');
+
+  try {
+    await configureTestProvider('chunked-write-provider', `http://127.0.0.1:${address.port}/v1`);
+    const chatRes = await jsonReq<{ ok: boolean; content: string; writtenFiles?: string[] }>('/api/agents/chat', {
+      method: 'POST',
+      body: JSON.stringify({
+        projectId,
+        mode: 'act',
+        authorityMode: 'god-pro',
+        contextSize: 16384,
+        provider: { providerId: 'chunked-write-provider', model: 'mock-chunk-model' },
+        // Intentionally NO explicit filename in the prompt to verify resolved parse failures don't trip Verification Gate
+        messages: [{ role: 'user', content: 'Создай интерактивную страницу в новом файле проекта.' }],
+      }),
+    });
+    assert.equal(chatRes.status, 200);
+    assert.equal(chatRes.data.ok, true);
+    assert.match(observedToolRecoveryHint, /"truncated":true/);
+    assert.match(observedToolRecoveryHint, /dashboard\.html/);
+    assert.match(observedToolRecoveryHint, /append: true/);
+    const writtenContent = fs.readFileSync(path.join(projectDir, 'dashboard.html'), 'utf-8');
+    assert.equal(writtenContent, '<!DOCTYPE html><html><body><h1>Part 1</h1><p>Part 2</p></body></html>');
+  } finally {
+    await new Promise<void>((resolve, reject) =>
+      mockServer.close((error) => (error ? reject(error) : resolve())),
+    );
+    await jsonReqApproved(
+      `/api/projects/${encodeURIComponent(projectId)}`,
+      'project.delete',
+      projectId,
+      { method: 'DELETE' },
+    );
+    fs.rmSync(projectDir, { recursive: true, force: true });
+  }
+});
+

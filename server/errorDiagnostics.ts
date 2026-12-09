@@ -82,7 +82,7 @@ export function classifyDiagnosticError(error: unknown, context: Pick<Diagnostic
   if (/лимит циклов|лимит итераций|лимит инструментальных вызовов|превысила лимит.*инструмент|maxtoolrounds|maxtoolcalls|tool.?loop|iteration limit/.test(text)) return 'AGENT_ERROR';
   if (/subagent|субагент/.test(text)) return 'SUBAGENT_ERROR';
   if (/dispatcher|диспетчер|planning stage/.test(text)) return 'DISPATCHER_ERROR';
-  if (/failed to parse tool call arguments as json|json\.exception\.parse_error/i.test(text)) return 'MODEL_ERROR';
+  if (/failed to parse tool call arguments as json|json\.exception\.parse_error|некорректный json в аргументах инструмента|unterminated string in json|unexpected end of json/i.test(text)) return 'MODEL_ERROR';
   if (/tool|инструмент|command failed/.test(text)) return 'TOOL_EXECUTION_ERROR';
   if (/provider|upstream|провайдер/.test(text)) return 'PROVIDER_ERROR';
   if (/model|модель|inference/.test(text)) return 'MODEL_ERROR';
@@ -124,6 +124,9 @@ function knownRootCause(category: DiagnosticCategory, text: string): string | nu
   if (category === 'PERMISSION_ERROR' && /403|forbidden/i.test(text)) return 'Сервис запретил операцию для текущих учётных данных или разрешений.';
   if (category === 'MODEL_ERROR' && /failed to parse tool call arguments as json|json\.exception\.parse_error/i.test(text)) {
     return 'Провайдер модели (LlamaServer) не смог разобрать аргументы вызова инструмента как JSON — обычно из-за обрыва генерации по лимиту длины или неэкранированных кавычек/переносов строк (например, в большом HTML-документе).';
+  }
+  if (category === 'MODEL_ERROR' && /некорректный json в аргументах инструмента|unterminated string in json|unexpected end of json/i.test(text)) {
+    return 'Модель сгенерировала обрезанный или синтаксически некорректный JSON аргументов вызова инструмента (обычно при попытке записать большой файл одним вызовом и достижении лимита длины вывода).';
   }
   if (category === 'AGENT_ERROR' && /лимит циклов|лимит итераций|лимит инструментальных вызовов|превысила лимит.*инструмент|maxtoolrounds|maxtoolcalls/i.test(text)) {
     return 'Агент исчерпал лимит циклов/вызовов инструментов (maxToolRounds / maxToolCalls) до того, как модель сформировала итоговый ответ.';
