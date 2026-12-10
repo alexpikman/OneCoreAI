@@ -1063,14 +1063,15 @@ test('shared page header owns subsection navigation directly below the page titl
   assert.doesNotMatch(contentSource, /PageSubNavigation|showSubNavigation/);
   assert.match(contentSource, /PAGE_CONTAINER_CLASS} pt-3/);
   const pageSubNavigationSource = fs.readFileSync(path.resolve(process.cwd(), 'src/components/layout/PageSubNavigation.tsx'), 'utf-8');
-  assert.match(pageSubNavigationSource, /h-8 shrink-0/);
+  assert.match(pageSubNavigationSource, /h-6 shrink-0/);
   assert.match(pageSubNavigationSource, /PAGE_CONTAINER_CLASS/);
   assert.doesNotMatch(pageSubNavigationSource, /<div className="h-8 shrink-0" aria-hidden="true" \/>/);
 
   const contextSidebarSource = fs.readFileSync(path.resolve(process.cwd(), 'src/components/layout/PageContextSidebar.tsx'), 'utf-8');
   const appSource = fs.readFileSync(path.resolve(process.cwd(), 'src/App.tsx'), 'utf-8');
   assert.match(headerSource, /registerHeader\(headerId/);
-  assert.match(headerSource, /flex h-10 min-w-0 items-center gap-4/);
+  assert.match(headerSource, /hasSubNavigation \? 'h-8' : 'h-10'/);
+  assert.match(headerSource, /getVisibleSubNavigationItems/);
   assert.doesNotMatch(headerSource, /headerActions\.map/);
   assert.match(contextSidebarSource, /PageContextHeaderControls/);
   assert.match(contextSidebarSource, /header\.actions\.map/);

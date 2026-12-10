@@ -44,6 +44,7 @@ The left navigation remains the permanent primary navigation. Non-chat pages (ex
 - The ribbon renders directly on the page surface without a grey track (`track={false}`, `flex-nowrap overflow-x-auto`) with natural button widths and no horizontal wrapping.
 - Chat is explicitly excluded (`activeTab === 'workstation'`), and Dashboard hides the sub-navigation strip (`showSubNavigation={false}`).
 - `PageHeader` renders `PageSubNavigation`; `PageContent` contains only page content.
+- When the sub-navigation ribbon renders, the header compacts to a single tight block: the title row drops from `h-10` to `h-8` and the ribbon row is exactly the button height (`h-6`), so there is no empty gap between the page title and the sub-menu. Pages without a visible sub-menu (Dashboard via `showSubNavigation={false}`, workstation, or all items hidden by visibility settings) keep the standalone `h-10` title row. `PageHeader` derives this from the same `getVisibleSubNavigationItems` helper used by `PageSubNavigation`, so the two never disagree.
 
 ## Visual shell constraints
 

@@ -5,7 +5,8 @@ import { useOneCoreStore } from '../../store/useOneCoreStore';
 import { getUiTokens } from '../../utils/uiStyle';
 import { PAGE_CONTAINER_CLASS } from './pageLayout';
 import { useDesignerNavigationGroups } from './DesignerNavigationContext';
-import { PageSubNavigation } from './PageSubNavigation';
+import { PageSubNavigation, getVisibleSubNavigationItems } from './PageSubNavigation';
+import { isNavigationVisibilityEnabled } from '../../data/navigationVisibility';
 import { NavTablerIcon } from './NavTablerIcon';
 import { PageContextHeaderControls, usePageContextHeader, type PageContextAction } from './PageContextSidebar';
 
@@ -74,6 +75,7 @@ export const PageHeader: React.FC<PageHeaderProps> = ({
   const toolsHooksSection = useOneCoreStore((state) => state.toolsHooksSection);
   const ggufHubTab = useOneCoreStore((state) => state.ggufHubTab);
   const activeCustomPageId = useOneCoreStore((state) => state.activeCustomPageId);
+  const navigationVisibility = useOneCoreStore((state) => state.navigationVisibility);
   const navigationGroups = useDesignerNavigationGroups();
   const activeGroupId = getActiveNavigationGroupId(
     activeTab,
@@ -110,6 +112,13 @@ export const PageHeader: React.FC<PageHeaderProps> = ({
       )
     : children;
   const pageSurface = getUiTokens(uiStyle).pageSurface;
+  // Compact the title row only when the sub-navigation ribbon will render,
+  // so pages without a sub-menu (Dashboard, workstation) keep their geometry.
+  const hasSubNavigation = showSubNavigation
+    && activeTab !== 'workstation'
+    && !!activeGroup
+    && isNavigationVisibilityEnabled(navigationVisibility, `group.${activeGroup.id}`)
+    && getVisibleSubNavigationItems(activeGroup, navigationVisibility).length > 0;
 
   const headerId = useId();
   const { header: pageContextHeader, registerHeader, clearHeader } = usePageContextHeader();
@@ -141,7 +150,7 @@ export const PageHeader: React.FC<PageHeaderProps> = ({
   return (
     <>
       <header className={`sticky top-0 z-30 w-full shrink-0 ${pageSurface}`}>
-        <div className={`${PAGE_CONTAINER_CLASS} flex h-10 min-w-0 items-center gap-4`}>
+        <div className={`${PAGE_CONTAINER_CLASS} flex ${hasSubNavigation ? 'h-8' : 'h-10'} min-w-0 items-center gap-4`}>
           <div className="min-w-0 flex-1 overflow-hidden [&_h1]:truncate [&_h1]:whitespace-nowrap">{headerChildren}</div>
         </div>
         {showSubNavigation && <PageSubNavigation />}
