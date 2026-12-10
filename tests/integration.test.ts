@@ -2907,6 +2907,9 @@ test('general agent executes real read-only project tools and returns their resu
     ));
     assert.ok(providerRequests[0].tools?.some((tool) => tool.function.name === 'list_knowledge_documents'));
     assert.ok(providerRequests[0].tools?.some((tool) => tool.function.name === 'read_knowledge_document'));
+    assert.ok(providerRequests[0].messages.some((message) =>
+      message.role === 'system' && message.content?.includes('complex_project_task') && message.content.includes('run_approved_team_execution'),
+    ));
     const toolResult = providerRequests[1].messages.find((message) => message.role === 'tool');
     assert.ok(toolResult);
     assert.match(toolResult.content ?? '', /This file was read by the tool runtime/);
