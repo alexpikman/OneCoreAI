@@ -8,13 +8,13 @@
 
 - [x] Создать индекс Intelligence Library (`docs/intelligence-architecture/README.md`).
 - [x] Зафиксировать `Ontology`, `Playbook Schema`, `Execution Model`, `Capability Contract`, `Decision Trace`, `Delegation Model`, `Skill Registry`, `Task Context Package` и `Code Audit` как утверждённые (`Approved`) контракты со схемами `docs/intelligence-architecture/schemas/`.
-- [x] Описать дорожную карту и матрицу готовности этапов (`docs/architecture/IMPLEMENTATION_AUDIT_BY_STAGE.md`).
+- [x] Описать дорожную карту и матрицу готовности этапов (`docs/architecture/IMPLEMENTATION_STATUS.md`).
 - [x] Отобразить канонические документы и runtime-инспекторы в UI (`src/pages/ai-resources/IntelligenceLibraryPage.tsx`, `server/orchestration/workflowGraphScanner.ts`).
 
 ## Этап 1. Аудит текущей реализации — [Выполнено]
 
 - [x] Проверить фактические модели ролей, Skills, Tools и permissions в `server/` и `src/`.
-- [x] Зафиксировать разделение **Реализовано / В развитии / Запланировано** в `docs/architecture/IMPLEMENTATION_STATUS.md` и `docs/architecture/ARCHITECTURE_AUDIT_AND_ROADMAP.md`.
+- [x] Зафиксировать разделение **Реализовано / В развитии / Запланировано** в `docs/architecture/IMPLEMENTATION_STATUS.md`.
 - [x] Опубликовать действующие v1-схемы `docs/knowledge/schemas/agent-handoff.v1.schema.json` и `docs/knowledge/schemas/worker-result.v1.schema.json`.
 
 ## Этап 2. Ограниченный срез командной оркестрации и трассировка — [Существенно реализовано]

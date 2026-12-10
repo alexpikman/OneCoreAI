@@ -23,9 +23,7 @@ Use this source map before making assumptions. Read the relevant sources for the
 
 ### Project governance and current status
 - `docs/governance/AI_WORKING_RULES.md` — authoritative engineering, security, UI, delegation, and response rules.
-- `docs/project/DEVELOPMENT_PLAN.md` — planned work and completion tracking; a checked item is not runtime proof without source/test evidence.
 - `docs/project/CURRENT_WORK.md` — latest recorded implementation state, verification evidence, and known remaining work. Reconcile it with current source and CI before relying on it.
-- `docs/architecture/README.md` — architecture-document index and reading order.
 
 ### Architecture and implementation evidence
 - `docs/architecture/SYSTEM_MAP.md` — runtime boundaries, module ownership, and data flow.
@@ -33,7 +31,6 @@ Use this source map before making assumptions. Read the relevant sources for the
 - `docs/architecture/OPERATION_LIFECYCLE.md` — operation identity, state, cancellation, parent/child semantics.
 - `docs/architecture/SECURITY_AND_APPROVALS.md` and `API_SECURITY_MATRIX.md` — security boundaries, endpoint controls, approvals, and gaps.
 - `docs/architecture/TEST_MAP.md` — test entry points and verification gaps.
-- `docs/architecture/ARCHITECTURE_AUDIT_AND_ROADMAP.md` — evidence-based findings and staged implementation sequence.
 - `docs/architecture/NAVIGATION_AND_SHELL.md` — approved shell, navigation ownership, and UI constraints.
 - Actual source, types, callers, tests, and CI workflows are the final authority for current behavior. When documentation conflicts with source, investigate and correct the stale document; do not implement a fictional contract.
 
@@ -62,7 +59,7 @@ Inspect these only as relevant, including their callers and tests:
 2. Security/permission rules and explicit owner decisions constrain all implementation.
 3. `AI_WORKING_RULES.md` governs engineering behavior; approved knowledge documents govern reusable task procedures within those rules.
 4. Architecture documents describe current evidence and target principles; check their status labels and audit dates.
-5. `CURRENT_WORK.md`, `DEVELOPMENT_PLAN.md`, continuation prompts, old commits, and chat summaries are navigation aids, not proof that current code still matches them.
+5. `CURRENT_WORK.md`, continuation prompts, old commits, and chat summaries are navigation aids, not proof that current code still matches them.
 6. If a source is missing, inaccessible, stale, or contradictory, report the gap and inspect further before coding. Never fill it with assumptions.
 
 ## Technology baseline

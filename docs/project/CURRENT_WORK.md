@@ -1,6 +1,6 @@
 # Current Work
 
-**Status snapshot:** 2026-12-04 · **Version:** `1.0.0` · **Roadmap tracker:** [ROADMAP_PROGRESS.md](./ROADMAP_PROGRESS.md) / [ROADMAP_PROGRESS.ru.md](./ROADMAP_PROGRESS.ru.md) · **Source audit:** [IMPLEMENTATION_AUDIT_BY_STAGE.md](../architecture/IMPLEMENTATION_AUDIT_BY_STAGE.md).
+**Status snapshot:** 2026-12-04 · **Version:** `1.0.0` · **Architecture status:** [IMPLEMENTATION_STATUS.md](../architecture/IMPLEMENTATION_STATUS.md).
 
 ## 1. Current version and project state
 - Product: OneCoreAI (`ONE CORE AI`) + companion configurator `OneCore Designer`.

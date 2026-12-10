@@ -1,8 +1,6 @@
 # Architecture Implementation Status
 
-For the detailed source-to-stage register and current gaps, see [Source Audit by Implementation Stage](./IMPLEMENTATION_AUDIT_BY_STAGE.md) (updated 2026-12-04). The current ordered progress and percentage rules are in [ROADMAP_PROGRESS.md](../project/ROADMAP_PROGRESS.md) and its [Russian version](../project/ROADMAP_PROGRESS.ru.md). Those documents supersede older status notes where explicitly stated.
-
-Source-verified snapshot on `main` (updated 2026-12-04). This document is not a promise of completeness and separates **Implemented**, **Partial / In Progress**, and **Planned / Target Architecture** based strictly on current repository code, schemas, and tests. The project progress percentage follows the 13 numbered phases in `DEVELOPMENT_PLAN.md`; this source audit retains its separate seven-stage classification.
+Source-verified snapshot on `main` (updated 2026-12-04). This document is not a promise of completeness and separates **Implemented**, **Partial / In Progress**, and **Planned / Target Architecture** based strictly on current repository code, schemas, and tests.
 
 ## Implemented (Реализовано)
 
@@ -48,7 +46,7 @@ Source-verified snapshot on `main` (updated 2026-12-04). This document is not a 
 
 ## Planned / Target Architecture (Запланировано)
 
-- **Approval Ticket Completion:** Complete the route-by-route permission audit and extend the route-specific preview to every remaining guarded action (`docs/architecture/SECURITY_AND_APPROVALS.md` §5; see [stage audit](./IMPLEMENTATION_AUDIT_BY_STAGE.md)).
+- **Approval Ticket Completion:** Complete the route-by-route permission audit and extend the route-specific preview to every remaining guarded action (`docs/architecture/SECURITY_AND_APPROVALS.md` §5).
 - **Mandatory OS File Locking:** Evaluate platform-specific OS locks over the current cooperative `proper-lockfile` mechanism while preserving portable stale-lock recovery.
 - **Hybrid Execution Sandbox & OS Containerization:** Isolated container/sandbox execution beyond current path containment and `GOD` stop-rules.
 - **Multi-Runtime Local Concurrency & Orchestration Crash Replay:** Concurrent isolated local GGUF workers and automatic step-by-step resumption of interrupted workflows after process restarts.

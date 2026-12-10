@@ -50,9 +50,8 @@ npm run tauri:dev
 
 ## Documentation
 
-- [Руководство пользователя](docs/USER_GUIDE.ru.md) — установка, подключение моделей, работа с проектом, обновления и ограничения безопасности.
 - [Documentation index](docs/README.md) — canonical map of governance, project records, architecture, and agent knowledge.
-- [Architecture index](docs/architecture/README.md) — system map, module-system foundation, operation lifecycle, security/approvals, implementation status, and test map.
+- [System Map](docs/architecture/SYSTEM_MAP.md) — system map, subsystem boundaries, operation lifecycle, security/approvals, implementation status, and test map.
 - [Knowledge base](docs/knowledge/README.md) — versioned roles, procedures, protocols, and schemas.
 
 ### Runtime lifecycle and context protocols
@@ -64,5 +63,4 @@ npm run tauri:dev
 ## Development documentation
 
 - [AI Working Rules](docs/governance/AI_WORKING_RULES.md)
-- [Development Plan](docs/project/DEVELOPMENT_PLAN.md)
 - [Current Work](docs/project/CURRENT_WORK.md)
