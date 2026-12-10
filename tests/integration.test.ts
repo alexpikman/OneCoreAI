@@ -23,6 +23,7 @@ process.env.ONECORE_TEST_DISABLE_OS_KEYCHAIN = '1';
 import { createApiApp } from '../server/app';
 import { classifyDiagnosticError, createDiagnosticError } from '../server/errorDiagnostics';
 import { execSystemCommandDirect } from '../server/agentOrchestrator';
+import { filterEnabledTeamTasks, getEnabledTeamSpecialistRoleKeys } from '../server/orchestration/teamOrchestrator';
 import { warmOllamaModel } from '../server/ollamaRuntime';
 import { buildLlamaCppArgs } from '../server/llamaCppRuntime';
 import { listLlamaRequestHistory, recordLlamaRequest } from '../server/llamaRequestHistory';
@@ -200,6 +201,32 @@ import { resolvePipelineStageProvider } from '../src/store/useOneCoreStore';
 import { buildSafeHeaders } from '../src/utils/apiFetch';
 
 const execFileAsync = promisify(execFile);
+
+test('team orchestration only selects enabled specialist roles', () => {
+  const defaultRoles = getEnabledTeamSpecialistRoleKeys();
+  assert.ok(defaultRoles.includes('researcher'));
+  assert.ok(defaultRoles.includes('qa'));
+  assert.equal(defaultRoles.includes('manager'), false);
+  assert.equal(defaultRoles.includes('dispatcher'), false);
+
+  const enabledRoles = getEnabledTeamSpecialistRoleKeys({
+    researcher: { enabled: false },
+    qa: { enabled: false },
+  });
+  assert.equal(enabledRoles.includes('researcher'), false);
+  assert.equal(enabledRoles.includes('qa'), false);
+  assert.ok(enabledRoles.includes('architect'));
+
+  const planned = [
+    { taskId: 'task-1', roleKey: 'researcher' },
+    { taskId: 'task-2', roleKey: 'architect' },
+    { taskId: 'task-3', roleKey: 'qa' },
+  ];
+  assert.deepEqual(
+    filterEnabledTeamTasks(planned, enabledRoles),
+    [{ taskId: 'task-2', roleKey: 'architect' }],
+  );
+});
 
 test('diagnostic errors classify supported categories and preserve safe causal details', () => {
   const cases: Array<[string, string, string]> = [
