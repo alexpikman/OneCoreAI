@@ -6,7 +6,7 @@ import React, {
   useState,
   type ReactNode,
 } from 'react';
-import { ChevronRight, Info } from 'lucide-react';
+import { ChevronRight, Info, Loader2 } from 'lucide-react';
 import { useOneCoreStore } from '../../store/useOneCoreStore';
 import { cn } from '../../utils/cn';
 import { getUiTokens } from '../../utils/uiStyle';
@@ -151,6 +151,7 @@ export const PageContextSidebar: React.FC<PageContextSidebarProps> = ({
   } = useOneCoreStore();
 
   const [isQuantGuideOpen, setIsQuantGuideOpen] = useState(false);
+  const { header: pageHeader } = usePageContextHeader();
 
   if (activeTab === 'workstation') return null;
 
@@ -219,6 +220,43 @@ export const PageContextSidebar: React.FC<PageContextSidebarProps> = ({
                                 : CONTEXT_TITLES[activeTab] ?? 'Параметры приложения'}
         </h2>
       </div>
+
+      {pageHeader && (pageHeader.status || pageHeader.content || pageHeader.actions.length > 0) && (
+        <div className="border-b border-zinc-200 py-3 dark:border-zinc-800 space-y-2">
+          {pageHeader.status && (
+            <div
+              role="status"
+              className={pageHeader.status.variant === 'success'
+                ? 'inline-flex h-8 max-w-[180px] items-center gap-2 overflow-hidden rounded-full border border-emerald-200 bg-emerald-50 px-3 text-xs font-medium text-emerald-700 dark:border-emerald-900 dark:bg-emerald-950/40 dark:text-emerald-300'
+                : 'inline-flex h-8 max-w-[180px] items-center gap-2 overflow-hidden rounded-full border border-amber-200 bg-amber-50 px-3 text-xs font-medium text-amber-700 dark:border-amber-900 dark:bg-amber-950/40 dark:text-amber-300'}
+            >
+              <span className={pageHeader.status.variant === 'success' ? 'h-2 w-2 shrink-0 rounded-full bg-emerald-500' : 'h-2 w-2 shrink-0 rounded-full bg-amber-500'} />
+              <span className="min-w-0 truncate">{pageHeader.status.label}</span>
+            </div>
+          )}
+          {pageHeader.content}
+          {pageHeader.actions.length > 0 && (
+            <div className="flex flex-wrap items-center gap-2">
+              {pageHeader.actions.map((action) => (
+                <button
+                  key={action.id}
+                  type="button"
+                  disabled={action.disabled || action.loading}
+                  onClick={action.onClick}
+                  title={action.title || action.label}
+                  className={action.variant === 'secondary'
+                    ? 'inline-flex h-8 min-w-0 max-w-[220px] items-center justify-center gap-1.5 overflow-hidden whitespace-nowrap rounded-lg border border-zinc-200 bg-white px-3 text-xs font-medium text-zinc-700 transition hover:bg-zinc-100 disabled:cursor-not-allowed disabled:opacity-50 dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-300 dark:hover:bg-zinc-900'
+                    : 'inline-flex h-8 min-w-0 max-w-[220px] items-center justify-center gap-1.5 overflow-hidden whitespace-nowrap rounded-lg bg-blue-600 px-3 text-xs font-medium text-white transition hover:bg-blue-500 disabled:cursor-not-allowed disabled:opacity-60 dark:bg-blue-600 dark:hover:bg-blue-500'}
+                >
+                  {action.icon && <span className="shrink-0">{action.icon}</span>}
+                  {action.loading && !action.icon ? <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" /> : null}
+                  <span className="min-w-0 truncate">{action.label}</span>
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
 
       <div className="py-3 space-y-3">
         {activeTab === 'notes' && (
