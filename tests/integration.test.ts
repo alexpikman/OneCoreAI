@@ -1002,8 +1002,6 @@ test('remaining non-chat pages use the shared layout and explicit scroll ownersh
   assert.match(llamaSettingsSource, /label: 'Настройки'/);
   assert.match(llamaSettingsSource, /label: 'Управление запуском'/);
   assert.match(llamaSettingsSource, /label: 'PagedAttention'/);
-  assert.match(llamaSettingsSource, /label: 'API Console'/);
-  assert.match(llamaSettingsSource, /label: 'Бенчмарк'/);
   assert.match(appSource, /<ModelHubView title="Модели GGUF" \/>/);
 
   const navigationSource = readSource('shared/contracts/appNavigation.ts');

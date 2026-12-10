@@ -511,7 +511,7 @@ export function isNavigationItemActive(
   if (item.id === 'llama-settings') {
     return (
       (activeTab === 'models' || activeTab === 'settings') &&
-      ['engine-paths', 'llama-launch', 'llama-paged-attention'].includes(settingsSection)
+      ['engine-paths', 'llama-launch', 'llama-paged-attention', 'llama-openai-api', 'llama-benchmark'].includes(settingsSection)
     );
   }
   if (item.id === 'voice-providers') {
