@@ -69,14 +69,14 @@ export const LEFT_MENU_VISIBILITY: VisibilityGroup[] = [
       { id: 'item.skills', label: 'Skills' },
       { id: 'item.directories', label: 'References' },
     ]},
+    { id: 'group.modules-group', label: 'Модули', children: [
+      { id: 'item.modules', label: 'Модули' },
+    ]},
     { id: 'group.logs', label: 'Журналы', children: [
       { id: 'item.operations-log', label: 'Журнал операций' },
       { id: 'item.tasks-history', label: 'История задач' },
       { id: 'item.error-registry', label: 'Реестр ошибок' },
       { id: 'item.debug-flow', label: 'Отладчик запросов' },
-    ]},
-    { id: 'group.modules-group', label: 'Модули', children: [
-      { id: 'item.modules', label: 'Модули' },
     ]},
   ]},
   { id: 'workspace-sidebar', label: 'Рабочая область левого меню', elements: [

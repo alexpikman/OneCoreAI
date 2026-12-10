@@ -354,26 +354,6 @@ export const NAV_GROUPS: NavigationGroup[] = [
     ],
   },
   {
-    id: 'logs',
-    label: 'Журналы',
-    icon: 'journal',
-    items: [
-      { id: 'operations-log', label: 'Журнал операций', icon: 'journal', tab: 'operations-log' },
-      { id: 'tasks-history', label: 'История задач', icon: 'clipboard', tab: 'tasks-history' },
-      {
-        id: 'error-registry',
-        label: 'Реестр ошибок',
-        icon: 'alert',
-        tab: 'error-registry',
-        subItems: [
-          { id: 'sub-error-list', label: 'Список ошибок', icon: 'alert', tab: 'error-registry', errorRegistrySection: 'errors' },
-          { id: 'sub-error-tasks', label: 'Рекомендации и задачи', icon: 'tasks', tab: 'error-registry', errorRegistrySection: 'tasks' },
-        ],
-      },
-      { id: 'debug-flow', label: 'Отладчик запросов', icon: 'bug', tab: 'debug-flow' },
-    ],
-  },
-  {
     id: 'modules-group',
     label: 'Модули',
     icon: 'puzzle',
@@ -391,6 +371,26 @@ export const NAV_GROUPS: NavigationGroup[] = [
           { id: 'sub-modules-connected', label: 'Подключённые', icon: 'shield', tab: 'modules', modulesSection: 'connected' },
         ],
       },
+    ],
+  },
+  {
+    id: 'logs',
+    label: 'Журналы',
+    icon: 'journal',
+    items: [
+      { id: 'operations-log', label: 'Журнал операций', icon: 'journal', tab: 'operations-log' },
+      { id: 'tasks-history', label: 'История задач', icon: 'clipboard', tab: 'tasks-history' },
+      {
+        id: 'error-registry',
+        label: 'Реестр ошибок',
+        icon: 'alert',
+        tab: 'error-registry',
+        subItems: [
+          { id: 'sub-error-list', label: 'Список ошибок', icon: 'alert', tab: 'error-registry', errorRegistrySection: 'errors' },
+          { id: 'sub-error-tasks', label: 'Рекомендации и задачи', icon: 'tasks', tab: 'error-registry', errorRegistrySection: 'tasks' },
+        ],
+      },
+      { id: 'debug-flow', label: 'Отладчик запросов', icon: 'bug', tab: 'debug-flow' },
     ],
   },
 ];

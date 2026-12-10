@@ -1,0 +1,140 @@
+{
+  "schemaVersion": 1,
+  "grid": {
+    "columns": 12,
+    "rows": 4,
+    "gap": 3
+  },
+  "elements": [
+    {
+      "id": "dashboard-system",
+      "title": "Состояние системы",
+      "column": 1,
+      "row": 1,
+      "columnSpan": 12,
+      "rowSpan": 1
+    },
+    {
+      "id": "dashboard-ai",
+      "title": "AI-инфраструктура",
+      "column": 1,
+      "row": 2,
+      "columnSpan": 12,
+      "rowSpan": 1
+    },
+    {
+      "id": "dashboard-activity",
+      "title": "Рабочая активность",
+      "column": 1,
+      "row": 3,
+      "columnSpan": 12,
+      "rowSpan": 1
+    },
+    {
+      "id": "dashboard-issues",
+      "title": "Требует внимания",
+      "column": 1,
+      "row": 4,
+      "columnSpan": 12,
+      "rowSpan": 1
+    }
+  ],
+  "cards": [
+    {
+      "appearance": "default",
+      "density": "normal",
+      "id": "cpu",
+      "sectionId": "dashboard-system",
+      "title": "Процессор",
+      "order": 1
+    },
+    {
+      "appearance": "default",
+      "density": "normal",
+      "id": "ram",
+      "sectionId": "dashboard-system",
+      "title": "Оперативная память",
+      "order": 2
+    },
+    {
+      "appearance": "default",
+      "density": "normal",
+      "id": "gpu",
+      "sectionId": "dashboard-system",
+      "title": "Графический процессор",
+      "order": 3
+    },
+    {
+      "appearance": "default",
+      "density": "normal",
+      "id": "disk",
+      "sectionId": "dashboard-system",
+      "title": "Диск",
+      "order": 4
+    },
+    {
+      "appearance": "default",
+      "density": "normal",
+      "id": "models",
+      "sectionId": "dashboard-ai",
+      "title": "Локальные модели",
+      "order": 1
+    },
+    {
+      "appearance": "default",
+      "density": "normal",
+      "id": "providers",
+      "sectionId": "dashboard-ai",
+      "title": "Провайдеры",
+      "order": 2
+    },
+    {
+      "appearance": "default",
+      "density": "normal",
+      "id": "agents",
+      "sectionId": "dashboard-ai",
+      "title": "Агенты",
+      "order": 3
+    },
+    {
+      "appearance": "default",
+      "density": "normal",
+      "id": "inference",
+      "sectionId": "dashboard-ai",
+      "title": "Среда моделей",
+      "order": 4
+    },
+    {
+      "appearance": "default",
+      "density": "normal",
+      "id": "projects",
+      "sectionId": "dashboard-activity",
+      "title": "Проекты",
+      "order": 1
+    },
+    {
+      "appearance": "default",
+      "density": "normal",
+      "id": "tasks",
+      "sectionId": "dashboard-activity",
+      "title": "Задачи в работе",
+      "order": 2
+    },
+    {
+      "appearance": "default",
+      "density": "normal",
+      "id": "processes",
+      "sectionId": "dashboard-activity",
+      "title": "Процессы",
+      "order": 3
+    },
+    {
+      "appearance": "default",
+      "density": "normal",
+      "id": "integrations",
+      "sectionId": "dashboard-activity",
+      "title": "Подключения",
+      "order": 4
+    }
+  ]
+}

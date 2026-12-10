@@ -656,11 +656,11 @@ test('page-level navigation shares the primary catalog and resolves active desti
       'Настройки',
       'Интеграции',
       'Система OCAI',
-      'Журналы',
       'Модули',
+      'Журналы',
     ],
   );
-  assert.deepEqual(NAV_GROUPS.map((group) => group.items.length), [1, 6, 3, 3, 3, 6, 8, 4, 4, 1]);
+  assert.deepEqual(NAV_GROUPS.map((group) => group.items.length), [1, 6, 3, 3, 3, 6, 8, 4, 1, 4]);
   for (const group of NAV_GROUPS) {
     assert.ok(group.items.length <= 8, `Group ${group.id} exceeds 8 items`);
   }
@@ -8605,7 +8605,7 @@ test('navigation restructuring migration upgrades saved 10-group layouts safely 
   assert.equal(migrated.groups.length, 10);
   assert.deepEqual(migrated.groups.map((group) => group.id), [
     'chat-group', 'context', 'providers-group', 'models-group', 'ai-agents',
-    'settings', 'integrations', 'knowledge', 'logs', 'modules-group',
+    'settings', 'integrations', 'knowledge', 'modules-group', 'logs',
   ]);
   assert.equal(migrated.groups.find((group) => group.id === 'logs')?.items.some((item) => item.id === 'agent-history'), false);
 

@@ -54,8 +54,8 @@ export const BUILTIN_GROUP_IDS = [
   'settings',
   'integrations',
   'knowledge',
-  'logs',
   'modules-group',
+  'logs',
 ] as const;
 
 export const STANDALONE_SYSTEM_ROUTES: readonly StandaloneSystemRouteMeta[] = [

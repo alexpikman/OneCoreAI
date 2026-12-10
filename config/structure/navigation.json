@@ -1,0 +1,310 @@
+{
+  "schemaVersion": 1,
+  "groups": [
+    {
+      "id": "chat-group",
+      "label": "Чат",
+      "icon": "message",
+      "items": [
+        {
+          "id": "chat",
+          "label": "Чат",
+          "icon": "message",
+          "visible": true
+        }
+      ]
+    },
+    {
+      "id": "context",
+      "label": "Контекст",
+      "icon": "folder",
+      "items": [
+        {
+          "id": "projects",
+          "label": "Проекты",
+          "icon": "folder",
+          "visible": true
+        },
+        {
+          "id": "tasks",
+          "label": "Задачи",
+          "icon": "tasks",
+          "visible": true
+        },
+        {
+          "id": "processes",
+          "label": "Процессы",
+          "icon": "workflow",
+          "visible": true
+        },
+        {
+          "id": "files",
+          "label": "Файлы",
+          "icon": "files",
+          "visible": true
+        },
+        {
+          "id": "project-history",
+          "label": "История проекта",
+          "icon": "history",
+          "visible": true
+        }
+      ]
+    },
+    {
+      "id": "providers-group",
+      "label": "Провайдеры",
+      "icon": "plug",
+      "items": [
+        {
+          "id": "provider-local",
+          "label": "Провайдеры",
+          "icon": "plug",
+          "visible": true
+        },
+        {
+          "id": "llama-settings",
+          "label": "LlamaServer",
+          "icon": "cpu",
+          "visible": true
+        },
+        {
+          "id": "voice-providers",
+          "label": "Голосовой сервер",
+          "icon": "mic",
+          "visible": true
+        }
+      ]
+    },
+    {
+      "id": "models-group",
+      "label": "Модели",
+      "icon": "cpu",
+      "items": [
+        {
+          "id": "llama-gguf",
+          "label": "Модели GGUF",
+          "icon": "files",
+          "visible": true
+        },
+        {
+          "id": "llama-models",
+          "label": "Установленные модели",
+          "icon": "cpu",
+          "visible": true
+        },
+        {
+          "id": "voice-models",
+          "label": "Голосовые модели",
+          "icon": "mic",
+          "visible": true
+        }
+      ]
+    },
+    {
+      "id": "ai-agents",
+      "label": "Агенты",
+      "icon": "robot",
+      "items": [
+        {
+          "id": "agent-roles",
+          "label": "General Agent",
+          "icon": "robot",
+          "visible": true
+        },
+        {
+          "id": "subagents-delegation",
+          "label": "SUB Agents",
+          "icon": "workflow",
+          "visible": true
+        },
+        {
+          "id": "memory",
+          "label": "Память",
+          "icon": "brain",
+          "visible": true
+        }
+      ]
+    },
+    {
+      "id": "settings",
+      "label": "Настройки",
+      "icon": "settings",
+      "items": [
+        {
+          "id": "interface",
+          "label": "Интерфейс",
+          "icon": "palette",
+          "visible": true
+        },
+        {
+          "id": "voice",
+          "label": "Голос",
+          "icon": "mic",
+          "visible": true
+        },
+        {
+          "id": "security",
+          "label": "Безопасность",
+          "icon": "lock",
+          "visible": true
+        },
+        {
+          "id": "system",
+          "label": "Система",
+          "icon": "settings",
+          "visible": true
+        },
+        {
+          "id": "updates",
+          "label": "Обновления",
+          "icon": "refresh",
+          "visible": true
+        },
+        {
+          "id": "storage",
+          "label": "Хранение данных",
+          "icon": "folder",
+          "visible": true
+        }
+      ]
+    },
+    {
+      "id": "integrations",
+      "label": "Интеграции",
+      "icon": "puzzle",
+      "items": [
+        {
+          "id": "terminal",
+          "label": "Терминал",
+          "icon": "terminal",
+          "visible": true
+        },
+        {
+          "id": "browser",
+          "label": "Браузер",
+          "icon": "world",
+          "visible": true
+        },
+        {
+          "id": "notes",
+          "label": "Заметки",
+          "icon": "book",
+          "visible": true
+        },
+        {
+          "id": "remote-connection",
+          "label": "Remote connection",
+          "icon": "terminal",
+          "visible": true
+        },
+        {
+          "id": "messenger-gateway",
+          "label": "Messaging Gateway",
+          "icon": "message",
+          "visible": true
+        },
+        {
+          "id": "execution-env",
+          "label": "Execution Environments",
+          "icon": "cpu",
+          "visible": true
+        },
+        {
+          "id": "hooks-item",
+          "label": "Hooks",
+          "icon": "hook",
+          "visible": true
+        },
+        {
+          "id": "mcp",
+          "label": "MCP",
+          "icon": "plug",
+          "visible": true
+        }
+      ]
+    },
+    {
+      "id": "knowledge",
+      "label": "Система OCAI",
+      "icon": "brain",
+      "items": [
+        {
+          "id": "intelligence-library",
+          "label": "Intelligence Library",
+          "icon": "workflow",
+          "visible": true
+        },
+        {
+          "id": "skills",
+          "label": "Skills",
+          "icon": "brain",
+          "visible": true
+        },
+        {
+          "id": "one-core-construct",
+          "label": "One Core Construct",
+          "icon": "workflow",
+          "visible": true
+        },
+        {
+          "id": "instructions",
+          "label": "Regulations",
+          "icon": "book",
+          "visible": true
+        },
+        {
+          "id": "directories",
+          "label": "References",
+          "icon": "clipboard",
+          "visible": true
+        }
+      ]
+    },
+    {
+      "id": "modules-group",
+      "label": "Модули",
+      "icon": "puzzle",
+      "items": [
+        {
+          "id": "modules",
+          "label": "Модули",
+          "icon": "puzzle",
+          "visible": true
+        }
+      ]
+    },
+    {
+      "id": "logs",
+      "label": "Журналы",
+      "icon": "journal",
+      "items": [
+        {
+          "id": "operations-log",
+          "label": "Журнал операций",
+          "icon": "journal",
+          "visible": true
+        },
+        {
+          "id": "tasks-history",
+          "label": "История задач",
+          "icon": "clipboard",
+          "visible": true
+        },
+        {
+          "id": "error-registry",
+          "label": "Реестр ошибок",
+          "icon": "alert",
+          "visible": true
+        },
+        {
+          "id": "debug-flow",
+          "label": "Отладчик запросов",
+          "icon": "bug",
+          "visible": true
+        }
+      ]
+    }
+
+  ]
+}
