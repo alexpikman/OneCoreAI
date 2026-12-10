@@ -1460,8 +1460,12 @@ test('global structure configuration exports, imports from a second project copy
     assert.ok(cpuCard);
     cpuCard.title = 'Процессор · portable export';
 
+    const portableChanges = JSON.parse(JSON.stringify({
+      navigation: nextNavigation,
+      layout: nextDashboard,
+    })) as ConfigurationObject;
     const applied = await applyConfigurationDraft(
-      createConfigurationDraft(base, { navigation: nextNavigation, layout: nextDashboard }),
+      createConfigurationDraft(base, portableChanges),
     );
     const navigationPath = path.join(tempStructureConfigDir, 'navigation.json');
     const dashboardPath = path.join(tempStructureConfigDir, 'dashboard.json');
@@ -1478,6 +1482,12 @@ test('global structure configuration exports, imports from a second project copy
     copiedContext.label = 'Контекст · imported copy';
     fs.writeFileSync(path.join(secondStructureDir, 'navigation.json'), `${JSON.stringify(copiedNavigation, null, 2)}\n`, 'utf-8');
 
+    const copiedDashboard = JSON.parse(fs.readFileSync(path.join(secondStructureDir, 'dashboard.json'), 'utf-8')) as DashboardLayoutConfig;
+    const copiedCpuCard = copiedDashboard.cards?.find((card) => card.id === 'cpu');
+    assert.ok(copiedCpuCard);
+    copiedCpuCard.title = 'Процессор · imported copy';
+    fs.writeFileSync(path.join(secondStructureDir, 'dashboard.json'), `${JSON.stringify(copiedDashboard, null, 2)}\n`, 'utf-8');
+
     process.env.ONECORE_APP_ROOT = secondProjectRoot;
     delete process.env.ONECORE_STRUCTURE_CONFIG_DIR;
     const imported = readConfigurationDocument(scope);
@@ -1485,6 +1495,10 @@ test('global structure configuration exports, imports from a second project copy
     assert.equal(
       (imported.config.navigation as NavigationLayoutConfig).groups.find((group) => group.id === 'context')?.label,
       'Контекст · imported copy',
+    );
+    assert.equal(
+      (imported.config.layout as DashboardLayoutConfig).cards?.find((card) => card.id === 'cpu')?.title,
+      'Процессор · imported copy',
     );
     assert.ok(imported.revision > applied.revision);
 
@@ -1496,8 +1510,9 @@ test('global structure configuration exports, imports from a second project copy
 
     fs.writeFileSync(blockerPath, 'not a directory', 'utf-8');
     process.env.ONECORE_STRUCTURE_CONFIG_DIR = path.join(blockerPath, 'structure');
+    const failingChanges = JSON.parse(JSON.stringify({ navigation: failingNavigation })) as ConfigurationObject;
     await assert.rejects(() =>
-      applyConfigurationDraft(createConfigurationDraft(current, { navigation: failingNavigation })),
+      applyConfigurationDraft(createConfigurationDraft(current, failingChanges)),
     );
 
     delete process.env.ONECORE_STRUCTURE_CONFIG_DIR;
@@ -1512,12 +1527,11 @@ test('global structure configuration exports, imports from a second project copy
 
     const latest = readConfigurationDocument(scope);
     if (latest && originalNavigation && originalDashboard) {
-      await applyConfigurationDraft(
-        createConfigurationDraft(latest, {
-          navigation: originalNavigation,
-          layout: originalDashboard,
-        }),
-      );
+      const restoreChanges = JSON.parse(JSON.stringify({
+        navigation: originalNavigation,
+        layout: originalDashboard,
+      })) as ConfigurationObject;
+      await applyConfigurationDraft(createConfigurationDraft(latest, restoreChanges));
     }
 
     if (previousStructureDir === undefined) delete process.env.ONECORE_STRUCTURE_CONFIG_DIR;
