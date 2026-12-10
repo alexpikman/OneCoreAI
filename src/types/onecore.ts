@@ -536,6 +536,12 @@ export interface SubagentProviderSettings {
   providers: FreeProviderProfile[];
 }
 
+export interface TeamRoleSettings {
+  enabled?: boolean;
+  providerId?: string;
+  model?: string;
+}
+
 export interface SubagentRule {
   id: string;
   title: string;
@@ -555,6 +561,7 @@ export interface SubagentConfig {
   providerSelectionByCategory: Record<AiProviderCategory, string>;
   providers: FreeProviderProfile[];
   providerProfilesByRole: Record<string, SubagentProviderSettings>;
+  teamRoleSettings?: Record<string, TeamRoleSettings>;
   autoSummarizeResult: boolean;
   rules?: SubagentRule[];
 }
