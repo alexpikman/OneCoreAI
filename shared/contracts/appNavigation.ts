@@ -146,8 +146,6 @@ export const NAV_GROUPS: NavigationGroup[] = [
           { id: 'sub-engine', label: 'Настройки', icon: 'settings', tab: 'models', section: 'engine-paths' },
           { id: 'sub-llama-launch', label: 'Управление запуском', icon: 'terminal', tab: 'models', section: 'llama-launch' },
           { id: 'sub-paged', label: 'PagedAttention', icon: 'cpu', tab: 'models', section: 'llama-paged-attention' },
-          { id: 'sub-api', label: 'API Console', icon: 'plug', tab: 'models', section: 'llama-openai-api' },
-          { id: 'sub-bench', label: 'Бенчмарк', icon: 'workflow', tab: 'models', section: 'llama-benchmark' },
         ],
       },
       {
@@ -503,7 +501,7 @@ export function isNavigationItemActive(
   if (item.id === 'llama-settings') {
     return (
       (activeTab === 'models' || activeTab === 'settings') &&
-      ['engine-paths', 'llama-launch', 'llama-paged-attention', 'llama-openai-api', 'llama-benchmark'].includes(settingsSection)
+      ['engine-paths', 'llama-launch', 'llama-paged-attention'].includes(settingsSection)
     );
   }
   if (item.id === 'voice-providers') {
