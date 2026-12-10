@@ -1981,6 +1981,10 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
                   ];
                 }),
               ),
+              teamRoleSettings: {
+                ...INITIAL_SUBAGENT_CONFIG.teamRoleSettings,
+                ...(saved.subagentConfig.teamRoleSettings ?? {}),
+              },
             }
           : INITIAL_SUBAGENT_CONFIG,
         executionEnv: saved.executionEnv,
@@ -5748,6 +5752,9 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
         providerProfilesByRole: patch.providerProfilesByRole
           ? { ...state.subagentConfig.providerProfilesByRole, ...patch.providerProfilesByRole }
           : state.subagentConfig.providerProfilesByRole,
+        teamRoleSettings: patch.teamRoleSettings
+          ? { ...state.subagentConfig.teamRoleSettings, ...patch.teamRoleSettings }
+          : state.subagentConfig.teamRoleSettings,
       },
     })),
 
