@@ -159,12 +159,12 @@ The following is the documented state at the time this architecture contract was
 | Area | Current state |
 |---|---|
 | Versioned knowledge documents for roles, procedures, protocols, and architecture | **Implemented** as repository-backed Markdown with frontmatter and an approval-aware Knowledge Manager |
-| Knowledge catalog and approved-document retrieval for project-scoped subagents | **Partial**; read-only knowledge tools are connected, but full orchestration is not |
-| Coordinator / Manager / Dispatcher / specialist workflow | **Planned / partial**; role contracts and procedure documents exist, but full Manager/Dispatcher control flow and validated handoffs are not implemented end-to-end |
-| Configurable agent/model-role profiles and subagent provider settings | **Partial**; existing settings are not yet the unified agent registry described here |
+| Knowledge catalog and approved-document retrieval for project-scoped subagents | **Partial**; approved `procedure.team-execution` triggers are supplied to the primary model, and project chat can invoke bounded team execution when the procedure is approved and permissions/modules allow it. Trigger matching is model-semantic, not a deterministic route engine |
+| Coordinator / Manager / Dispatcher / specialist workflow | **Partial**; bounded Manager → Dispatcher → specialist execution and validated handoffs are available through the explicit team endpoint and the project-chat tool. Manager reconciliation is deterministic, Dispatcher is model-backed, and workers remain sequential with no recursive spawning |
+| Configurable agent/model-role profiles and subagent provider settings | **Partial**; the SUB Agents registry supports per-specialist enablement and provider/model assignment by orchestration role key; legacy provider profiles remain as backward-compatible fallback |
 | Skills UI/catalog | **Partial**; a skills surface exists, but this does not establish complete skill assignment, dependency resolution, and per-turn runtime loading |
 | Project memory and durable memory scopes | **Partial**; project memory concepts and chat-history separation exist, but the full scoped memory service and retrieval policy described here are not established |
-| Unified route registry | **Planned**; current routing logic and knowledge triggers are not yet one editable registry consumed by every execution path |
+| Unified route registry | **Planned**; the approved team procedure is consumed by the primary model on the project-agent chat path, but there is no generic deterministic route registry and direct provider-chat paths remain separate |
 | Single Context Builder for every model invocation | **Planned** |
 | Versioned per-turn context manifest/snapshot and complete provenance | **Planned / partial**; operation and agent journals exist, but they do not yet record the complete effective context contract |
 | Full «Справочники» management environment | **Planned**; navigation destination exists, but the complete registry management experience is not implemented |
