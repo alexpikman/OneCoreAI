@@ -32,12 +32,6 @@
           "visible": true
         },
         {
-          "id": "processes",
-          "label": "Процессы",
-          "icon": "workflow",
-          "visible": true
-        },
-        {
           "id": "files",
           "label": "Файлы",
           "icon": "files",
@@ -258,6 +252,12 @@
           "label": "References",
           "icon": "clipboard",
           "visible": true
+        },
+        {
+          "id": "processes",
+          "label": "Процессы",
+          "icon": "workflow",
+          "visible": true
         }
       ]
     },
@@ -305,6 +305,5 @@
         }
       ]
     }
-
   ]
 }

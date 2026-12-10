@@ -26,7 +26,7 @@ export const SecondaryTabBar: React.FC<SecondaryTabBarProps> = ({
   footer,
   className,
 }) => (
-  <div className={cn('mb-5 min-h-10 shrink-0 border-b border-zinc-200/80 pt-3 dark:border-zinc-800', className)}>
+  <div className={cn('mb-5 min-h-10 shrink-0 border-b border-zinc-200/80 pt-0 dark:border-zinc-800', className)}>
     <div className="flex items-center justify-between gap-3">
       <nav
         aria-label={ariaLabel}
@@ -47,6 +47,7 @@ export const SecondaryTabBar: React.FC<SecondaryTabBarProps> = ({
                   : 'border-transparent text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100',
               )}
             >
+
               {item.icon && (
                 <span
                   className={cn(
