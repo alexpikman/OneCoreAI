@@ -228,6 +228,7 @@ import {
   listConfigurationHistory,
   readConfigurationDocument,
   restoreConfigurationRevision,
+  syncGlobalStructureFromPortableFiles,
 } from './configurationManager';
 import {
   checkRepoSyncDiff,
@@ -348,6 +349,11 @@ export function createApiApp(
     console.error('[ModuleSystem] Failed to initialize module system:', error);
     return undefined;
   });
+  try {
+    syncGlobalStructureFromPortableFiles();
+  } catch (error) {
+    console.error('[StructureConfig] Failed to sync portable structure files:', error);
+  }
   recordAgentEvent({
     category: 'system',
     level: 'info',
@@ -2743,6 +2749,7 @@ export function createApiApp(
         'integrations',
         'knowledge',
         'logs',
+        'modules-group',
       ]);
 
       if (typeof itemId !== 'string' || !itemId.trim()) {

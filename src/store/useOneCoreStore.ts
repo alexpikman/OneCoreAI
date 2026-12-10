@@ -104,6 +104,7 @@ import type {
   SubagentConfig,
   SubagentProviderSettings,
   SystemSectionId,
+  ModulesSectionId,
   TeamExecutionResult,
   TokenBudgetSettings,
   TokenUsageHistoryEntry,
@@ -219,6 +220,7 @@ interface OneCoreStore {
   gatewayPlatform: GatewayPlatform;
   toolsHooksSection: ToolsHooksSectionId;
   systemSection: SystemSectionId;
+  modulesSection: ModulesSectionId;
   occSubPage: OccSubPageId;
   occState: OccWorkspaceState | null;
   occPresentation: OccPresentationConfig;
@@ -415,6 +417,7 @@ interface OneCoreStore {
   setGatewayPlatform: (platform: GatewayPlatform) => void;
   setToolsHooksSection: (section: ToolsHooksSectionId) => void;
   setSystemSection: (section: SystemSectionId) => void;
+  setModulesSection: (section: ModulesSectionId) => void;
   setOccSubPage: (subPage: OccSubPageId) => void;
   setOccState: (occState: OccWorkspaceState | null) => void;
   refreshOccState: () => Promise<void>;
@@ -942,6 +945,7 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
   gatewayPlatform: 'telegram',
   toolsHooksSection: 'all',
   systemSection: 'installation',
+  modulesSection: 'builtin',
   occSubPage: 'player',
   occState: null,
   occPresentation: DEFAULT_OCC_PRESENTATION,
@@ -1735,6 +1739,7 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
   setGatewayPlatform: (platform) => set({ gatewayPlatform: platform }),
   setToolsHooksSection: (section) => set({ toolsHooksSection: section }),
   setSystemSection: (section) => set({ systemSection: section }),
+  setModulesSection: (section) => set({ modulesSection: section }),
   setOccSubPage: (subPage) => set({ occSubPage: subPage }),
   setOccState: (occState) =>
     set((s) => ({

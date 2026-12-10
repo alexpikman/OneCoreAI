@@ -387,30 +387,46 @@ export function validateNavigationLayout(value: unknown): NavigationLayoutValida
 
 const LEGACY_REMOVED_ITEMS = new Set(['permissions', 'error-log', 'agent-history']);
 const LEGACY_GROUP_IDS = new Set(['tools', 'gguf-center']);
-const LEGACY_ITEM_DEFAULT_LABELS: Record<string, { from: string; to: string }> = {
-  voice: { from: 'Голос и модели', to: 'Голос' },
-  'llama-gguf': { from: 'Модели', to: 'Модели GGUF' },
-  'llama-models': { from: 'LLAMASERVER', to: 'Установленные модели' },
+const LEGACY_ITEM_DEFAULT_LABELS: Record<string, readonly { from: string; to: string }[]> = {
+  voice: [{ from: 'Голос и модели', to: 'Голос' }],
+  'llama-gguf': [{ from: 'Модели', to: 'Модели GGUF' }],
+  'llama-models': [{ from: 'LLAMASERVER', to: 'Установленные модели' }],
+  skills: [{ from: 'Библиотека навыков', to: 'Skills' }],
+  instructions: [{ from: 'Регламенты и схемы', to: 'Regulations' }],
+  directories: [{ from: 'Справочники', to: 'References' }],
 };
-const LEGACY_GROUP_DEFAULT_LABELS: Record<string, { from: string; to: string }> = {
-  tools: { from: 'Инструменты', to: 'Интеграции' },
-  'gguf-center': { from: 'Центр GGUF', to: 'Модели' },
-  'ai-agents': { from: 'Агенты OneCore', to: 'Агенты' },
-  knowledge: { from: 'Библиотека знаний', to: 'Знания' },
+const LEGACY_GROUP_DEFAULT_LABELS: Record<string, readonly { from: string; to: string }[]> = {
+  tools: [{ from: 'Инструменты', to: 'Интеграции' }],
+  'gguf-center': [{ from: 'Центр GGUF', to: 'Модели' }],
+  'ai-agents': [{ from: 'Агенты OneCore', to: 'Агенты' }],
+  knowledge: [
+    { from: 'Библиотека знаний', to: 'Система OCAI' },
+    { from: 'Знания', to: 'Система OCAI' },
+  ],
 };
 
+function resolveLabelUpgrade(
+  upgrades: readonly { from: string; to: string }[] | undefined,
+  currentLabel: string,
+): string {
+  if (!upgrades) return currentLabel;
+  const matched = upgrades.find((entry) => entry.from === currentLabel);
+  return matched ? matched.to : currentLabel;
+}
+
 export function migrateNavigationLayout(value: unknown): unknown {
-  if (!isRecord(value) || !hasOnlyKeys(value, ['schemaVersion', 'groups'])) return value;
+  if (!isRecord(value) || !hasOnlyKeys(value, ['schemaVersion', 'groups', 'pageBlocks'])) return value;
   if (value.schemaVersion !== NAVIGATION_LAYOUT_SCHEMA_VERSION) return value;
-  if (!Array.isArray(value.groups) || value.groups.length < 1 || value.groups.length > 20) return value;
+  if (!Array.isArray(value.groups) || value.groups.length < 1 || value.groups.length > 30) return value;
 
   const groupIds = new Set<string>();
   const itemIds = new Set<string>();
+  let hasOutdatedDefaultLabel = false;
 
   for (const rawGroup of value.groups) {
     if (
       !isRecord(rawGroup) ||
-      !hasOnlyKeys(rawGroup, ['id', 'label', 'icon', 'items']) ||
+      !hasOnlyKeys(rawGroup, ['id', 'label', 'icon', 'kind', 'visible', 'description', 'subsections', 'items']) ||
       typeof rawGroup.id !== 'string' ||
       !SAFE_ID.test(rawGroup.id) ||
       typeof rawGroup.label !== 'string' ||
@@ -426,10 +442,14 @@ export function migrateNavigationLayout(value: unknown): unknown {
     if (groupIds.has(rawGroup.id)) return value;
     groupIds.add(rawGroup.id);
 
+    if (resolveLabelUpgrade(LEGACY_GROUP_DEFAULT_LABELS[rawGroup.id], rawGroup.label) !== rawGroup.label) {
+      hasOutdatedDefaultLabel = true;
+    }
+
     for (const rawItem of rawGroup.items) {
       if (
         !isRecord(rawItem) ||
-        !hasOnlyKeys(rawItem, ['id', 'label', 'icon', 'visible']) ||
+        !hasOnlyKeys(rawItem, ['id', 'label', 'icon', 'visible', 'kind', 'subsectionId', 'customPage']) ||
         typeof rawItem.id !== 'string' ||
         typeof rawItem.label !== 'string' ||
         !rawItem.label.trim() ||
@@ -441,11 +461,15 @@ export function migrateNavigationLayout(value: unknown): unknown {
       ) {
         return value;
       }
-      if (!NAVIGATION_BINDINGS.has(rawItem.id) && !LEGACY_REMOVED_ITEMS.has(rawItem.id)) {
+      if (rawItem.kind !== 'custom' && !NAVIGATION_BINDINGS.has(rawItem.id) && !LEGACY_REMOVED_ITEMS.has(rawItem.id)) {
         return value;
       }
       if (itemIds.has(rawItem.id)) return value;
       itemIds.add(rawItem.id);
+
+      if (resolveLabelUpgrade(LEGACY_ITEM_DEFAULT_LABELS[rawItem.id], rawItem.label) !== rawItem.label) {
+        hasOutdatedDefaultLabel = true;
+      }
     }
   }
 
@@ -455,11 +479,15 @@ export function migrateNavigationLayout(value: unknown): unknown {
     !itemIds.has('voice-providers') ||
     !itemIds.has('voice-models') ||
     !itemIds.has('one-core-construct') ||
-    !itemIds.has('error-registry');
+    !itemIds.has('error-registry') ||
+    !itemIds.has('modules') ||
+    !groupIds.has('modules-group') ||
+    hasOutdatedDefaultLabel;
 
   if (!hasLegacySignature) return value;
 
-  const inputGroups = (value as unknown as NavigationLayoutConfig).groups;
+  const inputLayout = value as unknown as NavigationLayoutConfig;
+  const inputGroups = inputLayout.groups;
   const legacyVoiceItem = inputGroups.flatMap((g) => g.items).find((i) => i.id === 'voice');
   const voiceVisible = legacyVoiceItem?.visible ?? true;
 
@@ -476,22 +504,14 @@ export function migrateNavigationLayout(value: unknown): unknown {
       : rawGroup.id === 'tools' && !hasCanonicalIntegrationsGroup
         ? 'integrations'
         : rawGroup.id;
-    const defaultLabelUpgrade = LEGACY_GROUP_DEFAULT_LABELS[rawGroup.id];
-    const nextGroupLabel =
-      defaultLabelUpgrade && rawGroup.label === defaultLabelUpgrade.from
-        ? defaultLabelUpgrade.to
-        : rawGroup.label;
+    const nextGroupLabel = resolveLabelUpgrade(LEGACY_GROUP_DEFAULT_LABELS[rawGroup.id], rawGroup.label);
 
     const keptItems: NavigationLayoutItem[] = [];
     for (const rawItem of rawGroup.items) {
       if (LEGACY_REMOVED_ITEMS.has(rawItem.id)) continue;
-      const itemLabelUpgrade = LEGACY_ITEM_DEFAULT_LABELS[rawItem.id];
       const normalizedItem: NavigationLayoutItem = {
         ...rawItem,
-        label:
-          itemLabelUpgrade && rawItem.label === itemLabelUpgrade.from
-            ? itemLabelUpgrade.to
-            : rawItem.label,
+        label: resolveLabelUpgrade(LEGACY_ITEM_DEFAULT_LABELS[rawItem.id], rawItem.label),
       };
       if (rawGroup.id === 'tools' && ['terminal', 'browser', 'notes'].includes(rawItem.id)) {
         extractedToolItems.push(normalizedItem);
@@ -524,6 +544,10 @@ export function migrateNavigationLayout(value: unknown): unknown {
         id: nextGroupId,
         label: nextGroupLabel,
         icon: nextGroupIcon,
+        ...(rawGroup.kind ? { kind: rawGroup.kind } : {}),
+        ...(rawGroup.visible !== undefined ? { visible: rawGroup.visible } : {}),
+        ...(rawGroup.description ? { description: rawGroup.description } : {}),
+        ...(rawGroup.subsections ? { subsections: rawGroup.subsections } : {}),
         items: keptItems,
       });
     }
@@ -603,7 +627,7 @@ export function migrateNavigationLayout(value: unknown): unknown {
 
   const legacyDefaultOrder = [
     'chat-group', 'context', 'tools', 'providers-group', 'gguf-center',
-    'ai-agents', 'settings', 'integrations', 'knowledge', 'logs',
+    'ai-agents', 'settings', 'integrations', 'knowledge', 'logs', 'modules-group',
   ];
   const legacyGroupOrder = inputGroups.map((group) => group.id);
   const preservesStandardOrder = legacyGroupOrder.every((id) => legacyDefaultOrder.includes(id)) &&
@@ -617,6 +641,7 @@ export function migrateNavigationLayout(value: unknown): unknown {
   return {
     schemaVersion: NAVIGATION_LAYOUT_SCHEMA_VERSION,
     groups,
+    ...(inputLayout.pageBlocks ? { pageBlocks: inputLayout.pageBlocks } : {}),
   };
 }
 

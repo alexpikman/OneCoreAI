@@ -27,6 +27,7 @@ export type AppTab =
   | 'security'
   | 'debug-flow'
   | 'one-core-construct'
+  | 'modules'
   | 'custom-page';
 
 export type AiProviderCategory = 'local' | 'cloud' | 'compatible' | 'llama-server';
@@ -58,10 +59,11 @@ export type SettingsSectionId =
   | 'voice-providers'
   | 'voice-models';
 
-export type SystemSectionId = 'installation' | 'ai-config' | 'tokens' | 'modules';
+export type SystemSectionId = 'installation' | 'ai-config' | 'tokens';
+export type ModulesSectionId = 'builtin' | 'external' | 'connected';
 export type ErrorRegistrySectionId = 'errors' | 'tasks';
 export type GeneralAgentTabId = 'permissions' | 'directives' | 'instructions' | 'roles' | 'tools';
-export type SubAgentsTabId = 'delegation' | 'team-execution' | 'registry';
+export type SubAgentsTabId = 'delegation' | 'team-execution' | 'registry' | 'settings';
 export type AgentTeamSectionId =
   | 'roles'
   | 'permissions'
@@ -83,8 +85,8 @@ export type AgentTeamFocusId =
   | 'control';
 export type GgufHubTabId = 'search' | 'library' | 'import';
 export type LlamaModelsSectionId = 'installed' | 'launch';
-export type SkillsSectionId = 'catalog' | 'check' | 'connect' | 'view';
-export type InstructionsSectionId = 'catalog' | 'view' | 'edit' | 'schemas' | 'references';
+export type SkillsSectionId = 'catalog';
+export type InstructionsSectionId = 'catalog' | 'schemas';
 export type IntelligenceSectionId =
   | 'all'
   | 'fundament'
@@ -95,7 +97,7 @@ export type IntelligenceSectionId =
   | 'runtime'
   | 'implementation'
   | 'sources';
-export type DirectoriesSectionId = 'data' | 'terms' | 'constants' | 'search';
+export type DirectoriesSectionId = 'data';
 export type ProjectsSectionId = 'list' | 'allowed-tools';
 export type ToolsHooksSectionId = 'all' | 'tools' | 'hooks';
 export type OccSubPageId = 'player' | 'constructor' | 'explorer' | 'diagnostics' | 'modules';

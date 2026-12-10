@@ -78,6 +78,8 @@ export const AppNavigation: React.FC = () => {
     setToolsHooksSection,
     systemSection,
     setSystemSection,
+    modulesSection,
+    setModulesSection,
     occSubPage,
     setOccSubPage,
     errorRegistrySection,
@@ -204,6 +206,9 @@ export const AppNavigation: React.FC = () => {
     if (item.tab === 'system') {
       setSystemSection('installation');
     }
+    if (item.modulesSection) {
+      setModulesSection(item.modulesSection);
+    }
     setActiveNavSubItemId(item.id === 'intelligence-library' ? null : item.subItems?.[0]?.id ?? null);
     setActiveTab(item.tab);
     if (typeof window !== 'undefined' && window.innerWidth < 1024) setMobileExpanded(false);
@@ -231,6 +236,7 @@ export const AppNavigation: React.FC = () => {
     if (sub.gatewayPlatform) setGatewayPlatform(sub.gatewayPlatform);
     if (sub.toolsHooksSection) setToolsHooksSection(sub.toolsHooksSection);
     if (sub.systemSection) setSystemSection(sub.systemSection);
+    if (sub.modulesSection) setModulesSection(sub.modulesSection);
     if (sub.occSubPage) setOccSubPage(sub.occSubPage);
     if (sub.errorRegistrySection) {
       setErrorRegistrySection(sub.errorRegistrySection);
@@ -673,6 +679,7 @@ export const AppNavigation: React.FC = () => {
         directoriesSection={directoriesSection}
         gatewayPlatform={gatewayPlatform}
         systemSection={systemSection}
+        modulesSection={modulesSection}
         occSubPage={occSubPage}
         errorRegistrySection={errorRegistrySection}
       />

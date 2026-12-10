@@ -23,6 +23,7 @@ import {
 } from '../../../shared/contracts/componentRegistry';
 import {
   createDefaultDashboardCards,
+  createDefaultDashboardLayout,
   validateDashboardLayout,
   type DashboardCardLayout,
   type DashboardLayoutConfig,
@@ -126,20 +127,6 @@ const DASHBOARD_BUILTIN_BLOCK_BY_SECTION: Record<string, string> = {
   'dashboard-activity': 'block.work-activity',
   'dashboard-issues': 'block.attention-issues',
 };
-
-function createDefaultDashboardLayout(): DashboardLayoutConfig {
-  return {
-    schemaVersion: 1,
-    grid: { columns: 12, rows: 4, gap: 3 },
-    elements: [
-      { id: 'dashboard-system', title: 'Состояние системы', column: 1, row: 1, columnSpan: 12, rowSpan: 1 },
-      { id: 'dashboard-ai', title: 'AI-инфраструктура', column: 1, row: 2, columnSpan: 12, rowSpan: 1 },
-      { id: 'dashboard-activity', title: 'Рабочая активность', column: 1, row: 3, columnSpan: 12, rowSpan: 1 },
-      { id: 'dashboard-issues', title: 'Требует внимания', column: 1, row: 4, columnSpan: 12, rowSpan: 1 },
-    ],
-    cards: createDefaultDashboardCards(),
-  };
-}
 
 function normalizeDashboardLayout(raw: unknown): DashboardLayoutConfig {
   if (raw && validateDashboardLayout(raw).valid) {

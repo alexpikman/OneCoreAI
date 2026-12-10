@@ -27,11 +27,15 @@ interface PageHeaderProps {
   showSubNavigation?: boolean;
 }
 
+interface HeaderTitleParts {
+  groupLabel: string;
+  itemLabel: string;
+  itemIcon: string;
+}
+
 function replaceHeaderHeading(
   children: React.ReactNode,
-  title: string,
-  groupIcon: string,
-  itemIcon: string,
+  parts: HeaderTitleParts,
   style: { color: string; size: 'sm' | 'md' | 'lg'; textTransform: 'uppercase' | 'capitalize' | 'none' },
 ): React.ReactNode {
   const fontSize = style.size === 'sm' ? '16px' : style.size === 'lg' ? '24px' : '20px';
@@ -42,14 +46,14 @@ function replaceHeaderHeading(
         className: [child.props.className, 'flex items-center gap-2'].filter(Boolean).join(' '),
         style: { ...child.props.style, color: style.color || undefined, fontSize, textTransform: style.textTransform },
       }, <>
-        <NavTablerIcon name={groupIcon} className="h-4 w-4 shrink-0" />
+        <span className="truncate">{parts.groupLabel}</span>
         <span className="opacity-60">|</span>
-        <NavTablerIcon name={itemIcon} className="h-4 w-4 shrink-0" />
-        <span className="truncate">{title}</span>
+        <NavTablerIcon name={parts.itemIcon} className="h-4 w-4 shrink-0" />
+        <span className="truncate">{parts.itemLabel}</span>
       </>);
     }
     if (!('children' in child.props)) return child;
-    return React.cloneElement(child, undefined, replaceHeaderHeading(child.props.children, title, groupIcon, itemIcon, style));
+    return React.cloneElement(child, undefined, replaceHeaderHeading(child.props.children, parts, style));
   });
 }
 
@@ -94,11 +98,16 @@ export const PageHeader: React.FC<PageHeaderProps> = ({ children, actions = [], 
       activeCustomPageId,
     ),
   );
-  const navigationTitle = activeGroup && activeItem
-    ? `${activeGroup.label} | ${activeItem.label}`
-    : null;
-  const headerChildren = navigationTitle
-    ? replaceHeaderHeading(children, navigationTitle, activeGroup?.icon ?? 'settings', activeItem?.icon ?? 'settings', pageHeaderStyle)
+  const headerChildren = activeGroup && activeItem
+    ? replaceHeaderHeading(
+        children,
+        {
+          groupLabel: activeGroup.label,
+          itemLabel: activeItem.label,
+          itemIcon: activeItem.icon || 'settings',
+        },
+        pageHeaderStyle,
+      )
     : children;
   const pageSurface = getUiTokens(uiStyle).pageSurface;
 

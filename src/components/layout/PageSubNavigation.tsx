@@ -21,6 +21,7 @@ export const PageSubNavigation: React.FC = () => {
     toolsHooksSection,
     setToolsHooksSection,
     setSystemSection,
+    setModulesSection,
     ggufHubTab,
     setGgufHubTab,
     setLlamaModelsSection,
@@ -118,6 +119,7 @@ export const PageSubNavigation: React.FC = () => {
             setIntelligenceSection('all');
           }
           if (item.tab === 'system') setSystemSection('installation');
+          if (item.modulesSection) setModulesSection(item.modulesSection);
           if (item.tab === 'tools-hooks') setToolsHooksSection(item.toolsHooksSection ?? 'hooks');
           if (item.id === 'github' || item.id === 'remote-connection') setSshGithubSection('github');
           if (item.id === 'ssh') setSshGithubSection('ssh-keys');

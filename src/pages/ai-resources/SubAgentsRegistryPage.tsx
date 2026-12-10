@@ -1,6 +1,7 @@
-import React, { useEffect, useMemo, useState } from 'react';
-import { AlertCircle, BookOpen, Loader2, Search, ShieldCheck, Users } from 'lucide-react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { BookOpen, ShieldCheck, Users } from 'lucide-react';
 import { MarkdownLite } from '../../components/agent/MarkdownLite';
+import { UniversalListStateView, UniversalListToolbar } from '../../components/shared/UniversalList';
 import { apiFetch } from '../../utils/apiFetch';
 
 type KnowledgeDocument = {
@@ -53,42 +54,43 @@ function getDocumentBody(content: string): string {
 export const SubAgentsRegistryPage: React.FC = () => {
   const [roles, setRoles] = useState<BuiltInRole[]>([]);
   const [searchQuery, setSearchQuery] = useState('');
+  const [runtimeKindFilter, setRuntimeKindFilter] = useState<'all' | BuiltInRole['runtimeKind']>('all');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
+  const loadRegistry = useCallback(async (signal?: AbortSignal) => {
+    try {
+      setLoading(true);
+      setError(null);
+      const response = await apiFetch('/api/agents/registry', {
+        signal,
+        headers: { Accept: 'application/json' },
+      });
+      const data = (await response.json()) as RegistryResponse;
+      if (!response.ok || !data.ok || !Array.isArray(data.roles)) {
+        throw new Error(data.error || `Не удалось загрузить реестр (HTTP ${response.status}).`);
+      }
+      setRoles(data.roles);
+    } catch (loadError) {
+      if (signal?.aborted) return;
+      setError(loadError instanceof Error ? loadError.message : 'Не удалось загрузить реестр субагентов.');
+    } finally {
+      if (!signal?.aborted) setLoading(false);
+    }
+  }, []);
+
   useEffect(() => {
     const controller = new AbortController();
-
-    const loadRegistry = async () => {
-      try {
-        setLoading(true);
-        setError(null);
-        const response = await apiFetch('/api/agents/registry', {
-          signal: controller.signal,
-          headers: { Accept: 'application/json' },
-        });
-        const data = (await response.json()) as RegistryResponse;
-        if (!response.ok || !data.ok || !Array.isArray(data.roles)) {
-          throw new Error(data.error || `Не удалось загрузить реестр (HTTP ${response.status}).`);
-        }
-        setRoles(data.roles);
-      } catch (loadError) {
-        if (controller.signal.aborted) return;
-        setError(loadError instanceof Error ? loadError.message : 'Не удалось загрузить реестр субагентов.');
-      } finally {
-        if (!controller.signal.aborted) setLoading(false);
-      }
-    };
-
-    void loadRegistry();
+    void loadRegistry(controller.signal);
     return () => controller.abort();
-  }, []);
+  }, [loadRegistry]);
 
   const filteredRoles = useMemo(() => {
     const query = searchQuery.trim().toLowerCase();
-    if (!query) return roles;
-    return roles.filter((role) =>
-      [
+    return roles.filter((role) => {
+      if (runtimeKindFilter !== 'all' && role.runtimeKind !== runtimeKindFilter) return false;
+      if (!query) return true;
+      return [
         role.roleKey,
         role.title,
         role.knowledgeDocId,
@@ -98,9 +100,9 @@ export const SubAgentsRegistryPage: React.FC = () => {
       ]
         .join(' ')
         .toLowerCase()
-        .includes(query),
-    );
-  }, [roles, searchQuery]);
+        .includes(query);
+    });
+  }, [roles, searchQuery, runtimeKindFilter]);
 
   return (
     <section className="space-y-4">
@@ -120,38 +122,39 @@ export const SubAgentsRegistryPage: React.FC = () => {
         </div>
       </div>
 
-      <div className="relative">
-        <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-zinc-400" />
-        <input
-          value={searchQuery}
-          onChange={(event) => setSearchQuery(event.target.value)}
-          placeholder="Поиск по ролям, документам и возможностям…"
-          aria-label="Поиск по реестру субагентов"
-          className="h-9 w-full rounded-lg border border-zinc-200 bg-white pl-9 pr-3 text-xs text-zinc-900 outline-none focus:border-blue-400 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-100 dark:focus:border-blue-500"
-        />
-      </div>
+      <UniversalListToolbar
+        searchValue={searchQuery}
+        onSearchChange={setSearchQuery}
+        searchPlaceholder="Поиск по ролям, документам и возможностям…"
+        searchAriaLabel="Поиск по реестру субагентов"
+        filters={[
+          {
+            id: 'subagents-runtime-kind-filter',
+            ariaLabel: 'Тип контракта роли',
+            value: runtimeKindFilter,
+            onChange: (value) => setRuntimeKindFilter(value as 'all' | BuiltInRole['runtimeKind']),
+            options: [
+              { value: 'all', label: 'Все типы' },
+              ...Object.entries(RUNTIME_KIND_LABELS).map(([value, label]) => ({ value, label })),
+            ],
+          },
+        ]}
+      />
 
-      {loading && (
-        <div className="flex items-center gap-2 rounded-lg border border-zinc-200 bg-white px-3 py-4 text-xs text-zinc-500 dark:border-zinc-800 dark:bg-[#111114] dark:text-zinc-400">
-          <Loader2 className="h-4 w-4 animate-spin" />
-          Загрузка runtime-контрактов и документов…
-        </div>
-      )}
-
-      {error && (
-        <div role="alert" className="flex items-start gap-2 rounded-lg border border-rose-300 bg-rose-50 px-3 py-2 text-xs text-rose-700 dark:border-rose-900 dark:bg-rose-950/30 dark:text-rose-300">
-          <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
-          <span>{error}</span>
-        </div>
-      )}
-
-      {!loading && !error && filteredRoles.length === 0 && (
-        <div className="rounded-lg border border-dashed border-zinc-300 px-4 py-8 text-center text-xs text-zinc-500 dark:border-zinc-700 dark:text-zinc-400">
-          По заданному запросу роли не найдены.
-        </div>
-      )}
-
-      {!loading && !error && (
+      <UniversalListStateView
+        loading={loading}
+        loadingText="Загрузка runtime-контрактов и документов…"
+        error={error}
+        onRetry={() => void loadRegistry()}
+        totalCount={roles.length}
+        filteredCount={filteredRoles.length}
+        hasSearch={Boolean(searchQuery.trim())}
+        hasActiveFilters={runtimeKindFilter !== 'all'}
+        emptyIcon={<Users className="h-8 w-8 text-zinc-400" />}
+        emptyTitle="Контракты ролей не найдены"
+        onResetSearch={() => setSearchQuery('')}
+        onResetFilters={() => setRuntimeKindFilter('all')}
+      >
         <div className="space-y-3">
           {filteredRoles.map((role) => {
             const document = role.knowledgeDocument;
@@ -227,7 +230,7 @@ export const SubAgentsRegistryPage: React.FC = () => {
             );
           })}
         </div>
-      )}
+      </UniversalListStateView>
     </section>
   );
 };

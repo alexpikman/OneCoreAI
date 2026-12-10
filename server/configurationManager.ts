@@ -1,10 +1,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
-import { ensureOneCoreDirs, getDesignerConfigurationsDir } from './paths';
-import { migrateNavigationLayout, validateNavigationLayout } from '../shared/contracts/navigationLayout';
+import { ensureOneCoreDirs, getDesignerConfigurationsDir, getStructureConfigDir } from './paths';
+import { createDefaultNavigationLayout, migrateNavigationLayout, validateNavigationLayout } from '../shared/contracts/navigationLayout';
 import { validateAppearanceTokens } from '../shared/contracts/appearanceTokens';
-import { validateDashboardLayout } from '../shared/contracts/dashboardLayout';
+import { createDefaultDashboardLayout, validateDashboardLayout } from '../shared/contracts/dashboardLayout';
 import {
   analyzeConfigurationDraft,
   createConfigurationDocument,
@@ -171,7 +171,178 @@ function saveRevision(document: ConfigurationDocument, paths: ReturnType<typeof 
   writeAtomicJson(paths.current, document);
 }
 
+interface StructureSyncMeta {
+  navigationHash?: string;
+  dashboardHash?: string;
+}
+
+function hashText(value: string): string {
+  return createHash('sha256').update(value, 'utf-8').digest('hex');
+}
+
+function readStructureSyncMeta(): StructureSyncMeta {
+  const metaPath = path.join(getDesignerConfigurationsDir(), 'structure-sync-meta.json');
+  if (!fs.existsSync(metaPath)) return {};
+  try {
+    const parsed = JSON.parse(fs.readFileSync(metaPath, 'utf-8')) as StructureSyncMeta;
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeStructureSyncMeta(meta: StructureSyncMeta): void {
+  const metaPath = path.join(getDesignerConfigurationsDir(), 'structure-sync-meta.json');
+  writeAtomicJson(metaPath, meta);
+}
+
+function writePortableJsonFile(filePath: string, value: unknown): string {
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  const serialized = `${JSON.stringify(value, null, 2)}\n`;
+  const tempPath = `${filePath}.${randomUUID()}.tmp`;
+  try {
+    fs.writeFileSync(tempPath, serialized, { encoding: 'utf-8', mode: 0o644, flag: 'wx' });
+    fs.renameSync(tempPath, filePath);
+  } finally {
+    if (fs.existsSync(tempPath)) fs.rmSync(tempPath, { force: true });
+  }
+  return hashText(serialized);
+}
+
+function exportPortableStructureFiles(config: ConfigurationObject): void {
+  const structureDir = getStructureConfigDir();
+  if (!structureDir) return;
+  const currentMeta = readStructureSyncMeta();
+  const nextMeta: StructureSyncMeta = { ...currentMeta };
+  if (config.navigation !== undefined) {
+    nextMeta.navigationHash = writePortableJsonFile(
+      path.join(structureDir, 'navigation.json'),
+      config.navigation,
+    );
+  }
+  if (config.layout !== undefined) {
+    nextMeta.dashboardHash = writePortableJsonFile(
+      path.join(structureDir, 'dashboard.json'),
+      config.layout,
+    );
+  }
+  writeStructureSyncMeta(nextMeta);
+}
+
+export function syncGlobalStructureFromPortableFiles(): ConfigurationDocument | null {
+  const globalScope: ConfigurationScope = { type: 'global' };
+  const paths = storagePaths(globalScope);
+  let current = readDocument(paths.current, globalScope);
+
+  const structureDir = getStructureConfigDir();
+  if (!structureDir) return current;
+
+  const navigationPath = path.join(structureDir, 'navigation.json');
+  const dashboardPath = path.join(structureDir, 'dashboard.json');
+  const meta = readStructureSyncMeta();
+  const nextMeta: StructureSyncMeta = { ...meta };
+  let metaDirty = false;
+  let configDirty = false;
+
+  const nextConfig: ConfigurationObject = current ? { ...current.config } : {};
+
+  if (fs.existsSync(navigationPath)) {
+    const rawNavText = fs.readFileSync(navigationPath, 'utf-8');
+    const rawNavHash = hashText(rawNavText);
+    const changed = meta.navigationHash !== rawNavHash || nextConfig.navigation === undefined;
+    if (changed) {
+      let parsedNav: unknown;
+      try {
+        parsedNav = JSON.parse(rawNavText);
+      } catch (err) {
+        throw new Error(
+          `Файл ${navigationPath} содержит некорректный JSON: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+      const migratedNav = migrateNavigationLayout(parsedNav);
+      const navValidation = validateNavigationLayout(migratedNav);
+      if (!navValidation.valid) {
+        throw new Error(
+          `Файл ${navigationPath} не прошёл валидацию: ${navValidation.diagnostics.map((d) => d.message).join('; ')}`,
+        );
+      }
+      const normalizedNav = migratedNav as ConfigurationObject['navigation'];
+      if (JSON.stringify(nextConfig.navigation) !== JSON.stringify(normalizedNav)) {
+        nextConfig.navigation = normalizedNav;
+        configDirty = true;
+      }
+      if (JSON.stringify(parsedNav) !== JSON.stringify(normalizedNav)) {
+        nextMeta.navigationHash = writePortableJsonFile(navigationPath, normalizedNav);
+      } else {
+        nextMeta.navigationHash = rawNavHash;
+      }
+      metaDirty = true;
+    }
+  } else {
+    const fallbackNav = (nextConfig.navigation ?? createDefaultNavigationLayout()) as NonNullable<ConfigurationObject['navigation']>;
+    nextMeta.navigationHash = writePortableJsonFile(navigationPath, fallbackNav);
+    metaDirty = true;
+    if (nextConfig.navigation === undefined) {
+      nextConfig.navigation = fallbackNav;
+      configDirty = true;
+    }
+  }
+
+  if (fs.existsSync(dashboardPath)) {
+    const rawDashText = fs.readFileSync(dashboardPath, 'utf-8');
+    const rawDashHash = hashText(rawDashText);
+    const changed = meta.dashboardHash !== rawDashHash || nextConfig.layout === undefined;
+    if (changed) {
+      let parsedDash: unknown;
+      try {
+        parsedDash = JSON.parse(rawDashText);
+      } catch (err) {
+        throw new Error(
+          `Файл ${dashboardPath} содержит некорректный JSON: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+      const dashValidation = validateDashboardLayout(parsedDash);
+      if (!dashValidation.valid) {
+        throw new Error(
+          `Файл ${dashboardPath} не прошёл валидацию: ${dashValidation.diagnostics.join('; ')}`,
+        );
+      }
+      const validDash = parsedDash as ConfigurationObject['layout'];
+      if (JSON.stringify(nextConfig.layout) !== JSON.stringify(validDash)) {
+        nextConfig.layout = validDash;
+        configDirty = true;
+      }
+      nextMeta.dashboardHash = rawDashHash;
+      metaDirty = true;
+    }
+  } else {
+    const fallbackDash = (nextConfig.layout ?? createDefaultDashboardLayout()) as unknown as NonNullable<ConfigurationObject['layout']>;
+    nextMeta.dashboardHash = writePortableJsonFile(dashboardPath, fallbackDash);
+    metaDirty = true;
+    if (nextConfig.layout === undefined) {
+      nextConfig.layout = fallbackDash;
+      configDirty = true;
+    }
+  }
+
+  if (configDirty || !current) {
+    const nextRevision = (current?.revision ?? 0) + 1;
+    const saved = createConfigurationDocument(globalScope, nextConfig, nextRevision);
+    saveRevision(saved, paths);
+    current = saved;
+  }
+
+  if (metaDirty) {
+    writeStructureSyncMeta(nextMeta);
+  }
+
+  return current;
+}
+
 export function readConfigurationDocument(scope: ConfigurationScope): ConfigurationDocument | null {
+  if (scope.type === 'global') {
+    return syncGlobalStructureFromPortableFiles();
+  }
   return readDocument(storagePaths(scope).current, scope);
 }
 
@@ -211,6 +382,9 @@ export async function applyConfigurationDraft(
       currentRevision + 1,
     );
     saveRevision(next, paths);
+    if (draft.scope.type === 'global') {
+      exportPortableStructureFiles(next.config);
+    }
     return next;
   });
 }
@@ -278,6 +452,9 @@ export async function restoreConfigurationRevision(
       expectedCurrentRevision + 1,
     );
     saveRevision(restored, paths);
+    if (scope.type === 'global') {
+      exportPortableStructureFiles(restored.config);
+    }
     return restored;
   });
 }

@@ -4,6 +4,7 @@ import type {
   AppTab,
   GgufHubTabId,
   LlamaModelsSectionId,
+  ModulesSectionId,
   ProjectsSectionId,
   SettingsSectionId,
   SshGithubSectionId,
@@ -42,6 +43,7 @@ export interface BuiltinNavigationBinding {
     llamaModelsSection?: LlamaModelsSectionId;
     projectsSection?: ProjectsSectionId;
     toolsHooksSection?: ToolsHooksSectionId;
+    modulesSection?: ModulesSectionId;
   };
   supportsGroupMove: true;
   supportsItemReorder: true;
@@ -92,6 +94,7 @@ const NAVIGATION_COMPONENT_IDS: Record<string, string> = {
   'tasks-history': 'page.tasks-history',
   'error-registry': 'page.error-registry',
   'debug-flow': 'page.debug-flow',
+  modules: 'page.modules',
 };
 
 export const BUILTIN_NAVIGATION_ICON_IDS: readonly string[] = Array.from(new Set(
@@ -123,10 +126,10 @@ export const BUILTIN_COMPONENT_REGISTRY: readonly BuiltinPageComponent[] = [
   { id: 'page.agent-roles', kind: 'page', label: 'General Agent', renderer: 'AgentTeamPage', category: 'agents', variant: 'initialSection:general', protected: false, constraints: ['settings-section:roles-pipeline'], supportsNavigationPlacement: true, supportsPageBlockReorder: false },
   { id: 'page.subagents-delegation', kind: 'page', label: 'SUB Agents', renderer: 'SubAgentsPage', category: 'agents', variant: 'initialSection:subagents', protected: false, constraints: ['settings-section:subagents-delegation'], supportsNavigationPlacement: true, supportsPageBlockReorder: false },
   { id: 'page.one-core-construct', kind: 'page', label: 'One Core Construct', renderer: 'OneCoreConstructPage', category: 'agents', protected: false, constraints: [], supportsNavigationPlacement: true, supportsPageBlockReorder: false },
-  { id: 'page.skills', kind: 'page', label: 'Библиотека навыков', renderer: 'SkillsDirectoryPage', category: 'knowledge', protected: false, constraints: [], supportsNavigationPlacement: true, supportsPageBlockReorder: false },
-  { id: 'page.instructions', kind: 'page', label: 'Регламенты и схемы', renderer: 'InstructionsCatalogPage', category: 'knowledge', variant: 'defaultTab:knowledge', protected: false, constraints: ['settings-section:knowledge'], supportsNavigationPlacement: true, supportsPageBlockReorder: false },
+  { id: 'page.skills', kind: 'page', label: 'Skills', renderer: 'SkillsDirectoryPage', category: 'knowledge', protected: false, constraints: [], supportsNavigationPlacement: true, supportsPageBlockReorder: false },
+  { id: 'page.instructions', kind: 'page', label: 'Regulations', renderer: 'InstructionsCatalogPage', category: 'knowledge', variant: 'defaultTab:knowledge', protected: false, constraints: ['settings-section:knowledge'], supportsNavigationPlacement: true, supportsPageBlockReorder: false },
   { id: 'page.intelligence-library', kind: 'page', label: 'Intelligence Library', renderer: 'IntelligenceLibraryPage', category: 'knowledge', protected: false, constraints: ['settings-section:intelligence-library'], supportsNavigationPlacement: true, supportsPageBlockReorder: false },
-  { id: 'page.directories', kind: 'page', label: 'Справочники', renderer: 'DirectoriesPage', category: 'knowledge', protected: false, constraints: [], supportsNavigationPlacement: true, supportsPageBlockReorder: false },
+  { id: 'page.directories', kind: 'page', label: 'References', renderer: 'DirectoriesPage', category: 'knowledge', protected: false, constraints: [], supportsNavigationPlacement: true, supportsPageBlockReorder: false },
   { id: 'page.remote-connection', kind: 'page', label: 'Remote connection', renderer: 'SshGithubPage', category: 'integrations', protected: false, constraints: ['settings-section:ssh-github'], supportsNavigationPlacement: true, supportsPageBlockReorder: false },
   { id: 'page.github', kind: 'page', label: 'GitHub', renderer: 'SshGithubPage', category: 'integrations', variant: 'sshGithubSection:github', protected: false, constraints: ['requires-ssh-github-section-state'], supportsNavigationPlacement: true, supportsPageBlockReorder: false },
   { id: 'page.ssh', kind: 'page', label: 'SSH', renderer: 'SshGithubPage', category: 'integrations', variant: 'sshGithubSection:ssh-keys', protected: false, constraints: ['requires-ssh-github-section-state'], supportsNavigationPlacement: true, supportsPageBlockReorder: false },
@@ -137,13 +140,14 @@ export const BUILTIN_COMPONENT_REGISTRY: readonly BuiltinPageComponent[] = [
   { id: 'page.interface', kind: 'page', label: 'Интерфейс', renderer: 'InterfaceSettingsPage', category: 'settings', protected: false, constraints: ['settings-section:ui-chat'], supportsNavigationPlacement: true, supportsPageBlockReorder: false },
   { id: 'page.voice', kind: 'page', label: 'Голос', renderer: 'VoiceSettingsPage', category: 'settings', variant: 'view:settings', protected: false, constraints: ['settings-section:voice'], supportsNavigationPlacement: true, supportsPageBlockReorder: false },
   { id: 'page.security', kind: 'page', label: 'Безопасность', renderer: 'SecurityPage', category: 'settings', protected: false, constraints: [], supportsNavigationPlacement: true, supportsPageBlockReorder: false },
-  { id: 'page.system', kind: 'page', label: 'Система', renderer: 'SystemPage', category: 'settings', protected: true, protectedReason: 'Составная страница с вложенными системными представлениями.', constraints: ['composite-page', 'nested-system-views'], supportsNavigationPlacement: true, supportsPageBlockReorder: false },
+  { id: 'page.system', kind: 'page', label: 'Система', renderer: 'SystemPage', category: 'settings', protected: true, protectedReason: 'Составная страница с 3 системными представлениями.', constraints: ['composite-page', 'nested-system-views'], supportsNavigationPlacement: true, supportsPageBlockReorder: false },
   { id: 'page.updates', kind: 'page', label: 'Обновления', renderer: 'UpdatesSettingsPage', category: 'settings', protected: false, constraints: ['settings-section:updates'], supportsNavigationPlacement: true, supportsPageBlockReorder: false },
   { id: 'page.storage', kind: 'page', label: 'Хранение данных', renderer: 'StorageSettingsPage', category: 'settings', protected: false, constraints: ['settings-section:storage'], supportsNavigationPlacement: true, supportsPageBlockReorder: false },
   { id: 'page.operations-log', kind: 'page', label: 'Журнал операций', renderer: 'OperationsLogPage', category: 'logs', protected: false, constraints: [], supportsNavigationPlacement: true, supportsPageBlockReorder: false },
   { id: 'page.tasks-history', kind: 'page', label: 'История задач', renderer: 'TasksHistoryPage', category: 'logs', protected: false, constraints: [], supportsNavigationPlacement: true, supportsPageBlockReorder: false },
   { id: 'page.error-registry', kind: 'page', label: 'Реестр ошибок', renderer: 'ErrorRegistryPage', category: 'logs', protected: false, constraints: [], supportsNavigationPlacement: true, supportsPageBlockReorder: false },
   { id: 'page.agent-history', kind: 'page', label: 'История диалогов', renderer: 'AgentHistoryPage', category: 'chat', protected: false, constraints: [], supportsNavigationPlacement: true, supportsPageBlockReorder: false },
+  { id: 'page.modules', kind: 'page', label: 'Модули', renderer: 'ModulesPage', category: 'modules', protected: false, constraints: [], supportsNavigationPlacement: true, supportsPageBlockReorder: false },
 ];
 
 export const BUILTIN_NAVIGATION_REGISTRY: readonly BuiltinNavigationBinding[] = NAV_GROUPS.flatMap((group) =>
@@ -162,6 +166,7 @@ export const BUILTIN_NAVIGATION_REGISTRY: readonly BuiltinNavigationBinding[] = 
       ...(item.llamaModelsSection ? { llamaModelsSection: item.llamaModelsSection } : {}),
       ...(item.projectsSection ? { projectsSection: item.projectsSection } : {}),
       ...(item.toolsHooksSection ? { toolsHooksSection: item.toolsHooksSection } : {}),
+      ...(item.modulesSection ? { modulesSection: item.modulesSection } : {}),
       ...(item.id === 'github' || item.id === 'remote-connection' ? { sshGithubSection: 'github' as const } : {}),
       ...(item.id === 'ssh' ? { sshGithubSection: 'ssh-keys' as const } : {}),
     },

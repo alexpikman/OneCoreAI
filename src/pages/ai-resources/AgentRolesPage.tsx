@@ -1,8 +1,13 @@
-import React, { useState } from 'react';
-import { Plus, Trash2 } from 'lucide-react';
+import React, { useMemo, useState } from 'react';
+import { Bot } from 'lucide-react';
+import {
+  UniversalListCard,
+  UniversalListStateView,
+  UniversalListToolbar,
+  UniversalModal,
+} from '../../components/shared/UniversalList';
 import { useOneCoreStore } from '../../store/useOneCoreStore';
-import type { AgentMode } from '../../types/onecore';
-import { cn } from '../../utils/cn';
+import type { AgentMode, ModelRole } from '../../types/onecore';
 import { requestDeleteWarning } from '../../utils/deleteWarning';
 
 export const AgentRolesPage: React.FC = () => {
@@ -17,6 +22,13 @@ export const AgentRolesPage: React.FC = () => {
     activeModelId,
   } = useOneCoreStore();
 
+  const [query, setQuery] = useState('');
+  const [modeFilter, setModeFilter] = useState<'all' | AgentMode>('all');
+  const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'inactive'>('all');
+
+  const [createOpen, setCreateOpen] = useState(false);
+  const [viewingRole, setViewingRole] = useState<ModelRole | null>(null);
+
   const [roleName, setRoleName] = useState('');
   const [roleTagline, setRoleTagline] = useState('');
   const [rolePrompt, setRolePrompt] = useState('');
@@ -24,6 +36,20 @@ export const AgentRolesPage: React.FC = () => {
   const [roleTemp, setRoleTemp] = useState(0.2);
 
   const activeModel = localModels.find((m) => m.id === activeModelId);
+
+  const visibleRoles = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return roles.filter((role) => {
+      const isActive = enabledRoleIds.includes(role.id);
+      if (modeFilter !== 'all' && role.defaultMode !== modeFilter) return false;
+      if (statusFilter === 'active' && !isActive) return false;
+      if (statusFilter === 'inactive' && isActive) return false;
+      if (!q) return true;
+      return `${role.name} ${role.tagline} ${role.systemPrompt} ${role.defaultMode}`
+        .toLowerCase()
+        .includes(q);
+    });
+  }, [roles, enabledRoleIds, modeFilter, statusFilter, query]);
 
   const handleCreateRole = (e: React.FormEvent) => {
     e.preventDefault();
@@ -40,26 +66,178 @@ export const AgentRolesPage: React.FC = () => {
     setRoleName('');
     setRoleTagline('');
     setRolePrompt('');
+    setRoleMode('act');
+    setRoleTemp(0.2);
+    setCreateOpen(false);
   };
 
   return (
-    <div className="min-w-0 space-y-5">
-      {/* Создание новой роли */}
-      <section
-        id="agent-block-create-role"
-        className="min-w-0 rounded-xl border border-zinc-200 bg-white p-5 dark:border-zinc-800 dark:bg-[#111114]"
-      >
-        <form onSubmit={handleCreateRole} className="space-y-4">
-          <div>
-            <h2 className="font-display flex items-center gap-1.5 text-base font-semibold text-zinc-900 dark:text-zinc-100">
-              <Plus className="h-4 w-4 text-blue-500" />
-              <span>Создание новой роли</span>
-            </h2>
-            <p className="mt-0.5 text-xs text-zinc-500 dark:text-zinc-400">
-              Создайте и активируйте специализированную роль (например, Rust Performance Tuner или Security Auditor).
-            </p>
-          </div>
+    <div className="min-w-0 space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h2 className="font-display text-base font-semibold text-zinc-900 dark:text-zinc-100">
+            Доступные роли {activeModel ? `для модели ${activeModel.name}` : ''}
+          </h2>
+          <p className="mt-0.5 text-xs text-zinc-500 dark:text-zinc-400">
+            Каталог специализаций, промптов, режимов PLAN/ACT, температуры и активности ролей в чате.
+          </p>
+        </div>
+        <span className="font-mono text-xs text-zinc-500 tabular-nums">
+          {enabledRoleIds.length} / {roles.length} активны
+        </span>
+      </div>
 
+      <UniversalListToolbar
+        searchValue={query}
+        onSearchChange={setQuery}
+        searchPlaceholder="Поиск по названию, специализации или промпту роли…"
+        searchAriaLabel="Поиск по ролям агента"
+        filters={[
+          {
+            id: 'role-mode-filter',
+            ariaLabel: 'Режим роли',
+            value: modeFilter,
+            onChange: (value) => setModeFilter(value as 'all' | AgentMode),
+            options: [
+              { value: 'all', label: 'Все режимы' },
+              { value: 'act', label: 'ACT' },
+              { value: 'plan', label: 'PLAN' },
+            ],
+          },
+          {
+            id: 'role-status-filter',
+            ariaLabel: 'Статус роли',
+            value: statusFilter,
+            onChange: (value) => setStatusFilter(value as 'all' | 'active' | 'inactive'),
+            options: [
+              { value: 'all', label: 'Все статусы' },
+              { value: 'active', label: 'Активные' },
+              { value: 'inactive', label: 'Выкл.' },
+            ],
+          },
+        ]}
+        addAction={{
+          label: 'ДОБАВИТЬ',
+          onClick: () => setCreateOpen(true),
+          ariaLabel: 'Создать новую роль агента',
+        }}
+      />
+
+      <UniversalListStateView
+        totalCount={roles.length}
+        filteredCount={visibleRoles.length}
+        hasSearch={Boolean(query.trim())}
+        hasActiveFilters={modeFilter !== 'all' || statusFilter !== 'all'}
+        emptyIcon={<Bot className="h-8 w-8 text-zinc-400" />}
+        emptyTitle="Роли агента не добавлены"
+        emptyDescription="Создайте первую пользовательскую роль агента с помощью кнопки «+ ДОБАВИТЬ»."
+        onResetSearch={() => setQuery('')}
+        onResetFilters={() => {
+          setModeFilter('all');
+          setStatusFilter('all');
+        }}
+      >
+        <div className="space-y-2.5">
+          {visibleRoles.map((r) => {
+            const active = enabledRoleIds.includes(r.id);
+            return (
+              <UniversalListCard
+                key={r.id}
+                icon={<Bot className="h-4 w-4 text-blue-500" />}
+                selected={active}
+                title={r.name}
+                badges={
+                  <>
+                    <span className="rounded bg-zinc-100 px-1.5 py-0.5 font-mono text-[10px] text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300">
+                      {r.defaultMode.toUpperCase()}
+                    </span>
+                    <span className="rounded bg-zinc-100 px-1.5 py-0.5 font-mono text-[10px] text-zinc-500 tabular-nums dark:bg-zinc-800 dark:text-zinc-400">
+                      temp {r.recommendedTemp.toFixed(2)}
+                    </span>
+                    {r.isCustom && (
+                      <span className="rounded border border-cyan-500/30 bg-cyan-500/10 px-1.5 py-0.5 text-[10px] text-cyan-700 dark:text-cyan-300">
+                        Пользовательская
+                      </span>
+                    )}
+                  </>
+                }
+                subtitle={
+                  <div className="space-y-1">
+                    <div>{r.tagline}</div>
+                    <p className="line-clamp-2 text-[11px] text-zinc-500 dark:text-zinc-400">{r.systemPrompt}</p>
+                  </div>
+                }
+                onOpen={() => setViewingRole(r)}
+                openAriaLabel={`Открыть роль «${r.name}»`}
+                actions={
+                  <div className="flex flex-wrap items-center gap-2">
+                    <label className="inline-flex cursor-pointer items-center gap-1.5 text-[11px] font-medium text-zinc-600 dark:text-zinc-300">
+                      <input
+                        type="checkbox"
+                        checked={active}
+                        onChange={() => toggleAgentRole(r.id)}
+                        className="accent-blue-600"
+                      />
+                      <span className={active ? 'text-blue-600 dark:text-blue-400' : ''}>
+                        {active ? 'Активна' : 'Выкл.'}
+                      </span>
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => setActiveRole(r.id)}
+                      className="h-7 rounded-lg border border-zinc-200 px-2.5 text-[11px] font-medium text-blue-600 hover:bg-blue-50 dark:border-zinc-700 dark:text-blue-400 dark:hover:bg-blue-950/30 whitespace-nowrap"
+                    >
+                      Сделать основной в чате
+                    </button>
+                  </div>
+                }
+                onDelete={
+                  r.isCustom
+                    ? async () => {
+                        const confirmed = await requestDeleteWarning({
+                          variant: 'simple',
+                          title: 'Удалить роль агента?',
+                          description: 'Пользовательская роль будет удалена.',
+                          itemName: r.name,
+                        });
+                        if (confirmed) deleteCustomRole(r.id);
+                      }
+                    : undefined
+                }
+                deleteAriaLabel={`Удалить роль «${r.name}»`}
+                deleteTitle="Удалить роль"
+              />
+            );
+          })}
+        </div>
+      </UniversalListStateView>
+
+      <UniversalModal
+        open={createOpen}
+        onClose={() => setCreateOpen(false)}
+        title="Создание новой роли"
+        subtitle="Создайте и активируйте специализированную роль (например, Rust Performance Tuner или Security Auditor)."
+        footer={
+          <>
+            <button
+              type="button"
+              onClick={() => setCreateOpen(false)}
+              className="h-8 rounded-lg border border-zinc-200 px-3 text-xs text-zinc-700 hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800"
+            >
+              Отмена
+            </button>
+            <button
+              type="submit"
+              form="create-role-modal-form"
+              disabled={!roleName.trim() || !rolePrompt.trim()}
+              className="h-8 rounded-lg bg-blue-600 px-3 text-xs font-medium text-white hover:bg-blue-500 disabled:opacity-50 whitespace-nowrap"
+            >
+              Создать и активировать роль
+            </button>
+          </>
+        }
+      >
+        <form id="create-role-modal-form" onSubmit={handleCreateRole} className="space-y-4">
           <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
             <div>
               <label className="mb-1 block text-xs text-zinc-600 dark:text-zinc-400">Название роли</label>
@@ -87,12 +265,12 @@ export const AgentRolesPage: React.FC = () => {
           <div>
             <label className="mb-1 block text-xs text-zinc-600 dark:text-zinc-400">Системный промпт роли</label>
             <textarea
-              rows={3}
+              rows={4}
               required
               value={rolePrompt}
               onChange={(e) => setRolePrompt(e.target.value)}
               placeholder="Опишите стиль мышления, формат ответов и приоритеты проверки кода..."
-              className="w-full resize-none rounded-lg border border-zinc-200 bg-zinc-50 p-3 text-xs text-zinc-900 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-100"
+              className="w-full resize-y rounded-lg border border-zinc-200 bg-zinc-50 p-3 text-xs text-zinc-900 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-100"
             />
           </div>
 
@@ -123,107 +301,54 @@ export const AgentRolesPage: React.FC = () => {
               />
             </div>
           </div>
-
-          <button
-            type="submit"
-            className="h-9 w-full rounded-lg bg-blue-600 text-xs font-medium text-white transition-colors hover:bg-blue-500 whitespace-nowrap"
-          >
-            Создать и активировать роль
-          </button>
         </form>
-      </section>
+      </UniversalModal>
 
-      {/* Доступные роли — горизонтально в 1 ряд */}
-      <section
-        id="agent-block-roles"
-        className="min-w-0 rounded-xl border border-zinc-200 bg-white p-5 space-y-4 dark:border-zinc-800 dark:bg-[#111114]"
-      >
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <h2 className="font-display text-base font-semibold text-zinc-900 dark:text-zinc-100">
-              Доступные роли {activeModel ? `для модели ${activeModel.name}` : ''}
-            </h2>
-            <p className="mt-0.5 text-xs text-zinc-500 dark:text-zinc-400">
-              Каталог специализаций, промптов, режимов PLAN/ACT, температуры и активности ролей в чате.
-            </p>
-          </div>
-          <span className="font-mono text-xs text-zinc-500 tabular-nums">
-            {enabledRoleIds.length} / {roles.length} активны
-          </span>
-        </div>
-
-        <div className="flex flex-nowrap gap-3 overflow-x-auto pb-2">
-          {roles.map((r) => {
-            const active = enabledRoleIds.includes(r.id);
-            return (
-              <article
-                key={r.id}
-                className={cn(
-                  'flex w-72 shrink-0 flex-col justify-between gap-3 rounded-xl border p-4 transition-colors sm:w-80',
-                  active
-                    ? 'border-blue-500 bg-blue-500/5'
-                    : 'border-zinc-200 bg-zinc-50/50 dark:border-zinc-800 dark:bg-zinc-900/40',
-                )}
+      <UniversalModal
+        open={Boolean(viewingRole)}
+        onClose={() => setViewingRole(null)}
+        title={viewingRole?.name ?? ''}
+        subtitle={viewingRole?.tagline}
+        footer={
+          viewingRole ? (
+            <>
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveRole(viewingRole.id);
+                  setViewingRole(null);
+                }}
+                className="h-8 rounded-lg bg-blue-600 px-3 text-xs font-medium text-white hover:bg-blue-500"
               >
-                <div className="min-w-0 space-y-1.5">
-                  <div className="flex items-start justify-between gap-2">
-                    <span className="font-display text-sm font-semibold text-zinc-900 dark:text-zinc-100">
-                      {r.name}
-                    </span>
-                    <label className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 text-[11px] font-medium text-zinc-600 dark:text-zinc-300">
-                      <input
-                        type="checkbox"
-                        checked={active}
-                        onChange={() => toggleAgentRole(r.id)}
-                        className="accent-blue-600"
-                      />
-                      <span className={active ? 'text-blue-600 dark:text-blue-400' : ''}>
-                        {active ? 'Активна' : 'Выкл.'}
-                      </span>
-                    </label>
-                  </div>
-                  <p className="text-xs text-zinc-500 dark:text-zinc-400">{r.tagline}</p>
-                  <div className="font-mono text-[11px] text-zinc-500 tabular-nums">
-                    {r.defaultMode.toUpperCase()} · temp {r.recommendedTemp.toFixed(2)}
-                  </div>
-                  <p className="line-clamp-4 text-xs leading-relaxed text-zinc-600 dark:text-zinc-300">
-                    {r.systemPrompt}
-                  </p>
-                </div>
-
-                <div className="flex items-center justify-between gap-2 border-t border-zinc-200/70 pt-2 dark:border-zinc-800/80">
-                  <button
-                    type="button"
-                    onClick={() => setActiveRole(r.id)}
-                    className="text-[11px] font-medium text-blue-600 hover:underline dark:text-blue-400 whitespace-nowrap"
-                  >
-                    Сделать основной в чате
-                  </button>
-                  {r.isCustom && (
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        const confirmed = await requestDeleteWarning({
-                          variant: 'simple',
-                          title: 'Удалить роль агента?',
-                          description: 'Пользовательская роль будет удалена.',
-                          itemName: r.name,
-                        });
-                        if (confirmed) deleteCustomRole(r.id);
-                      }}
-                      title="Удалить роль"
-                      className="inline-flex h-7 shrink-0 items-center gap-1 rounded-lg border border-rose-200 px-2.5 text-[11px] font-medium text-rose-600 hover:bg-rose-50 dark:border-rose-900 dark:text-rose-400 dark:hover:bg-rose-950/30 whitespace-nowrap"
-                    >
-                      <Trash2 className="h-3 w-3" />
-                      <span>Удалить</span>
-                    </button>
-                  )}
-                </div>
-              </article>
-            );
-          })}
-        </div>
-      </section>
+                Сделать основной в чате
+              </button>
+              <button
+                type="button"
+                onClick={() => setViewingRole(null)}
+                className="h-8 rounded-lg border border-zinc-200 px-3 text-xs text-zinc-700 hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800"
+              >
+                Закрыть
+              </button>
+            </>
+          ) : undefined
+        }
+      >
+        {viewingRole && (
+          <div className="space-y-3 text-xs">
+            <div className="flex flex-wrap gap-2 font-mono text-[11px] text-zinc-500">
+              <span>Режим: {viewingRole.defaultMode.toUpperCase()}</span>
+              <span>·</span>
+              <span>Temperature: {viewingRole.recommendedTemp.toFixed(2)}</span>
+            </div>
+            <div>
+              <div className="mb-1 text-[11px] font-medium text-zinc-500">Системный промпт роли</div>
+              <pre className="whitespace-pre-wrap rounded-xl border border-zinc-200 bg-zinc-50 p-3 font-mono text-xs leading-relaxed text-zinc-800 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-200">
+                {viewingRole.systemPrompt}
+              </pre>
+            </div>
+          </div>
+        )}
+      </UniversalModal>
     </div>
   );
 };

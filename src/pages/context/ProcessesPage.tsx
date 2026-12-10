@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { Activity, CheckCircle2, CircleDot, FolderOpen, Network, Radio, RefreshCw, Search, Workflow, XCircle } from 'lucide-react';
+import { Activity, CheckCircle2, CircleDot, FolderOpen, Network, Radio, RefreshCw, Workflow, XCircle } from 'lucide-react';
 import type { AgentJournalEvent, AgentJournalStatus } from '../../types/onecore';
 import { useOneCoreStore } from '../../store/useOneCoreStore';
 import { apiFetch } from '../../utils/apiFetch';
@@ -13,6 +13,7 @@ import { PageContent } from '../../components/layout/PageContent';
 import { PageHeader } from '../../components/layout/PageHeader';
 import { PageLayout } from '../../components/layout/StandardPageLayout';
 import { SystemEventGraphView } from '../../components/processes/SystemEventGraphView';
+import { UniversalListStateView, UniversalListToolbar } from '../../components/shared/UniversalList';
 
 interface ProcessesPageProps {
   projectFilterId: string;
@@ -399,43 +400,35 @@ export const ProcessesPage: React.FC<ProcessesPageProps> = ({
           ) : (
             <>
 
-          <div className="flex flex-wrap items-center gap-2">
-            <label className="relative min-w-[180px] flex-1">
-              <Search className="absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-zinc-400" />
-              <input
-                value={query}
-                onChange={(event) => setQuery(event.target.value)}
-                placeholder="Поиск по процессам…"
-                className="h-9 w-full rounded-lg border border-slate-200 bg-white pl-9 pr-3 text-xs text-zinc-800 outline-none focus:border-blue-400 dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-100"
-              />
-            </label>
-            <select
-              aria-label="Фильтр по проекту"
-              value={projectFilterId}
-              onChange={(event) => onProjectFilterChange(event.target.value)}
-              className="h-9 min-w-[170px] rounded-lg border border-slate-200 bg-white px-3 text-xs text-zinc-700 dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-300"
-            >
-              <option value="">Все проекты</option>
-              {projects.map((project) => (
-                <option key={project.id} value={project.id}>
-                  {project.name}
-                </option>
-              ))}
-            </select>
-            <select
-              aria-label="Фильтр по статусу"
-              value={statusFilter}
-              onChange={(event) => setStatusFilter(event.target.value as AgentJournalStatus | 'all')}
-              className="h-9 rounded-lg border border-slate-200 bg-white px-3 text-xs text-zinc-700 dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-300"
-            >
-              <option value="all">Все статусы</option>
-              {Object.entries(STATUS_LABELS).map(([value, label]) => (
-                <option key={value} value={value}>
-                  {label}
-                </option>
-              ))}
-            </select>
-          </div>
+          <UniversalListToolbar
+            searchValue={query}
+            onSearchChange={setQuery}
+            searchPlaceholder="Поиск по процессам…"
+            searchAriaLabel="Поиск по процессам"
+            className="mb-0"
+            filters={[
+              {
+                id: 'processes-project-filter',
+                ariaLabel: 'Фильтр по проекту',
+                value: projectFilterId,
+                onChange: onProjectFilterChange,
+                options: [
+                  { value: '', label: 'Все проекты' },
+                  ...projects.map((project) => ({ value: project.id, label: project.name })),
+                ],
+              },
+              {
+                id: 'processes-status-filter',
+                ariaLabel: 'Фильтр по статусу',
+                value: statusFilter,
+                onChange: (value) => setStatusFilter(value as AgentJournalStatus | 'all'),
+                options: [
+                  { value: 'all', label: 'Все статусы' },
+                  ...Object.entries(STATUS_LABELS).map(([value, label]) => ({ value, label })),
+                ],
+              },
+            ]}
+          />
 
           <div className="flex flex-wrap items-center gap-2 rounded-xl border border-emerald-200/70 bg-emerald-50/70 p-3 text-[11px] leading-relaxed text-emerald-900 dark:border-emerald-900/60 dark:bg-emerald-950/25 dark:text-emerald-200">
             <span className="font-semibold">Покрытие трассировки и контрактов:</span>
@@ -453,14 +446,25 @@ export const ProcessesPage: React.FC<ProcessesPageProps> = ({
             </span>
           </div>
 
-          {error && <p role="alert" className="text-xs text-rose-500">{error}</p>}
-          {loading && events.length === 0 ? (
-            <div className="py-12 text-center text-xs text-zinc-500">Загрузка карты процессов…</div>
-          ) : visibleEvents.length === 0 ? (
-            <div className="rounded-xl border border-dashed border-slate-300 py-12 text-center text-xs text-zinc-500 dark:border-zinc-700">
-              Событий пока нет
-            </div>
-          ) : viewMode === 'map' ? (
+          <UniversalListStateView
+            loading={loading}
+            loadingText="Загрузка карты процессов…"
+            error={error}
+            onRetry={() => void refreshEvents()}
+            totalCount={events.length}
+            filteredCount={visibleEvents.length}
+            hasSearch={Boolean(query.trim())}
+            hasActiveFilters={Boolean(projectFilterId) || statusFilter !== 'all'}
+            emptyIcon={<Workflow className="h-8 w-8 text-zinc-400" />}
+            emptyTitle="Событий пока нет"
+            emptyDescription="Здесь будут отображаться операции и события выполнения агентов."
+            onResetSearch={() => setQuery('')}
+            onResetFilters={() => {
+              onProjectFilterChange('');
+              setStatusFilter('all');
+            }}
+          >
+            {viewMode === 'map' ? (
             <div className="space-y-4">
               {operationTrees.map((node) => {
                 const op = operationById.get(node.operationId);
@@ -569,6 +573,7 @@ export const ProcessesPage: React.FC<ProcessesPageProps> = ({
               ))}
             </div>
           )}
+          </UniversalListStateView>
             </>
           )}
         </div>

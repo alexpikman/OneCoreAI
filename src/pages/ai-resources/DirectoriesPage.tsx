@@ -2,22 +2,21 @@ import { useCallback, useEffect, useMemo, useState, type FC, type FormEvent } fr
 import {
   BookOpen,
   ClipboardList,
-  Database,
   ExternalLink,
   Hash,
   RefreshCw,
   Save,
-  Search,
   Table2,
-  Trash2,
-  X,
 } from 'lucide-react';
 import { AIResourcePageLayout } from '../../components/layout/AIResourcePageLayout';
 import { PageContent } from '../../components/layout/PageContent';
 import { PageHeader } from '../../components/layout/PageHeader';
-import { SecondaryTabBar } from '../../components/layout/SecondaryTabBar';
-import { useOneCoreStore } from '../../store/useOneCoreStore';
-import type { DirectoriesSectionId } from '../../types/onecore';
+import {
+  UniversalListCard,
+  UniversalListStateView,
+  UniversalListToolbar,
+  UniversalModal,
+} from '../../components/shared/UniversalList';
 import { apiFetch } from '../../utils/apiFetch';
 import { requestDeleteWarning } from '../../utils/deleteWarning';
 
@@ -77,13 +76,15 @@ interface ReferenceTableRow {
   notes: string;
 }
 
-const REFERENCE_TABLES: Array<{
+interface ReferenceTableItem {
   id: string;
   title: string;
   subtitle: string;
   columns: [string, string, string, string];
   rows: ReferenceTableRow[];
-}> = [
+}
+
+const REFERENCE_TABLES: ReferenceTableItem[] = [
   {
     id: 'roles-contracts',
     title: 'Роли оркестрации и уровни моделей',
@@ -119,7 +120,7 @@ const REFERENCE_TABLES: Array<{
       { code: 'IQ4_XS', title: '~4.25 bpw', scope: 'Базовая', notes: 'Минимальный объём VRAM; подходит для 4–6 GB GPU' },
       { code: 'Q4_K_M', title: '~4.85 bpw', scope: 'Сбалансированная', notes: 'Стандарт по умолчанию для кода и рассуждений' },
       { code: 'Q5_K_M', title: '~5.68 bpw', scope: 'Высокая', notes: 'Меньше деградации на сложных длинных промптах' },
-      { code: 'Q8_0', title: '8.50 bpw', scope: 'Эталонная', notes: 'Максимальная точность локального квантования при запасе VRAM' },
+      { code: 'Q8_0', title: '8.50 bpw', scope: 'Эталонная', notes: 'Максимальная точность локального квантивания при запасе VRAM' },
     ],
   },
 ];
@@ -202,18 +203,36 @@ const PROJECT_CONSTANTS: ConstantEntry[] = [
   { key: 'INTELLIGENCE_ARCH_DIR', value: 'docs/intelligence-architecture/', unit: 'path', description: 'Каталог архитектурных спецификаций General Agent' },
 ];
 
-export const DirectoriesPage: FC = () => {
-  const { directoriesSection, setDirectoriesSection } = useOneCoreStore();
+type ReferenceEntryType = 'table' | 'term' | 'constant' | 'external';
 
+type UnifiedReferenceEntry =
+  | { kind: 'table'; id: string; item: ReferenceTableItem }
+  | { kind: 'term'; id: string; item: TermEntry }
+  | { kind: 'constant'; id: string; item: ConstantEntry }
+  | { kind: 'external'; id: string; item: ExternalReference };
+
+const KIND_LABELS: Record<ReferenceEntryType, string> = {
+  table: 'Таблица',
+  term: 'Термин',
+  constant: 'Константа',
+  external: 'Внешний источник',
+};
+
+export const DirectoriesPage: FC = () => {
   const [references, setReferences] = useState<ExternalReference[]>([]);
   const [draft, setDraft] = useState<ReferenceDraft>(EMPTY_DRAFT);
   const [editingId, setEditingId] = useState<string | null>(null);
+  const [externalModalOpen, setExternalModalOpen] = useState(false);
   const [tagsText, setTagsText] = useState('');
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
   const [searchQuery, setSearchQuery] = useState('');
-  const [termCategoryFilter, setTermCategoryFilter] = useState<string>('Все');
+  const [typeFilter, setTypeFilter] = useState<'all' | ReferenceEntryType>('all');
+  const [secondaryFilter, setSecondaryFilter] = useState<string>('all');
+
+  const [viewingItem, setViewingItem] = useState<Exclude<UnifiedReferenceEntry, { kind: 'external' }> | null>(null);
 
   const refreshReferences = useCallback(async () => {
     setLoading(true);
@@ -240,18 +259,19 @@ export const DirectoriesPage: FC = () => {
     void refreshReferences();
   }, [refreshReferences]);
 
-  const resetDraft = () => {
+  const openCreateModal = () => {
     setDraft(EMPTY_DRAFT);
     setTagsText('');
     setEditingId(null);
+    setExternalModalOpen(true);
   };
 
-  const editReference = (reference: ExternalReference) => {
+  const openEditModal = (reference: ExternalReference) => {
     const { id: _id, createdAt: _createdAt, updatedAt: _updatedAt, ...values } = reference;
     setDraft(values);
     setTagsText(values.tags.join(', '));
     setEditingId(reference.id);
-    setError(null);
+    setExternalModalOpen(true);
   };
 
   const submitReference = async (event: FormEvent<HTMLFormElement>) => {
@@ -276,7 +296,10 @@ export const DirectoriesPage: FC = () => {
       );
       const data = (await response.json()) as { ok?: boolean; error?: string };
       if (!response.ok || !data.ok) throw new Error(data.error || 'Не удалось сохранить материал.');
-      resetDraft();
+      setExternalModalOpen(false);
+      setDraft(EMPTY_DRAFT);
+      setTagsText('');
+      setEditingId(null);
       await refreshReferences();
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : 'Не удалось сохранить материал.');
@@ -297,66 +320,98 @@ export const DirectoriesPage: FC = () => {
       const response = await apiFetch(`/api/external-references/${encodeURIComponent(id)}`, { method: 'DELETE' });
       const data = (await response.json()) as { ok?: boolean; error?: string };
       if (!response.ok || !data.ok) throw new Error(data.error || 'Не удалось удалить материал.');
-      if (editingId === id) resetDraft();
+      if (editingId === id) {
+        setExternalModalOpen(false);
+        setEditingId(null);
+      }
       await refreshReferences();
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : 'Не удалось удалить материал.');
     }
   };
 
-  const normalizedQuery = searchQuery.trim().toLowerCase();
+  const secondaryFilterOptions = useMemo(() => {
+    const termCats = Array.from(new Set(DIRECTORY_TERMS.map((t) => t.category)));
+    return [
+      { value: 'all', label: 'Все статусы/темы' },
+      { value: 'status:unreviewed', label: 'Внешние: Не изучено' },
+      { value: 'status:reviewed', label: 'Внешние: Изучено' },
+      { value: 'status:archived', label: 'Внешние: В архиве' },
+      ...termCats.map((cat) => ({ value: `cat:${cat}`, label: `Термин: ${cat}` })),
+    ];
+  }, []);
 
-  const filteredTables = useMemo(() => {
-    if (!normalizedQuery) return REFERENCE_TABLES;
-    return REFERENCE_TABLES.map((table) => ({
-      ...table,
-      rows: table.rows.filter((row) =>
-        [table.title, row.code, row.title, row.scope, row.notes].join(' ').toLowerCase().includes(normalizedQuery),
-      ),
-    })).filter((table) => table.rows.length > 0);
-  }, [normalizedQuery]);
+  const allUnifiedItems = useMemo<UnifiedReferenceEntry[]>(() => {
+    const tables: UnifiedReferenceEntry[] = REFERENCE_TABLES.map((item) => ({
+      kind: 'table',
+      id: `table:${item.id}`,
+      item,
+    }));
+    const terms: UnifiedReferenceEntry[] = DIRECTORY_TERMS.map((item) => ({
+      kind: 'term',
+      id: `term:${item.term}`,
+      item,
+    }));
+    const constants: UnifiedReferenceEntry[] = PROJECT_CONSTANTS.map((item) => ({
+      kind: 'constant',
+      id: `constant:${item.key}`,
+      item,
+    }));
+    const externals: UnifiedReferenceEntry[] = references.map((item) => ({
+      kind: 'external',
+      id: `external:${item.id}`,
+      item,
+    }));
+    return [...tables, ...terms, ...constants, ...externals];
+  }, [references]);
 
-  const termCategories = useMemo(
-    () => ['Все', ...Array.from(new Set(DIRECTORY_TERMS.map((item) => item.category)))],
-    [],
-  );
+  const filteredItems = useMemo(() => {
+    const q = searchQuery.trim().toLocaleLowerCase('ru-RU');
+    return allUnifiedItems.filter((entry) => {
+      if (typeFilter !== 'all' && entry.kind !== typeFilter) return false;
+      if (secondaryFilter.startsWith('status:')) {
+        const expectedStatus = secondaryFilter.slice('status:'.length);
+        if (entry.kind !== 'external' || entry.item.status !== expectedStatus) return false;
+      } else if (secondaryFilter.startsWith('cat:')) {
+        const expectedCat = secondaryFilter.slice('cat:'.length);
+        if (entry.kind !== 'term' || entry.item.category !== expectedCat) return false;
+      }
+      if (!q) return true;
 
-  const filteredTerms = useMemo(
-    () =>
-      DIRECTORY_TERMS.filter((entry) => {
-        if (termCategoryFilter !== 'Все' && entry.category !== termCategoryFilter) return false;
-        if (!normalizedQuery) return true;
-        return [entry.term, entry.category, entry.definition, entry.source].join(' ').toLowerCase().includes(normalizedQuery);
-      }),
-    [normalizedQuery, termCategoryFilter],
-  );
-
-  const filteredConstants = useMemo(
-    () =>
-      PROJECT_CONSTANTS.filter((entry) => {
-        if (!normalizedQuery) return true;
-        return [entry.key, entry.value, entry.unit, entry.description].join(' ').toLowerCase().includes(normalizedQuery);
-      }),
-    [normalizedQuery],
-  );
-
-  const filteredReferences = useMemo(
-    () =>
-      references.filter((reference) => {
-        if (!normalizedQuery) return true;
-        return [
-          reference.title,
-          reference.sourceTitle,
-          reference.sourceUrl,
-          reference.summary,
-          reference.tags.join(' '),
+      if (entry.kind === 'table') {
+        const hay = [
+          entry.item.title,
+          entry.item.subtitle,
+          ...entry.item.rows.map((r) => `${r.code} ${r.title} ${r.scope} ${r.notes}`),
         ]
           .join(' ')
-          .toLowerCase()
-          .includes(normalizedQuery);
-      }),
-    [normalizedQuery, references],
-  );
+          .toLocaleLowerCase('ru-RU');
+        return hay.includes(q);
+      }
+      if (entry.kind === 'term') {
+        return [entry.item.term, entry.item.category, entry.item.definition, entry.item.source]
+          .join(' ')
+          .toLocaleLowerCase('ru-RU')
+          .includes(q);
+      }
+      if (entry.kind === 'constant') {
+        return [entry.item.key, entry.item.value, entry.item.unit, entry.item.description]
+          .join(' ')
+          .toLocaleLowerCase('ru-RU')
+          .includes(q);
+      }
+      return [
+        entry.item.title,
+        entry.item.sourceTitle,
+        entry.item.sourceUrl,
+        entry.item.summary,
+        entry.item.tags.join(' '),
+      ]
+        .join(' ')
+        .toLocaleLowerCase('ru-RU')
+        .includes(q);
+    });
+  }, [allUnifiedItems, searchQuery, secondaryFilter, typeFilter]);
 
   return (
     <AIResourcePageLayout>
@@ -375,459 +430,422 @@ export const DirectoriesPage: FC = () => {
       >
         <div className="flex items-center gap-2 text-zinc-900 dark:text-zinc-100">
           <ClipboardList className="h-5 w-5 text-blue-600 dark:text-blue-400" />
-          <h1 className="text-xl font-semibold">Справочники</h1>
+          <h1 className="text-xl font-semibold">References</h1>
         </div>
       </PageHeader>
-      <PageContent scrollable={false} contentClassName="flex min-h-0 flex-1 flex-col">
-        <div className="flex h-full min-h-0 flex-col overflow-hidden">
-          <SecondaryTabBar
-            ariaLabel="Разделы справочников"
-            items={[
-              { id: 'data', label: 'Таблицы и списки', icon: <Table2 className="h-3.5 w-3.5" /> },
-              { id: 'terms', label: 'Термины и определения', icon: <BookOpen className="h-3.5 w-3.5" /> },
-              { id: 'constants', label: 'Константы проекта', icon: <Hash className="h-3.5 w-3.5" /> },
-              { id: 'search', label: 'Поиск по справочникам', icon: <Search className="h-3.5 w-3.5" /> },
-            ]}
-            selectedId={directoriesSection}
-            onSelect={(id) => setDirectoriesSection(id as DirectoriesSectionId)}
-            footer={
-              <div className="mt-2 pb-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-[10px] text-zinc-500 dark:text-zinc-400 tabular-nums">
-                <span>
-                  Таблиц: <strong className="font-medium text-zinc-700 dark:text-zinc-200">{REFERENCE_TABLES.length}</strong>
-                </span>
-                <span>
-                  Терминов: <strong className="font-medium text-zinc-700 dark:text-zinc-200">{DIRECTORY_TERMS.length}</strong>
-                </span>
-                <span>
-                  Констант: <strong className="font-medium text-zinc-700 dark:text-zinc-200">{PROJECT_CONSTANTS.length}</strong>
-                </span>
-                <span>
-                  Внешних записей: <strong className="font-medium text-zinc-700 dark:text-zinc-200">{references.length}</strong>
-                </span>
-              </div>
-            }
-          />
-
-          <div className="min-h-0 flex-1 overflow-y-auto py-5 space-y-5">
-
-        {/* Shared Directory Search Bar */}
-        <section className="rounded-xl border border-zinc-200 bg-white p-3.5 dark:border-zinc-800 dark:bg-[#111114]">
-          <div className="flex flex-wrap items-center gap-3">
-            <div className="relative min-w-[240px] flex-1">
-              <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-zinc-400" />
-              <input
-                type="text"
-                value={searchQuery}
-                onChange={(event) => setSearchQuery(event.target.value)}
-                placeholder="Поиск по таблицам, терминам, константам и внешним материалам…"
-                className="h-9 w-full rounded-lg border border-zinc-200 bg-zinc-50 pl-9 pr-8 text-xs text-zinc-900 outline-none focus:border-blue-500 dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-100"
-              />
-              {searchQuery && (
-                <button
-                  type="button"
-                  onClick={() => setSearchQuery('')}
-                  aria-label="Очистить поиск"
-                  className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-1 text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200"
-                >
-                  <X className="h-3.5 w-3.5" />
-                </button>
-              )}
-            </div>
-            <span className="text-xs text-zinc-500 tabular-nums">
-              Найдено: {filteredTables.reduce((acc, t) => acc + t.rows.length, 0)} строк · {filteredTerms.length} терминов ·{' '}
-              {filteredConstants.length} констант · {filteredReferences.length} материалов
+      <PageContent scrollable contentClassName="space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-zinc-500 dark:text-zinc-400 tabular-nums">
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+            <span>
+              Таблиц: <strong className="font-medium text-zinc-700 dark:text-zinc-200">{REFERENCE_TABLES.length}</strong>
+            </span>
+            <span>
+              Терминов: <strong className="font-medium text-zinc-700 dark:text-zinc-200">{DIRECTORY_TERMS.length}</strong>
+            </span>
+            <span>
+              Констант: <strong className="font-medium text-zinc-700 dark:text-zinc-200">{PROJECT_CONSTANTS.length}</strong>
+            </span>
+            <span>
+              Внешних материалов:{' '}
+              <strong className="font-medium text-zinc-700 dark:text-zinc-200">{references.length}</strong>
             </span>
           </div>
-        </section>
+          <span>Показано: {filteredItems.length}</span>
+        </div>
 
-        {error && (
-          <p role="alert" className="rounded-lg border border-rose-300 bg-rose-50 px-3 py-2 text-xs text-rose-700 dark:border-rose-900 dark:bg-rose-950/30 dark:text-rose-300">
-            {error}
-          </p>
-        )}
+        <UniversalListToolbar
+          searchValue={searchQuery}
+          onSearchChange={setSearchQuery}
+          searchPlaceholder="Поиск по таблицам, терминам, константам и внешним источникам…"
+          searchAriaLabel="Поиск по справочникам"
+          filters={[
+            {
+              id: 'references-type',
+              ariaLabel: 'Фильтр по типу записи',
+              value: typeFilter,
+              onChange: (val) => setTypeFilter(val as typeof typeFilter),
+              options: [
+                { value: 'all', label: 'Все типы' },
+                { value: 'table', label: 'Таблицы' },
+                { value: 'term', label: 'Термины' },
+                { value: 'constant', label: 'Константы' },
+                { value: 'external', label: 'Внешние источники' },
+              ],
+            },
+            {
+              id: 'references-secondary',
+              ariaLabel: 'Фильтр по категории или статусу',
+              value: secondaryFilter,
+              onChange: setSecondaryFilter,
+              options: secondaryFilterOptions,
+            },
+          ]}
+          addAction={{
+            label: 'ДОБАВИТЬ',
+            onClick: openCreateModal,
+            ariaLabel: 'Добавить внешний материал',
+          }}
+        />
 
-        {/* TAB 1 (and unified view in search): Reference Tables + External References Catalog */}
-        {(directoriesSection === 'data' || directoriesSection === 'search') && (
-          <div className="space-y-5">
-            {filteredTables.length === 0 ? (
-              <div className="rounded-xl border border-dashed border-zinc-300 py-8 text-center text-xs text-zinc-500 dark:border-zinc-700">
-                По вашему запросу строки в справочных таблицах не найдены.
-              </div>
-            ) : (
-              filteredTables.map((table) => (
-                <section
-                  key={table.id}
-                  className="rounded-xl border border-zinc-200 bg-white p-4 dark:border-zinc-800 dark:bg-[#111114] space-y-3"
-                >
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div>
-                      <h2 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100 flex items-center gap-2">
-                        <Database className="h-4 w-4 text-blue-500" />
-                        <span>{table.title}</span>
-                      </h2>
-                      <p className="mt-0.5 text-xs text-zinc-500 dark:text-zinc-400">{table.subtitle}</p>
-                    </div>
-                    <span className="font-mono text-[11px] text-zinc-500 tabular-nums">{table.rows.length} поз.</span>
-                  </div>
-
-                  <div className="overflow-x-auto rounded-lg border border-zinc-200 dark:border-zinc-800">
-                    <table className="w-full min-w-[640px] text-left text-xs">
-                      <thead className="bg-zinc-50 text-[11px] uppercase tracking-wide text-zinc-500 dark:bg-zinc-900/70 dark:text-zinc-400">
-                        <tr>
-                          {table.columns.map((col) => (
-                            <th key={col} className="px-3 py-2 font-semibold">
-                              {col}
-                            </th>
-                          ))}
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-zinc-100 dark:divide-zinc-800/80">
-                        {table.rows.map((row) => (
-                          <tr key={`${table.id}-${row.code}`} className="hover:bg-zinc-50/70 dark:hover:bg-zinc-900/40">
-                            <td className="px-3 py-2.5 font-semibold text-zinc-900 dark:text-zinc-100 whitespace-nowrap">
-                              {row.code}
-                            </td>
-                            <td className="px-3 py-2.5 font-mono text-[11px] text-blue-700 dark:text-blue-400 whitespace-nowrap tabular-nums">
-                              {row.title}
-                            </td>
-                            <td className="px-3 py-2.5 font-mono text-[11px] text-zinc-600 dark:text-zinc-300 whitespace-nowrap">
-                              {row.scope}
-                            </td>
-                            <td className="px-3 py-2.5 text-zinc-600 dark:text-zinc-400">{row.notes}</td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                </section>
-              ))
-            )}
-          </div>
-        )}
-
-        {/* TAB 2 (and unified view in search): Terms & Definitions */}
-        {(directoriesSection === 'terms' || directoriesSection === 'search') && (
-          <section className="rounded-xl border border-zinc-200 bg-white p-4 dark:border-zinc-800 dark:bg-[#111114] space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div>
-                <h2 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">Термины и определения</h2>
-                <p className="mt-0.5 text-xs text-zinc-500 dark:text-zinc-400">
-                  Глоссарий ключевых понятий архитектуры агентов, контрактов и локального runtime.
-                </p>
-              </div>
-              <div className="flex flex-wrap items-center gap-1.5">
-                {termCategories.map((cat) => (
-                  <button
-                    key={cat}
-                    type="button"
-                    onClick={() => setTermCategoryFilter(cat)}
-                    className={
-                      termCategoryFilter === cat
-                        ? 'rounded-lg border border-blue-500/50 bg-blue-500/10 px-2.5 py-1 text-[11px] font-semibold text-blue-700 dark:text-blue-300'
-                        : 'rounded-lg border border-zinc-200 bg-zinc-50 px-2.5 py-1 text-[11px] text-zinc-600 hover:text-zinc-900 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-400'
-                    }
-                  >
-                    {cat}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            {filteredTerms.length === 0 ? (
-              <div className="rounded-lg border border-dashed border-zinc-300 py-8 text-center text-xs text-zinc-500 dark:border-zinc-700">
-                Термины не найдены.
-              </div>
-            ) : (
-              <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-                {filteredTerms.map((item) => (
-                  <article
-                    key={item.term}
-                    className="rounded-xl border border-zinc-200/80 bg-zinc-50/70 p-3.5 dark:border-zinc-800 dark:bg-zinc-950/60 space-y-1.5"
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <h3 className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">{item.term}</h3>
-                      <span className="font-mono text-[10px] text-blue-600 dark:text-blue-400">{item.category}</span>
-                    </div>
-                    <p className="text-xs leading-relaxed text-zinc-600 dark:text-zinc-300">{item.definition}</p>
-                    <div className="font-mono text-[10px] text-zinc-400">{item.source}</div>
-                  </article>
-                ))}
-              </div>
-            )}
-          </section>
-        )}
-
-        {/* TAB 3 (and unified view in search): Project Constants */}
-        {(directoriesSection === 'constants' || directoriesSection === 'search') && (
-          <section className="rounded-xl border border-zinc-200 bg-white p-4 dark:border-zinc-800 dark:bg-[#111114] space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div>
-                <h2 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">Константы проекта</h2>
-                <p className="mt-0.5 text-xs text-zinc-500 dark:text-zinc-400">
-                  Действующие лимиты оркестрации, порты, версии JSON-схем и канонические директории.
-                </p>
-              </div>
-              <span className="font-mono text-[11px] text-zinc-500 tabular-nums">{filteredConstants.length} шт.</span>
-            </div>
-
-            {filteredConstants.length === 0 ? (
-              <div className="rounded-lg border border-dashed border-zinc-300 py-8 text-center text-xs text-zinc-500 dark:border-zinc-700">
-                Константы не найдены.
-              </div>
-            ) : (
-              <div className="overflow-x-auto rounded-lg border border-zinc-200 dark:border-zinc-800">
-                <table className="w-full min-w-[640px] text-left text-xs">
-                  <thead className="bg-zinc-50 text-[11px] uppercase tracking-wide text-zinc-500 dark:bg-zinc-900/70 dark:text-zinc-400">
-                    <tr>
-                      <th className="px-3 py-2 font-semibold">Ключ</th>
-                      <th className="px-3 py-2 font-semibold">Значение</th>
-                      <th className="px-3 py-2 font-semibold">Ед.</th>
-                      <th className="px-3 py-2 font-semibold">Назначение</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-zinc-100 dark:divide-zinc-800/80">
-                    {filteredConstants.map((constant) => (
-                      <tr key={constant.key} className="hover:bg-zinc-50/70 dark:hover:bg-zinc-900/40">
-                        <td className="px-3 py-2.5 font-mono text-[11px] font-semibold text-zinc-900 dark:text-zinc-100 whitespace-nowrap">
-                          {constant.key}
-                        </td>
-                        <td className="px-3 py-2.5 font-mono text-[11px] text-emerald-700 dark:text-emerald-400 whitespace-nowrap tabular-nums">
-                          {constant.value}
-                        </td>
-                        <td className="px-3 py-2.5 font-mono text-[11px] text-zinc-500 whitespace-nowrap">
-                          {constant.unit}
-                        </td>
-                        <td className="px-3 py-2.5 text-zinc-600 dark:text-zinc-400">{constant.description}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            )}
-          </section>
-        )}
-
-        {/* External References Directory ("КАК У ДРУГИХ") shown in Data & Search tabs */}
-        {(directoriesSection === 'data' || directoriesSection === 'search') && (
-          <section className="rounded-xl border border-zinc-200 bg-white p-4 dark:border-zinc-800 dark:bg-[#111114] space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-200 pb-2 dark:border-zinc-800">
-              <div>
-                <h2 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
-                  Справочник внешних систем (КАК У ДРУГИХ)
-                </h2>
-                <p className="mt-0.5 text-xs text-zinc-500 dark:text-zinc-400">
-                  Исследовательские источники. Не входят в утверждённые знания и не исполняются агентами напрямую.
-                </p>
-              </div>
-              <span className="font-mono text-[11px] text-zinc-500 tabular-nums">
-                {filteredReferences.length} записей
-              </span>
-            </div>
-
-            {directoriesSection === 'data' && (
-              <form
-                onSubmit={submitReference}
-                className="space-y-3 rounded-xl border border-zinc-200 bg-zinc-50/60 p-4 dark:border-zinc-800 dark:bg-zinc-950/50"
-              >
-                <div className="flex items-center justify-between gap-3">
-                  <h3 className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">
-                    {editingId ? 'Редактирование записи' : 'Добавить внешний материал'}
-                  </h3>
-                  {editingId && (
+        <UniversalListStateView
+          loading={loading && typeFilter === 'external'}
+          loadingText="Загрузка внешних справочных материалов…"
+          error={error}
+          onRetry={() => void refreshReferences()}
+          totalCount={typeFilter === 'external' ? references.length : allUnifiedItems.length}
+          filteredCount={filteredItems.length}
+          hasSearch={Boolean(searchQuery.trim())}
+          hasActiveFilters={typeFilter !== 'all' || secondaryFilter !== 'all'}
+          onResetSearch={() => setSearchQuery('')}
+          onResetFilters={() => {
+            setTypeFilter('all');
+            setSecondaryFilter('all');
+          }}
+          emptyIcon={<ClipboardList className="h-8 w-8 text-zinc-400" />}
+          emptyTitle="Записей пока нет"
+          emptyDescription="Добавьте внешний исследовательский материал в справочник или сбросьте фильтр."
+        >
+          {filteredItems.map((entry) => {
+            if (entry.kind === 'table') {
+              return (
+                <UniversalListCard
+                  key={entry.id}
+                  icon={<Table2 className="h-4 w-4" aria-hidden="true" />}
+                  title={entry.item.title}
+                  badges={
+                    <>
+                      <span className="rounded border border-blue-200 bg-blue-50 px-1.5 py-0.5 text-[10px] font-medium text-blue-700 dark:border-blue-900/50 dark:bg-blue-950/40 dark:text-blue-300">
+                        {KIND_LABELS.table}
+                      </span>
+                      <span className="font-mono text-[10px] text-zinc-400 tabular-nums">
+                        {entry.item.rows.length} поз.
+                      </span>
+                    </>
+                  }
+                  subtitle={entry.item.subtitle}
+                  meta={<span className="font-mono">{entry.item.columns.join(' · ')}</span>}
+                  onOpen={() => setViewingItem(entry)}
+                  openAriaLabel={`Открыть таблицу ${entry.item.title}`}
+                  actions={
                     <button
                       type="button"
-                      onClick={resetDraft}
-                      className="inline-flex items-center gap-1 text-xs text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-100"
+                      onClick={() => setViewingItem(entry)}
+                      className="h-7 rounded-md bg-zinc-100 px-2.5 text-[11px] font-medium text-zinc-700 hover:bg-blue-50 hover:text-blue-700 dark:bg-zinc-800 dark:text-zinc-200 whitespace-nowrap"
                     >
-                      <X className="h-3.5 w-3.5" /> Отмена
+                      Таблица
                     </button>
-                  )}
-                </div>
-                <div className="grid gap-3 md:grid-cols-2">
-                  <label className="space-y-1 text-xs text-zinc-600 dark:text-zinc-400">
-                    Название проекта / системы *
-                    <input
-                      required
-                      maxLength={200}
-                      value={draft.title}
-                      onChange={(event) => setDraft({ ...draft, title: event.target.value })}
-                      className="h-9 w-full rounded-lg border border-zinc-200 bg-white px-3 text-xs text-zinc-900 outline-none focus:border-blue-400 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
-                    />
-                  </label>
-                  <label className="space-y-1 text-xs text-zinc-600 dark:text-zinc-400">
-                    Ссылка на источник *
-                    <input
-                      required
-                      type="url"
-                      maxLength={2048}
-                      value={draft.sourceUrl}
-                      onChange={(event) => setDraft({ ...draft, sourceUrl: event.target.value })}
-                      placeholder="https://…"
-                      className="h-9 w-full rounded-lg border border-zinc-200 bg-white px-3 text-xs text-zinc-900 outline-none focus:border-blue-400 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
-                    />
-                  </label>
-                  <label className="space-y-1 text-xs text-zinc-600 dark:text-zinc-400">
-                    Источник
-                    <input
-                      maxLength={200}
-                      value={draft.sourceTitle}
-                      onChange={(event) => setDraft({ ...draft, sourceTitle: event.target.value })}
-                      className="h-9 w-full rounded-lg border border-zinc-200 bg-white px-3 text-xs text-zinc-900 outline-none focus:border-blue-400 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
-                    />
-                  </label>
-                  <label className="space-y-1 text-xs text-zinc-600 dark:text-zinc-400">
-                    Тип источника
-                    <select
-                      value={draft.sourceType}
-                      onChange={(event) => setDraft({ ...draft, sourceType: event.target.value as ReferenceSourceType })}
-                      className="h-9 w-full rounded-lg border border-zinc-200 bg-white px-3 text-xs text-zinc-900 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
-                    >
-                      {Object.entries(SOURCE_LABELS).map(([value, label]) => (
-                        <option key={value} value={value}>
-                          {label}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                  <label className="space-y-1 text-xs text-zinc-600 dark:text-zinc-400">
-                    Дата сбора
-                    <input
-                      type="date"
-                      value={draft.collectedAt.slice(0, 10)}
-                      onChange={(event) => setDraft({ ...draft, collectedAt: event.target.value })}
-                      className="h-9 w-full rounded-lg border border-zinc-200 bg-white px-3 text-xs text-zinc-900 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
-                    />
-                  </label>
-                  <label className="space-y-1 text-xs text-zinc-600 dark:text-zinc-400">
-                    Статус изучения
-                    <select
-                      value={draft.status}
-                      onChange={(event) => setDraft({ ...draft, status: event.target.value as ReferenceStatus })}
-                      className="h-9 w-full rounded-lg border border-zinc-200 bg-white px-3 text-xs text-zinc-900 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
-                    >
-                      {Object.entries(STATUS_LABELS).map(([value, label]) => (
-                        <option key={value} value={value}>
-                          {label}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                </div>
-                <label className="block space-y-1 text-xs text-zinc-600 dark:text-zinc-400">
-                  Краткое описание
-                  <textarea
-                    rows={2}
-                    maxLength={20000}
-                    value={draft.summary}
-                    onChange={(event) => setDraft({ ...draft, summary: event.target.value })}
-                    className="w-full rounded-lg border border-zinc-200 bg-white px-3 py-2 text-xs text-zinc-900 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
-                  />
-                </label>
-                <div className="grid gap-3 md:grid-cols-2">
-                  <label className="space-y-1 text-xs text-zinc-600 dark:text-zinc-400">
-                    Теги через запятую
-                    <input
-                      value={tagsText}
-                      onChange={(event) => setTagsText(event.target.value)}
-                      placeholder="agents, workflow, tools"
-                      className="h-9 w-full rounded-lg border border-zinc-200 bg-white px-3 text-xs text-zinc-900 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
-                    />
-                  </label>
-                  <label className="space-y-1 text-xs text-zinc-600 dark:text-zinc-400">
-                    Заметки
-                    <input
-                      value={draft.notes}
-                      onChange={(event) => setDraft({ ...draft, notes: event.target.value })}
-                      className="h-9 w-full rounded-lg border border-zinc-200 bg-white px-3 text-xs text-zinc-900 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
-                    />
-                  </label>
-                </div>
-                <div className="flex justify-end">
-                  <button
-                    type="submit"
-                    disabled={saving}
-                    className="inline-flex h-9 items-center gap-2 rounded-lg bg-blue-600 px-4 text-xs font-semibold text-white transition-colors hover:bg-blue-700 disabled:opacity-50 whitespace-nowrap"
-                  >
-                    <Save className="h-3.5 w-3.5" />{' '}
-                    {saving ? 'Сохранение…' : editingId ? 'Сохранить изменения' : 'Добавить в справочник'}
-                  </button>
-                </div>
-              </form>
-            )}
+                  }
+                />
+              );
+            }
 
-            {loading && references.length === 0 ? (
-              <div className="py-8 text-center text-xs text-zinc-500">Загрузка справочных записей…</div>
-            ) : filteredReferences.length === 0 ? (
-              <div className="rounded-xl border border-dashed border-zinc-300 py-8 text-center text-xs text-zinc-500 dark:border-zinc-700">
-                Внешних записей пока нет.
-              </div>
-            ) : (
-              <div className="space-y-2.5">
-                {filteredReferences.map((reference) => (
-                  <article
-                    key={reference.id}
-                    className="rounded-xl border border-zinc-200 bg-zinc-50/70 p-3.5 dark:border-zinc-800 dark:bg-zinc-950/50 space-y-2"
-                  >
-                    <div className="flex flex-wrap items-start justify-between gap-2">
-                      <div className="min-w-0">
-                        <h3 className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">{reference.title}</h3>
-                        <div className="mt-0.5 flex flex-wrap items-center gap-2 text-[10px] text-zinc-500">
-                          <span>{SOURCE_LABELS[reference.sourceType]}</span>
-                          <span>·</span>
-                          <span>{STATUS_LABELS[reference.status]}</span>
-                          <span>·</span>
-                          <span className="tabular-nums">{reference.collectedAt.slice(0, 10)}</span>
-                        </div>
-                      </div>
-                      <div className="flex items-center gap-1">
-                        <a
-                          href={reference.sourceUrl}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="inline-flex h-8 items-center gap-1 rounded-lg px-2 text-xs text-blue-600 hover:bg-blue-50 dark:text-blue-400 dark:hover:bg-blue-950/40 whitespace-nowrap"
-                        >
-                          <ExternalLink className="h-3.5 w-3.5" /> Источник
-                        </a>
-                        {directoriesSection === 'data' && (
-                          <>
-                            <button
-                              type="button"
-                              onClick={() => editReference(reference)}
-                              className="h-8 rounded-lg px-2 text-xs text-zinc-600 hover:bg-zinc-100 dark:text-zinc-300 dark:hover:bg-zinc-800 whitespace-nowrap"
-                            >
-                              Изменить
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => void removeReference(reference.id, reference.title)}
-                              aria-label="Удалить материал"
-                              className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-zinc-400 hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-950/40"
-                            >
-                              <Trash2 className="h-3.5 w-3.5" />
-                            </button>
-                          </>
-                        )}
-                      </div>
-                    </div>
-                    {reference.summary && (
-                      <p className="text-xs leading-relaxed text-zinc-600 dark:text-zinc-300">{reference.summary}</p>
-                    )}
-                    {reference.tags.length > 0 && (
-                      <div className="flex flex-wrap gap-2 font-mono text-[10px] text-zinc-500">
-                        {reference.tags.map((tag) => (
-                          <span key={tag}>#{tag}</span>
-                        ))}
-                      </div>
-                    )}
-                  </article>
-                ))}
-              </div>
-            )}
-          </section>
-          )}
-          </div>
-        </div>
+            if (entry.kind === 'term') {
+              return (
+                <UniversalListCard
+                  key={entry.id}
+                  icon={<BookOpen className="h-4 w-4" aria-hidden="true" />}
+                  title={entry.item.term}
+                  badges={
+                    <>
+                      <span className="rounded border border-violet-200 bg-violet-50 px-1.5 py-0.5 text-[10px] font-medium text-violet-700 dark:border-violet-900/50 dark:bg-violet-950/40 dark:text-violet-300">
+                        {KIND_LABELS.term}
+                      </span>
+                      <span className="rounded border border-zinc-200 bg-zinc-50 px-1.5 py-0.5 text-[10px] text-zinc-600 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-300">
+                        {entry.item.category}
+                      </span>
+                    </>
+                  }
+                  subtitle={entry.item.definition}
+                  meta={<span className="font-mono">{entry.item.source}</span>}
+                  onOpen={() => setViewingItem(entry)}
+                  openAriaLabel={`Открыть термин ${entry.item.term}`}
+                />
+              );
+            }
+
+            if (entry.kind === 'constant') {
+              return (
+                <UniversalListCard
+                  key={entry.id}
+                  icon={<Hash className="h-4 w-4" aria-hidden="true" />}
+                  title={entry.item.key}
+                  badges={
+                    <>
+                      <span className="rounded border border-emerald-200 bg-emerald-50 px-1.5 py-0.5 text-[10px] font-medium text-emerald-700 dark:border-emerald-900/50 dark:bg-emerald-950/40 dark:text-emerald-300">
+                        {KIND_LABELS.constant}
+                      </span>
+                      <span className="font-mono text-[10px] font-semibold text-emerald-700 dark:text-emerald-300">
+                        {entry.item.value}
+                      </span>
+                      <span className="font-mono text-[10px] text-zinc-400">{entry.item.unit}</span>
+                    </>
+                  }
+                  subtitle={entry.item.description}
+                  onOpen={() => setViewingItem(entry)}
+                  openAriaLabel={`Открыть константу ${entry.item.key}`}
+                />
+              );
+            }
+
+            const reference = entry.item;
+            return (
+              <UniversalListCard
+                key={entry.id}
+                icon={<ExternalLink className="h-4 w-4" aria-hidden="true" />}
+                title={reference.title}
+                badges={
+                  <>
+                    <span className="rounded border border-zinc-200 bg-zinc-50 px-1.5 py-0.5 text-[10px] text-zinc-600 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-300">
+                      {SOURCE_LABELS[reference.sourceType]}
+                    </span>
+                    <span className="rounded border border-amber-200 bg-amber-50 px-1.5 py-0.5 text-[10px] text-amber-700 dark:border-amber-900/50 dark:bg-amber-950/40 dark:text-amber-300">
+                      {STATUS_LABELS[reference.status]}
+                    </span>
+                  </>
+                }
+                subtitle={reference.summary || reference.sourceTitle || reference.sourceUrl}
+                meta={
+                  <>
+                    <span className="tabular-nums">{reference.collectedAt.slice(0, 10)}</span>
+                    <span className="truncate font-mono">{reference.sourceUrl}</span>
+                    {reference.tags.map((tag) => (
+                      <span key={tag} className="font-mono">
+                        #{tag}
+                      </span>
+                    ))}
+                  </>
+                }
+                onOpen={() => openEditModal(reference)}
+                openAriaLabel={`Редактировать источник ${reference.title}`}
+                actions={
+                  <div className="flex items-center gap-1.5">
+                    <a
+                      href={reference.sourceUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex h-7 items-center gap-1 rounded-md px-2 text-[11px] font-medium text-blue-600 hover:bg-blue-50 dark:text-blue-400 dark:hover:bg-blue-950/40 whitespace-nowrap"
+                    >
+                      <ExternalLink className="h-3 w-3" aria-hidden="true" />
+                      Источник
+                    </a>
+                    <button
+                      type="button"
+                      onClick={() => openEditModal(reference)}
+                      className="h-7 rounded-md bg-zinc-100 px-2.5 text-[11px] font-medium text-zinc-700 hover:bg-blue-50 hover:text-blue-700 dark:bg-zinc-800 dark:text-zinc-200 whitespace-nowrap"
+                    >
+                      Изменить
+                    </button>
+                  </div>
+                }
+                onDelete={() => void removeReference(reference.id, reference.title)}
+                deleteAriaLabel={`Удалить материал ${reference.title}`}
+                deleteTitle="Удалить материал"
+              />
+            );
+          })}
+        </UniversalListStateView>
       </PageContent>
+
+      {/* Модальное окно просмотра таблиц / терминов / констант */}
+      <UniversalModal
+        open={Boolean(viewingItem)}
+        onClose={() => setViewingItem(null)}
+        title={
+          viewingItem?.kind === 'table'
+            ? viewingItem.item.title
+            : viewingItem?.kind === 'term'
+              ? viewingItem.item.term
+              : viewingItem?.kind === 'constant'
+                ? viewingItem.item.key
+                : ''
+        }
+        subtitle={
+          viewingItem?.kind === 'table'
+            ? viewingItem.item.subtitle
+            : viewingItem?.kind === 'term'
+              ? `${viewingItem.item.category} · ${viewingItem.item.source}`
+              : viewingItem?.kind === 'constant'
+                ? `Единица измерения: ${viewingItem.item.unit}`
+                : undefined
+        }
+        maxWidthClass={viewingItem?.kind === 'table' ? 'max-w-4xl' : 'max-w-lg'}
+      >
+        {viewingItem?.kind === 'table' && (
+          <div className="overflow-x-auto rounded-lg border border-zinc-200 dark:border-zinc-800">
+            <table className="w-full min-w-[600px] text-left text-xs">
+              <thead className="bg-zinc-50 text-[11px] uppercase tracking-wide text-zinc-500 dark:bg-zinc-900/70 dark:text-zinc-400">
+                <tr>
+                  {viewingItem.item.columns.map((col) => (
+                    <th key={col} className="px-3 py-2 font-semibold">
+                      {col}
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-zinc-100 dark:divide-zinc-800/80">
+                {viewingItem.item.rows.map((row) => (
+                  <tr key={row.code}>
+                    <td className="px-3 py-2.5 font-semibold text-zinc-900 dark:text-zinc-100 whitespace-nowrap">
+                      {row.code}
+                    </td>
+                    <td className="px-3 py-2.5 font-mono text-[11px] text-blue-700 dark:text-blue-400 whitespace-nowrap tabular-nums">
+                      {row.title}
+                    </td>
+                    <td className="px-3 py-2.5 font-mono text-[11px] text-zinc-600 dark:text-zinc-300 whitespace-nowrap">
+                      {row.scope}
+                    </td>
+                    <td className="px-3 py-2.5 text-zinc-600 dark:text-zinc-400">{row.notes}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+        {viewingItem?.kind === 'term' && (
+          <p className="text-xs leading-relaxed text-zinc-700 dark:text-zinc-300">
+            {viewingItem.item.definition}
+          </p>
+        )}
+        {viewingItem?.kind === 'constant' && (
+          <div className="space-y-3 text-xs">
+            <div className="rounded-lg border border-zinc-200 bg-zinc-50 p-3 font-mono text-sm font-semibold text-emerald-700 dark:border-zinc-800 dark:bg-zinc-900 dark:text-emerald-400">
+              {viewingItem.item.value}
+            </div>
+            <p className="text-zinc-600 dark:text-zinc-300">{viewingItem.item.description}</p>
+          </div>
+        )}
+      </UniversalModal>
+
+      {/* Модальное окно создания / редактирования внешнего справочника */}
+      <UniversalModal
+        open={externalModalOpen}
+        onClose={() => {
+          setExternalModalOpen(false);
+          setEditingId(null);
+        }}
+        title={editingId ? 'Редактирование внешнего материала' : 'Добавить внешний материал'}
+        subtitle="Исследовательские источники («КАК У ДРУГИХ») не входят в исполняемые регламенты."
+        maxWidthClass="max-w-2xl"
+      >
+        <form onSubmit={submitReference} className="space-y-3">
+          <div className="grid gap-3 md:grid-cols-2">
+            <label className="space-y-1 text-xs text-zinc-600 dark:text-zinc-400">
+              Название проекта / системы *
+              <input
+                required
+                maxLength={200}
+                value={draft.title}
+                onChange={(event) => setDraft({ ...draft, title: event.target.value })}
+                className="h-9 w-full rounded-lg border border-zinc-200 bg-white px-3 text-xs text-zinc-900 outline-none focus:border-blue-400 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
+              />
+            </label>
+            <label className="space-y-1 text-xs text-zinc-600 dark:text-zinc-400">
+              Ссылка на источник *
+              <input
+                required
+                type="url"
+                maxLength={2048}
+                value={draft.sourceUrl}
+                onChange={(event) => setDraft({ ...draft, sourceUrl: event.target.value })}
+                placeholder="https://…"
+                className="h-9 w-full rounded-lg border border-zinc-200 bg-white px-3 text-xs text-zinc-900 outline-none focus:border-blue-400 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
+              />
+            </label>
+            <label className="space-y-1 text-xs text-zinc-600 dark:text-zinc-400">
+              Источник
+              <input
+                maxLength={200}
+                value={draft.sourceTitle}
+                onChange={(event) => setDraft({ ...draft, sourceTitle: event.target.value })}
+                className="h-9 w-full rounded-lg border border-zinc-200 bg-white px-3 text-xs text-zinc-900 outline-none focus:border-blue-400 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
+              />
+            </label>
+            <label className="space-y-1 text-xs text-zinc-600 dark:text-zinc-400">
+              Тип источника
+              <select
+                value={draft.sourceType}
+                onChange={(event) => setDraft({ ...draft, sourceType: event.target.value as ReferenceSourceType })}
+                className="h-9 w-full rounded-lg border border-zinc-200 bg-white px-3 text-xs text-zinc-900 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
+              >
+                {Object.entries(SOURCE_LABELS).map(([value, label]) => (
+                  <option key={value} value={value}>
+                    {label}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="space-y-1 text-xs text-zinc-600 dark:text-zinc-400">
+              Дата сбора
+              <input
+                type="date"
+                value={draft.collectedAt.slice(0, 10)}
+                onChange={(event) => setDraft({ ...draft, collectedAt: event.target.value })}
+                className="h-9 w-full rounded-lg border border-zinc-200 bg-white px-3 text-xs text-zinc-900 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
+              />
+            </label>
+            <label className="space-y-1 text-xs text-zinc-600 dark:text-zinc-400">
+              Статус изучения
+              <select
+                value={draft.status}
+                onChange={(event) => setDraft({ ...draft, status: event.target.value as ReferenceStatus })}
+                className="h-9 w-full rounded-lg border border-zinc-200 bg-white px-3 text-xs text-zinc-900 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
+              >
+                {Object.entries(STATUS_LABELS).map(([value, label]) => (
+                  <option key={value} value={value}>
+                    {label}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
+          <label className="block space-y-1 text-xs text-zinc-600 dark:text-zinc-400">
+            Краткое описание
+            <textarea
+              rows={3}
+              maxLength={20000}
+              value={draft.summary}
+              onChange={(event) => setDraft({ ...draft, summary: event.target.value })}
+              className="w-full rounded-lg border border-zinc-200 bg-white px-3 py-2 text-xs text-zinc-900 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
+            />
+          </label>
+          <div className="grid gap-3 md:grid-cols-2">
+            <label className="space-y-1 text-xs text-zinc-600 dark:text-zinc-400">
+              Теги через запятую
+              <input
+                value={tagsText}
+                onChange={(event) => setTagsText(event.target.value)}
+                placeholder="agents, workflow, tools"
+                className="h-9 w-full rounded-lg border border-zinc-200 bg-white px-3 text-xs text-zinc-900 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
+              />
+            </label>
+            <label className="space-y-1 text-xs text-zinc-600 dark:text-zinc-400">
+              Заметки
+              <input
+                value={draft.notes}
+                onChange={(event) => setDraft({ ...draft, notes: event.target.value })}
+                className="h-9 w-full rounded-lg border border-zinc-200 bg-white px-3 text-xs text-zinc-900 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
+              />
+            </label>
+          </div>
+          <div className="flex justify-end gap-2 pt-2">
+            <button
+              type="button"
+              onClick={() => setExternalModalOpen(false)}
+              className="h-9 rounded-lg border border-zinc-200 px-3 text-xs text-zinc-700 hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800"
+            >
+              Отмена
+            </button>
+            <button
+              type="submit"
+              disabled={saving}
+              className="inline-flex h-9 items-center gap-2 rounded-lg bg-blue-600 px-4 text-xs font-semibold text-white transition-colors hover:bg-blue-700 disabled:opacity-50 whitespace-nowrap"
+            >
+              <Save className="h-3.5 w-3.5" aria-hidden="true" />
+              {saving ? 'Сохранение…' : editingId ? 'Сохранить изменения' : 'Добавить в справочник'}
+            </button>
+          </div>
+        </form>
+      </UniversalModal>
     </AIResourcePageLayout>
   );
 };

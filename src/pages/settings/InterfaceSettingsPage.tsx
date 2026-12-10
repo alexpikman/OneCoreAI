@@ -11,6 +11,7 @@ import {
   type VisibilityGroup,
 } from '../../data/navigationVisibility';
 import { useOneCoreStore } from '../../store/useOneCoreStore';
+import { NAV_GROUPS } from '../../data/appNavigation';
 import type { ChatVisibilitySettings, UiStylePreset } from '../../types/onecore';
 import { cn } from '../../utils/cn';
 import { UI_STYLE_META, getPageUiTokens } from '../../utils/uiStyle';
@@ -389,7 +390,7 @@ export const InterfaceSettingsPage: React.FC = () => {
           <div>
             <h2 className="text-base font-semibold text-zinc-900 dark:text-zinc-100">Видимость элементов интерфейса</h2>
             <p className="mt-1 text-xs text-zinc-500 dark:text-zinc-400">
-              Основная навигация сгруппирована по 9 разделам с всплывающими подменю. Здесь настраиваются вспомогательные элементы левой и правой панелей. Переключатели применяются сразу; для сохранения после перезапуска нажмите «Сохранить настройки».
+              Основная навигация сгруппирована по {NAV_GROUPS.length} разделам с всплывающими подменю. Здесь настраиваются вспомогательные элементы левой и правой панелей. Переключатели применяются сразу; для сохранения после перезапуска нажмите «Сохранить настройки».
             </p>
           </div>
           <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">

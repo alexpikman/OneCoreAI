@@ -1,5 +1,5 @@
 import React, { useEffect } from 'react';
-import { Bot, GitBranch, Play, Users } from 'lucide-react';
+import { Bot, GitBranch, Play, Settings, Users } from 'lucide-react';
 import { AIResourcePageLayout as PageLayout } from '../../components/layout/AIResourcePageLayout';
 import { PageContent } from '../../components/layout/PageContent';
 import { PageHeader } from '../../components/layout/PageHeader';
@@ -9,6 +9,7 @@ import type { SubAgentsTabId } from '../../types/onecore';
 import { SubAgentsDelegationSection } from './SubAgentsDelegationSection';
 import { TeamExecutionPage } from './TeamExecutionPage';
 import { SubAgentsRegistryPage } from './SubAgentsRegistryPage';
+import { SubAgentsSettingsSection } from './SubAgentsSettingsSection';
 
 export const SubAgentsPage: React.FC<{ initialTab?: SubAgentsTabId }> = ({ initialTab }) => {
   const {
@@ -35,7 +36,7 @@ export const SubAgentsPage: React.FC<{ initialTab?: SubAgentsTabId }> = ({ initi
   const handleSelectTab = (id: string) => {
     const nextTab = id as SubAgentsTabId;
     setSubAgentsTab(nextTab);
-    if (nextTab !== 'registry') {
+    if (nextTab === 'delegation' || nextTab === 'team-execution') {
       setAgentTeamSection(nextTab);
       setAgentTeamFocus(nextTab === 'delegation' ? 'pipeline' : 'orchestration');
     }
@@ -60,6 +61,7 @@ export const SubAgentsPage: React.FC<{ initialTab?: SubAgentsTabId }> = ({ initi
               { id: 'delegation', label: 'Субагенты и делегирование', icon: <GitBranch className="h-3.5 w-3.5" /> },
               { id: 'team-execution', label: 'Командное выполнение', icon: <Play className="h-3.5 w-3.5" /> },
               { id: 'registry', label: 'Реестр субагентов', icon: <Users className="h-3.5 w-3.5" /> },
+              { id: 'settings', label: 'Параметры и правила', icon: <Settings className="h-3.5 w-3.5" /> },
             ]}
             footer={
               <div className="mt-2 pb-2 flex flex-wrap items-center justify-between gap-2 text-[10px] text-zinc-500 dark:text-zinc-400">
@@ -117,6 +119,7 @@ export const SubAgentsPage: React.FC<{ initialTab?: SubAgentsTabId }> = ({ initi
             {subAgentsTab === 'delegation' && <SubAgentsDelegationSection />}
             {subAgentsTab === 'team-execution' && <TeamExecutionPage />}
             {subAgentsTab === 'registry' && <SubAgentsRegistryPage />}
+            {subAgentsTab === 'settings' && <SubAgentsSettingsSection />}
           </div>
         </div>
       </PageContent>

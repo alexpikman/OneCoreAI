@@ -1,10 +1,15 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { CalendarDays, History, RefreshCw, Search } from 'lucide-react';
+import { CalendarDays, History, RefreshCw } from 'lucide-react';
 import { useOneCoreStore } from '../../store/useOneCoreStore';
 import { apiFetch } from '../../utils/apiFetch';
 import { PageContent } from '../../components/layout/PageContent';
 import { PageHeader } from '../../components/layout/PageHeader';
 import { PageLayout } from '../../components/layout/StandardPageLayout';
+import {
+  UniversalListCard,
+  UniversalListStateView,
+  UniversalListToolbar,
+} from '../../components/shared/UniversalList';
 
 type HistoryKind = 'file_write' | 'command' | 'git' | 'undo' | 'task' | 'plan';
 
@@ -133,104 +138,111 @@ export const ProjectHistoryPage: React.FC<ProjectHistoryPageProps> = ({
       <PageContent scrollable={false} contentClassName="flex min-h-0 flex-1 flex-col">
         <div className="flex h-full min-h-0 flex-col overflow-hidden">
           <div className="min-h-0 flex-1 overflow-y-auto py-5 space-y-4">
-          <div className="flex flex-wrap items-center gap-2">
-            <label className="relative min-w-[180px] flex-1">
-              <Search className="absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-zinc-400" />
-              <input
-                value={query}
-                onChange={(event) => setQuery(event.target.value)}
-                placeholder="Поиск по истории…"
-                className="h-9 w-full rounded-lg border border-slate-200 bg-white pl-9 pr-3 text-xs text-zinc-800 outline-none focus:border-blue-400 dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-100"
-              />
-            </label>
-            <select
-              aria-label="Фильтр по проекту"
-              value={projectFilterId}
-              onChange={(event) => onProjectFilterChange(event.target.value)}
-              className="h-9 min-w-[170px] rounded-lg border border-slate-200 bg-white px-3 text-xs text-zinc-700 dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-300"
-            >
-              <option value="">Все проекты</option>
-              {projects.map((project) => (
-                <option key={project.id} value={project.id}>
-                  {project.name}
-                </option>
-              ))}
-            </select>
-            <select
-              aria-label="Фильтр по типу операции"
-              value={kindFilter}
-              onChange={(event) => setKindFilter(event.target.value as HistoryKind | 'all')}
-              className="h-9 rounded-lg border border-slate-200 bg-white px-3 text-xs text-zinc-700 dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-300"
-            >
-              <option value="all">Все операции</option>
-              {Object.entries(KIND_LABELS).map(([value, label]) => (
-                <option key={value} value={value}>
-                  {label}
-                </option>
-              ))}
-            </select>
-            <label className="inline-flex h-9 items-center gap-2 rounded-lg border border-slate-200 bg-white px-2.5 dark:border-zinc-800 dark:bg-zinc-950">
-              <CalendarDays className="h-3.5 w-3.5 text-zinc-400" />
-              <input
-                aria-label="Дата с"
-                type="date"
-                value={dateFrom}
-                onChange={(event) => setDateFrom(event.target.value)}
-                className="w-[112px] bg-transparent text-[10px] text-zinc-700 outline-none dark:text-zinc-300"
-              />
-            </label>
-            <label className="inline-flex h-9 items-center gap-2 rounded-lg border border-slate-200 bg-white px-2.5 dark:border-zinc-800 dark:bg-zinc-950">
-              <CalendarDays className="h-3.5 w-3.5 text-zinc-400" />
-              <input
-                aria-label="Дата по"
-                type="date"
-                value={dateTo}
-                onChange={(event) => setDateTo(event.target.value)}
-                className="w-[112px] bg-transparent text-[10px] text-zinc-700 outline-none dark:text-zinc-300"
-              />
-            </label>
-          </div>
-
-          {error && <p role="alert" className="text-xs text-rose-500">{error}</p>}
-          <div className="flex items-center justify-between text-[11px] tabular-nums text-zinc-500 dark:text-zinc-400">
-            <span>{visibleEntries.length} из {entries.length} операций</span>
-            {loading && <span>Обновление…</span>}
-          </div>
-          {loading && entries.length === 0 ? (
-            <div className="py-12 text-center text-xs text-zinc-500">Загрузка истории…</div>
-          ) : visibleEntries.length === 0 ? (
-            <div className="rounded-xl border border-dashed border-slate-300 py-12 text-center text-xs text-zinc-500 dark:border-zinc-700">
-              {entries.length === 0 ? 'История операций пока пуста' : 'По выбранным фильтрам операции не найдены'}
-            </div>
-          ) : (
             <div className="space-y-2">
-              {visibleEntries.map((entry) => (
-                <article
-                  key={entry.id}
-                  className="flex items-start gap-3 rounded-xl border border-slate-200 bg-white/80 p-4 dark:border-zinc-800 dark:bg-zinc-950/50"
-                >
-                  <span className="mt-0.5 text-blue-600 dark:text-blue-400">
-                    <History className="h-4 w-4" />
-                  </span>
-                  <div className="min-w-0 flex-1">
-                    <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-                      <h2 className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">{entry.summary}</h2>
-                      <span className="rounded-md bg-slate-100 px-2 py-0.5 text-[10px] text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300">
+              <UniversalListToolbar
+                searchValue={query}
+                onSearchChange={setQuery}
+                searchPlaceholder="Поиск по истории…"
+                searchAriaLabel="Поиск по истории проектов"
+                className="mb-0"
+                filters={[
+                  {
+                    id: 'history-project-filter',
+                    ariaLabel: 'Фильтр по проекту',
+                    value: projectFilterId,
+                    onChange: onProjectFilterChange,
+                    options: [
+                      { value: '', label: 'Все проекты' },
+                      ...projects.map((project) => ({ value: project.id, label: project.name })),
+                    ],
+                  },
+                  {
+                    id: 'history-kind-filter',
+                    ariaLabel: 'Фильтр по типу операции',
+                    value: kindFilter,
+                    onChange: (value) => setKindFilter(value as HistoryKind | 'all'),
+                    options: [
+                      { value: 'all', label: 'Все операции' },
+                      ...Object.entries(KIND_LABELS).map(([value, label]) => ({ value, label })),
+                    ],
+                  },
+                ]}
+              />
+
+              <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-zinc-500 dark:text-zinc-400">
+                <span className="tabular-nums">
+                  {visibleEntries.length} из {entries.length} операций
+                  {loading && entries.length > 0 ? ' · Обновление…' : ''}
+                </span>
+                <div className="flex flex-wrap items-center gap-2">
+                  <label className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-2.5 dark:border-zinc-800 dark:bg-zinc-950">
+                    <CalendarDays className="h-3.5 w-3.5 text-zinc-400" />
+                    <input
+                      aria-label="Дата с"
+                      type="date"
+                      value={dateFrom}
+                      onChange={(event) => setDateFrom(event.target.value)}
+                      className="w-[112px] bg-transparent text-[11px] text-zinc-700 outline-none dark:text-zinc-300"
+                    />
+                  </label>
+                  <label className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-2.5 dark:border-zinc-800 dark:bg-zinc-950">
+                    <CalendarDays className="h-3.5 w-3.5 text-zinc-400" />
+                    <input
+                      aria-label="Дата по"
+                      type="date"
+                      value={dateTo}
+                      onChange={(event) => setDateTo(event.target.value)}
+                      className="w-[112px] bg-transparent text-[11px] text-zinc-700 outline-none dark:text-zinc-300"
+                    />
+                  </label>
+                </div>
+              </div>
+            </div>
+
+            <UniversalListStateView
+              loading={loading}
+              loadingText="Загрузка истории…"
+              error={error}
+              onRetry={() => void refreshHistory()}
+              totalCount={entries.length}
+              filteredCount={visibleEntries.length}
+              hasSearch={Boolean(query.trim())}
+              hasActiveFilters={Boolean(projectFilterId) || kindFilter !== 'all' || Boolean(dateFrom) || Boolean(dateTo)}
+              emptyIcon={<History className="h-8 w-8 text-zinc-400" />}
+              emptyTitle="История операций пока пуста"
+              emptyDescription="Записи появятся после изменений файлов, запусков команд и работы с задачами."
+              onResetSearch={() => setQuery('')}
+              onResetFilters={() => {
+                onProjectFilterChange('');
+                setKindFilter('all');
+                setDateFrom('');
+                setDateTo('');
+              }}
+            >
+              <div className="space-y-2.5">
+                {visibleEntries.map((entry) => (
+                  <UniversalListCard
+                    key={entry.id}
+                    icon={<History className="h-4 w-4 text-blue-500" />}
+                    title={entry.summary}
+                    badges={
+                      <span className="rounded bg-zinc-100 px-1.5 py-0.5 text-[10px] text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300">
                         {KIND_LABELS[entry.kind]}
                       </span>
-                    </div>
-                    <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-[10px] text-zinc-400">
-                      <span>{formatDate(entry.timestamp)}</span>
-                      <span>{entry.projectName}</span>
-                      {entry.filePath && <span className="font-mono">{entry.filePath}</span>}
-                      {entry.command && <span className="font-mono">{entry.command}</span>}
-                      {typeof entry.exitCode === 'number' && <span>Код завершения: {entry.exitCode}</span>}
-                    </div>
-                  </div>
-                </article>
-              ))}
-            </div>
-          )}
+                    }
+                    meta={
+                      <>
+                        <span>{formatDate(entry.timestamp)}</span>
+                        <span>{entry.projectName}</span>
+                        {entry.filePath && <span className="font-mono">{entry.filePath}</span>}
+                        {entry.command && <span className="font-mono">{entry.command}</span>}
+                        {typeof entry.exitCode === 'number' && <span>Код завершения: {entry.exitCode}</span>}
+                      </>
+                    }
+                  />
+                ))}
+              </div>
+            </UniversalListStateView>
           </div>
         </div>
       </PageContent>

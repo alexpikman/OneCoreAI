@@ -13,6 +13,7 @@ import { ProjectAllowedToolsPage } from './ProjectAllowedToolsPage';
 import { useOneCoreStore } from '../../store/useOneCoreStore';
 import { getPageUiTokens } from '../../utils/uiStyle';
 import { requestDeleteWarning } from '../../utils/deleteWarning';
+import { UniversalListStateView } from '../../components/shared/UniversalList';
 
 interface ProjectsPageProps {
   planModalOpen: boolean;
@@ -187,97 +188,99 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ planModalOpen, onClo
                     </span>
                   </span>
                 </div>
-                {projectsLoading ? (
-                  <div className="py-12 text-center text-sm text-zinc-500">Загрузка проектов…</div>
-                ) : projects.length === 0 ? (
-                  <div className="flex min-h-64 flex-col items-center justify-center text-center">
-                    <FolderKanban className="h-9 w-9 text-zinc-400" />
-                    <h2 className="mt-3 text-sm font-semibold text-zinc-900 dark:text-zinc-100">Проектов пока нет</h2>
-                    <p className="mt-1 max-w-md text-xs text-zinc-500 dark:text-zinc-400">
-                      Создайте проект, чтобы связать с ним задачи, план и историю процессов.
-                    </p>
-                  </div>
-                ) : filteredProjects.length === 0 ? (
-                  <div className="py-10 text-center text-sm text-zinc-500">По вашему запросу проекты не найдены.</div>
-                ) : (
-                  <div className="space-y-2.5">
-                    {filteredProjects.map((project) => {
-                      const selected = project.id === activeProjectId;
-                      return (
-                        <article
-                          key={project.id}
-                          className={cn(
-                            'border bg-white dark:bg-zinc-950',
-                            tokens.cardRadius,
-                            selected
-                              ? 'border-blue-300 bg-blue-50/60 dark:border-blue-900/70 dark:bg-blue-950/20'
-                              : 'border-zinc-200 dark:border-zinc-800',
-                          )}
-                        >
-                          <div className="flex items-start gap-3 p-3">
-                            <span className={cn('mt-0.5 shrink-0', selected ? 'text-blue-500' : 'text-zinc-400')}>
-                              <FolderKanban className="h-4 w-4" />
+                <UniversalListStateView
+                  loading={projectsLoading}
+                  loadingText="Загрузка проектов…"
+                  error={projectWorkspaceError && projects.length === 0 ? projectWorkspaceError : null}
+                  totalCount={projects.length}
+                  filteredCount={filteredProjects.length}
+                  hasSearch={Boolean(projectSearch.trim())}
+                  hasActiveFilters={sourceFilter !== 'all' || selectionFilter !== 'all'}
+                  onResetSearch={() => setProjectSearch('')}
+                  onResetFilters={() => {
+                    setSourceFilter('all');
+                    setSelectionFilter('all');
+                  }}
+                  emptyIcon={<FolderKanban className="h-9 w-9 text-zinc-400" />}
+                  emptyTitle="Проектов пока нет"
+                  emptyDescription="Создайте проект, чтобы связать с ним задачи, план и историю процессов."
+                >
+                  {filteredProjects.map((project) => {
+                    const selected = project.id === activeProjectId;
+                    return (
+                      <article
+                        key={project.id}
+                        className={cn(
+                          'border bg-white dark:bg-zinc-950',
+                          tokens.cardRadius,
+                          selected
+                            ? 'border-blue-300 bg-blue-50/60 dark:border-blue-900/70 dark:bg-blue-950/20'
+                            : 'border-zinc-200 dark:border-zinc-800',
+                        )}
+                      >
+                        <div className="flex items-start gap-3 p-3">
+                          <span className={cn('mt-0.5 shrink-0', selected ? 'text-blue-500' : 'text-zinc-400')}>
+                            <FolderKanban className="h-4 w-4" />
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => openProjectModal(project)}
+                            aria-label={`Открыть проект ${project.name}`}
+                            className="min-w-0 flex-1 text-left"
+                          >
+                            <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                              <span className="truncate text-xs font-semibold text-zinc-900 dark:text-zinc-100">
+                                {project.name}
+                              </span>
+                              <span className="text-[10px] text-zinc-400">
+                                {SOURCE_LABELS[project.folderSource]}
+                              </span>
+                              {selected && (
+                                <span className="text-[10px] font-medium text-blue-600 dark:text-blue-400">
+                                  Выбран
+                                </span>
+                              )}
                             </span>
+                            <span className="mt-1 block text-xs text-zinc-600 break-words dark:text-zinc-300">
+                              {project.description || project.folderPath || 'Описание не задано'}
+                            </span>
+                            <span className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[10px] text-zinc-400">
+                              <span className="truncate font-mono">{project.folderPath}</span>
+                              <span className="inline-flex shrink-0 items-center gap-1">
+                                <CalendarClock className="h-3 w-3" />
+                                {formatUpdatedAt(project.updatedAt)}
+                              </span>
+                            </span>
+                          </button>
+                          <div className="flex shrink-0 items-center gap-2">
                             <button
                               type="button"
-                              onClick={() => openProjectModal(project)}
-                              aria-label={`Открыть проект ${project.name}`}
-                              className="min-w-0 flex-1 text-left"
+                              onClick={() => void selectProject(project.id)}
+                              aria-pressed={selected}
+                              className={cn(
+                                'rounded-md px-2.5 py-1 text-[11px] font-medium transition-colors',
+                                selected
+                                  ? 'bg-blue-100 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300'
+                                  : 'bg-zinc-100 text-zinc-600 hover:bg-blue-100 hover:text-blue-700 dark:bg-zinc-800 dark:text-zinc-300 dark:hover:bg-blue-950/60 dark:hover:text-blue-300',
+                              )}
                             >
-                              <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
-                                <span className="truncate text-xs font-semibold text-zinc-900 dark:text-zinc-100">
-                                  {project.name}
-                                </span>
-                                <span className="text-[10px] text-zinc-400">
-                                  {SOURCE_LABELS[project.folderSource]}
-                                </span>
-                                {selected && (
-                                  <span className="text-[10px] font-medium text-blue-600 dark:text-blue-400">
-                                    Выбран
-                                  </span>
-                                )}
-                              </span>
-                              <span className="mt-1 block text-xs text-zinc-600 break-words dark:text-zinc-300">
-                                {project.description || project.folderPath || 'Описание не задано'}
-                              </span>
-                              <span className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[10px] text-zinc-400">
-                                <span className="truncate font-mono">{project.folderPath}</span>
-                                <span className="inline-flex shrink-0 items-center gap-1">
-                                  <CalendarClock className="h-3 w-3" />
-                                  {formatUpdatedAt(project.updatedAt)}
-                                </span>
-                              </span>
+                              {selected ? 'ВЫБРАН' : 'ВЫБРАТЬ'}
                             </button>
-                            <div className="flex shrink-0 items-center gap-2">
-                              <button
-                                type="button"
-                                onClick={() => void selectProject(project.id)}
-                                aria-pressed={selected}
-                                className={cn(
-                                  'rounded-md px-2.5 py-1 text-[11px] font-medium transition-colors',
-                                  selected
-                                    ? 'bg-blue-100 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300'
-                                    : 'bg-zinc-100 text-zinc-600 hover:bg-blue-100 hover:text-blue-700 dark:bg-zinc-800 dark:text-zinc-300 dark:hover:bg-blue-950/60 dark:hover:text-blue-300',
-                                )}
-                              >
-                                {selected ? 'ВЫБРАН' : 'ВЫБРАТЬ'}
-                              </button>
-                              <button
-                                type="button"
-                                title="Удалить проект"
-                                aria-label={`Удалить проект ${project.name}`}
-                                onClick={() => void handleDeleteProject(project)}
-                                className="rounded p-1 text-rose-500 transition-colors hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-950/40 dark:hover:text-rose-400"
-                              >
-                                <Trash2 className="h-3.5 w-3.5" />
-                              </button>
-                            </div>
+                            <button
+                              type="button"
+                              title="Удалить проект"
+                              aria-label={`Удалить проект ${project.name}`}
+                              onClick={() => void handleDeleteProject(project)}
+                              className="rounded p-1 text-rose-500 transition-colors hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-950/40 dark:hover:text-rose-400"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
                           </div>
-                        </article>
-                      );
-                    })}
-                  </div>
-                )}
+                        </div>
+                      </article>
+                    );
+                  })}
+                </UniversalListStateView>
                 {activeProject && projectsWorkspaceLoading && (
                   <p className="mt-3 text-xs text-zinc-500">Загрузка данных выбранного проекта…</p>
                 )}

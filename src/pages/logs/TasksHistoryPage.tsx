@@ -1,8 +1,13 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { CheckCircle2, ClipboardList, RefreshCw, Search } from 'lucide-react';
+import { CheckCircle2, ClipboardList, History, RefreshCw } from 'lucide-react';
 import { PageContent } from '../../components/layout/PageContent';
 import { PageHeader } from '../../components/layout/PageHeader';
 import { PageLayout } from '../../components/layout/StandardPageLayout';
+import {
+  UniversalListCard,
+  UniversalListStateView,
+  UniversalListToolbar,
+} from '../../components/shared/UniversalList';
 import { useOneCoreStore } from '../../store/useOneCoreStore';
 import { apiFetch } from '../../utils/apiFetch';
 import { cn } from '../../utils/cn';
@@ -89,6 +94,9 @@ export const TasksHistoryPage: React.FC = () => {
       .slice(0, 50);
   }, [historyEntries, projectFilterId, query]);
 
+  const hasSearch = Boolean(query.trim());
+  const hasFilters = Boolean(projectFilterId);
+
   return (
     <PageLayout>
       <PageHeader
@@ -110,107 +118,108 @@ export const TasksHistoryPage: React.FC = () => {
         </div>
       </PageHeader>
       <PageContent contentClassName="space-y-5 py-5">
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="relative min-w-[200px] flex-1">
-            <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-zinc-400" />
-            <input
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder="Поиск по выполненным задачам и действиям…"
-              className={cn(
-                'w-full h-9 pl-8 pr-3 border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950 text-xs',
-                tokens.inputRadius,
-              )}
-            />
-          </div>
-          <select
-            value={projectFilterId}
-            onChange={(e) => setProjectFilterId(e.target.value)}
-            className={cn(
-              'h-9 px-3 border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950 text-xs',
-              tokens.inputRadius,
-            )}
-          >
-            <option value="">Все проекты</option>
-            {projects.map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.name}
-              </option>
-            ))}
-          </select>
-        </div>
+        <UniversalListToolbar
+          searchValue={query}
+          onSearchChange={setQuery}
+          searchPlaceholder="Поиск по выполненным задачам и действиям…"
+          searchAriaLabel="Поиск по истории выполненных задач"
+          filters={[
+            {
+              id: 'tasks-history-project-filter',
+              ariaLabel: 'Фильтр по проекту',
+              value: projectFilterId,
+              onChange: setProjectFilterId,
+              options: [
+                { value: '', label: 'Все проекты' },
+                ...projects.map((p) => ({ value: p.id, label: p.name })),
+              ],
+            },
+          ]}
+        />
 
-        {error && (
-          <p role="alert" className="text-xs text-rose-500">
-            {error}
-          </p>
-        )}
-
-        <section className={cn('p-5 border space-y-3', tokens.cardRadius, tokens.cardBg, tokens.cardBorder)}>
+        <section className={cn('space-y-3 border p-5', tokens.cardRadius, tokens.cardBg, tokens.cardBorder)}>
           <div className="flex items-center justify-between gap-2">
             <h2 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
               Завершённые задачи проектов ({filteredTasks.length})
             </h2>
           </div>
 
-          {loading ? (
-            <div className="py-8 text-center text-xs text-zinc-500">Загрузка…</div>
-          ) : filteredTasks.length === 0 ? (
-            <div className="rounded-lg border border-dashed border-zinc-300 py-8 text-center text-xs text-zinc-500 dark:border-zinc-700">
-              Завершённых задач пока нет.
-            </div>
-          ) : (
-            <div className="space-y-2">
+          <UniversalListStateView
+            loading={loading}
+            loadingText="Загрузка завершённых задач…"
+            error={error}
+            onRetry={() => void refresh()}
+            totalCount={tasks.length}
+            filteredCount={filteredTasks.length}
+            hasSearch={hasSearch}
+            hasActiveFilters={hasFilters}
+            emptyIcon={<CheckCircle2 className="h-8 w-8 text-zinc-400" />}
+            emptyTitle="Завершённых задач пока нет"
+            emptyDescription="После перевода задач в статус «Готово» они отобразятся в этом разделе."
+            onResetSearch={() => setQuery('')}
+            onResetFilters={() => setProjectFilterId('')}
+          >
+            <div className="space-y-2.5">
               {filteredTasks.map((task) => (
-                <article
+                <UniversalListCard
                   key={task.id}
-                  className="rounded-xl border border-zinc-200 bg-zinc-50/70 p-3 dark:border-zinc-800 dark:bg-zinc-950/60"
-                >
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex items-center gap-2 text-xs font-semibold text-zinc-900 dark:text-zinc-100">
-                      <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500 shrink-0" />
-                      <span>{task.title}</span>
-                    </div>
-                    <span className="font-mono text-[10px] text-zinc-500">
-                      {task.projectName} · {task.updatedAt ? new Date(task.updatedAt).toLocaleString('ru-RU') : 'done'}
-                    </span>
-                  </div>
-                  {task.description && (
-                    <p className="mt-1 text-xs text-zinc-600 dark:text-zinc-400">{task.description}</p>
-                  )}
-                </article>
+                  icon={<CheckCircle2 className="h-4 w-4 text-emerald-500" />}
+                  title={task.title}
+                  subtitle={task.description || undefined}
+                  meta={
+                    <>
+                      <span>{task.projectName}</span>
+                      <span>{task.updatedAt ? new Date(task.updatedAt).toLocaleString('ru-RU') : 'done'}</span>
+                    </>
+                  }
+                />
               ))}
             </div>
-          )}
+          </UniversalListStateView>
         </section>
 
-        <section className={cn('p-5 border space-y-3', tokens.cardRadius, tokens.cardBg, tokens.cardBorder)}>
+        <section className={cn('space-y-3 border p-5', tokens.cardRadius, tokens.cardBg, tokens.cardBorder)}>
           <h2 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
             Журнал выполненных действий ({filteredHistory.length})
           </h2>
-          {filteredHistory.length === 0 ? (
-            <div className="rounded-lg border border-dashed border-zinc-300 py-8 text-center text-xs text-zinc-500 dark:border-zinc-700">
-              Записей пока нет.
-            </div>
-          ) : (
-            <div className="space-y-2">
+
+          <UniversalListStateView
+            loading={loading}
+            loadingText="Загрузка журнала действий…"
+            error={error}
+            onRetry={() => void refresh()}
+            totalCount={historyEntries.length}
+            filteredCount={filteredHistory.length}
+            hasSearch={hasSearch}
+            hasActiveFilters={hasFilters}
+            emptyIcon={<History className="h-8 w-8 text-zinc-400" />}
+            emptyTitle="Записей пока нет"
+            emptyDescription="Выполненные действия в проектах появятся здесь автоматически."
+            onResetSearch={() => setQuery('')}
+            onResetFilters={() => setProjectFilterId('')}
+          >
+            <div className="space-y-2.5">
               {filteredHistory.map((entry) => (
-                <div
+                <UniversalListCard
                   key={entry.id}
-                  className="rounded-lg border border-zinc-200 bg-zinc-50/60 px-3 py-2 text-xs dark:border-zinc-800 dark:bg-zinc-950/60 flex flex-wrap items-center justify-between gap-2"
-                >
-                  <div className="min-w-0">
-                    <span className="font-mono text-[10px] text-zinc-400 mr-2">[{entry.kind}]</span>
-                    <span className="text-zinc-800 dark:text-zinc-200">{entry.summary}</span>
-                  </div>
-                  <span className="font-mono text-[10px] text-zinc-500 shrink-0">
-                    {entry.projectName} · {new Date(entry.timestamp).toLocaleString('ru-RU')}
-                    {typeof entry.exitCode === 'number' ? ` · exit ${entry.exitCode}` : ''}
-                  </span>
-                </div>
+                  icon={<History className="h-4 w-4 text-zinc-400" />}
+                  title={entry.summary}
+                  badges={
+                    <span className="rounded bg-zinc-100 px-1.5 py-0.5 font-mono text-[10px] text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300">
+                      {entry.kind}
+                    </span>
+                  }
+                  meta={
+                    <>
+                      <span>{entry.projectName}</span>
+                      <span>{new Date(entry.timestamp).toLocaleString('ru-RU')}</span>
+                      {typeof entry.exitCode === 'number' && <span>exit {entry.exitCode}</span>}
+                    </>
+                  }
+                />
               ))}
             </div>
-          )}
+          </UniversalListStateView>
         </section>
       </PageContent>
     </PageLayout>

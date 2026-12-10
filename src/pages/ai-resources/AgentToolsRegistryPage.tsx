@@ -1,14 +1,12 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
-  AlertCircle,
   BookOpen,
   Boxes,
   GitBranch,
-  Loader2,
-  Search,
   ShieldCheck,
   Wrench,
 } from 'lucide-react';
+import { UniversalListStateView, UniversalListToolbar } from '../../components/shared/UniversalList';
 import { cn } from '../../utils/cn';
 import { apiFetch } from '../../utils/apiFetch';
 
@@ -123,34 +121,33 @@ export const AgentToolsRegistryPage: React.FC = () => {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
+  const loadRegistry = useCallback(async (signal?: AbortSignal) => {
+    try {
+      setLoading(true);
+      setError(null);
+      const response = await apiFetch('/api/tools/registry', {
+        signal,
+        headers: { Accept: 'application/json' },
+      });
+      const data = (await response.json()) as ToolsRegistryResponse;
+      if (!response.ok || !data.ok || !Array.isArray(data.tools)) {
+        throw new Error(data.error || `Не удалось загрузить реестр инструментов (HTTP ${response.status}).`);
+      }
+      setTools(data.tools);
+      setSummary(data.summary ?? null);
+    } catch (loadError) {
+      if (signal?.aborted) return;
+      setError(loadError instanceof Error ? loadError.message : 'Не удалось загрузить реестр инструментов.');
+    } finally {
+      if (!signal?.aborted) setLoading(false);
+    }
+  }, []);
+
   useEffect(() => {
     const controller = new AbortController();
-
-    const loadRegistry = async () => {
-      try {
-        setLoading(true);
-        setError(null);
-        const response = await apiFetch('/api/tools/registry', {
-          signal: controller.signal,
-          headers: { Accept: 'application/json' },
-        });
-        const data = (await response.json()) as ToolsRegistryResponse;
-        if (!response.ok || !data.ok || !Array.isArray(data.tools)) {
-          throw new Error(data.error || `Не удалось загрузить реестр инструментов (HTTP ${response.status}).`);
-        }
-        setTools(data.tools);
-        setSummary(data.summary ?? null);
-      } catch (loadError) {
-        if (controller.signal.aborted) return;
-        setError(loadError instanceof Error ? loadError.message : 'Не удалось загрузить реестр инструментов.');
-      } finally {
-        if (!controller.signal.aborted) setLoading(false);
-      }
-    };
-
-    void loadRegistry();
+    void loadRegistry(controller.signal);
     return () => controller.abort();
-  }, []);
+  }, [loadRegistry]);
 
   const filteredTools = useMemo(() => {
     const query = searchQuery.trim().toLowerCase();
@@ -229,61 +226,36 @@ export const AgentToolsRegistryPage: React.FC = () => {
         </div>
       </div>
 
-      <div className="flex flex-col gap-2.5">
-        <div className="relative">
-          <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-zinc-400" />
-          <input
-            value={searchQuery}
-            onChange={(event) => setSearchQuery(event.target.value)}
-            placeholder="Поиск по инструментам, ролям субагентов, документам и сущностям…"
-            aria-label="Поиск по реестру инструментов агента"
-            className="h-9 w-full rounded-lg border border-zinc-200 bg-white pl-9 pr-3 text-xs text-zinc-900 outline-none focus:border-blue-400 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-100 dark:focus:border-blue-500"
-          />
-        </div>
+      <UniversalListToolbar
+        searchValue={searchQuery}
+        onSearchChange={setSearchQuery}
+        searchPlaceholder="Поиск по инструментам, ролям субагентов, документам и сущностям…"
+        searchAriaLabel="Поиск по реестру инструментов агента"
+        filters={[
+          {
+            id: 'agent-tools-filter-mode',
+            ariaLabel: 'Категория и доступ инструментов',
+            value: filterMode,
+            onChange: (value) => setFilterMode(value as FilterMode),
+            options: filterButtons.map((btn) => ({ value: btn.id, label: btn.label })),
+          },
+        ]}
+      />
 
-        <div className="flex flex-wrap items-center gap-1.5">
-          {filterButtons.map((btn) => (
-            <button
-              key={btn.id}
-              type="button"
-              onClick={() => setFilterMode(btn.id)}
-              className={cn(
-                'rounded-lg border px-2.5 py-1 text-[11px] font-medium transition-colors whitespace-nowrap',
-                filterMode === btn.id
-                  ? 'border-blue-500/40 bg-blue-500/10 text-blue-700 dark:text-blue-300'
-                  : 'border-zinc-200 bg-white text-zinc-600 hover:bg-zinc-50 dark:border-zinc-800 dark:bg-[#111114] dark:text-zinc-400 dark:hover:bg-zinc-900',
-              )}
-            >
-              {btn.label}
-            </button>
-          ))}
-        </div>
-      </div>
-
-      {loading && (
-        <div className="flex items-center gap-2 rounded-lg border border-zinc-200 bg-white px-3 py-4 text-xs text-zinc-500 dark:border-zinc-800 dark:bg-[#111114] dark:text-zinc-400">
-          <Loader2 className="h-4 w-4 animate-spin" />
-          Загрузка реестра инструментов и схем взаимодействия…
-        </div>
-      )}
-
-      {error && (
-        <div
-          role="alert"
-          className="flex items-start gap-2 rounded-lg border border-rose-300 bg-rose-50 px-3 py-2 text-xs text-rose-700 dark:border-rose-900 dark:bg-rose-950/30 dark:text-rose-300"
-        >
-          <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
-          <span>{error}</span>
-        </div>
-      )}
-
-      {!loading && !error && filteredTools.length === 0 && (
-        <div className="rounded-lg border border-dashed border-zinc-300 px-4 py-8 text-center text-xs text-zinc-500 dark:border-zinc-700 dark:text-zinc-400">
-          По заданному фильтру или запросу инструменты не найдены.
-        </div>
-      )}
-
-      {!loading && !error && (
+      <UniversalListStateView
+        loading={loading}
+        loadingText="Загрузка реестра инструментов и схем взаимодействия…"
+        error={error}
+        onRetry={() => void loadRegistry()}
+        totalCount={tools.length}
+        filteredCount={filteredTools.length}
+        hasSearch={Boolean(searchQuery.trim())}
+        hasActiveFilters={filterMode !== 'all'}
+        emptyIcon={<Wrench className="h-8 w-8 text-zinc-400" />}
+        emptyTitle="Инструменты не зарегистрированы"
+        onResetSearch={() => setSearchQuery('')}
+        onResetFilters={() => setFilterMode('all')}
+      >
         <div className="space-y-3">
           {filteredTools.map((tool) => {
             const primaryDoc = tool.interactionSchema.documentBindings[0];
@@ -583,7 +555,7 @@ export const AgentToolsRegistryPage: React.FC = () => {
             );
           })}
         </div>
-      )}
+      </UniversalListStateView>
     </section>
   );
 };

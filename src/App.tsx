@@ -39,6 +39,7 @@ import { TasksHistoryPage } from './pages/logs/TasksHistoryPage';
 import { InterfaceSettingsPage } from './pages/settings/InterfaceSettingsPage';
 import { SecurityPage } from './pages/settings/SecurityPage';
 import { StorageSettingsPage } from './pages/settings/StorageSettingsPage';
+import { ModulesPage } from './pages/system/ModulesPage';
 import { SystemPage } from './pages/settings/SystemPage';
 import { UpdatesSettingsPage } from './pages/settings/UpdatesSettingsPage';
 import { VoiceSettingsPage } from './pages/settings/VoiceSettingsPage';
@@ -71,7 +72,6 @@ export default function App() {
     settingsSection,
     setActiveTab,
     setSettingsSection,
-    setSystemSection,
     theme,
     uiStyle,
     hydrated,
@@ -247,8 +247,7 @@ export default function App() {
             hostProps: modularHostProps,
           }}
           onOpenModules={() => {
-            setSystemSection('modules');
-            setActiveTab('system');
+            setActiveTab('modules');
           }}
         />
       );
@@ -320,6 +319,8 @@ export default function App() {
         return <OperationsLogPage initialView="permissions" />;
       case 'security':
         return <SecurityPage />;
+      case 'modules':
+        return <ModulesPage />;
       case 'system':
         return <SystemPage />;
       case 'operations-log':

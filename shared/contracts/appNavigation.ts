@@ -11,6 +11,7 @@ import type {
   InstructionsSectionId,
   IntelligenceSectionId,
   LlamaModelsSectionId,
+  ModulesSectionId,
   OccSubPageId,
   ProjectsSectionId,
   SettingsSectionId,
@@ -43,6 +44,7 @@ export type NavigationSubItem = {
   gatewayPlatform?: GatewayPlatform;
   toolsHooksSection?: ToolsHooksSectionId;
   systemSection?: SystemSectionId;
+  modulesSection?: ModulesSectionId;
   occSubPage?: OccSubPageId;
   errorRegistrySection?: ErrorRegistrySectionId;
 };
@@ -74,6 +76,7 @@ export type NavigationItem = {
   llamaModelsSection?: LlamaModelsSectionId;
   projectsSection?: ProjectsSectionId;
   toolsHooksSection?: ToolsHooksSectionId;
+  modulesSection?: ModulesSectionId;
   subItems?: NavigationSubItem[];
 };
 
@@ -223,6 +226,7 @@ export const NAV_GROUPS: NavigationGroup[] = [
           { id: 'sub-pipeline', label: 'Субагенты и делегирование', icon: 'workflow', tab: 'models', section: 'subagents-delegation', subAgentsTab: 'delegation', initialSection: 'delegation', agentFocus: 'pipeline' },
           { id: 'sub-orchestration', label: 'Командное выполнение', icon: 'users', tab: 'models', section: 'subagents-delegation', subAgentsTab: 'team-execution', initialSection: 'team-execution', agentFocus: 'orchestration' },
           { id: 'sub-registry', label: 'Реестр субагентов', icon: 'robot', tab: 'models', section: 'subagents-delegation', subAgentsTab: 'registry' },
+          { id: 'sub-subagents-settings', label: 'Параметры и правила', icon: 'settings', tab: 'models', section: 'subagents-delegation', subAgentsTab: 'settings' },
         ],
       },
       {
@@ -257,7 +261,6 @@ export const NAV_GROUPS: NavigationGroup[] = [
           { id: 'sub-system-install', label: 'Установка приложения', icon: 'download', tab: 'system', systemSection: 'installation' },
           { id: 'sub-system-ai', label: 'AI и диагностика', icon: 'cpu', tab: 'system', systemSection: 'ai-config' },
           { id: 'sub-system-tokens', label: 'Токены и контекст', icon: 'clipboard', tab: 'system', systemSection: 'tokens' },
-          { id: 'sub-system-modules', label: 'Модули', icon: 'puzzle', tab: 'system', systemSection: 'modules' },
         ],
       },
       { id: 'updates', label: 'Обновления', icon: 'refresh', tab: 'settings', section: 'updates' },
@@ -304,34 +307,10 @@ export const NAV_GROUPS: NavigationGroup[] = [
   },
   {
     id: 'knowledge',
-    label: 'Знания',
+    label: 'Система OCAI',
     icon: 'brain',
-    description: 'Навыки, регламенты, схемы, справочники и архитектурные контракты.',
+    description: 'Интеллектуальная библиотека, регламенты, навыки и справочники платформы.',
     items: [
-      {
-        id: 'skills',
-        label: 'Библиотека навыков',
-        icon: 'brain',
-        tab: 'skills',
-        subItems: [
-          { id: 'sub-skills-cat', label: 'Каталог', icon: 'book', tab: 'skills', skillsSection: 'catalog' },
-          { id: 'sub-skills-check', label: 'Проверка', icon: 'shield', tab: 'skills', skillsSection: 'check' },
-          { id: 'sub-skills-view', label: 'Просмотр', icon: 'files', tab: 'skills', skillsSection: 'view' },
-          { id: 'sub-skills-conn', label: 'Подключение', icon: 'plug', tab: 'skills', skillsSection: 'connect' },
-        ],
-      },
-      {
-        id: 'instructions',
-        label: 'Регламенты и схемы',
-        icon: 'book',
-        tab: 'instructions',
-        section: 'knowledge',
-        subItems: [
-          { id: 'sub-inst-cat', label: 'Каталог', icon: 'book', tab: 'instructions', section: 'knowledge', instructionsSection: 'catalog' },
-          { id: 'sub-inst-view', label: 'Просмотр', icon: 'files', tab: 'instructions', section: 'knowledge', instructionsSection: 'view' },
-          { id: 'sub-inst-edit', label: 'Редактирование', icon: 'tool', tab: 'instructions', section: 'knowledge', instructionsSection: 'edit' },
-        ],
-      },
       {
         id: 'intelligence-library',
         label: 'Intelligence Library',
@@ -350,16 +329,27 @@ export const NAV_GROUPS: NavigationGroup[] = [
         ],
       },
       {
+        id: 'instructions',
+        label: 'Regulations',
+        icon: 'book',
+        tab: 'instructions',
+        section: 'knowledge',
+        subItems: [
+          { id: 'sub-inst-cat', label: 'Каталог', icon: 'book', tab: 'instructions', section: 'knowledge', instructionsSection: 'catalog' },
+          { id: 'sub-inst-schemas', label: 'JSON-схемы', icon: 'clipboard', tab: 'instructions', section: 'knowledge', instructionsSection: 'schemas' },
+        ],
+      },
+      {
+        id: 'skills',
+        label: 'Skills',
+        icon: 'brain',
+        tab: 'skills',
+      },
+      {
         id: 'directories',
-        label: 'Справочники',
+        label: 'References',
         icon: 'clipboard',
         tab: 'directories',
-        subItems: [
-          { id: 'sub-dir-data', label: 'Данные', icon: 'files', tab: 'directories', directoriesSection: 'data' },
-          { id: 'sub-dir-terms', label: 'Термины', icon: 'book', tab: 'directories', directoriesSection: 'terms' },
-          { id: 'sub-dir-const', label: 'Константы', icon: 'clipboard', tab: 'directories', directoriesSection: 'constants' },
-          { id: 'sub-dir-search', label: 'Поиск', icon: 'search', tab: 'directories', directoriesSection: 'search' },
-        ],
       },
     ],
   },
@@ -381,6 +371,26 @@ export const NAV_GROUPS: NavigationGroup[] = [
         ],
       },
       { id: 'debug-flow', label: 'Отладчик запросов', icon: 'bug', tab: 'debug-flow' },
+    ],
+  },
+  {
+    id: 'modules-group',
+    label: 'Модули',
+    icon: 'puzzle',
+    description: 'Встроенные, сторонние и подключённые модули платформы.',
+    items: [
+      {
+        id: 'modules',
+        label: 'Модули',
+        icon: 'puzzle',
+        tab: 'modules',
+        modulesSection: 'builtin',
+        subItems: [
+          { id: 'sub-modules-builtin', label: 'Встроенные', icon: 'puzzle', tab: 'modules', modulesSection: 'builtin' },
+          { id: 'sub-modules-external', label: 'Сторонние', icon: 'plug', tab: 'modules', modulesSection: 'external' },
+          { id: 'sub-modules-connected', label: 'Подключённые', icon: 'shield', tab: 'modules', modulesSection: 'connected' },
+        ],
+      },
     ],
   },
 ];

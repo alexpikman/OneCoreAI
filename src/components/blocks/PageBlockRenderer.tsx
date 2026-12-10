@@ -80,7 +80,7 @@ export const PageBlockCard: React.FC<SingleBlockProps> = ({ placement }) => {
   const { subagentRuns } = useAgentsFacade();
   const { agentActivity } = useChatFacade();
   const { sshHosts, gateways, githubAccess } = useIntegrationsFacade();
-  const { setActiveTab, setSettingsSection, setSystemSection } = useNavigationFacade();
+  const { setActiveTab, setSettingsSection } = useNavigationFacade();
 
   const [recentOps, setRecentOps] = useState<JournalSummaryItem[]>([]);
   const [notesPreview, setNotesPreview] = useState<NoteSummaryItem[]>([]);
@@ -160,8 +160,7 @@ export const PageBlockCard: React.FC<SingleBlockProps> = ({ placement }) => {
           <button
             type="button"
             onClick={() => {
-              setSystemSection('modules');
-              setActiveTab('system');
+              setActiveTab('modules');
             }}
             className="text-[11px] font-medium text-blue-600 hover:underline dark:text-blue-400"
           >
@@ -466,8 +465,7 @@ export const PageBlockCard: React.FC<SingleBlockProps> = ({ placement }) => {
           <button
             type="button"
             onClick={() => {
-              setSystemSection('modules');
-              setActiveTab('system');
+              setActiveTab('modules');
             }}
             className="text-xs font-medium text-blue-600 hover:underline dark:text-blue-400"
           >

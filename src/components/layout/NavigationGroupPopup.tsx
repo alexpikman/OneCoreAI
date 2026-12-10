@@ -34,6 +34,7 @@ interface NavigationGroupPopupProps {
   directoriesSection: string;
   gatewayPlatform: string;
   systemSection: string;
+  modulesSection?: string;
   occSubPage?: string;
   errorRegistrySection?: string;
 }
@@ -62,6 +63,7 @@ export const NavigationGroupPopup: React.FC<NavigationGroupPopupProps> = ({
   directoriesSection,
   gatewayPlatform,
   systemSection,
+  modulesSection = 'builtin',
   occSubPage = 'player',
   errorRegistrySection = 'errors',
 }) => {
@@ -188,11 +190,13 @@ export const NavigationGroupPopup: React.FC<NavigationGroupPopupProps> = ({
                                           ? active && directoriesSection === sub.directoriesSection
                                           : sub.systemSection
                                             ? active && systemSection === sub.systemSection
-                                            : sub.providerCategory
-                                              ? active && aiSettingsCategory === sub.providerCategory
-                                              : sub.section
-                                                ? active && settingsSection === sub.section
-                                                : active && activeNavSubItemId === sub.id;
+                                            : sub.modulesSection
+                                              ? active && modulesSection === sub.modulesSection
+                                              : sub.providerCategory
+                                                ? active && aiSettingsCategory === sub.providerCategory
+                                                : sub.section
+                                                  ? active && settingsSection === sub.section
+                                                  : active && activeNavSubItemId === sub.id;
               return (
                 <button
                   key={sub.id}

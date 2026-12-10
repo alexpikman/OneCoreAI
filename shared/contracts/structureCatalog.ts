@@ -55,6 +55,7 @@ export const BUILTIN_GROUP_IDS = [
   'integrations',
   'knowledge',
   'logs',
+  'modules-group',
 ] as const;
 
 export const STANDALONE_SYSTEM_ROUTES: readonly StandaloneSystemRouteMeta[] = [
@@ -164,7 +165,7 @@ export const SYSTEM_ITEM_RULES: Record<string, {
   system: {
     directMoveApiLocked: {
       locked: true,
-      reason: 'Страница «Система» объединяет системную диагностику, установку, токены и управление модулями.',
+      reason: 'Страница «Система» объединяет системную диагностику, установку и параметры токенов.',
     },
   },
 };
@@ -702,20 +703,21 @@ export const BUILTIN_PAGE_STRUCTURE_CATALOG: readonly PageStructureMeta[] = [
     renderer: 'SubAgentsPage',
     supportsModularBlocks: false,
     protectedTarget: false,
-    systemLock: { locked: true, reason: 'Встроенная страница SUB Agents (3 вкладки оркестрации).' },
+    systemLock: { locked: true, reason: 'Встроенная страница SUB Agents (4 вкладки оркестрации и правил делегирования).' },
     blocks: [
       {
         id: 'subagents.sections',
-        title: 'Секции делегирования и командного выполнения',
+        title: 'Секции делегирования, правил и командного выполнения',
         kind: 'builtin-section',
         systemLocked: true,
-        systemReason: 'Связано с subAgentsTab и teamOrchestrator.',
+        systemReason: 'Связано с subAgentsTab, subagentConfig и teamOrchestrator.',
         allowedOperations: ['Просмотр'],
         elements: lockedTabs(
           [
             { id: 'delegation', label: 'Субагенты и делегирование' },
             { id: 'team-execution', label: 'Командное выполнение' },
             { id: 'registry', label: 'Реестр субагентов' },
+            { id: 'settings', label: 'Параметры и правила' },
           ],
           'Внутренние представления SubAgentsPage.',
         ),
@@ -862,7 +864,7 @@ export const BUILTIN_PAGE_STRUCTURE_CATALOG: readonly PageStructureMeta[] = [
     protectedTarget: true,
     systemLock: {
       locked: true,
-      reason: 'Составная защищённая страница (PROTECTED_TARGET_PAGES, nested-system-views): объединяет 4 системных представления.',
+      reason: 'Составная защищённая страница (PROTECTED_TARGET_PAGES, nested-system-views): объединяет 3 системных представления.',
     },
     blocks: [
       {
@@ -870,14 +872,13 @@ export const BUILTIN_PAGE_STRUCTURE_CATALOG: readonly PageStructureMeta[] = [
         title: 'Системные представления (SecondaryTabBar)',
         kind: 'builtin-section',
         systemLocked: true,
-        systemReason: 'Переключение через systemSection и тесная связь с module-system.',
+        systemReason: 'Переключение через systemSection.',
         allowedOperations: ['Просмотр'],
         elements: lockedTabs(
           [
             { id: 'installation', label: 'Установка приложения (GitHubInstallView)' },
             { id: 'ai-config', label: 'AI и диагностика (SystemConfigView)' },
             { id: 'tokens', label: 'Токены и контекст (SystemTokensView)' },
-            { id: 'modules', label: 'Модули (SystemModulesView)' },
           ],
           'Системные вложенные представления SystemPage.',
         ),
@@ -1132,27 +1133,22 @@ export const BUILTIN_PAGE_STRUCTURE_CATALOG: readonly PageStructureMeta[] = [
   {
     pageId: 'page.skills',
     navItemId: 'skills',
-    title: 'Библиотека навыков',
+    title: 'Skills',
     renderer: 'SkillsDirectoryPage',
     supportsModularBlocks: false,
     protectedTarget: false,
-    systemLock: { locked: true, reason: 'Встроенная страница навыков SKILL.md (4 вкладки).' },
+    systemLock: { locked: true, reason: 'Встроенная страница навыков SKILL.md (универсальный список и модальный просмотр/создание).' },
     blocks: [
       {
-        id: 'skills.tabs',
-        title: 'Разделы навыков (SecondaryTabBar)',
+        id: 'skills.list',
+        title: 'Каталог навыков',
         kind: 'builtin-section',
         systemLocked: true,
-        systemReason: 'Управляются через skillsSection и skillRegistry.',
-        allowedOperations: ['Просмотр'],
-        elements: lockedTabs(
-          [
-            { id: 'catalog', label: 'Каталог' },
-            { id: 'check', label: 'Проверка' },
-            { id: 'view', label: 'Просмотр' },
-            { id: 'connect', label: 'Подключение' },
-          ],
-          'Вкладки SkillsDirectoryPage.',
+        systemReason: 'Управляются через skillRegistry и универсальный список.',
+        allowedOperations: ['Просмотр', 'Создание', 'Переключение статуса'],
+        elements: lockedControls(
+          [{ id: 'skills.catalog', label: 'Универсальный список навыков и модальный просмотр' }],
+          'SkillsDirectoryPage.',
         ),
       },
     ],
@@ -1160,11 +1156,11 @@ export const BUILTIN_PAGE_STRUCTURE_CATALOG: readonly PageStructureMeta[] = [
   {
     pageId: 'page.instructions',
     navItemId: 'instructions',
-    title: 'Регламенты и схемы',
+    title: 'Regulations',
     renderer: 'InstructionsCatalogPage',
     supportsModularBlocks: false,
     protectedTarget: false,
-    systemLock: { locked: true, reason: 'Встроенная страница регламентов и JSON-схем (4 вкладки).' },
+    systemLock: { locked: true, reason: 'Встроенная страница регламентов и JSON-схем (2 вкладки + модальный просмотр).' },
     blocks: [
       {
         id: 'instructions.tabs',
@@ -1176,8 +1172,6 @@ export const BUILTIN_PAGE_STRUCTURE_CATALOG: readonly PageStructureMeta[] = [
         elements: lockedTabs(
           [
             { id: 'catalog', label: 'Каталог' },
-            { id: 'view', label: 'Просмотр' },
-            { id: 'edit', label: 'Редактирование' },
             { id: 'schemas', label: 'JSON-схемы' },
           ],
           'Вкладки InstructionsCatalogPage.',
@@ -1221,27 +1215,49 @@ export const BUILTIN_PAGE_STRUCTURE_CATALOG: readonly PageStructureMeta[] = [
   {
     pageId: 'page.directories',
     navItemId: 'directories',
-    title: 'Справочники',
+    title: 'References',
     renderer: 'DirectoriesPage',
     supportsModularBlocks: false,
     protectedTarget: false,
-    systemLock: { locked: true, reason: 'Встроенная страница справочников (4 раздела).' },
+    systemLock: { locked: true, reason: 'Единая страница справочников с универсальным списком и модальным редактором.' },
     blocks: [
       {
-        id: 'directories.tabs',
-        title: 'Разделы справочников',
+        id: 'directories.unified',
+        title: 'Единый реестр справочников (Таблицы, Термины, Константы, Внешние)',
         kind: 'builtin-section',
         systemLocked: true,
-        systemReason: 'Управляются через directoriesSection.',
-        allowedOperations: ['Просмотр'],
+        systemReason: 'Унифицированный список DirectoriesPage.',
+        allowedOperations: ['Поиск', 'Фильтрация', 'Просмотр и редактирование'],
+        elements: lockedControls(
+          [{ id: 'directories.list', label: 'Универсальный список записей справочников и внешних источников' }],
+          'DirectoriesPage.',
+        ),
+      },
+    ],
+  },
+  {
+    pageId: 'page.modules',
+    navItemId: 'modules',
+    title: 'Модули',
+    renderer: 'ModulesPage',
+    supportsModularBlocks: false,
+    protectedTarget: false,
+    systemLock: { locked: true, reason: 'Страница верхнего уровня управления модулями (Встроенные / Сторонние / Подключённые и детальная карточка модуля).' },
+    blocks: [
+      {
+        id: 'modules.sections',
+        title: 'Категории модулей и детальный экран модуля',
+        kind: 'builtin-section',
+        systemLocked: true,
+        systemReason: 'Связана с moduleStatusClient и modulesSection.',
+        allowedOperations: ['Просмотр', 'Включение / отключение', 'Детальный просмотр'],
         elements: lockedTabs(
           [
-            { id: 'data', label: 'Таблицы и списки' },
-            { id: 'terms', label: 'Термины и определения' },
-            { id: 'constants', label: 'Константы проекта' },
-            { id: 'search', label: 'Поиск по справочникам' },
+            { id: 'builtin', label: 'Встроенные' },
+            { id: 'external', label: 'Сторонние' },
+            { id: 'connected', label: 'Подключённые' },
           ],
-          'Вкладки DirectoriesPage.',
+          'Вкладки ModulesPage.',
         ),
       },
     ],

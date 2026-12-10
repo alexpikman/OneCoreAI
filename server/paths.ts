@@ -359,6 +359,19 @@ export function getDesignerConfigurationsDir(): string {
   return path.join(ensureOneCoreDirs().settingsDir, 'designer-configurations');
 }
 
+export function getStructureConfigDir(): string | null {
+  const explicit = process.env.ONECORE_STRUCTURE_CONFIG_DIR?.trim();
+  if (explicit) return expandUserPath(explicit);
+  if (
+    process.env.ONECORE_DATA_DIR?.trim() ||
+    process.env.ONECORE_HOME?.trim() ||
+    process.env.ONECORE_STORAGE_CONFIG?.trim()
+  ) {
+    return null;
+  }
+  return path.join(getApplicationRoot(), 'config', 'structure');
+}
+
 export function getTokenHistoryPath(): string {
   return path.join(ensureOneCoreDirs().logsDir, 'token-usage-history.json');
 }

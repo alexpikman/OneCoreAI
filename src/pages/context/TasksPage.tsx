@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { Check, ListTodo, Pencil, Plus, Search, Trash2, X } from 'lucide-react';
+import { Check, ListTodo, Pencil } from 'lucide-react';
 import { useProjectsFacade } from '../../store/facades';
 import type { ProjectTask, ProjectTaskStatus } from '../../types/onecore';
 import { apiFetch } from '../../utils/apiFetch';
@@ -8,6 +8,12 @@ import { requestDeleteWarning } from '../../utils/deleteWarning';
 import { PageContent } from '../../components/layout/PageContent';
 import { PageHeader } from '../../components/layout/PageHeader';
 import { PageLayout } from '../../components/layout/StandardPageLayout';
+import {
+  UniversalListCard,
+  UniversalListStateView,
+  UniversalListToolbar,
+  UniversalModal,
+} from '../../components/shared/UniversalList';
 
 interface TaskWithProject extends ProjectTask {
   projectId: string;
@@ -201,18 +207,7 @@ export const TasksPage: React.FC<TasksPageProps> = ({
 
   return (
     <PageLayout>
-      <PageHeader
-        showSave={false}
-        actions={[
-          {
-            id: 'new-task',
-            label: 'Новая задача',
-            icon: <Plus className="h-3.5 w-3.5" />,
-            onClick: openNewTask,
-            disabled: projects.length === 0,
-          },
-        ]}
-      >
+      <PageHeader showSave={false}>
         <div className="flex items-center gap-2 text-zinc-900 dark:text-zinc-100">
           <ListTodo className="h-5 w-5 text-blue-600 dark:text-blue-400" />
           <h1 className="text-xl font-semibold">Задачи</h1>
@@ -222,197 +217,244 @@ export const TasksPage: React.FC<TasksPageProps> = ({
       <PageContent scrollable={false} contentClassName="flex min-h-0 flex-1 flex-col">
         <div className="flex h-full min-h-0 flex-col overflow-hidden">
           <div className="min-h-0 flex-1 overflow-y-auto py-5 space-y-4">
-          <div className="flex flex-wrap items-center gap-2">
-            <label className="relative min-w-[180px] flex-1">
-              <Search className="absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-zinc-400" />
-              <input
-                value={query}
-                onChange={(event) => setQuery(event.target.value)}
-                placeholder="Поиск задач…"
-                className="h-9 w-full rounded-lg border border-slate-200 bg-white pl-9 pr-3 text-xs text-zinc-800 outline-none focus:border-blue-400 dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-100"
-              />
-            </label>
-            <select
-              aria-label="Фильтр по проекту"
-              value={projectFilterId}
-              onChange={(event) => onProjectFilterChange(event.target.value)}
-              className="h-9 min-w-[170px] rounded-lg border border-slate-200 bg-white px-3 text-xs text-zinc-700 dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-300"
-            >
-              <option value="">Все проекты</option>
-              {projects.map((project) => (
-                <option key={project.id} value={project.id}>
-                  {project.name}
-                </option>
-              ))}
-            </select>
-            <select
-              aria-label="Фильтр по статусу"
-              value={statusFilter}
-              onChange={(event) => setStatusFilter(event.target.value as ProjectTaskStatus | 'all')}
-              className="h-9 rounded-lg border border-slate-200 bg-white px-3 text-xs text-zinc-700 dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-300"
-            >
-              <option value="all">Все статусы</option>
-              <option value="todo">К выполнению</option>
-              <option value="in-progress">В работе</option>
-              <option value="done">Готово</option>
-            </select>
-          </div>
+            <UniversalListToolbar
+              searchValue={query}
+              onSearchChange={setQuery}
+              searchPlaceholder="Поиск задач…"
+              searchAriaLabel="Поиск по задачам"
+              filters={[
+                {
+                  id: 'task-project-filter',
+                  ariaLabel: 'Фильтр по проекту',
+                  value: projectFilterId,
+                  onChange: onProjectFilterChange,
+                  options: [
+                    { value: '', label: 'Все проекты' },
+                    ...projects.map((project) => ({ value: project.id, label: project.name })),
+                  ],
+                },
+                {
+                  id: 'task-status-filter',
+                  ariaLabel: 'Фильтр по статусу',
+                  value: statusFilter,
+                  onChange: (val) => setStatusFilter(val as ProjectTaskStatus | 'all'),
+                  options: [
+                    { value: 'all', label: 'Все статусы' },
+                    { value: 'todo', label: 'К выполнению' },
+                    { value: 'in-progress', label: 'В работе' },
+                    { value: 'done', label: 'Готово' },
+                  ],
+                },
+              ]}
+              addAction={{
+                label: 'ДОБАВИТЬ',
+                onClick: openNewTask,
+                disabled: projects.length === 0,
+                ariaLabel: 'Создать новую задачу',
+              }}
+            />
 
-          {formOpen && (
-            <form
-              onSubmit={handleSubmit}
-              className="space-y-3 rounded-xl border border-blue-200 bg-blue-50/50 p-4 dark:border-blue-900/60 dark:bg-blue-950/20"
-            >
-              <div className="flex items-center justify-between gap-3">
-                <h2 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
-                  {editingTask ? 'Изменить задачу' : 'Новая задача'}
-                </h2>
-                <button
-                  type="button"
-                  onClick={() => setFormOpen(false)}
-                  aria-label="Закрыть форму"
-                  className="rounded-lg p-1.5 text-zinc-500 hover:bg-white dark:hover:bg-zinc-800"
-                >
-                  <X className="h-4 w-4" />
-                </button>
-              </div>
-              <input
-                value={title}
-                onChange={(event) => setTitle(event.target.value)}
-                required
-                maxLength={160}
-                placeholder="Название задачи"
-                className="h-9 w-full rounded-lg border border-slate-200 bg-white px-3 text-sm outline-none focus:border-blue-400 dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-100"
-              />
-              <textarea
-                value={description}
-                onChange={(event) => setDescription(event.target.value)}
-                rows={3}
-                placeholder="Описание и критерии выполнения"
-                className="w-full resize-y rounded-lg border border-slate-200 bg-white p-3 text-sm outline-none focus:border-blue-400 dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-100"
-              />
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex flex-wrap gap-2">
-                  {!editingTask && (
-                    <select
-                      aria-label="Проект задачи"
-                      value={formProjectId}
-                      onChange={(event) => setFormProjectId(event.target.value)}
-                      required
-                      className="h-9 rounded-lg border border-slate-200 bg-white px-3 text-xs dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-100"
-                    >
-                      <option value="">Выберите проект</option>
-                      {projects.map((project) => (
-                        <option key={project.id} value={project.id}>
-                          {project.name}
-                        </option>
-                      ))}
-                    </select>
-                  )}
-                  <select
-                    aria-label="Статус задачи"
-                    value={taskStatus}
-                    onChange={(event) => setTaskStatus(event.target.value as ProjectTaskStatus)}
-                    className="h-9 rounded-lg border border-slate-200 bg-white px-3 text-xs dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-100"
+            <div className="flex items-center justify-between text-[11px] tabular-nums text-zinc-500 dark:text-zinc-400">
+              <span>{visibleTasks.length} из {tasks.length} задач</span>
+              {loading && tasks.length > 0 && <span>Обновление…</span>}
+            </div>
+
+            <UniversalListStateView
+              loading={loading}
+              loadingText="Загрузка задач…"
+              error={error}
+              onRetry={() => void refreshTasks()}
+              totalCount={tasks.length}
+              filteredCount={visibleTasks.length}
+              hasSearch={Boolean(query.trim())}
+              hasActiveFilters={Boolean(projectFilterId) || statusFilter !== 'all'}
+              emptyIcon={<ListTodo className="h-8 w-8 text-zinc-400" />}
+              emptyTitle="Задач пока нет"
+              emptyDescription={
+                projects.length === 0
+                  ? 'Сначала добавьте хотя бы один проект, чтобы создавать в нём задачи.'
+                  : 'Создайте первую задачу с помощью кнопки «+ ДОБАВИТЬ».'
+              }
+              emptyAction={
+                projects.length > 0 ? (
+                  <button
+                    type="button"
+                    onClick={openNewTask}
+                    className="h-8 rounded-lg bg-blue-600 px-3 text-xs font-medium text-white hover:bg-blue-500 whitespace-nowrap"
                   >
-                    {Object.entries(STATUS_LABELS).map(([value, label]) => (
-                      <option key={value} value={value}>
-                        {label}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <button
-                  type="submit"
-                  disabled={!title.trim() || (!editingTask && !formProjectId)}
-                  className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-blue-600 px-3 text-xs font-medium text-white transition hover:bg-blue-500 disabled:opacity-50"
-                >
-                  <Check className="h-3.5 w-3.5" />
-                  Сохранить
-                </button>
-              </div>
-            </form>
-          )}
-
-          {error && <p role="alert" className="text-xs text-rose-500">{error}</p>}
-          <div className="flex items-center justify-between text-[11px] tabular-nums text-zinc-500 dark:text-zinc-400">
-            <span>{visibleTasks.length} из {tasks.length} задач</span>
-            {loading && <span>Обновление…</span>}
-          </div>
-          {loading && tasks.length === 0 ? (
-            <div className="py-12 text-center text-xs text-zinc-500">Загрузка задач…</div>
-          ) : visibleTasks.length === 0 ? (
-            <div className="rounded-xl border border-dashed border-slate-300 py-12 text-center text-xs text-zinc-500 dark:border-zinc-700">
-              {tasks.length === 0 ? 'Задач пока нет' : 'По выбранным фильтрам задачи не найдены'}
-            </div>
-          ) : (
-            <div className="space-y-2">
-              {visibleTasks.map((task) => (
-                <article
-                  key={task.id}
-                  className="flex flex-wrap items-start gap-3 rounded-xl border border-slate-200 bg-white/80 p-4 dark:border-zinc-800 dark:bg-zinc-950/50"
-                >
-                  <span
-                    className={cn(
-                      'mt-1.5 h-2 w-2 shrink-0 rounded-full',
-                      task.status === 'done'
-                        ? 'bg-emerald-500'
-                        : task.status === 'in-progress'
-                          ? 'bg-blue-500'
-                          : 'bg-slate-400',
-                    )}
+                    + ДОБАВИТЬ
+                  </button>
+                ) : undefined
+              }
+              onResetSearch={() => setQuery('')}
+              onResetFilters={() => {
+                onProjectFilterChange('');
+                setStatusFilter('all');
+              }}
+            >
+              <div className="space-y-2.5">
+                {visibleTasks.map((task) => (
+                  <UniversalListCard
+                    key={task.id}
+                    icon={
+                      <span
+                        className={cn(
+                          'mt-1 block h-2.5 w-2.5 rounded-full',
+                          task.status === 'done'
+                            ? 'bg-emerald-500'
+                            : task.status === 'in-progress'
+                              ? 'bg-blue-500'
+                              : 'bg-zinc-400',
+                        )}
+                      />
+                    }
+                    title={task.title}
+                    badges={
+                      <>
+                        <span className="rounded bg-zinc-100 px-1.5 py-0.5 text-[10px] text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300">
+                          {task.projectName}
+                        </span>
+                        <span className="rounded bg-zinc-100 px-1.5 py-0.5 text-[10px] text-zinc-500 dark:bg-zinc-800 dark:text-zinc-400">
+                          {STATUS_LABELS[task.status]}
+                        </span>
+                      </>
+                    }
+                    subtitle={
+                      task.description ? (
+                        <span className="whitespace-pre-wrap">{task.description}</span>
+                      ) : undefined
+                    }
+                    meta={<span>Обновлено: {formatDate(task.updatedAt)}</span>}
+                    onOpen={() => openEditTask(task)}
+                    openAriaLabel={`Открыть задачу «${task.title}»`}
+                    actions={
+                      <div className="flex items-center gap-1.5">
+                        <select
+                          aria-label={`Статус задачи ${task.title}`}
+                          value={task.status}
+                          onChange={(event) => void handleStatusChange(task, event.target.value as ProjectTaskStatus)}
+                          className="h-7 rounded-lg border border-zinc-200 bg-white px-2 text-[11px] dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-300"
+                        >
+                          {Object.entries(STATUS_LABELS).map(([value, label]) => (
+                            <option key={value} value={value}>
+                              {label}
+                            </option>
+                          ))}
+                        </select>
+                        <button
+                          type="button"
+                          onClick={() => openEditTask(task)}
+                          title="Изменить задачу"
+                          aria-label={`Изменить задачу «${task.title}»`}
+                          className="inline-flex h-7 w-7 items-center justify-center rounded-md text-zinc-500 hover:bg-zinc-100 hover:text-blue-600 dark:hover:bg-zinc-800"
+                        >
+                          <Pencil className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    }
+                    onDelete={() => void handleDelete(task)}
+                    deleteAriaLabel={`Удалить задачу «${task.title}»`}
+                    deleteTitle="Удалить задачу"
                   />
-                  <div className="min-w-0 flex-1">
-                    <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-                      <h2 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">{task.title}</h2>
-                      <span className="rounded-md bg-slate-100 px-2 py-0.5 text-[10px] text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300">
-                        {task.projectName}
-                      </span>
-                    </div>
-                    {task.description && (
-                      <p className="mt-1 whitespace-pre-wrap text-xs leading-relaxed text-zinc-600 dark:text-zinc-400">
-                        {task.description}
-                      </p>
-                    )}
-                    <p className="mt-2 text-[10px] text-zinc-400">Обновлено: {formatDate(task.updatedAt)}</p>
-                  </div>
-                  <div className="flex shrink-0 items-center gap-1.5">
-                    <select
-                      aria-label={`Статус задачи ${task.title}`}
-                      value={task.status}
-                      onChange={(event) => void handleStatusChange(task, event.target.value as ProjectTaskStatus)}
-                      className="h-8 rounded-lg border border-slate-200 bg-white px-2 text-[10px] dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-300"
-                    >
-                      {Object.entries(STATUS_LABELS).map(([value, label]) => (
-                        <option key={value} value={value}>
-                          {label}
-                        </option>
-                      ))}
-                    </select>
-                    <button
-                      type="button"
-                      onClick={() => openEditTask(task)}
-                      title="Изменить задачу"
-                      className="rounded-lg p-2 text-zinc-500 hover:bg-slate-100 hover:text-blue-600 dark:hover:bg-zinc-800"
-                    >
-                      <Pencil className="h-3.5 w-3.5" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => void handleDelete(task)}
-                      title="Удалить задачу"
-                      className="rounded-lg p-2 text-zinc-500 hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-950/30"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                    </button>
-                  </div>
-                </article>
-              ))}
-            </div>
-          )}
+                ))}
+              </div>
+            </UniversalListStateView>
           </div>
         </div>
       </PageContent>
+
+      <UniversalModal
+        open={formOpen}
+        onClose={() => {
+          setFormOpen(false);
+          setEditingTask(null);
+        }}
+        title={editingTask ? 'Изменить задачу' : 'Новая задача'}
+        subtitle={editingTask ? editingTask.projectName : 'Создание задачи проекта'}
+        footer={
+          <>
+            <button
+              type="button"
+              onClick={() => {
+                setFormOpen(false);
+                setEditingTask(null);
+              }}
+              className="h-8 rounded-lg border border-zinc-200 px-3 text-xs text-zinc-700 hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800"
+            >
+              Отмена
+            </button>
+            <button
+              type="submit"
+              form="task-modal-form"
+              disabled={!title.trim() || (!editingTask && !formProjectId)}
+              className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-blue-600 px-3 text-xs font-medium text-white hover:bg-blue-500 disabled:opacity-50"
+            >
+              <Check className="h-3.5 w-3.5" />
+              Сохранить
+            </button>
+          </>
+        }
+      >
+        <form id="task-modal-form" onSubmit={handleSubmit} className="space-y-3">
+          {!editingTask && (
+            <div>
+              <label className="mb-1 block text-xs font-medium text-zinc-700 dark:text-zinc-300">Проект</label>
+              <select
+                aria-label="Проект задачи"
+                value={formProjectId}
+                onChange={(event) => setFormProjectId(event.target.value)}
+                required
+                className="h-9 w-full rounded-lg border border-zinc-200 bg-white px-3 text-xs dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-100"
+              >
+                <option value="">Выберите проект</option>
+                {projects.map((project) => (
+                  <option key={project.id} value={project.id}>
+                    {project.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+          <div>
+            <label className="mb-1 block text-xs font-medium text-zinc-700 dark:text-zinc-300">Название задачи</label>
+            <input
+              value={title}
+              onChange={(event) => setTitle(event.target.value)}
+              required
+              maxLength={160}
+              placeholder="Название задачи"
+              className="h-9 w-full rounded-lg border border-zinc-200 bg-white px-3 text-sm outline-none focus:border-blue-500 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-100"
+            />
+          </div>
+          <div>
+            <label className="mb-1 block text-xs font-medium text-zinc-700 dark:text-zinc-300">Статус</label>
+            <select
+              aria-label="Статус задачи"
+              value={taskStatus}
+              onChange={(event) => setTaskStatus(event.target.value as ProjectTaskStatus)}
+              className="h-9 w-full rounded-lg border border-zinc-200 bg-white px-3 text-xs dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-100"
+            >
+              {Object.entries(STATUS_LABELS).map(([value, label]) => (
+                <option key={value} value={value}>
+                  {label}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <label className="mb-1 block text-xs font-medium text-zinc-700 dark:text-zinc-300">
+              Описание и критерии выполнения
+            </label>
+            <textarea
+              value={description}
+              onChange={(event) => setDescription(event.target.value)}
+              rows={4}
+              placeholder="Описание и критерии выполнения"
+              className="w-full resize-y rounded-lg border border-zinc-200 bg-white p-3 text-sm outline-none focus:border-blue-500 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-100"
+            />
+          </div>
+        </form>
+      </UniversalModal>
     </PageLayout>
   );
 };
