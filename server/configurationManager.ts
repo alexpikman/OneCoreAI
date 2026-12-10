@@ -211,7 +211,6 @@ function writePortableJsonFile(filePath: string, value: unknown): string {
 
 function exportPortableStructureFiles(config: ConfigurationObject): void {
   const structureDir = getStructureConfigDir();
-  if (!structureDir) return;
   const currentMeta = readStructureSyncMeta();
   const nextMeta: StructureSyncMeta = { ...currentMeta };
   if (config.navigation !== undefined) {
@@ -229,13 +228,109 @@ function exportPortableStructureFiles(config: ConfigurationObject): void {
   writeStructureSyncMeta(nextMeta);
 }
 
+interface PortableFileSnapshot {
+  content: string;
+  mode: number;
+}
+
+function capturePortableFile(filePath: string): PortableFileSnapshot | null {
+  if (!fs.existsSync(filePath)) return null;
+  return {
+    content: fs.readFileSync(filePath, 'utf-8'),
+    mode: fs.statSync(filePath).mode & 0o777,
+  };
+}
+
+function restorePortableFile(filePath: string, snapshot: PortableFileSnapshot | null): void {
+  if (!snapshot) {
+    if (fs.existsSync(filePath)) fs.rmSync(filePath, { force: true });
+    return;
+  }
+
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  const temporaryPath = `${filePath}.${randomUUID()}.rollback.tmp`;
+  try {
+    fs.writeFileSync(temporaryPath, snapshot.content, {
+      encoding: 'utf-8',
+      mode: snapshot.mode,
+      flag: 'wx',
+    });
+    fs.renameSync(temporaryPath, filePath);
+  } finally {
+    if (fs.existsSync(temporaryPath)) fs.rmSync(temporaryPath, { force: true });
+  }
+}
+
+function persistConfigurationRevision(
+  document: ConfigurationDocument,
+  paths: ReturnType<typeof storagePaths>,
+  previous: ConfigurationDocument | null,
+): void {
+  const historyPath = path.join(paths.history, `${document.revision}.json`);
+  const historyExisted = fs.existsSync(historyPath);
+  const structureDir = document.scope.type === 'global' ? getStructureConfigDir() : null;
+  const portablePaths = structureDir
+    ? [
+        path.join(structureDir, 'navigation.json'),
+        path.join(structureDir, 'dashboard.json'),
+        path.join(getDesignerConfigurationsDir(), 'structure-sync-meta.json'),
+      ]
+    : [];
+  const portableSnapshots = portablePaths.map((filePath) => ({
+    filePath,
+    snapshot: capturePortableFile(filePath),
+  }));
+
+  let portableExportStarted = false;
+  try {
+    saveRevision(document, paths);
+    if (document.scope.type === 'global') {
+      portableExportStarted = true;
+      exportPortableStructureFiles(document.config);
+    }
+  } catch (error) {
+    const rollbackErrors: unknown[] = [];
+    try {
+      if (previous) writeAtomicJson(paths.current, previous);
+      else fs.rmSync(paths.current, { force: true });
+    } catch (rollbackError) {
+      rollbackErrors.push(rollbackError);
+    }
+
+    if (!historyExisted) {
+      try {
+        fs.rmSync(historyPath, { force: true });
+      } catch (rollbackError) {
+        rollbackErrors.push(rollbackError);
+      }
+    }
+
+    if (portableExportStarted) {
+      for (const { filePath, snapshot } of portableSnapshots) {
+        try {
+          restorePortableFile(filePath, snapshot);
+        } catch (rollbackError) {
+          rollbackErrors.push(rollbackError);
+        }
+      }
+    }
+
+    if (rollbackErrors.length > 0) {
+      throw new AggregateError(
+        [error, ...rollbackErrors],
+        'Не удалось сохранить переносимую конфигурацию; откат предыдущей ревизии завершился с ошибками',
+      );
+    }
+    throw error;
+  }
+}
+
 export function syncGlobalStructureFromPortableFiles(): ConfigurationDocument | null {
   const globalScope: ConfigurationScope = { type: 'global' };
   const paths = storagePaths(globalScope);
   let current = readDocument(paths.current, globalScope);
 
   const structureDir = getStructureConfigDir();
-  if (!structureDir) return current;
 
   const navigationPath = path.join(structureDir, 'navigation.json');
   const dashboardPath = path.join(structureDir, 'dashboard.json');
@@ -381,10 +476,7 @@ export async function applyConfigurationDraft(
       draft.config,
       currentRevision + 1,
     );
-    saveRevision(next, paths);
-    if (draft.scope.type === 'global') {
-      exportPortableStructureFiles(next.config);
-    }
+    persistConfigurationRevision(next, paths, current);
     return next;
   });
 }
@@ -451,10 +543,7 @@ export async function restoreConfigurationRevision(
       target.config,
       expectedCurrentRevision + 1,
     );
-    saveRevision(restored, paths);
-    if (scope.type === 'global') {
-      exportPortableStructureFiles(restored.config);
-    }
+    persistConfigurationRevision(restored, paths, current);
     return restored;
   });
 }

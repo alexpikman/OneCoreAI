@@ -12,7 +12,10 @@ import express from 'express';
 
 // Isolate ONECORE_HOME in a temporary directory so tests never pollute the real user profile
 const tempOneCoreHome = fs.mkdtempSync(path.join(os.tmpdir(), 'onecore-test-home-'));
+const tempStructureConfigDir = fs.mkdtempSync(path.join(os.tmpdir(), 'onecore-test-structure-'));
+const originalStructureConfigDir = process.env.ONECORE_STRUCTURE_CONFIG_DIR;
 process.env.ONECORE_HOME = tempOneCoreHome;
+process.env.ONECORE_STRUCTURE_CONFIG_DIR = tempStructureConfigDir;
 process.env.HOME = tempOneCoreHome;
 process.env.USERPROFILE = tempOneCoreHome;
 process.env.ONECORE_TEST_DISABLE_OS_KEYCHAIN = '1';
@@ -26,7 +29,7 @@ import { listLlamaRequestHistory, recordLlamaRequest } from '../server/llamaRequ
 import { recommendModelForHardware, type HardwareProfile } from '../server/hardware';
 import { flushAgentJournal, readAgentJournal, recordAgentEvent, recoverAgentJournal, runWithAgentOperationContext } from '../server/agentJournal';
 import { cancelOperation, finishOperation, getOperation, getOperationSignal, initializeOperationRegistry, listOperations, startOperation } from '../server/operationRegistry';
-import { ensureOneCoreDirs, expandUserPath, getDefaultModelsDir, getOneCoreHome, getVaultPath, saveStorageConfiguration } from '../server/paths';
+import { ensureOneCoreDirs, expandUserPath, getDefaultModelsDir, getOneCoreHome, getStructureConfigDir, getVaultPath, saveStorageConfiguration } from '../server/paths';
 import {
   createPinnedDnsLookup,
   executeRegisteredBuiltinModuleTool,
@@ -153,7 +156,7 @@ import {
   DEFAULT_APPEARANCE_TOKENS,
   validateAppearanceTokens,
 } from '../src/data/appearanceTokens';
-import { createDefaultDashboardCards, validateDashboardLayout } from '../src/data/dashboardLayout';
+import { createDefaultDashboardCards, validateDashboardLayout, type DashboardLayoutConfig } from '../src/data/dashboardLayout';
 import {
   analyzeConfigurationDependencies,
   analyzeConfigurationDraft,
@@ -1399,6 +1402,128 @@ test('ONECORE_HOME overrides the default application data directory', () => {
   } finally {
     if (previousOneCoreHome === undefined) delete process.env.ONECORE_HOME;
     else process.env.ONECORE_HOME = previousOneCoreHome;
+  }
+});
+
+test('portable structure files remain project-scoped with external user storage configured', () => {
+  const previousAppRoot = process.env.ONECORE_APP_ROOT;
+  const previousStructureDir = process.env.ONECORE_STRUCTURE_CONFIG_DIR;
+  const previousDataDir = process.env.ONECORE_DATA_DIR;
+  const previousStorageConfig = process.env.ONECORE_STORAGE_CONFIG;
+  const projectRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'onecore-project-root-'));
+
+  try {
+    process.env.ONECORE_APP_ROOT = projectRoot;
+    process.env.ONECORE_HOME = tempOneCoreHome;
+    process.env.ONECORE_DATA_DIR = path.join(projectRoot, 'user-data');
+    process.env.ONECORE_STORAGE_CONFIG = path.join(projectRoot, 'storage-config.json');
+    delete process.env.ONECORE_STRUCTURE_CONFIG_DIR;
+
+    assert.equal(getStructureConfigDir(), path.join(projectRoot, 'config', 'structure'));
+  } finally {
+    if (previousAppRoot === undefined) delete process.env.ONECORE_APP_ROOT;
+    else process.env.ONECORE_APP_ROOT = previousAppRoot;
+    if (previousStructureDir === undefined) delete process.env.ONECORE_STRUCTURE_CONFIG_DIR;
+    else process.env.ONECORE_STRUCTURE_CONFIG_DIR = previousStructureDir;
+    if (previousDataDir === undefined) delete process.env.ONECORE_DATA_DIR;
+    else process.env.ONECORE_DATA_DIR = previousDataDir;
+    if (previousStorageConfig === undefined) delete process.env.ONECORE_STORAGE_CONFIG;
+    else process.env.ONECORE_STORAGE_CONFIG = previousStorageConfig;
+    fs.rmSync(projectRoot, { recursive: true, force: true });
+  }
+});
+
+test('global structure configuration exports, imports from a second project copy, and rolls back on export failure', async () => {
+  const scope = { type: 'global' as const };
+  const previousAppRoot = process.env.ONECORE_APP_ROOT;
+  const previousStructureDir = process.env.ONECORE_STRUCTURE_CONFIG_DIR;
+  const secondProjectRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'onecore-project-copy-'));
+  const blockerPath = path.join(os.tmpdir(), `onecore-structure-blocker-${crypto.randomUUID()}`);
+  let originalNavigation: NavigationLayoutConfig | null = null;
+  let originalDashboard: DashboardLayoutConfig | null = null;
+
+  try {
+    const base = readConfigurationDocument(scope);
+    assert.ok(base);
+    assert.ok(base.config.navigation);
+    assert.ok(base.config.layout);
+    originalNavigation = JSON.parse(JSON.stringify(base.config.navigation)) as NavigationLayoutConfig;
+    originalDashboard = JSON.parse(JSON.stringify(base.config.layout)) as DashboardLayoutConfig;
+
+    const nextNavigation = JSON.parse(JSON.stringify(originalNavigation)) as NavigationLayoutConfig;
+    const contextGroup = nextNavigation.groups.find((group) => group.id === 'context');
+    assert.ok(contextGroup);
+    contextGroup.label = 'Контекст · portable export';
+
+    const nextDashboard = JSON.parse(JSON.stringify(originalDashboard)) as DashboardLayoutConfig;
+    const cpuCard = nextDashboard.cards?.find((card) => card.id === 'cpu');
+    assert.ok(cpuCard);
+    cpuCard.title = 'Процессор · portable export';
+
+    const applied = await applyConfigurationDraft(
+      createConfigurationDraft(base, { navigation: nextNavigation, layout: nextDashboard }),
+    );
+    const navigationPath = path.join(tempStructureConfigDir, 'navigation.json');
+    const dashboardPath = path.join(tempStructureConfigDir, 'dashboard.json');
+    assert.deepEqual(JSON.parse(fs.readFileSync(navigationPath, 'utf-8')), nextNavigation);
+    assert.deepEqual(JSON.parse(fs.readFileSync(dashboardPath, 'utf-8')), nextDashboard);
+
+    const secondStructureDir = path.join(secondProjectRoot, 'config', 'structure');
+    fs.mkdirSync(secondStructureDir, { recursive: true });
+    fs.copyFileSync(navigationPath, path.join(secondStructureDir, 'navigation.json'));
+    fs.copyFileSync(dashboardPath, path.join(secondStructureDir, 'dashboard.json'));
+    const copiedNavigation = JSON.parse(fs.readFileSync(path.join(secondStructureDir, 'navigation.json'), 'utf-8')) as NavigationLayoutConfig;
+    const copiedContext = copiedNavigation.groups.find((group) => group.id === 'context');
+    assert.ok(copiedContext);
+    copiedContext.label = 'Контекст · imported copy';
+    fs.writeFileSync(path.join(secondStructureDir, 'navigation.json'), `${JSON.stringify(copiedNavigation, null, 2)}\n`, 'utf-8');
+
+    process.env.ONECORE_APP_ROOT = secondProjectRoot;
+    delete process.env.ONECORE_STRUCTURE_CONFIG_DIR;
+    const imported = readConfigurationDocument(scope);
+    assert.ok(imported);
+    assert.equal(
+      (imported.config.navigation as NavigationLayoutConfig).groups.find((group) => group.id === 'context')?.label,
+      'Контекст · imported copy',
+    );
+    assert.ok(imported.revision > applied.revision);
+
+    const current = imported;
+    const failingNavigation = JSON.parse(JSON.stringify(current.config.navigation)) as NavigationLayoutConfig;
+    const failingContext = failingNavigation.groups.find((group) => group.id === 'context');
+    assert.ok(failingContext);
+    failingContext.label = 'Это изменение не должно сохраниться';
+
+    fs.writeFileSync(blockerPath, 'not a directory', 'utf-8');
+    process.env.ONECORE_STRUCTURE_CONFIG_DIR = path.join(blockerPath, 'structure');
+    await assert.rejects(() =>
+      applyConfigurationDraft(createConfigurationDraft(current, { navigation: failingNavigation })),
+    );
+
+    delete process.env.ONECORE_STRUCTURE_CONFIG_DIR;
+    const afterFailure = readConfigurationDocument(scope);
+    assert.ok(afterFailure);
+    assert.equal(afterFailure.revision, current.revision);
+    assert.deepEqual(afterFailure.config.navigation, current.config.navigation);
+  } finally {
+    if (previousAppRoot === undefined) delete process.env.ONECORE_APP_ROOT;
+    else process.env.ONECORE_APP_ROOT = previousAppRoot;
+    process.env.ONECORE_STRUCTURE_CONFIG_DIR = tempStructureConfigDir;
+
+    const latest = readConfigurationDocument(scope);
+    if (latest && originalNavigation && originalDashboard) {
+      await applyConfigurationDraft(
+        createConfigurationDraft(latest, {
+          navigation: originalNavigation,
+          layout: originalDashboard,
+        }),
+      );
+    }
+
+    if (previousStructureDir === undefined) delete process.env.ONECORE_STRUCTURE_CONFIG_DIR;
+    else process.env.ONECORE_STRUCTURE_CONFIG_DIR = previousStructureDir;
+    fs.rmSync(secondProjectRoot, { recursive: true, force: true });
+    fs.rmSync(blockerPath, { force: true });
   }
 });
 
@@ -3246,6 +3371,9 @@ after(async () => {
 
   console.log('[ЗАВЕРШЕНИЕ] Удаляю временные данные...');
   fs.rmSync(tempOneCoreHome, { recursive: true, force: true });
+  fs.rmSync(tempStructureConfigDir, { recursive: true, force: true });
+  if (originalStructureConfigDir === undefined) delete process.env.ONECORE_STRUCTURE_CONFIG_DIR;
+  else process.env.ONECORE_STRUCTURE_CONFIG_DIR = originalStructureConfigDir;
 
   const activeResources = process.getActiveResourcesInfo();
   console.log(
