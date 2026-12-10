@@ -5753,7 +5753,15 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
           ? { ...state.subagentConfig.providerProfilesByRole, ...patch.providerProfilesByRole }
           : state.subagentConfig.providerProfilesByRole,
         teamRoleSettings: patch.teamRoleSettings
-          ? { ...state.subagentConfig.teamRoleSettings, ...patch.teamRoleSettings }
+          ? {
+              ...state.subagentConfig.teamRoleSettings,
+              ...Object.fromEntries(
+                Object.entries(patch.teamRoleSettings).map(([roleKey, profile]) => [
+                  roleKey,
+                  { ...state.subagentConfig.teamRoleSettings?.[roleKey], ...profile },
+                ]),
+              ),
+            }
           : state.subagentConfig.teamRoleSettings,
       },
     })),
