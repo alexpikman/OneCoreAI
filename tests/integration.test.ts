@@ -750,7 +750,7 @@ test('page-level navigation shares the primary catalog and resolves active desti
   assert.ok(localProvider);
   assert.deepEqual(
     llamaSettings.subItems?.map((sub) => sub.label),
-    ['Настройки', 'Управление запуском', 'PagedAttention', 'API Console', 'Бенчмарк'],
+    ['Настройки', 'Управление запуском', 'PagedAttention'],
   );
   assert.equal(isNavigationItemActive(llamaSettings, 'models', 'engine-paths', 'ssh-hosts'), true);
   assert.equal(isNavigationItemActive(llamaSettings, 'models', 'llama-launch', 'ssh-hosts'), true);
