@@ -342,7 +342,7 @@ function buildTools(options: {
     canRunTeamExecution &&
     agentsModuleActive &&
     hasProject &&
-    permissions.subagentExec !== 'deny'
+    (authorityMode === 'god-pro' || permissions.subagentExec !== 'deny')
   ) {
     tools.push({
       type: 'function',
@@ -3772,7 +3772,7 @@ export async function executeGeneralAgentTask(input: {
     input.runTeamExecution &&
     projectId &&
     agentsModuleActive &&
-    permissions.subagentExec !== 'deny' &&
+    (authorityMode === 'god-pro' || permissions.subagentExec !== 'deny') &&
     teamExecutionProcedure &&
     teamExecutionProcedure.triggers.length > 0
   );
