@@ -32,7 +32,7 @@ const SCOPE_LABELS_RU: Record<string, string> = {
   'agent.team-run': 'Запуск командной оркестрации агентов',
   'agent.playbook-run': 'Запуск или отмена Playbook Engine',
   'agent.god-confirm': 'Выполнение подтверждённой операции режима EXPERT',
-  'agent.god-pro': 'Выполнение операции режима PROFI',
+  'agent.profi': 'Выполнение операции режима PROFI',
   'agent.skill-manage': 'Импорт, утверждение или отзыв навыка в Skill Registry',
   'configuration.apply': 'Применение или восстановление конфигурации Designer',
   'configuration.pair': 'Выпуск одноразового кода сопряжения Designer',
