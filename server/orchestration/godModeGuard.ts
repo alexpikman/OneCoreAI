@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {
   CRITICAL_GOD_MODE_RULES,
-  GOD_PRO_CONTROL_PHRASE,
+  PROFI_CONTROL_PHRASE,
   type CriticalGodModeRule,
 } from '../../src/data/generalAgentModes';
 import type {
@@ -78,32 +78,32 @@ export function resolveVerifiedAuthorityMode(
   settings?: PersistedAppSettings | null,
 ): GeneralAgentAuthorityMode {
   const cfg = settings?.generalAgentConfig;
-  const godProVerified = Boolean(
-    cfg?.authorityMode === 'god-pro' &&
-      cfg?.godProActivation?.controlPhraseVerified === true &&
-      cfg?.godProActivation?.stage1Accepted === true &&
-      cfg?.godProActivation?.stage3WaiverAccepted === true,
+  const profiVerified = Boolean(
+    cfg?.authorityMode === 'profi' &&
+      cfg?.profiActivation?.controlPhraseVerified === true &&
+      cfg?.profiActivation?.stage1Accepted === true &&
+      cfg?.profiActivation?.stage3WaiverAccepted === true,
   );
 
-  if (requestedMode === 'god-pro') {
-    return godProVerified ? 'god-pro' : 'god';
+  if (requestedMode === 'profi') {
+    return profiVerified ? 'profi' : 'god';
   }
   if (requestedMode === 'god') return 'god';
   if (requestedMode === 'standard') return 'standard';
   return 'standard';
 }
 
-export function isVerifiedGodProSettings(settings?: PersistedAppSettings | null): boolean {
+export function isVerifiedProfiSettings(settings?: PersistedAppSettings | null): boolean {
   const cfg = settings?.generalAgentConfig;
   return Boolean(
-    cfg?.authorityMode === 'god-pro' &&
-      cfg?.godProActivation?.controlPhraseVerified === true &&
-      cfg?.godProActivation?.stage1Accepted === true &&
-      cfg?.godProActivation?.stage3WaiverAccepted === true,
+    cfg?.authorityMode === 'profi' &&
+      cfg?.profiActivation?.controlPhraseVerified === true &&
+      cfg?.profiActivation?.stage1Accepted === true &&
+      cfg?.profiActivation?.stage3WaiverAccepted === true,
   );
 }
 
-export function verifyGodProActivationInput(input: {
+export function verifyProfiActivationInput(input: {
   stage1Accepted?: unknown;
   typedPhrase?: unknown;
   stage3WaiverAccepted?: unknown;
@@ -115,10 +115,10 @@ export function verifyGodProActivationInput(input: {
     };
   }
   const phrase = typeof input.typedPhrase === 'string' ? input.typedPhrase.trim() : '';
-  if (phrase !== GOD_PRO_CONTROL_PHRASE) {
+  if (phrase !== PROFI_CONTROL_PHRASE) {
     return {
       ok: false,
-      error: `Этап 2 не пройден: необходимо вручную ввести точную контрольную фразу «${GOD_PRO_CONTROL_PHRASE}».`,
+      error: `Этап 2 не пройден: необходимо вручную ввести точную контрольную фразу «${PROFI_CONTROL_PHRASE}».`,
     };
   }
   if (input.stage3WaiverAccepted !== true) {
@@ -141,7 +141,7 @@ export function evaluateCriticalActionRisk(input: {
   args: Record<string, unknown>;
   authorityMode: GeneralAgentAuthorityMode;
 }): CriticalRiskEvaluation {
-  if (input.authorityMode === 'god-pro') {
+  if (input.authorityMode === 'profi') {
     return { critical: false, targetSummary: '' };
   }
 
@@ -294,7 +294,7 @@ export async function executeConfirmedCriticalAction(input: {
       rawArgs: toolArgs as Record<string, unknown>,
       projectId: projectId === '__global__' ? '' : projectId,
       mode: 'act',
-      authorityMode: 'god-pro',
+      authorityMode: 'profi',
       signal: input.signal,
       timeoutMs: 30000,
       rootDir: process.cwd(),
