@@ -1493,11 +1493,11 @@ test('global structure configuration exports, imports from a second project copy
     const imported = readConfigurationDocument(scope);
     assert.ok(imported);
     assert.equal(
-      (imported.config.navigation as NavigationLayoutConfig).groups.find((group) => group.id === 'context')?.label,
+      (imported.config.navigation as unknown as NavigationLayoutConfig).groups.find((group) => group.id === 'context')?.label,
       'Контекст · imported copy',
     );
     assert.equal(
-      (imported.config.layout as DashboardLayoutConfig).cards?.find((card) => card.id === 'cpu')?.title,
+      (imported.config.layout as unknown as DashboardLayoutConfig).cards?.find((card) => card.id === 'cpu')?.title,
       'Процессор · imported copy',
     );
     assert.ok(imported.revision > applied.revision);
