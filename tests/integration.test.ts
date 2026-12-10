@@ -2928,6 +2928,7 @@ test('general agent executes real read-only project tools and returns their resu
         'search_project_code',
         'list_knowledge_documents',
         'read_knowledge_document',
+        'run_approved_team_execution',
       ].includes(tool.function.name),
     ));
     assert.ok(providerRequests[0].tools?.some((tool) => tool.function.name === 'list_knowledge_documents'));
