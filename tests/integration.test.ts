@@ -1059,6 +1059,17 @@ test('shared page header owns subsection navigation directly below the page titl
   assert.match(contentSource, /PAGE_CONTAINER_CLASS} pt-5/);
   const pageSubNavigationSource = fs.readFileSync(path.resolve(process.cwd(), 'src/components/layout/PageSubNavigation.tsx'), 'utf-8');
   assert.match(pageSubNavigationSource, /h-10 shrink-0/);
+
+  const contextSidebarSource = fs.readFileSync(path.resolve(process.cwd(), 'src/components/layout/PageContextSidebar.tsx'), 'utf-8');
+  const appSource = fs.readFileSync(path.resolve(process.cwd(), 'src/App.tsx'), 'utf-8');
+  assert.match(headerSource, /registerHeader\(headerId/);
+  assert.doesNotMatch(headerSource, /headerActions\.map/);
+  assert.match(contextSidebarSource, /pageHeader\.actions\.map/);
+  assert.match(contextSidebarSource, /pageHeader\.status/);
+  assert.match(appSource, /<PageContextHeaderProvider>/);
+
+  const storageSettingsSource = fs.readFileSync(path.resolve(process.cwd(), 'src/pages/settings/StorageSettingsPage.tsx'), 'utf-8');
+  assert.match(storageSettingsSource, /contextContent=/);
 });
 
 test('shared navigation ribbon uses a single-row neutral track and pages share unified SecondaryTabBar', () => {
