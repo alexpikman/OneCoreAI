@@ -62,7 +62,7 @@ import type {
   GeneralAgentTabId,
   GgufHubTabId,
   GitHubAccessSettings,
-  GodProActivationAudit,
+  ProfiActivationAudit,
   GpuBackend,
   HardwareProfile,
   InferenceSettings,
@@ -271,17 +271,17 @@ interface OneCoreStore {
 
   roles: ModelRole[];
   generalAgentConfig: GeneralAgentConfig;
-  godProModalOpen: boolean;
-  openGodProModal: () => void;
-  closeGodProModal: () => void;
+  profiModalOpen: boolean;
+  openProfiModal: () => void;
+  closeProfiModal: () => void;
   updateGeneralAgentConfig: (patch: Partial<GeneralAgentConfig>) => void;
   setGeneralAgentAuthorityMode: (mode: GeneralAgentAuthorityMode) => Promise<{ ok: boolean; error?: string }>;
-  activateGodProMode: (payload: {
+  activateProfiMode: (payload: {
     stage1Accepted: boolean;
     typedPhrase: string;
     stage3WaiverAccepted: boolean;
   }) => Promise<{ ok: boolean; error?: string }>;
-  deactivateGodProMode: (nextMode?: 'god' | 'standard') => Promise<{ ok: boolean; error?: string }>;
+  deactivateProfiMode: (nextMode?: 'god' | 'standard') => Promise<{ ok: boolean; error?: string }>;
   createCustomSubagent: (payload: {
     name: string;
     purpose: string;
@@ -992,7 +992,7 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
 
   roles: INITIAL_ROLES,
   generalAgentConfig: INITIAL_GENERAL_AGENT_CONFIG,
-  godProModalOpen: false,
+  profiModalOpen: false,
   activeRoleId: INITIAL_ROLES[0].id,
   enabledRoleIds: [],
   permissions: INITIAL_PERMISSIONS,
@@ -1890,7 +1890,7 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
           ...INITIAL_GENERAL_AGENT_CONFIG,
           ...(saved.generalAgentConfig ?? {}),
           authorityMode: saved.generalAgentConfig?.authorityMode ?? INITIAL_GENERAL_AGENT_CONFIG.authorityMode ?? 'god',
-          godProActivation: saved.generalAgentConfig?.godProActivation ?? null,
+          profiActivation: saved.generalAgentConfig?.profiActivation ?? null,
           customSubagents: Array.isArray(saved.generalAgentConfig?.customSubagents)
             ? saved.generalAgentConfig.customSubagents
             : [],
@@ -3174,7 +3174,7 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
     const useDirectGeneralChat =
       Boolean(activeProj) &&
       route.kind === 'chat' &&
-      authorityMode !== 'god-pro' &&
+      authorityMode !== 'profi' &&
       attachments.length === 0 &&
       !options?.forceGeneralAgent &&
       !options?.agentOverride &&
@@ -3186,7 +3186,7 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
       route.kind !== 'browser' &&
       (
         (Boolean(activeProj) && (route.kind === 'project' || (route.kind === 'chat' && !useDirectGeneralChat))) ||
-        (authorityMode === 'god-pro' && (!activeProj || route.kind !== 'terminal'))
+        (authorityMode === 'profi' && (!activeProj || route.kind !== 'terminal'))
       );
 
     const systemContext = [
@@ -3275,7 +3275,7 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
       ? `${agentPersonaPrefix}. Пользователь прислал короткое приветствие или разговорную реплику.${latestMessageRule} Ответь коротко, естественно и по делу, без чтения файлов и без анализа репозитория.`
       : useDirectGeneralChat
         ? `${agentPersonaPrefix}. Пользователь задал самостоятельный общий вопрос, не относящийся к подключённому проекту. Отвечай напрямую по теме вопроса, не анализируй и не используй файлы подключённого проекта.${latestMessageRule}`
-      : authorityMode === 'god-pro'
+      : authorityMode === 'profi'
         ? `${agentPersonaPrefix} в максимальном неограниченном режиме PROFI (без навязанной роли). ${activeProj ? `Активный проект: «${activeProj.name}» (${activeProj.folderPath}).` : 'Можно работать даже без выбранного проекта.'} Используй реальные function tools (open_project_file, read_project_file, list_project_files, search_project_code, edit_project_file, write_project_file, delete_project_file, run_project_command, run_project_git, create_custom_subagent, delegate_subagent_task, list_directory, read_any_file, write_any_file, delete_any_file, exec_system_command). Для точечных правок существующих файлов предпочитай edit_project_file.${latestMessageRule}`
         : authorityMode === 'god'
           ? `${agentPersonaPrefix} в режиме EXPERT (опасный с подтверждением, без навязанной роли). Подключён проект «${activeProj?.name}». У тебя есть полный доступ к открытию и чтению файлов (open_project_file, read_project_file, list_project_files, search_project_code), созданию кастомных субагентов с правами и задачами (create_custom_subagent, delegate_subagent_task), а также в режиме ACT к edit_project_file, write_project_file, delete_project_file, run_project_command и run_project_git. Для точечного изменения существующего файла предпочитай edit_project_file; для создания нового файла используй write_project_file или субагента (capabilities: ["list_files", "read_file", "write_file"], readOnly: false), не предлагая пользователю создавать файл вручную. Опасные действия, угрожающие крахом (удаление, терминал, секреты/ключевые конфиги, мутирующий git, пути вне проекта), система автоматически ставит на паузу и ждёт подтверждения пользователя. Не имитируй вызовы инструментов текстом.${latestMessageRule}`
@@ -3302,7 +3302,7 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
     const toolSchemaTokens = useGeneralToolRuntime ? 1800 : 0;
     const estimatedContextTokens = filesTokens + systemTokens + historyTokens + draftTokens + toolSchemaTokens;
 
-    if (!activeProj && (route.kind === 'project' || route.kind === 'terminal') && authorityMode !== 'god-pro') {
+    if (!activeProj && (route.kind === 'project' || route.kind === 'terminal') && authorityMode !== 'profi') {
       set({ pendingProjectPrompt: { prompt: trimmed, sessionId, mode } });
       pushReply(
         'Для этой задачи нужен проект. Выберите или подключите папку — после этого я автоматически продолжу с проектным агентом.',
@@ -3845,7 +3845,7 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
           pushReply(result.content, {
             roleName:
               options?.agentOverride?.roleName ??
-              (authorityMode === 'god-pro'
+              (authorityMode === 'profi'
                 ? 'Основной агент (PROFI)'
                 : authorityMode === 'god'
                   ? 'Основной агент (EXPERT)'
@@ -5104,7 +5104,7 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
     const systemTokens = estimateTextTokens(systemText) + (activeProj ? 400 : 120);
     const historyTokens = estimateChatMessagesTokens(historyMsgs);
     const draftTokens = estimateTextTokens(opts?.pendingPrompt ?? '');
-    const toolSchemaTokens = activeProj || state.generalAgentConfig.authorityMode === 'god-pro' ? 1800 : 0;
+    const toolSchemaTokens = activeProj || state.generalAgentConfig.authorityMode === 'profi' ? 1800 : 0;
     const total = systemTokens + filesTokens + historyTokens + draftTokens + toolSchemaTokens;
     const ctx = state.inferenceSettings.contextSize;
     const pct = Math.round((total / Math.max(1, ctx)) * 100);
@@ -6370,42 +6370,42 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
 
   clearTeamExecutionResult: () => set({ teamExecutionResult: null, teamExecutionError: null }),
 
-  openGodProModal: () => set({ godProModalOpen: true }),
-  closeGodProModal: () => set({ godProModalOpen: false }),
+  openProfiModal: () => set({ profiModalOpen: true }),
+  closeProfiModal: () => set({ profiModalOpen: false }),
 
   setGeneralAgentAuthorityMode: async (mode) => {
     const current = get().generalAgentConfig;
-    if (mode === 'god-pro') {
+    if (mode === 'profi') {
       const verified = Boolean(
-        current.authorityMode === 'god-pro' &&
-          current.godProActivation?.controlPhraseVerified &&
-          current.godProActivation?.stage1Accepted &&
-          current.godProActivation?.stage3WaiverAccepted,
+        current.authorityMode === 'profi' &&
+          current.profiActivation?.controlPhraseVerified &&
+          current.profiActivation?.stage1Accepted &&
+          current.profiActivation?.stage3WaiverAccepted,
       );
       if (!verified) {
-        set({ godProModalOpen: true });
+        set({ profiModalOpen: true });
         return { ok: false, error: 'Требуется пройти 3-этапное подтверждение PROFI.' };
       }
       return { ok: true };
     }
-    if (current.authorityMode === 'god-pro') {
-      return get().deactivateGodProMode(mode);
+    if (current.authorityMode === 'profi') {
+      return get().deactivateProfiMode(mode);
     }
     set((state) => ({
       generalAgentConfig: {
         ...state.generalAgentConfig,
         authorityMode: mode,
-        godProActivation: null,
+        profiActivation: null,
       },
     }));
     const saved = await get().saveSettings();
     return saved;
   },
 
-  activateGodProMode: async ({ stage1Accepted, typedPhrase, stage3WaiverAccepted }) => {
+  activateProfiMode: async ({ stage1Accepted, typedPhrase, stage3WaiverAccepted }) => {
     try {
-      grantScopedSideEffectClickApproval('agent.god-pro', 'god-pro-activation');
-      const res = await fetch('/api/agents/god-pro/activate', {
+      grantScopedSideEffectClickApproval('agent.profi', 'profi-activation');
+      const res = await fetch('/api/agents/profi/activate', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ stage1Accepted, typedPhrase, stage3WaiverAccepted }),
@@ -6413,22 +6413,22 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
       const data = (await res.json()) as {
         ok?: boolean;
         authorityMode?: GeneralAgentAuthorityMode;
-        godProActivation?: GodProActivationAudit;
+        profiActivation?: ProfiActivationAudit;
         error?: string;
       };
-      if (!res.ok || !data.ok || data.authorityMode !== 'god-pro' || !data.godProActivation) {
+      if (!res.ok || !data.ok || data.authorityMode !== 'profi' || !data.profiActivation) {
         return { ok: false, error: data.error || `HTTP ${res.status}` };
       }
       set((state) => ({
-        godProModalOpen: false,
+        profiModalOpen: false,
         generalAgentConfig: {
           ...state.generalAgentConfig,
-          authorityMode: 'god-pro',
-          godProActivation: data.godProActivation!,
+          authorityMode: 'profi',
+          profiActivation: data.profiActivation!,
         },
         notifications: [
           {
-            id: `godpro-${Date.now()}`,
+            id: `profi-${Date.now()}`,
             title: 'Активирован режим PROFI',
             detail: 'Все ограничения сняты под полную ответственность пользователя.',
             timestamp: nowTime(),
@@ -6443,9 +6443,9 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
     }
   },
 
-  deactivateGodProMode: async (nextMode = 'god') => {
+  deactivateProfiMode: async (nextMode = 'god') => {
     try {
-      const res = await fetch('/api/agents/god-pro/deactivate', {
+      const res = await fetch('/api/agents/profi/deactivate', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ authorityMode: nextMode }),
@@ -6455,11 +6455,11 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
         return { ok: false, error: data.error || `HTTP ${res.status}` };
       }
       set((state) => ({
-        godProModalOpen: false,
+        profiModalOpen: false,
         generalAgentConfig: {
           ...state.generalAgentConfig,
           authorityMode: data.authorityMode ?? nextMode,
-          godProActivation: null,
+          profiActivation: null,
         },
       }));
       return { ok: true };
