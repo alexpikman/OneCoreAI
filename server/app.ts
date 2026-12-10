@@ -5493,8 +5493,24 @@ export function createApiApp(
     const messageId = typeof res.locals.messageId === 'string' ? res.locals.messageId : undefined;
 
     try {
+      let automaticTeamRunStarted = false;
       const result = await executeGeneralAgentTask({
         projectId,
+        runTeamExecution: projectId && settingsManifest?.settings.subagentConfig?.enabled !== false
+          ? async (objective) => {
+              if (automaticTeamRunStarted) {
+                throw new Error('В рамках одного сообщения уже был запущен командный цикл.');
+              }
+              automaticTeamRunStarted = true;
+              return runTeamExecution({
+                projectId,
+                objective,
+                parentOperationId: effectiveAgentOpId,
+                rootDir,
+                signal: requestSignal,
+              });
+            }
+          : undefined,
         sessionId,
         messageId,
         knowledgeRoot: path.join(rootDir, 'docs', 'knowledge'),
