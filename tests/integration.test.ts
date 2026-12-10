@@ -1063,10 +1063,14 @@ test('shared page header owns subsection navigation directly below the page titl
   const contextSidebarSource = fs.readFileSync(path.resolve(process.cwd(), 'src/components/layout/PageContextSidebar.tsx'), 'utf-8');
   const appSource = fs.readFileSync(path.resolve(process.cwd(), 'src/App.tsx'), 'utf-8');
   assert.match(headerSource, /registerHeader\(headerId/);
+  assert.match(headerSource, /flex h-12 min-w-0 items-center gap-4/);
   assert.doesNotMatch(headerSource, /headerActions\.map/);
   assert.match(contextSidebarSource, /pageHeader\.actions\.map/);
   assert.match(contextSidebarSource, /pageHeader\.status/);
   assert.match(appSource, /<PageContextHeaderProvider>/);
+
+  const dashboardSource = fs.readFileSync(path.resolve(process.cwd(), 'src/pages/workspace/DashboardPage.tsx'), 'utf-8');
+  assert.doesNotMatch(dashboardSource, /showSubNavigation=\{false\}/);
 
   const storageSettingsSource = fs.readFileSync(path.resolve(process.cwd(), 'src/pages/settings/StorageSettingsPage.tsx'), 'utf-8');
   assert.match(storageSettingsSource, /contextContent=/);
