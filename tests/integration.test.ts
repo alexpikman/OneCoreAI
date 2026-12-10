@@ -87,7 +87,7 @@ import {
 import { getSecret, setEncryptedVaultSecret } from '../server/vault';
 import { listKnowledgeDocuments, readApprovedKnowledgeDocument } from '../server/knowledgeManager';
 import { deleteExternalReference, listExternalReferences, saveExternalReference } from '../server/externalReferences';
-import { listProjectFiles, readProjectFile, recordProjectMemory, safeResolveInside, searchProjectCode, writeProjectFile } from '../server/projectAgent';
+import { isApplicationRestartCommand, listProjectFiles, readProjectFile, recordProjectMemory, safeResolveInside, searchProjectCode, writeProjectFile } from '../server/projectAgent';
 import { verifyCommandResult, verifyFileContent, verifyFileRemoved } from '../server/verificationGate';
 import {
   ALL_SYSTEM_UNLIMITED_KEYS,
@@ -14459,4 +14459,25 @@ test('Configuration Engine validates and atomically persists navigation + dashbo
   }
 });
 
+test('Agent terminal blocks application restarts during an active task', () => {
+  for (const command of [
+    'npm run restart',
+    'npm run dev',
+    'pm2 restart onecore',
+    'systemctl restart onecore',
+    'docker compose restart app',
+    'taskkill /F /IM node.exe',
+    'Stop-Process -Name node -Force',
+    'Get-Process node | Stop-Process -Force',
+    'pkill -f "node server.ts"',
+    'killall node',
+    'npx kill-port 3000',
+    'shutdown /r /t 0',
+  ]) {
+    assert.equal(isApplicationRestartCommand(command), true, command);
+  }
 
+  for (const command of ['npm run build', 'npm test', 'npx tsc --noEmit', 'git diff']) {
+    assert.equal(isApplicationRestartCommand(command), false, command);
+  }
+});

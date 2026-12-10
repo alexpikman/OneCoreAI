@@ -876,17 +876,40 @@ export function buildSanitizedChildEnv(sourceEnv: NodeJS.ProcessEnv = process.en
   return sanitized;
 }
 
+const APPLICATION_RESTART_COMMAND_PATTERNS = [
+  /\b(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?(?:restart|start|dev|tauri:dev)\b/i,
+  /\b(?:pm2|systemctl)\s+restart\b/i,
+  /\bservice\s+[\w.-]+\s+restart\b/i,
+  /\bdocker(?:-compose|\s+compose)\s+restart\b/i,
+  /\b(?:taskkill|Stop-Process|Restart-Service)\b(?=[^\r\n;]*(?:node(?:\.exe)?|onecore|OneCoreAI))/i,
+  /\b(?:pkill|killall)\b(?=[^\r\n;]*(?:node|onecore|OneCoreAI))/i,
+  /\bGet-Process\b(?=[^\r\n;]*(?:node|onecore|OneCoreAI))[^\r\n;]*\|\s*Stop-Process\b/i,
+  /\bkill\b(?=[^\r\n;]*(?:node|onecore|OneCoreAI|pgrep))/i,
+  /\b(?:shutdown|reboot)\b/i,
+  /\b(?:npx|pnpm\s+dlx)\s+kill-port\b/i,
+];
+
+export function isApplicationRestartCommand(command: string): boolean {
+  return APPLICATION_RESTART_COMMAND_PATTERNS.some((pattern) => pattern.test(command));
+}
+
 export async function execProjectCommand(
   projectId: string,
   commandInput: string,
   timeoutMs: number | null = 30000,
   signal?: AbortSignal,
+  options: { allowApplicationRestart?: boolean } = {},
 ): Promise<ExecCommandResult> {
   const project = requireLocalProject(projectId);
   assertProjectToolAllowed(projectId, 'run_command');
   const raw = commandInput.trim();
   if (!raw) {
     throw new Error('Пустая команда для выполнения');
+  }
+  if (!options.allowApplicationRestart && isApplicationRestartCommand(raw)) {
+    throw new Error(
+      'Перезапуск или остановка приложения запрещены из текущей задачи агента: это оборвёт активную генерацию. Заверши работу и сообщи пользователю; если перезапуск действительно нужен, пользователь может выполнить его отдельно через Терминал.',
+    );
   }
 
   const command = await normalizeCommandForPlatform(raw);
