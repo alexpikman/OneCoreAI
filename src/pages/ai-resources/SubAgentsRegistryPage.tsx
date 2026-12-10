@@ -3,6 +3,8 @@ import { BookOpen, ShieldCheck, Users } from 'lucide-react';
 import { MarkdownLite } from '../../components/agent/MarkdownLite';
 import { UniversalListStateView, UniversalListToolbar } from '../../components/shared/UniversalList';
 import { apiFetch } from '../../utils/apiFetch';
+import { useOneCoreStore } from '../../store/useOneCoreStore';
+import type { TeamRoleSettings } from '../../types/onecore';
 
 type KnowledgeDocument = {
   id: string;
@@ -52,6 +54,19 @@ function getDocumentBody(content: string): string {
 }
 
 export const SubAgentsRegistryPage: React.FC = () => {
+  const { freeProviders, subagentConfig, updateSubagentConfig, saveSettings } = useOneCoreStore();
+
+  const updateTeamRoleSettings = (roleKey: string, patch: TeamRoleSettings) => {
+    const current = subagentConfig.teamRoleSettings?.[roleKey] ?? {};
+    updateSubagentConfig({
+      teamRoleSettings: {
+        ...subagentConfig.teamRoleSettings,
+        [roleKey]: { ...current, ...patch },
+      },
+    });
+    void saveSettings();
+  };
+
   const [roles, setRoles] = useState<BuiltInRole[]>([]);
   const [searchQuery, setSearchQuery] = useState('');
   const [runtimeKindFilter, setRuntimeKindFilter] = useState<'all' | BuiltInRole['runtimeKind']>('all');
@@ -159,6 +174,14 @@ export const SubAgentsRegistryPage: React.FC = () => {
           {filteredRoles.map((role) => {
             const document = role.knowledgeDocument;
             const approved = document?.status === 'approved' && Boolean(document.content);
+            const isManagedTeamRole = role.runtimeKind === 'specialist' || role.roleKey === 'dispatcher';
+            const roleSettings = subagentConfig.teamRoleSettings?.[role.roleKey] ?? {};
+            const assignedProvider = freeProviders.find((provider) => provider.id === roleSettings.providerId);
+            const modelOptions = assignedProvider?.availableModels ?? [];
+            const selectedModel = roleSettings.model ?? assignedProvider?.selectedModel ?? '';
+            const visibleModelOptions = selectedModel && !modelOptions.includes(selectedModel)
+              ? [selectedModel, ...modelOptions]
+              : modelOptions;
 
             return (
               <article key={role.roleKey} className="rounded-xl border border-zinc-200 bg-white p-4 dark:border-zinc-800 dark:bg-[#111114]">
@@ -195,6 +218,66 @@ export const SubAgentsRegistryPage: React.FC = () => {
                     </code>
                   ))}
                 </div>
+                {isManagedTeamRole && (
+                  <div className="mt-3 grid grid-cols-1 gap-2 border-t border-zinc-100 pt-3 dark:border-zinc-800 sm:grid-cols-3">
+                    {role.runtimeKind === 'specialist' ? (
+                      <label className="flex items-center gap-2 text-xs text-zinc-700 dark:text-zinc-300">
+                        <input
+                          type="checkbox"
+                          checked={roleSettings.enabled !== false}
+                          onChange={(event) => updateTeamRoleSettings(role.roleKey, { enabled: event.target.checked })}
+                          className="accent-blue-600"
+                        />
+                        Специалист включён
+                      </label>
+                    ) : (
+                      <p className="self-center text-[11px] text-zinc-500 dark:text-zinc-400">
+                        Диспетчер активен при включённой командной оркестрации.
+                      </p>
+                    )}
+                    <label className="block">
+                      <span className="mb-1 block text-[10px] text-zinc-500">Провайдер роли</span>
+                      <select
+                        value={roleSettings.providerId ?? ''}
+                        onChange={(event) => {
+                          const providerId = event.target.value;
+                          const provider = freeProviders.find((item) => item.id === providerId);
+                          updateTeamRoleSettings(role.roleKey, {
+                            providerId,
+                            model: provider?.selectedModel ?? '',
+                          });
+                        }}
+                        className="h-9 w-full rounded-md border border-zinc-200 bg-zinc-50 px-2 text-xs dark:border-zinc-800 dark:bg-zinc-950"
+                      >
+                        <option value="">Использовать существующую настройку роли</option>
+                        {freeProviders.map((provider) => (
+                          <option key={provider.id} value={provider.id} disabled={provider.enabled === false}>
+                            {provider.name} · {provider.kind}{provider.enabled === false ? ' · отключён' : ''}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    <label className="block">
+                      <span className="mb-1 block text-[10px] text-zinc-500">Модель роли</span>
+                      <select
+                        value={selectedModel}
+                        disabled={!assignedProvider || assignedProvider.enabled === false}
+                        onChange={(event) => updateTeamRoleSettings(role.roleKey, { model: event.target.value })}
+                        className="h-9 w-full rounded-md border border-zinc-200 bg-zinc-50 px-2 text-xs font-mono disabled:opacity-50 dark:border-zinc-800 dark:bg-zinc-950"
+                      >
+                        <option value="">Модель провайдера по умолчанию</option>
+                        {visibleModelOptions.map((model) => (
+                          <option key={model} value={model}>{model}</option>
+                        ))}
+                      </select>
+                    </label>
+                  </div>
+                )}
+                {role.roleKey === 'manager' && (
+                  <p className="mt-3 border-t border-zinc-100 pt-3 text-[11px] text-zinc-500 dark:border-zinc-800 dark:text-zinc-400">
+                    Manager выполняет детерминированную проверку критериев и результатов; отдельный вызов LLM для этой роли сейчас не используется.
+                  </p>
+                )}
 
                 <div className="mt-3 border-t border-zinc-100 pt-3 dark:border-zinc-800">
                   {document ? (
