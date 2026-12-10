@@ -73,7 +73,7 @@ export const McpPage: React.FC = () => {
           <h1 className="text-xl font-semibold">Серверы MCP (Model Context Protocol)</h1>
         </div>
       </PageHeader>
-      <PageContent contentClassName="space-y-5 py-6">
+      <PageContent contentClassName="space-y-5 pb-6">
         <div className="mx-auto w-full max-w-5xl space-y-5">
           <form
             onSubmit={handleAdd}

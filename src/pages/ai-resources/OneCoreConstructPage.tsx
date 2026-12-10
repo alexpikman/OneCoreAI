@@ -110,112 +110,114 @@ export const OneCoreConstructPage: React.FC = () => {
         </div>
       </PageHeader>
 
-      <PageContent scrollable contentClassName="py-4 pb-10 space-y-5">
+      <PageContent scrollable contentClassName="pb-10">
         <SecondaryTabBar
           items={OCC_TABS}
           selectedId={occSubPage}
           onSelect={(id) => setOccSubPage(id as OccSubPageId)}
           ariaLabel="Разделы One Core Construct"
-          className="pt-0"
         />
 
-        {loadError && (
-          <div className="rounded-xl border border-rose-300 bg-rose-50 px-4 py-3 text-xs text-rose-800 dark:border-rose-900 dark:bg-rose-950/40 dark:text-rose-200">
-            {loadError}
-          </div>
-        )}
-
-        {!occState ? (
-          <div className="flex items-center justify-center gap-2 rounded-xl border border-zinc-200 bg-white py-16 text-xs text-zinc-500 dark:border-zinc-800 dark:bg-zinc-950">
-            <Loader2 className="h-4 w-4 animate-spin text-blue-500" />
-            <span>Сканирование репозитория и контрактов ядра ONE CORE AI…</span>
-          </div>
-        ) : (
-          <>
-            {/* Compact Live KPI Strip */}
-            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
-              <div className="rounded-xl border border-zinc-200 bg-white p-3.5 dark:border-zinc-800 dark:bg-zinc-950">
-                <div className="text-[10.5px] font-medium text-zinc-500">Файлов в индексе</div>
-                <div className="mt-1 font-mono text-lg font-semibold text-zinc-900 dark:text-zinc-100 tabular-nums">
-                  {occState.stats.totalFiles}
-                </div>
-                <div className="mt-0.5 text-[11px] text-zinc-400">
-                  Бэкенд: {occState.stats.backendFilesCount} · UI: {occState.stats.frontendFilesCount}
-                </div>
-              </div>
-
-              <div className="rounded-xl border border-zinc-200 bg-white p-3.5 dark:border-zinc-800 dark:bg-zinc-950">
-                <div className="text-[10.5px] font-medium text-zinc-500">Документы и Схемы</div>
-                <div className="mt-1 font-mono text-lg font-semibold text-zinc-900 dark:text-zinc-100 tabular-nums">
-                  {occState.stats.docsCount} / {occState.stats.schemasCount}
-                </div>
-                <div className="mt-0.5 text-[11px] text-zinc-400">
-                  Approved: {occState.stats.approvedDocsCount} · Draft: {occState.stats.draftDocsCount}
-                </div>
-              </div>
-
-              <div className="rounded-xl border border-zinc-200 bg-white p-3.5 dark:border-zinc-800 dark:bg-zinc-950">
-                <div className="text-[10.5px] font-medium text-zinc-500">Связи и Сироты</div>
-                <div className="mt-1 font-mono text-lg font-semibold text-zinc-900 dark:text-zinc-100 tabular-nums">
-                  {occState.stats.brokenLinksCount} / {occState.stats.orphanDocsCount}
-                </div>
-                <div className="mt-0.5 text-[11px] text-zinc-400">
-                  Битых ссылок / Без входящих
-                </div>
-              </div>
-
-              <div className="rounded-xl border border-zinc-200 bg-white p-3.5 dark:border-zinc-800 dark:bg-zinc-950">
-                <div className="text-[10.5px] font-medium text-zinc-500">Роли и TTL подтверждения</div>
-                <div className="mt-1 font-mono text-lg font-semibold text-zinc-900 dark:text-zinc-100 tabular-nums">
-                  {occState.effectiveRoles.length} · {Math.round(occState.config.orchestrationLimits.godModeConfirmTtlMs / 1000)}с
-                </div>
-                <div className="mt-0.5 text-[11px] text-zinc-400">
-                  Режим:{' '}
-                  {occState.authorityMode === 'god-pro'
-                    ? 'PROFI'
-                    : occState.authorityMode === 'god'
-                      ? 'EXPERT'
-                      : 'LITE'}
-                </div>
-              </div>
-
-              <div className="rounded-xl border border-zinc-200 bg-white p-3.5 dark:border-zinc-800 dark:bg-zinc-950">
-                <div className="text-[10.5px] font-medium text-zinc-500">Диагностика / История</div>
-                <div className="mt-1 font-mono text-lg font-semibold text-zinc-900 dark:text-zinc-100 tabular-nums">
-                  {occState.recommendations.length} / {occState.history.length}
-                </div>
-                <div className="mt-0.5 text-[11px] text-zinc-400">
-                  Находок / Записей отката
-                </div>
-              </div>
+        <div className="space-y-5">
+          {loadError && (
+            <div className="rounded-xl border border-rose-300 bg-rose-50 px-4 py-3 text-xs text-rose-800 dark:border-rose-900 dark:bg-rose-950/40 dark:text-rose-200">
+              {loadError}
             </div>
+          )}
 
-            {occSubPage === 'player' && (
-              <OccScenarioPlayerTab onOpenFileInExplorer={openFileInExplorer} />
-            )}
-            {occSubPage === 'constructor' && (
-              <OccConstructorTab occState={occState} onStateUpdated={setOccState} />
-            )}
-            {occSubPage === 'explorer' && (
-              <OccDocsEditorTab
-                occState={occState}
-                selectedFilePath={selectedExplorerPath}
-                onSelectFilePath={setSelectedExplorerPath}
-                onStateUpdated={setOccState}
-              />
-            )}
-            {occSubPage === 'diagnostics' && (
-              <OccDiagnosticsTab
-                occState={occState}
-                onStateUpdated={setOccState}
-                onOpenFileInExplorer={openFileInExplorer}
-              />
-            )}
-            {occSubPage === 'modules' && (
-              <OccModulesMapTab onOpenFileInExplorer={openFileInExplorer} />
-            )}
-          </>
-        )}
+          {!occState ? (
+            <div className="flex items-center justify-center gap-2 rounded-xl border border-zinc-200 bg-white py-16 text-xs text-zinc-500 dark:border-zinc-800 dark:bg-zinc-950">
+              <Loader2 className="h-4 w-4 animate-spin text-blue-500" />
+              <span>Сканирование репозитория и контрактов ядра ONE CORE AI…</span>
+            </div>
+          ) : (
+            <>
+              {/* Compact Live KPI Strip */}
+              <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
+                <div className="rounded-xl border border-zinc-200 bg-white p-3.5 dark:border-zinc-800 dark:bg-zinc-950">
+                  <div className="text-[10.5px] font-medium text-zinc-500">Файлов в индексе</div>
+                  <div className="mt-1 font-mono text-lg font-semibold text-zinc-900 dark:text-zinc-100 tabular-nums">
+                    {occState.stats.totalFiles}
+                  </div>
+                  <div className="mt-0.5 text-[11px] text-zinc-400">
+                    Бэкенд: {occState.stats.backendFilesCount} · UI: {occState.stats.frontendFilesCount}
+                  </div>
+                </div>
+
+                <div className="rounded-xl border border-zinc-200 bg-white p-3.5 dark:border-zinc-800 dark:bg-zinc-950">
+                  <div className="text-[10.5px] font-medium text-zinc-500">Документы и Схемы</div>
+                  <div className="mt-1 font-mono text-lg font-semibold text-zinc-900 dark:text-zinc-100 tabular-nums">
+                    {occState.stats.docsCount} / {occState.stats.schemasCount}
+                  </div>
+                  <div className="mt-0.5 text-[11px] text-zinc-400">
+                    Approved: {occState.stats.approvedDocsCount} · Draft: {occState.stats.draftDocsCount}
+                  </div>
+                </div>
+
+                <div className="rounded-xl border border-zinc-200 bg-white p-3.5 dark:border-zinc-800 dark:bg-zinc-950">
+                  <div className="text-[10.5px] font-medium text-zinc-500">Связи и Сироты</div>
+                  <div className="mt-1 font-mono text-lg font-semibold text-zinc-900 dark:text-zinc-100 tabular-nums">
+                    {occState.stats.brokenLinksCount} / {occState.stats.orphanDocsCount}
+                  </div>
+                  <div className="mt-0.5 text-[11px] text-zinc-400">
+                    Битых ссылок / Без входящих
+                  </div>
+                </div>
+
+                <div className="rounded-xl border border-zinc-200 bg-white p-3.5 dark:border-zinc-800 dark:bg-zinc-950">
+                  <div className="text-[10.5px] font-medium text-zinc-500">Роли и TTL подтверждения</div>
+                  <div className="mt-1 font-mono text-lg font-semibold text-zinc-900 dark:text-zinc-100 tabular-nums">
+                    {occState.effectiveRoles.length} · {Math.round(occState.config.orchestrationLimits.godModeConfirmTtlMs / 1000)}с
+                  </div>
+                  <div className="mt-0.5 text-[11px] text-zinc-400">
+                    Режим:{' '}
+                    {occState.authorityMode === 'god-pro'
+                      ? 'PROFI'
+                      : occState.authorityMode === 'god'
+                        ? 'EXPERT'
+                        : 'LITE'}
+                  </div>
+                </div>
+
+                <div className="rounded-xl border border-zinc-200 bg-white p-3.5 dark:border-zinc-800 dark:bg-zinc-950">
+                  <div className="text-[10.5px] font-medium text-zinc-500">Диагностика / История</div>
+                  <div className="mt-1 font-mono text-lg font-semibold text-zinc-900 dark:text-zinc-100 tabular-nums">
+                    {occState.recommendations.length} / {occState.history.length}
+                  </div>
+                  <div className="mt-0.5 text-[11px] text-zinc-400">
+                    Находок / Записей отката
+                  </div>
+                </div>
+              </div>
+
+              {occSubPage === 'player' && (
+                <OccScenarioPlayerTab onOpenFileInExplorer={openFileInExplorer} />
+              )}
+              {occSubPage === 'constructor' && (
+                <OccConstructorTab occState={occState} onStateUpdated={setOccState} />
+              )}
+              {occSubPage === 'explorer' && (
+                <OccDocsEditorTab
+                  occState={occState}
+                  selectedFilePath={selectedExplorerPath}
+                  onSelectFilePath={setSelectedExplorerPath}
+                  onStateUpdated={setOccState}
+                />
+              )}
+              {occSubPage === 'diagnostics' && (
+                <OccDiagnosticsTab
+                  occState={occState}
+                  onStateUpdated={setOccState}
+                  onOpenFileInExplorer={openFileInExplorer}
+                />
+              )}
+              {occSubPage === 'modules' && (
+                <OccModulesMapTab onOpenFileInExplorer={openFileInExplorer} />
+              )}
+            </>
+          )}
+
+        </div>
       </PageContent>
     </PageLayout>
   );

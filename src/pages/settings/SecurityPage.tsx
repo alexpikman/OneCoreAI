@@ -277,7 +277,7 @@ export const SecurityPage: React.FC = () => {
         </div>
       </PageHeader>
       <PageContent>
-        <div className="space-y-6 py-6">
+        <div className="space-y-6 pb-6">
           {error && (
             <p
               role="alert"

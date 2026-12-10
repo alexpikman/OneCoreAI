@@ -640,7 +640,7 @@ test('Ollama warm-up uses the native API and keeps the selected model loaded', a
 });
 
 test('page-level navigation shares the primary catalog and resolves active destinations', () => {
-  assert.equal(NAV_GROUPS.length, 9);
+  assert.equal(NAV_GROUPS.length, 10);
   assert.deepEqual(
     NAV_GROUPS.map((group) => group.label),
     [
@@ -651,11 +651,12 @@ test('page-level navigation shares the primary catalog and resolves active desti
       'Агенты',
       'Настройки',
       'Интеграции',
-      'Знания',
+      'Система OCAI',
       'Журналы',
+      'Модули',
     ],
   );
-  assert.deepEqual(NAV_GROUPS.map((group) => group.items.length), [1, 6, 3, 3, 3, 6, 8, 4, 4]);
+  assert.deepEqual(NAV_GROUPS.map((group) => group.items.length), [1, 6, 3, 3, 3, 6, 8, 4, 4, 1]);
   for (const group of NAV_GROUPS) {
     assert.ok(group.items.length <= 8, `Group ${group.id} exceeds 8 items`);
   }
@@ -670,7 +671,8 @@ test('page-level navigation shares the primary catalog and resolves active desti
     ['Список ошибок', 'Рекомендации и задачи'],
   );
   assert.equal(getActiveNavigationGroup('error-registry', 'ui-chat'), 'Журналы');
-  assert.equal(getActiveNavigationGroup('directories', 'ui-chat'), 'Знания');
+  assert.equal(getActiveNavigationGroup('modules', 'ui-chat'), 'Модули');
+  assert.equal(getActiveNavigationGroup('directories', 'ui-chat'), 'Система OCAI');
   assert.equal(getActiveNavigationGroup('models', 'roles-pipeline'), 'Агенты');
   assert.equal(getActiveNavigationGroup('models', 'subagents-delegation'), 'Агенты');
   assert.equal(getActiveNavigationGroup('models', 'llama-gguf'), 'Модели');
@@ -679,7 +681,7 @@ test('page-level navigation shares the primary catalog and resolves active desti
   assert.equal(getActiveNavigationGroup('models', 'voice-models'), 'Модели');
   assert.equal(getActiveNavigationGroup('models', 'voice-providers'), 'Провайдеры');
   assert.equal(getActiveNavigationGroup('models', 'llama-launch'), 'Провайдеры');
-  assert.equal(getActiveNavigationGroup('instructions', 'intelligence-library'), 'Знания');
+  assert.equal(getActiveNavigationGroup('instructions', 'intelligence-library'), 'Система OCAI');
   assert.equal(getActiveNavigationGroup('settings', 'voice'), 'Настройки');
   assert.equal(getActiveNavigationGroup('settings', 'gateway'), 'Интеграции');
   assert.equal(getActiveNavigationGroup('settings', 'execution-env'), 'Интеграции');
@@ -737,6 +739,7 @@ test('page-level navigation shares the primary catalog and resolves active desti
   assert.match(appSourceForRoutes, /case 'one-core-construct':[\s\S]*<OneCoreConstructPage \/>/);
   assert.match(appSourceForRoutes, /case 'execution-env':[\s\S]*<ExecutionEnvPage \/>/);
   assert.match(appSourceForRoutes, /case 'directories':[\s\S]*<DirectoriesPage \/>/);
+  assert.match(appSourceForRoutes, /case 'modules':[\s\S]*<ModulesPage \/>/);
 
   const llamaSettings = providersGroup?.items.find((item) => item.id === 'llama-settings');
   const llamaGguf = modelsGroup?.items.find((item) => item.id === 'llama-gguf');
@@ -874,12 +877,13 @@ test('remaining non-chat pages use the shared layout and explicit scroll ownersh
   assert.match(subAgentsSource, /TeamExecutionPage/);
 
   const agentRolesPageSource = readSource('src/pages/ai-resources/AgentRolesPage.tsx');
-  assert.match(agentRolesPageSource, /Создание новой роли/);
   assert.match(agentRolesPageSource, /Доступные роли/);
-  assert.match(agentRolesPageSource, /flex-nowrap/);
+  assert.match(agentRolesPageSource, /<UniversalModal/);
+  assert.match(agentRolesPageSource, /open=\{createOpen\}/);
+  assert.match(agentRolesPageSource, /title="Создание новой роли"/);
   assert.ok(
-    agentRolesPageSource.indexOf('Создание новой роли') < agentRolesPageSource.indexOf('Доступные роли'),
-    'Создание новой роли should appear before Доступные роли',
+    agentRolesPageSource.lastIndexOf('<UniversalListStateView') < agentRolesPageSource.indexOf('<UniversalModal'),
+    'Создание роли должно открываться отдельным модальным окном поверх списка',
   );
 
   const generalInstructionsSource = readSource('src/pages/ai-resources/GeneralAgentInstructionsPage.tsx');
@@ -895,10 +899,8 @@ test('remaining non-chat pages use the shared layout and explicit scroll ownersh
     'src/components/models/ModelHubView.tsx',
     'src/pages/ai-resources/AgentTeamPage.tsx',
     'src/pages/ai-resources/SubAgentsPage.tsx',
-    'src/pages/ai-resources/SkillsDirectoryPage.tsx',
     'src/pages/ai-resources/InstructionsCatalogPage.tsx',
     'src/pages/ai-resources/IntelligenceLibraryPage.tsx',
-    'src/pages/ai-resources/DirectoriesPage.tsx',
     'src/pages/context/ProjectsPage.tsx',
     'src/pages/integrations/SshGithubPage.tsx',
     'src/pages/integrations/ToolsHooksPage.tsx',
@@ -1008,7 +1010,7 @@ test('remaining non-chat pages use the shared layout and explicit scroll ownersh
   assert.match(navigationSource, /label: 'Провайдеры'/);
   assert.match(navigationSource, /label: 'Агенты'/);
   assert.match(navigationSource, /label: 'Модели'/);
-  assert.match(navigationSource, /label: 'Знания'/);
+  assert.match(navigationSource, /label: 'Система OCAI'/);
   assert.match(navigationSource, /label: 'LlamaServer'/);
   assert.match(navigationSource, /label: 'Голосовой сервер'/);
   assert.match(navigationSource, /label: 'General Agent'/);
@@ -1017,7 +1019,7 @@ test('remaining non-chat pages use the shared layout and explicit scroll ownersh
   assert.match(navigationVisibilitySource, /group\.providers-group', label: 'Провайдеры'/);
   assert.match(navigationVisibilitySource, /group\.ai-agents', label: 'Агенты'/);
   assert.match(navigationVisibilitySource, /group\.models-group', label: 'Модели'/);
-  assert.match(navigationVisibilitySource, /group\.knowledge', label: 'Знания'/);
+  assert.match(navigationVisibilitySource, /group\.knowledge', label: 'Система OCAI'/);
   assert.match(navigationVisibilitySource, /item\.provider-local', label: 'Провайдеры'/);
   assert.match(navigationVisibilitySource, /item\.llama-settings', label: 'LlamaServer'/);
   assert.match(navigationVisibilitySource, /item\.voice-providers', label: 'Голосовой сервер'/);
@@ -1054,7 +1056,11 @@ test('shared page header owns subsection navigation directly below the page titl
   const contentSource = fs.readFileSync(path.resolve(process.cwd(), 'src/components/layout/PageContent.tsx'), 'utf-8');
   assert.match(headerSource, /<PageSubNavigation \/>/);
   assert.match(headerSource, /showSubNavigation = true/);
+  assert.match(headerSource, /min-h-10 shrink-0 items-center border-b border-zinc-200 dark:border-zinc-800/);
   assert.doesNotMatch(contentSource, /PageSubNavigation|showSubNavigation/);
+  assert.match(contentSource, /PAGE_CONTAINER_CLASS} pt-5/);
+  const pageSubNavigationSource = fs.readFileSync(path.resolve(process.cwd(), 'src/components/layout/PageSubNavigation.tsx'), 'utf-8');
+  assert.match(pageSubNavigationSource, /h-10 shrink-0/);
 });
 
 test('shared navigation ribbon uses a single-row neutral track and pages share unified SecondaryTabBar', () => {
@@ -1069,17 +1075,22 @@ test('shared navigation ribbon uses a single-row neutral track and pages share u
 
   const pageNavigationSource = readSource('src/components/layout/PageSubNavigation.tsx');
   assert.match(pageNavigationSource, /NavigationRibbon/);
+  const secondaryTabBarSource = readSource('src/components/layout/SecondaryTabBar.tsx');
+  assert.match(secondaryTabBarSource, /mb-5 min-h-10 shrink-0 border-b/);
 
   for (const tabbedPage of [
     'src/pages/ai-resources/ProvidersPage.tsx',
     'src/pages/ai-resources/LlamaServerSettingsPage.tsx',
     'src/pages/ai-resources/LlamaServerModelsPage.tsx',
     'src/pages/ai-resources/AgentTeamPage.tsx',
+    'src/pages/ai-resources/OneCoreConstructPage.tsx',
     'src/pages/ai-resources/SubAgentsPage.tsx',
-    'src/pages/ai-resources/SkillsDirectoryPage.tsx',
     'src/pages/ai-resources/InstructionsCatalogPage.tsx',
     'src/pages/ai-resources/IntelligenceLibraryPage.tsx',
-    'src/pages/ai-resources/DirectoriesPage.tsx',
+    'src/pages/logs/OperationsLogPage.tsx',
+    'src/pages/logs/ErrorRegistryPage.tsx',
+    'src/pages/settings/VoiceSettingsPage.tsx',
+    'src/pages/system/ModulesPage.tsx',
     'src/pages/context/ProjectsPage.tsx',
     'src/pages/integrations/SshGithubPage.tsx',
     'src/pages/settings/SystemPage.tsx',
@@ -1090,8 +1101,6 @@ test('shared navigation ribbon uses a single-row neutral track and pages share u
   for (const relativePath of [
     'src/components/models/ModelHubView.tsx',
     'src/components/settings/LlamaServerTelemetryView.tsx',
-    'src/components/settings/LlamaServerApiConsoleView.tsx',
-    'src/components/settings/LlamaServerBenchmarkView.tsx',
     'src/pages/workspace/DashboardPage.tsx',
     'src/pages/workspace/TerminalPage.tsx',
     'src/pages/workspace/BrowserPage.tsx',
@@ -8398,10 +8407,10 @@ test('navigation restructuring migration upgrades saved 10-group layouts safely 
   const migrated = migrateNavigationLayout(legacyLayout) as NavigationLayoutConfig;
   assert.ok(migrated);
   assert.equal(validateNavigationLayout(migrated).valid, true, validateNavigationLayout(migrated).diagnostics.join('; '));
-  assert.equal(migrated.groups.length, 9);
+  assert.equal(migrated.groups.length, 10);
   assert.deepEqual(migrated.groups.map((group) => group.id), [
     'chat-group', 'context', 'providers-group', 'models-group', 'ai-agents',
-    'settings', 'integrations', 'knowledge', 'logs',
+    'settings', 'integrations', 'knowledge', 'logs', 'modules-group',
   ]);
   assert.equal(migrated.groups.find((group) => group.id === 'logs')?.items.some((item) => item.id === 'agent-history'), false);
 
@@ -8417,6 +8426,8 @@ test('navigation restructuring migration upgrades saved 10-group layouts safely 
 
   const migratedContext = migrated.groups.find((g) => g.id === 'context');
   assert.ok(migratedContext?.items.some((item) => item.id === 'memory'));
+  const migratedModules = migrated.groups.find((g) => g.id === 'modules-group');
+  assert.ok(migratedModules?.items.some((item) => item.id === 'modules'));
 
   const customizedLegacyLayout = structuredClone(legacyLayout);
   customizedLegacyLayout.groups.reverse();

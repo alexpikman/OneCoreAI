@@ -91,7 +91,7 @@ export const LlamaServerModelsPage: React.FC = () => {
             }
           />
 
-          <div className="min-h-0 flex-1 overflow-y-auto py-5">
+          <div className="min-h-0 flex-1 overflow-y-auto pb-5">
             <LlamaServerWorkspace mode="models" filter={filter} embedded />
           </div>
         </div>

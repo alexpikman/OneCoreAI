@@ -893,7 +893,7 @@ export const VoiceSettingsPage: React.FC<{ view?: VoiceSettingsViewMode }> = ({ 
               }
             />
 
-            <div className="min-h-0 flex-1 overflow-y-auto py-5 space-y-5">
+            <div className="min-h-0 flex-1 overflow-y-auto pb-5 space-y-5">
               {noticeBanner}
 
               {modelsTab === 'catalog' && (

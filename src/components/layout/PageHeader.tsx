@@ -163,7 +163,7 @@ export const PageHeader: React.FC<PageHeaderProps> = ({ children, actions = [], 
           )}
       </div>
       {showSubNavigation && (
-        <div className={`${PAGE_CONTAINER_CLASS} flex min-h-10 shrink-0 items-center border-none`}>
+        <div className={`${PAGE_CONTAINER_CLASS} flex min-h-10 shrink-0 items-center border-b border-zinc-200 dark:border-zinc-800`}>
           <PageSubNavigation />
         </div>
       )}

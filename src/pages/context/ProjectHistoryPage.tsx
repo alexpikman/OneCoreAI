@@ -137,7 +137,7 @@ export const ProjectHistoryPage: React.FC<ProjectHistoryPageProps> = ({
 
       <PageContent scrollable={false} contentClassName="flex min-h-0 flex-1 flex-col">
         <div className="flex h-full min-h-0 flex-col overflow-hidden">
-          <div className="min-h-0 flex-1 overflow-y-auto py-5 space-y-4">
+          <div className="min-h-0 flex-1 overflow-y-auto pb-5 space-y-4">
             <div className="space-y-2">
               <UniversalListToolbar
                 searchValue={query}

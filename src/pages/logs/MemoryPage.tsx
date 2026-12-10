@@ -95,7 +95,7 @@ export const MemoryPage: React.FC = () => {
           <h1 className="text-xl font-semibold">Трёхслойная память агента</h1>
         </div>
       </PageHeader>
-      <PageContent contentClassName="space-y-6 py-6">
+      <PageContent contentClassName="space-y-6 pb-6">
         <div className={cn('p-5 border space-y-4', tokens.cardRadius, tokens.cardBg, tokens.cardBorder)}>
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>

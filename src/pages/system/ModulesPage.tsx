@@ -506,7 +506,7 @@ export const ModulesPage: React.FC = () => {
             }
           />
 
-          <div className="min-h-0 flex-1 overflow-y-auto py-5 space-y-4">
+          <div className="min-h-0 flex-1 overflow-y-auto pb-5 space-y-4">
             {actionError && (
               <div
                 role="alert"

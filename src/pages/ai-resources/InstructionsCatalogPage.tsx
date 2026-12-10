@@ -217,7 +217,7 @@ export const InstructionsCatalogPage: FC<{ defaultTab?: CatalogTab }> = ({ defau
             }
           />
 
-          <div className="min-h-0 flex-1 overflow-y-auto py-5 space-y-4">
+          <div className="min-h-0 flex-1 overflow-y-auto pb-5 space-y-4">
             {enforcement && (
               <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/5 p-3.5 flex flex-wrap items-center justify-between gap-3 text-xs">
                 <span className="inline-flex items-center gap-2 font-medium text-emerald-800 dark:text-emerald-200">

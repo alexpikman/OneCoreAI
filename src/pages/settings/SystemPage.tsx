@@ -29,7 +29,7 @@ export const SystemPage: React.FC = () => {
           </div>
         </div>
       </PageHeader>
-      <PageContent contentClassName="space-y-5 pb-6">
+      <PageContent contentClassName="pb-6">
         <SecondaryTabBar
           ariaLabel="Разделы системы"
           items={[

@@ -349,7 +349,7 @@ export const ProcessesPage: React.FC<ProcessesPageProps> = ({
       </PageHeader>
 
       <PageContent>
-        <div className="flex flex-col gap-4 py-6">
+        <div className="flex flex-col gap-4 pb-6">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="inline-flex rounded-lg bg-zinc-100 p-1 dark:bg-zinc-900">
               <button

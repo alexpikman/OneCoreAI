@@ -57,7 +57,7 @@ export const GatewayPage: React.FC = () => {
           </div>
         </div>
       </PageHeader>
-      <PageContent contentClassName="space-y-5 py-6">
+      <PageContent contentClassName="space-y-5 pb-6">
         <div className="mx-auto w-full max-w-4xl space-y-5">
           <div className={cn('p-6 border space-y-5', tokens.cardRadius, tokens.cardBg, tokens.cardBorder)}>
             <div>

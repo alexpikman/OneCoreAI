@@ -117,7 +117,7 @@ export const TasksHistoryPage: React.FC = () => {
           <h1 className="text-xl font-semibold">История выполненных задач</h1>
         </div>
       </PageHeader>
-      <PageContent contentClassName="space-y-5 py-5">
+      <PageContent contentClassName="space-y-5 pb-5">
         <UniversalListToolbar
           searchValue={query}
           onSearchChange={setQuery}

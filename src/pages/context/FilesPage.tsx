@@ -168,7 +168,7 @@ export const FilesPage: React.FC = () => {
         </div>
       </PageHeader>
 
-      <PageContent scrollable={false} contentClassName="flex min-h-0 flex-1 flex-col gap-3 py-5">
+      <PageContent scrollable={false} contentClassName="flex min-h-0 flex-1 flex-col gap-3 pb-5">
         <div className="flex flex-wrap items-center gap-2">
           <select
             value={activeProjectId}

@@ -596,7 +596,7 @@ export const ModelHubView: React.FC<{ title?: string }> = ({ title = 'Поиск
             }
           />
 
-          <div className="min-h-0 flex-1 overflow-y-auto py-5 space-y-5">
+          <div className="min-h-0 flex-1 overflow-y-auto pb-5 space-y-5">
             {settingsError && (
               <p role="alert" className="rounded-lg border border-rose-300 bg-rose-50 px-3 py-2 text-xs text-rose-700 dark:border-rose-900 dark:bg-rose-950/30 dark:text-rose-300">
                 {settingsError}

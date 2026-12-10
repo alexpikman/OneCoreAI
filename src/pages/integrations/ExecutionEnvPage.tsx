@@ -13,7 +13,7 @@ export const ExecutionEnvPage: React.FC = () => (
         <h1 className="text-xl font-semibold">Среды выполнения (Execution Environments)</h1>
       </div>
     </PageHeader>
-    <PageContent contentClassName="space-y-6 py-6">
+    <PageContent contentClassName="space-y-6 pb-6">
       <div className="mx-auto w-full max-w-5xl">
         <ExecutionEnvironmentPanel />
       </div>

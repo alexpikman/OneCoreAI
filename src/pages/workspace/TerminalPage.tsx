@@ -162,7 +162,7 @@ export const TerminalPage: React.FC = () => {
         </div>
       </PageHeader>
 
-      <PageContent contentClassName="space-y-4 py-5">
+      <PageContent contentClassName="space-y-4 pb-5">
         <div className="rounded-2xl border border-zinc-200 bg-white/80 p-4 space-y-3 dark:border-zinc-800 dark:bg-zinc-950/60">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">

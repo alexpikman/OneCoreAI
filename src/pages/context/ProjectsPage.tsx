@@ -115,7 +115,7 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ planModalOpen, onClo
             }
           />
 
-          <div className="min-h-0 flex-1 overflow-y-auto py-5 space-y-5">
+          <div className="min-h-0 flex-1 overflow-y-auto pb-5 space-y-5">
             {projectsSection === 'allowed-tools' ? (
               <ProjectAllowedToolsPage />
             ) : (

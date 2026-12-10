@@ -282,7 +282,7 @@ export const DashboardPage: React.FC = () => {
       </PageHeader>
 
       <PageContent>
-        <div className={`grid auto-rows-min ${gridColumns[dashboardLayout.grid.columns] ?? gridColumns[12]} ${gridGaps[dashboardLayout.grid.gap] ?? gridGaps[3]} py-5`}>
+        <div className={`grid auto-rows-min ${gridColumns[dashboardLayout.grid.columns] ?? gridColumns[12]} ${gridGaps[dashboardLayout.grid.gap] ?? gridGaps[3]} pb-5`}>
           {isBuiltinSectionVisible('block.system-health') && (
           <section className={`space-y-3 ${dashboardSectionClass(dashboardLayout, 'dashboard-system')}`}>
             <div className="flex items-center justify-between gap-3">

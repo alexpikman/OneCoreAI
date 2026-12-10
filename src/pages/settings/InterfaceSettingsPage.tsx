@@ -261,7 +261,7 @@ export const InterfaceSettingsPage: React.FC = () => {
           </div>
         </div>
       </PageHeader>
-      <PageContent contentClassName="space-y-6 py-6">
+      <PageContent contentClassName="space-y-6 pb-6">
         <div className={cn('p-5 border space-y-4', tokens.cardRadius, tokens.cardBg, tokens.cardBorder)}>
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
             <div>

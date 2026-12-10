@@ -1261,7 +1261,7 @@ export const IntelligenceLibraryPage = () => {
             onSelect={(id) => setIntelligenceSection(id as IntelligenceSectionId)}
           />
 
-          <div className="min-h-0 flex-1 overflow-y-auto py-5 space-y-5">
+          <div className="min-h-0 flex-1 overflow-y-auto pb-5 space-y-5">
             {intelligenceSection === 'playbook' ? (
               <div className="space-y-4">
                 <section className="rounded-xl border border-emerald-300 bg-emerald-50/70 p-4 dark:border-emerald-800/70 dark:bg-emerald-950/25">

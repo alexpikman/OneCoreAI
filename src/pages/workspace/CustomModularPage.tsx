@@ -46,7 +46,7 @@ export const CustomModularPage: React.FC = () => {
         </div>
       </PageHeader>
 
-      <PageContent contentClassName="py-5 space-y-4">
+      <PageContent contentClassName="pb-5 space-y-4">
         {!customPage ? (
           <div className="rounded-2xl border border-zinc-200 bg-white/80 p-6 text-sm text-zinc-600 dark:border-zinc-800 dark:bg-zinc-900/70 dark:text-zinc-300">
             Пользовательская страница не найдена или была удалена из конфигурации навигации.

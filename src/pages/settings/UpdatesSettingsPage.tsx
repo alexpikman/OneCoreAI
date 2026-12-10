@@ -450,7 +450,7 @@ export const UpdatesSettingsPage: React.FC = () => {
           </div>
         </div>
       </PageHeader>
-      <PageContent contentClassName="space-y-5 py-6">
+      <PageContent contentClassName="space-y-5 pb-6">
         <p className="text-xs text-zinc-500 dark:text-zinc-400">
           Текущая версия: <span className="font-mono">v{APP_VERSION}</span>
         </p>

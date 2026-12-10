@@ -538,7 +538,7 @@ export const OperationsLogPage: FC<{ initialView?: OperationsLogViewId }> = ({ i
             }
           />
 
-          <div ref={listRef} className="min-h-0 flex-1 overflow-y-auto py-4 space-y-4">
+          <div ref={listRef} className="min-h-0 flex-1 overflow-y-auto pb-4 space-y-4">
             {view === 'errors' && (
               <>
                 <div className="flex flex-wrap items-center gap-2">

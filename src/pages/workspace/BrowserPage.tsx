@@ -88,7 +88,7 @@ export const BrowserPage: React.FC = () => {
         </div>
       </PageHeader>
 
-      <PageContent contentClassName="space-y-4 py-5">
+      <PageContent contentClassName="space-y-4 pb-5">
         <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
           <form
             onSubmit={handleSearch}

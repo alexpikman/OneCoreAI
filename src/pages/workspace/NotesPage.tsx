@@ -200,7 +200,7 @@ export const NotesPage: React.FC = () => {
         </div>
       </PageHeader>
 
-      <PageContent scrollable={false} contentClassName="flex min-h-0 flex-1 gap-4 py-5">
+      <PageContent scrollable={false} contentClassName="flex min-h-0 flex-1 gap-4 pb-5">
         <section className="flex w-64 shrink-0 flex-col overflow-hidden rounded-2xl border border-zinc-200 bg-white/80 dark:border-zinc-800 dark:bg-zinc-900/60">
           <div className="flex items-center justify-between gap-2 border-b border-zinc-200 p-3 dark:border-zinc-800">
             <span className="text-xs font-semibold text-zinc-700 dark:text-zinc-200">

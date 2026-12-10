@@ -173,7 +173,7 @@ export const SshGithubPage: React.FC = () => {
             onSelect={(id) => setSshGithubSection(id as SshGithubSectionId)}
           />
 
-          <div className="min-h-0 flex-1 overflow-y-auto py-5 space-y-5">
+          <div className="min-h-0 flex-1 overflow-y-auto pb-5 space-y-5">
 
         <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
           {(sshGithubSection === 'ssh-keys' || sshGithubSection === 'ssh-hosts') && (
