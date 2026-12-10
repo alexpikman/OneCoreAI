@@ -341,7 +341,7 @@ function buildTools(options: {
   if (
     canRunTeamExecution &&
     agentsModuleActive &&
-    hasProject &&
+    canReadProject &&
     (authorityMode === 'god-pro' || permissions.subagentExec !== 'deny')
   ) {
     tools.push({
@@ -3771,6 +3771,8 @@ export async function executeGeneralAgentTask(input: {
   const canRunTeamExecution = Boolean(
     input.runTeamExecution &&
     projectId &&
+    isBuiltinModuleActive('builtin.context') &&
+    (authorityMode === 'god' || authorityMode === 'god-pro' || (permissions.fsRead !== 'deny' && isProjectToolAllowed(projectId, 'read_file'))) &&
     agentsModuleActive &&
     (authorityMode === 'god-pro' || permissions.subagentExec !== 'deny') &&
     teamExecutionProcedure &&
