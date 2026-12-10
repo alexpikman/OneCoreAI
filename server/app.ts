@@ -173,10 +173,10 @@ import {
 import {
   executeConfirmedCriticalAction,
   getPendingCriticalConfirmationsCount,
-  isVerifiedGodProSettings,
+  isVerifiedProfiSettings,
   rejectPendingCriticalConfirmation,
   resolveVerifiedAuthorityMode,
-  verifyGodProActivationInput,
+  verifyProfiActivationInput,
 } from './orchestration/godModeGuard';
 import {
   appendOccHistory,
@@ -768,7 +768,7 @@ export function createApiApp(
         ],
       };
     }
-    if (req.path === '/api/agents/god-pro/activate') {
+    if (req.path === '/api/agents/profi/activate') {
       return {
         title: 'Активировать режим PROFI',
         details: ['Будет запрошено повышение полномочий после серверной проверки трёх этапов подтверждения'],
@@ -5326,23 +5326,23 @@ export function createApiApp(
     }
   });
 
-  app.post('/api/agents/god-pro/activate', async (req, res) => {
+  app.post('/api/agents/profi/activate', async (req, res) => {
     try {
-      const check = verifyGodProActivationInput(req.body ?? {});
+      const check = verifyProfiActivationInput(req.body ?? {});
       if (!check.ok) {
         res.status(400).json({ ok: false, error: check.error });
         return;
       }
-      if (!requireSideEffectApproval(req, res, 'agent.god-pro', 'god-pro-activation')) return;
-      const godProActivation = {
+      if (!requireSideEffectApproval(req, res, 'agent.profi', 'profi-activation')) return;
+      const profiActivation = {
         activatedAt: new Date().toISOString(),
         controlPhraseVerified: true,
         stage1Accepted: true,
         stage3WaiverAccepted: true,
       };
       await saveGeneralAgentAuthorityState({
-        authorityMode: 'god-pro',
-        godProActivation,
+        authorityMode: 'profi',
+        profiActivation,
       });
       recordAgentEvent({
         category: 'agent',
@@ -5351,20 +5351,20 @@ export function createApiApp(
         title: 'Активирован режим PROFI (полные системные права)',
         summary: 'Пользователь прошёл 3-этапное предупреждение, ввёл контрольную фразу вручную и принял отказ от ответственности разработчика.',
         source: 'god-mode-guard',
-        details: { authorityMode: 'god-pro', activatedAt: godProActivation.activatedAt },
+        details: { authorityMode: 'profi', activatedAt: profiActivation.activatedAt },
       });
-      res.json({ ok: true, authorityMode: 'god-pro', godProActivation });
+      res.json({ ok: true, authorityMode: 'profi', profiActivation });
     } catch (err) {
       res.status(500).json({ ok: false, error: err instanceof Error ? err.message : 'Не удалось активировать PROFI' });
     }
   });
 
-  app.post('/api/agents/god-pro/deactivate', async (req, res) => {
+  app.post('/api/agents/profi/deactivate', async (req, res) => {
     try {
       const nextMode = req.body?.authorityMode === 'standard' ? 'standard' : 'god';
       await saveGeneralAgentAuthorityState({
         authorityMode: nextMode,
-        godProActivation: null,
+        profiActivation: null,
       });
       recordAgentEvent({
         category: 'agent',
@@ -5424,7 +5424,7 @@ export function createApiApp(
       : [];
     const streamResponse = req.body?.stream === true;
 
-    if ((!projectId && authorityMode !== 'god-pro') || !provider || !providerConnection || typeof provider.model !== 'string' || rawMessages.length === 0) {
+    if ((!projectId && authorityMode !== 'profi') || !provider || !providerConnection || typeof provider.model !== 'string' || rawMessages.length === 0) {
       res.status(400).json({ ok: false, error: 'Не заданы projectId, provider или messages' });
       return;
     }
@@ -7442,7 +7442,7 @@ export function createApiApp(
     const fsWritePerm = settings?.permissions?.find((rule) => rule.id === 'perm-fs-write');
     const fsWriteDenied = fsWritePerm?.policy === 'deny';
     const authorityMode = resolveVerifiedAuthorityMode(settings?.generalAgentConfig?.authorityMode, settings);
-    const godProVerified = isVerifiedGodProSettings(settings);
+    const profiVerified = isVerifiedProfiSettings(settings);
     const recommendations = runOccDiagnostics({
       rootDir,
       files,
@@ -7469,7 +7469,7 @@ export function createApiApp(
       config,
       effectiveRoles,
       authorityMode,
-      godProVerified,
+      profiVerified,
       pendingConfirmationsCount: getPendingCriticalConfirmationsCount(config.orchestrationLimits.godModeConfirmTtlMs),
       files,
       stats: {
