@@ -57,12 +57,8 @@ export const SubAgentsRegistryPage: React.FC = () => {
   const { freeProviders, subagentConfig, updateSubagentConfig, saveSettings } = useOneCoreStore();
 
   const updateTeamRoleSettings = (roleKey: string, patch: TeamRoleSettings) => {
-    const current = subagentConfig.teamRoleSettings?.[roleKey] ?? {};
     updateSubagentConfig({
-      teamRoleSettings: {
-        ...subagentConfig.teamRoleSettings,
-        [roleKey]: { ...current, ...patch },
-      },
+      teamRoleSettings: { [roleKey]: patch },
     });
     void saveSettings();
   };
