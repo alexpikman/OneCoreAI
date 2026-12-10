@@ -86,7 +86,7 @@ function buildSessionContinuationSummary(messages: Array<{ id: string; role: 'us
   if (usable.length === 0) return '';
 
   const clip = (value: string, maxLength: number) => {
-    const normalized = value.replace(/\\s+/g, ' ').trim();
+    const normalized = value.replace(/\s+/g, ' ').trim();
     return normalized.length > maxLength ? `${normalized.slice(0, maxLength).trimEnd()}…` : normalized;
   };
   const firstUserMessage = usable.find((message) => message.role === 'user');
