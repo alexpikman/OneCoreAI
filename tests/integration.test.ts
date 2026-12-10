@@ -202,34 +202,6 @@ import { buildSafeHeaders } from '../src/utils/apiFetch';
 
 const execFileAsync = promisify(execFile);
 
-test('team orchestration only selects enabled specialist roles', () => {
-  const defaultRoles = getEnabledTeamSpecialistRoleKeys();
-  assert.ok(defaultRoles.includes('researcher'));
-  assert.ok(defaultRoles.includes('qa'));
-  assert.equal(defaultRoles.includes('manager'), false);
-  assert.equal(defaultRoles.includes('dispatcher'), false);
-  assert.equal(normalizeTeamRoleKey('role-researcher'), 'researcher');
-  assert.equal(normalizeTeamRoleKey('role.qa'), 'qa');
-
-  const enabledRoles = getEnabledTeamSpecialistRoleKeys({
-    researcher: { enabled: false },
-    qa: { enabled: false },
-  });
-  assert.equal(enabledRoles.includes('researcher'), false);
-  assert.equal(enabledRoles.includes('qa'), false);
-  assert.ok(enabledRoles.includes('architect'));
-
-  const planned = [
-    { taskId: 'task-1', roleKey: 'researcher' },
-    { taskId: 'task-2', roleKey: 'architect' },
-    { taskId: 'task-3', roleKey: 'qa' },
-  ];
-  assert.deepEqual(
-    filterEnabledTeamTasks(planned, enabledRoles),
-    [{ taskId: 'task-2', roleKey: 'architect' }],
-  );
-});
-
 test('diagnostic errors classify supported categories and preserve safe causal details', () => {
   const cases: Array<[string, string, string]> = [
     ['TIMEOUT', 'ETIMEDOUT: request timed out', 'TIMEOUT'],
@@ -4343,6 +4315,33 @@ test('team execution status follows Manager reconciliation when worker evidence 
 });
 
 test('7. Knowledge schemas, approved-only document isolation, and multi-agent team execution', async () => {
+  const defaultRoles = getEnabledTeamSpecialistRoleKeys();
+  assert.ok(defaultRoles.includes('researcher'));
+  assert.ok(defaultRoles.includes('qa'));
+  assert.equal(defaultRoles.includes('manager'), false);
+  assert.equal(defaultRoles.includes('dispatcher'), false);
+  assert.equal(normalizeTeamRoleKey('role-researcher'), 'researcher');
+  assert.equal(normalizeTeamRoleKey('role.qa'), 'qa');
+
+  const enabledRoles = getEnabledTeamSpecialistRoleKeys({
+    researcher: { enabled: false },
+    qa: { enabled: false },
+  });
+  assert.equal(enabledRoles.includes('researcher'), false);
+  assert.equal(enabledRoles.includes('qa'), false);
+  assert.ok(enabledRoles.includes('architect'));
+  assert.deepEqual(
+    filterEnabledTeamTasks(
+      [
+        { taskId: 'task-1', roleKey: 'researcher' },
+        { taskId: 'task-2', roleKey: 'architect' },
+        { taskId: 'task-3', roleKey: 'qa' },
+      ],
+      enabledRoles,
+    ),
+    [{ taskId: 'task-2', roleKey: 'architect' }],
+  );
+
   const schemasRes = await jsonReq<{
     ok: boolean;
     schemas: { agentHandoff: Record<string, unknown> | null; workerResult: Record<string, unknown> | null };
@@ -4402,7 +4401,7 @@ test('7. Knowledge schemas, approved-only document isolation, and multi-agent te
       body: JSON.stringify({
         projectId,
         objective: 'Analyze README.md architecture and QA readiness',
-        requestedRoles: ['researcher', 'qa'],
+        requestedRoles: ['role-researcher', 'role-qa'],
         maxCycles: 2,
       }),
     });
