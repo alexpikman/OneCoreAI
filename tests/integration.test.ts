@@ -55,13 +55,31 @@ import {
   setBuiltinModuleLifecycleState,
   unregisterBuiltinModulePage,
 } from '../src/modules/uiRegistry';
-import { BUILTIN_COMPONENT_REGISTRY as SHARED_COMPONENT_REGISTRY } from '../shared/contracts/componentRegistry';
+import {
+  BUILTIN_COMPONENT_REGISTRY as SHARED_COMPONENT_REGISTRY,
+  BUILTIN_NAVIGATION_REGISTRY as SHARED_NAVIGATION_REGISTRY,
+} from '../shared/contracts/componentRegistry';
 import { validateDashboardLayout as sharedValidateDashboardLayout } from '../shared/contracts/dashboardLayout';
 import {
   createDefaultNavigationLayout as sharedCreateDefaultNavigationLayout,
   resolveModuleAwareNavigationLayout,
   validateNavigationLayout as sharedValidateNavigationLayout,
 } from '../shared/contracts/navigationLayout';
+import {
+  BUILTIN_PAGE_BLOCKS,
+  isModularBlockTargetPage,
+  PROTECTED_TARGET_PAGES,
+  validatePageBlockPlacement as sharedValidatePageBlockPlacement,
+} from '../shared/contracts/pageBlocks';
+import {
+  BUILTIN_GROUP_IDS,
+  BUILTIN_PAGE_STRUCTURE_CATALOG,
+  getBuiltinPageStructureMeta,
+  PAGE_BLOCK_ELEMENTS_META,
+  STANDALONE_SYSTEM_ROUTES,
+  SYSTEM_GROUP_RULES,
+  SYSTEM_ITEM_RULES,
+} from '../shared/contracts/structureCatalog';
 import { getSecret, setEncryptedVaultSecret } from '../server/vault';
 import { listKnowledgeDocuments, readApprovedKnowledgeDocument } from '../server/knowledgeManager';
 import { deleteExternalReference, listExternalReferences, saveExternalReference } from '../server/externalReferences';
@@ -14028,4 +14046,211 @@ test('write_project_file repairs malformed non-truncated JSON, supports chunked 
     fs.rmSync(projectDir, { recursive: true, force: true });
   }
 });
+
+test('5-level structure audit: catalog covers all built-in pages, blocks and SYSTEM rules, and tool is renamed to Редактор структуры', () => {
+  assert.deepEqual(BUILTIN_GROUP_IDS, NAV_GROUPS.map((g) => g.id));
+  assert.ok(STANDALONE_SYSTEM_ROUTES.some((route) => route.pageId === 'page.dashboard' && route.tab === 'dashboard'));
+
+  for (const navBinding of SHARED_NAVIGATION_REGISTRY) {
+    const meta = getBuiltinPageStructureMeta(navBinding.componentId);
+    assert.ok(meta, `Page structure catalog entry missing for ${navBinding.componentId} (${navBinding.id})`);
+    assert.ok(meta.blocks.length > 0 || navBinding.componentId === 'page.dashboard');
+  }
+  assert.ok(getBuiltinPageStructureMeta('page.dashboard'));
+
+  for (const block of BUILTIN_PAGE_BLOCKS) {
+    const elements = PAGE_BLOCK_ELEMENTS_META[block.id];
+    assert.ok(elements && elements.length > 0, `Level-5 elements metadata missing for block ${block.id}`);
+  }
+
+  assert.equal(SYSTEM_GROUP_RULES['chat-group'].deleteLocked.locked, true);
+  assert.equal(SYSTEM_GROUP_RULES['chat-group'].reorderLocked?.locked, true);
+  assert.equal(SYSTEM_GROUP_RULES['chat-group'].visibilityLocked?.locked, true);
+  assert.equal(SYSTEM_GROUP_RULES['chat-group'].subsectionsLocked?.locked, true);
+  assert.equal(SYSTEM_ITEM_RULES.chat.groupMoveLocked?.locked, true);
+  assert.equal(SYSTEM_ITEM_RULES.chat.visibilityLocked?.locked, true);
+
+  const editorSrc = fs.readFileSync(
+    path.join(process.cwd(), 'src', 'components', 'layout', 'TemporaryNavigationEditor.tsx'),
+    'utf-8',
+  );
+  assert.match(editorSrc, /Редактор структуры/);
+  assert.doesNotMatch(editorSrc, /Временный редактор структуры меню/);
+  assert.doesNotMatch(editorSrc, /Временный инструмент/);
+
+  const contextClientSrc = fs.readFileSync(
+    path.join(process.cwd(), 'modules', 'builtin', 'context', 'client.tsx'),
+    'utf-8',
+  );
+  assert.match(contextClientSrc, /hostProps\?\.planModalOpen \?\? hostProps\?\.projectPlanModalOpen/);
+  assert.match(contextClientSrc, /hostProps\?\.onClosePlanModal === 'function'/);
+
+  const dashboardSrc = fs.readFileSync(
+    path.join(process.cwd(), 'src', 'pages', 'workspace', 'DashboardPage.tsx'),
+    'utf-8',
+  );
+  assert.match(dashboardSrc, /onecore:navigation-updated/);
+});
+
+test('5-level SYSTEM guards: navigation layout, block portability, and direct move-item API block unsafe operations', async () => {
+  // 1. chat-group slot invariants
+  const reorderedChat = sharedCreateDefaultNavigationLayout();
+  const [chatGroup, secondGroup] = reorderedChat.groups;
+  reorderedChat.groups[0] = secondGroup;
+  reorderedChat.groups[1] = chatGroup;
+  const reorderedValidation = sharedValidateNavigationLayout(reorderedChat);
+  assert.equal(reorderedValidation.valid, false);
+  assert.ok(reorderedValidation.diagnostics.some((d) => d.code === 'system-locked-slot'));
+
+  const hiddenChatGroup = sharedCreateDefaultNavigationLayout();
+  hiddenChatGroup.groups[0].visible = false;
+  assert.equal(sharedValidateNavigationLayout(hiddenChatGroup).valid, false);
+
+  const chatWithSub = sharedCreateDefaultNavigationLayout();
+  chatWithSub.groups[0].subsections = [{ id: 'sub-illegal', label: 'Sub', visible: true, order: 1 }];
+  assert.equal(sharedValidateNavigationLayout(chatWithSub).valid, false);
+
+  const chatWithExtraItem = sharedCreateDefaultNavigationLayout();
+  chatWithExtraItem.groups[0].items.push({
+    id: 'custom-bad',
+    label: 'Custom',
+    icon: 'files',
+    kind: 'custom',
+    visible: true,
+    customPage: { blocks: [] },
+  });
+  assert.equal(sharedValidateNavigationLayout(chatWithExtraItem).valid, false);
+
+  const missingBuiltinGroup = sharedCreateDefaultNavigationLayout();
+  missingBuiltinGroup.groups = missingBuiltinGroup.groups.filter((g) => g.id !== 'logs');
+  const missingGroupValidation = sharedValidateNavigationLayout(missingBuiltinGroup);
+  assert.equal(missingGroupValidation.valid, false);
+  assert.ok(missingGroupValidation.diagnostics.some((d) => d.code === 'system-locked-group'));
+
+  // 2. Modular block target guards (both PROTECTED_TARGET_PAGES and static built-in pages)
+  assert.equal(isModularBlockTargetPage('page.dashboard'), true);
+  assert.equal(isModularBlockTargetPage('custom.my-page'), true);
+  assert.equal(isModularBlockTargetPage('page.browser'), false);
+  assert.equal(PROTECTED_TARGET_PAGES.has('page.workstation'), true);
+
+  for (const staticTarget of ['page.workstation', 'page.projects', 'page.browser', 'page.security']) {
+    const check = sharedValidatePageBlockPlacement({
+      blockId: 'block.workspace-banner',
+      targetPageId: staticTarget,
+      instanceMode: 'independent',
+      existingPlacements: [],
+    });
+    assert.equal(check.allowed, false, `Expected ${staticTarget} to reject modular block injection`);
+    assert.equal(check.code, 'protected-target-page');
+  }
+
+  // 3. Direct move-item endpoint blocks chat item with 403 and chat-group target with 400
+  const moveChatRes = await jsonReq<{ ok: boolean; code?: string; error?: string }>('/api/designer/navigation/move-item', {
+    method: 'POST',
+    body: JSON.stringify({ itemId: 'chat', targetGroupId: 'context' }),
+  });
+  assert.equal(moveChatRes.status, 403);
+  assert.equal(moveChatRes.data.code, 'protected_page');
+
+  const moveIntoChatGroupRes = await jsonReq<{ ok: boolean; code?: string; error?: string }>('/api/designer/navigation/move-item', {
+    method: 'POST',
+    body: JSON.stringify({ itemId: 'files', targetGroupId: 'chat-group' }),
+  });
+  assert.equal(moveIntoChatGroupRes.status, 400);
+  assert.equal(moveIntoChatGroupRes.data.code, 'invalid_target_group');
+});
+
+test('Configuration Engine validates and atomically persists navigation + dashboard layout (levels 1-5)', async () => {
+  const scope = { type: 'project' as const, projectId: `designer-5level-${crypto.randomUUID()}` };
+  const scopeKey = crypto.createHash('sha256').update(scope.projectId).digest('hex');
+  const storageRoot = path.join(tempOneCoreHome, 'SETTINGS', 'designer-configurations');
+
+  try {
+    const validDashboardLayout = {
+      schemaVersion: 1 as const,
+      grid: { columns: 12, rows: 4, gap: 4 },
+      elements: [
+        { id: 'dashboard-system', title: 'Состояние системы', column: 1, row: 1, columnSpan: 12, rowSpan: 1 },
+        { id: 'dashboard-ai', title: 'AI-инфраструктура', column: 1, row: 2, columnSpan: 12, rowSpan: 1 },
+        { id: 'dashboard-activity', title: 'Рабочая активность', column: 1, row: 3, columnSpan: 12, rowSpan: 1 },
+        { id: 'dashboard-issues', title: 'Требует внимания', column: 1, row: 4, columnSpan: 12, rowSpan: 1 },
+      ],
+      cards: createDefaultDashboardCards().map((card) =>
+        card.id === 'cpu' ? { ...card, title: 'Процессор (5L)', appearance: 'accent' as const } : card,
+      ),
+    };
+    assert.equal(sharedValidateDashboardLayout(validDashboardLayout).valid, true);
+
+    const navLayout = sharedCreateDefaultNavigationLayout();
+    const draftRes = await jsonReq<{ ok: boolean; draft: unknown; navigationValidation: { valid: boolean } }>(
+      '/api/designer/configuration/drafts',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          scope,
+          changes: { navigation: navLayout, layout: validDashboardLayout },
+        }),
+      },
+    );
+    assert.equal(draftRes.status, 200);
+    assert.equal(draftRes.data.navigationValidation.valid, true);
+
+    const applyRes = await jsonReqApproved<{
+      ok: boolean;
+      configuration: {
+        revision: number;
+        config: {
+          layout?: {
+            grid: { gap: number };
+            cards?: Array<{ id: string; title?: string; appearance?: string }>;
+          };
+        };
+      };
+    }>('/api/designer/configuration/apply', 'configuration.apply', 'designer-configuration', {
+      method: 'POST',
+      body: JSON.stringify({ draft: draftRes.data.draft }),
+    });
+    assert.equal(applyRes.status, 200);
+    assert.equal(applyRes.data.configuration.config.layout?.grid.gap, 4);
+    assert.equal(
+      applyRes.data.configuration.config.layout?.cards?.find((c) => c.id === 'cpu')?.title,
+      'Процессор (5L)',
+    );
+
+    const invalidLayoutDraftRes = await jsonReq<{ ok: boolean; draft: unknown }>(
+      '/api/designer/configuration/drafts',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          scope,
+          changes: {
+            layout: {
+              ...validDashboardLayout,
+              cards: validDashboardLayout.cards.map((c) =>
+                c.id === 'cpu' ? { ...c, sectionId: 'dashboard-ai' } : c,
+              ),
+            },
+          },
+        }),
+      },
+    );
+    assert.equal(invalidLayoutDraftRes.status, 200);
+
+    const badApplyRes = await jsonReqApproved<{ ok: boolean; error?: string }>(
+      '/api/designer/configuration/apply',
+      'configuration.apply',
+      'designer-configuration',
+      {
+        method: 'POST',
+        body: JSON.stringify({ draft: invalidLayoutDraftRes.data.draft }),
+      },
+    );
+    assert.equal(badApplyRes.status, 400);
+    assert.match(badApplyRes.data.error ?? '', /Макет дашборда некорректен/);
+  } finally {
+    fs.rmSync(path.join(storageRoot, 'current', `${scopeKey}.json`), { force: true });
+    fs.rmSync(path.join(storageRoot, 'history', scopeKey), { recursive: true, force: true });
+  }
+});
+
 

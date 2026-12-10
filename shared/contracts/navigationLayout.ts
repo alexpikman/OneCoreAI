@@ -60,6 +60,8 @@ export interface NavigationLayoutDiagnostic {
     | 'invalid-groups'
     | 'invalid-group'
     | 'duplicate-group'
+    | 'system-locked-group'
+    | 'system-locked-slot'
     | 'invalid-subsection'
     | 'duplicate-subsection'
     | 'missing-subsection'
@@ -325,6 +327,57 @@ export function validateNavigationLayout(value: unknown): NavigationLayoutValida
         code: 'missing-item',
         message: `Пункт "${binding.label}" должен оставаться в макете; его можно скрыть через visible=false`,
         itemIds: [binding.id],
+      });
+    }
+  }
+
+  for (const builtinGroup of NAV_GROUPS) {
+    if (!groupIds.has(builtinGroup.id)) {
+      diagnostics.push({
+        code: 'system-locked-group',
+        message: `Встроенный раздел «${builtinGroup.label}» (${builtinGroup.id}) имеет статус SYSTEM и не может быть удалён`,
+        itemIds: [builtinGroup.id],
+      });
+    }
+  }
+
+  const chatGroupIndex = value.groups.findIndex(
+    (rawGroup) => isRecord(rawGroup) && rawGroup.id === 'chat-group',
+  );
+  if (chatGroupIndex >= 0) {
+    const rawChatGroup = value.groups[chatGroupIndex] as Record<string, unknown>;
+    if (chatGroupIndex !== 0) {
+      diagnostics.push({
+        code: 'system-locked-slot',
+        message: 'Раздел «Чат» (chat-group) имеет статус SYSTEM и закреплён в первой позиции меню',
+        itemIds: ['chat-group'],
+      });
+    }
+    if (rawChatGroup.visible === false) {
+      diagnostics.push({
+        code: 'system-locked-slot',
+        message: 'Раздел «Чат» (chat-group) имеет статус SYSTEM и не может быть скрыт',
+        itemIds: ['chat-group'],
+      });
+    }
+    if (Array.isArray(rawChatGroup.subsections) && rawChatGroup.subsections.length > 0) {
+      diagnostics.push({
+        code: 'system-locked-slot',
+        message: 'Раздел «Чат» (chat-group) имеет статус SYSTEM и не допускает подразделы',
+        itemIds: ['chat-group'],
+      });
+    }
+    const chatItems = Array.isArray(rawChatGroup.items) ? rawChatGroup.items : [];
+    const onlyChatItem =
+      chatItems.length === 1 &&
+      isRecord(chatItems[0]) &&
+      chatItems[0].id === 'chat' &&
+      chatItems[0].visible === true;
+    if (!onlyChatItem) {
+      diagnostics.push({
+        code: 'system-locked-slot',
+        message: 'Раздел «Чат» (chat-group) имеет статус SYSTEM и должен содержать ровно один видимый пункт «chat»',
+        itemIds: ['chat-group', 'chat'],
       });
     }
   }

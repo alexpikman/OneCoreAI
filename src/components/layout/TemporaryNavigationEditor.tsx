@@ -6,12 +6,28 @@ import {
   FolderPlus,
   History,
   Layers,
+  LayoutGrid,
+  Lock,
   Plus,
   RefreshCw,
   RotateCcw,
   Save,
+  ShieldAlert,
   Trash2,
 } from 'lucide-react';
+import { BUILTIN_MODULE_NAV_BINDINGS, NAV_GROUPS } from '../../../shared/contracts/appNavigation';
+import {
+  BUILTIN_NAVIGATION_ICON_IDS,
+  BUILTIN_NAVIGATION_REGISTRY,
+  getBuiltinPageComponent,
+} from '../../../shared/contracts/componentRegistry';
+import {
+  createDefaultDashboardCards,
+  validateDashboardLayout,
+  type DashboardCardLayout,
+  type DashboardLayoutConfig,
+  type DashboardLayoutElement,
+} from '../../../shared/contracts/dashboardLayout';
 import {
   createDefaultNavigationLayout,
   migrateNavigationLayout,
@@ -21,14 +37,26 @@ import {
   type NavigationLayoutItem,
   type NavigationLayoutSubsection,
 } from '../../../shared/contracts/navigationLayout';
-import { BUILTIN_NAVIGATION_ICON_IDS } from '../../../shared/contracts/componentRegistry';
 import {
   BUILTIN_PAGE_BLOCKS,
   createDefaultDashboardPageBlocks,
   getPageBlockDefinition,
+  isModularBlockTargetPage,
+  PROTECTED_TARGET_PAGES,
   type PageBlockInstanceMode,
   type PageBlockPlacement,
 } from '../../../shared/contracts/pageBlocks';
+import {
+  BUILTIN_GROUP_IDS,
+  BUILTIN_PAGE_STRUCTURE_CATALOG,
+  getBuiltinPageStructureMeta,
+  PAGE_BLOCK_ELEMENTS_META,
+  STANDALONE_SYSTEM_ROUTES,
+  SYSTEM_GROUP_RULES,
+  SYSTEM_ITEM_RULES,
+} from '../../../shared/contracts/structureCatalog';
+import { useModuleSystemStatus } from '../../modules/moduleStatusClient';
+import { useOneCoreStore } from '../../store/useOneCoreStore';
 import { apiFetch } from '../../utils/apiFetch';
 
 interface ConfigurationApiResponse {
@@ -39,6 +67,7 @@ interface ConfigurationApiResponse {
     revision?: number;
     config?: {
       navigation?: unknown;
+      layout?: unknown;
     };
   } | null;
 }
@@ -55,6 +84,10 @@ interface DraftApiResponse {
     valid?: boolean;
     diagnostics?: Array<{ message: string }>;
   } | null;
+  layoutValidation?: {
+    valid?: boolean;
+    diagnostics?: string[];
+  } | null;
 }
 
 interface RevisionHistoryEntry {
@@ -62,6 +95,7 @@ interface RevisionHistoryEntry {
   createdAt?: string;
   config?: {
     navigation?: NavigationLayoutConfig;
+    layout?: DashboardLayoutConfig;
   };
 }
 
@@ -73,6 +107,56 @@ const CYRILLIC_TRANSLIT: Record<string, string> = {
   с: 's', т: 't', у: 'u', ф: 'f', х: 'h', ц: 'ts', ч: 'ch', ш: 'sh', щ: 'sch',
   ъ: '', ы: 'y', ь: '', э: 'e', ю: 'yu', я: 'ya',
 };
+
+const BUILTIN_GROUP_SET = new Set<string>(BUILTIN_GROUP_IDS);
+const NAV_COMPONENT_BY_ITEM_ID = new Map(
+  BUILTIN_NAVIGATION_REGISTRY.map((entry) => [entry.id, entry.componentId] as const),
+);
+const NAV_SUBITEMS_BY_ITEM_ID = new Map(
+  NAV_GROUPS.flatMap((group) =>
+    group.items.map((item) => [item.id, item.subItems ?? []] as const),
+  ),
+);
+const MODULE_BY_NAV_ID = new Map(
+  BUILTIN_MODULE_NAV_BINDINGS.map((binding) => [binding.navId, binding.moduleId] as const),
+);
+const DASHBOARD_BUILTIN_BLOCK_BY_SECTION: Record<string, string> = {
+  'dashboard-system': 'block.system-health',
+  'dashboard-ai': 'block.ai-infrastructure',
+  'dashboard-activity': 'block.work-activity',
+  'dashboard-issues': 'block.attention-issues',
+};
+
+function createDefaultDashboardLayout(): DashboardLayoutConfig {
+  return {
+    schemaVersion: 1,
+    grid: { columns: 12, rows: 4, gap: 3 },
+    elements: [
+      { id: 'dashboard-system', title: 'Состояние системы', column: 1, row: 1, columnSpan: 12, rowSpan: 1 },
+      { id: 'dashboard-ai', title: 'AI-инфраструктура', column: 1, row: 2, columnSpan: 12, rowSpan: 1 },
+      { id: 'dashboard-activity', title: 'Рабочая активность', column: 1, row: 3, columnSpan: 12, rowSpan: 1 },
+      { id: 'dashboard-issues', title: 'Требует внимания', column: 1, row: 4, columnSpan: 12, rowSpan: 1 },
+    ],
+    cards: createDefaultDashboardCards(),
+  };
+}
+
+function normalizeDashboardLayout(raw: unknown): DashboardLayoutConfig {
+  if (raw && validateDashboardLayout(raw).valid) {
+    const typed = raw as DashboardLayoutConfig;
+    return {
+      schemaVersion: 1,
+      grid: { ...typed.grid },
+      elements: typed.elements.map((el) => ({ ...el })),
+      cards: (typed.cards ?? createDefaultDashboardCards()).map((card) => ({
+        appearance: 'default',
+        density: 'normal',
+        ...card,
+      })),
+    };
+  }
+  return createDefaultDashboardLayout();
+}
 
 function moveItemWithinGroup(
   groups: NavigationLayoutGroup[],
@@ -127,9 +211,21 @@ const PORTABILITY_LABELS: Record<string, string> = {
   'page-bound': 'Привязан к странице',
 };
 
+const SystemBadge: React.FC<{ reason: string; label?: string }> = ({ reason, label = 'SYSTEM' }) => (
+  <span
+    title={reason}
+    className="inline-flex shrink-0 items-center gap-1 rounded border border-rose-300 bg-rose-50 px-1.5 py-0.5 text-[10px] font-semibold tracking-wide text-rose-700 dark:border-rose-800 dark:bg-rose-950/60 dark:text-rose-300"
+  >
+    <Lock className="h-2.5 w-2.5 shrink-0" />
+    {label}
+  </span>
+);
+
 export const TemporaryNavigationEditor: React.FC = () => {
   const [layout, setLayout] = useState<NavigationLayoutConfig | null>(null);
+  const [dashboardLayout, setDashboardLayout] = useState<DashboardLayoutConfig>(() => createDefaultDashboardLayout());
   const [savedLayoutSnapshot, setSavedLayoutSnapshot] = useState('');
+  const [savedDashboardSnapshot, setSavedDashboardSnapshot] = useState('');
   const [revision, setRevision] = useState(0);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -152,7 +248,7 @@ export const TemporaryNavigationEditor: React.FC = () => {
   const [newPageIcon, setNewPageIcon] = useState('files');
   const [newPageDescription, setNewPageDescription] = useState('');
 
-  // Block placement editor state
+  // Block & Element editor state
   const [selectedTargetPageId, setSelectedTargetPageId] = useState('page.dashboard');
   const [selectedCatalogBlockId, setSelectedCatalogBlockId] = useState('block.recent-operations');
   const [selectedInstanceMode, setSelectedInstanceMode] = useState<PageBlockInstanceMode>('shared-data');
@@ -162,10 +258,20 @@ export const TemporaryNavigationEditor: React.FC = () => {
   const [historyEntries, setHistoryEntries] = useState<RevisionHistoryEntry[]>([]);
   const [historyLoading, setHistoryLoading] = useState(false);
 
+  const moduleStatus = useModuleSystemStatus();
+  const chatVisibility = useOneCoreStore((s) => s.chatVisibility);
+
   const isDirty = useMemo(
-    () => Boolean(layout && savedLayoutSnapshot && JSON.stringify(layout) !== savedLayoutSnapshot),
-    [layout, savedLayoutSnapshot],
+    () =>
+      Boolean(
+        layout &&
+          ((savedLayoutSnapshot && JSON.stringify(layout) !== savedLayoutSnapshot) ||
+            (savedDashboardSnapshot && JSON.stringify(dashboardLayout) !== savedDashboardSnapshot)),
+      ),
+    [layout, savedLayoutSnapshot, dashboardLayout, savedDashboardSnapshot],
   );
+
+  const dashboardValidation = useMemo(() => validateDashboardLayout(dashboardLayout), [dashboardLayout]);
 
   const reconcileSelections = useCallback((nextLayout: NavigationLayoutConfig) => {
     const validTargetGroups = nextLayout.groups.filter((g) => g.id !== 'chat-group');
@@ -215,7 +321,7 @@ export const TemporaryNavigationEditor: React.FC = () => {
       const response = await apiFetch('/api/designer/configuration?scope=global');
       const payload = (await response.json()) as ConfigurationApiResponse;
       if (!response.ok || !payload.ok) {
-        throw new Error(getResponseError(payload, 'Не удалось загрузить конфигурацию меню'));
+        throw new Error(getResponseError(payload, 'Не удалось загрузить конфигурацию структуры'));
       }
 
       const savedLayout = payload.configuration?.config?.navigation;
@@ -230,13 +336,17 @@ export const TemporaryNavigationEditor: React.FC = () => {
         }
         resolvedLayout = migratedLayout as NavigationLayoutConfig;
       }
+
+      const resolvedDashboard = normalizeDashboardLayout(payload.configuration?.config?.layout);
       setLayout(resolvedLayout);
+      setDashboardLayout(resolvedDashboard);
       setSavedLayoutSnapshot(JSON.stringify(resolvedLayout));
+      setSavedDashboardSnapshot(JSON.stringify(resolvedDashboard));
       reconcileSelections(resolvedLayout);
       setRevision(payload.configuration?.revision ?? 0);
       void loadHistory();
     } catch (loadError) {
-      setError(loadError instanceof Error ? loadError.message : 'Не удалось загрузить конфигурацию меню');
+      setError(loadError instanceof Error ? loadError.message : 'Не удалось загрузить конфигурацию структуры');
     } finally {
       setLoading(false);
     }
@@ -324,7 +434,7 @@ export const TemporaryNavigationEditor: React.FC = () => {
   };
 
   const addSubsection = (groupId: string) => {
-    if (!layout) return;
+    if (!layout || groupId === 'chat-group') return;
     const label = (newSubsectionLabels[groupId] ?? '').trim();
     if (!label) return;
     updateGroup(groupId, (group) => {
@@ -459,6 +569,7 @@ export const TemporaryNavigationEditor: React.FC = () => {
 
   const moveItemToGroup = (itemId: string, targetGroupId: string) => {
     if (!layout || saving) return;
+    if (itemId === 'chat') return;
     const sourceGroup = layout.groups.find((group) => group.items.some((item) => item.id === itemId));
     if (!sourceGroup || sourceGroup.id === targetGroupId) return;
     if (sourceGroup.id === 'chat-group' || targetGroupId === 'chat-group') return;
@@ -487,12 +598,13 @@ export const TemporaryNavigationEditor: React.FC = () => {
   };
 
   const moveGroup = (groupId: string, direction: -1 | 1) => {
+    if (groupId === 'chat-group') return;
     setLayout((current) => {
       if (!current) return current;
       const groups = [...current.groups];
       const index = groups.findIndex((group) => group.id === groupId);
       const target = index + direction;
-      if (index < 0 || target < 0 || target >= groups.length) return current;
+      if (index < 0 || target < 1 || target >= groups.length) return current;
       [groups[index], groups[target]] = [groups[target], groups[index]];
       return { ...current, groups };
     });
@@ -500,31 +612,54 @@ export const TemporaryNavigationEditor: React.FC = () => {
     setMessage('');
   };
 
-  // --- Page Blocks Management ---
-  const targetPageOptions = useMemo(() => {
-    if (!layout) return [{ id: 'page.dashboard', label: 'Дашборд (конфигурируемая)' }];
-    const customPages = layout.groups.flatMap((g) =>
+  const jumpToPageBlocks = (componentId: string) => {
+    setSelectedTargetPageId(componentId);
+    setBlockValidationNotice('');
+    setActiveTab('blocks');
+  };
+
+  // --- Level 4 & 5: Target Pages, Modular Blocks & Elements ---
+  const modularTargetOptions = useMemo(() => {
+    const customPages = (layout?.groups ?? []).flatMap((g) =>
       g.items
         .filter((item) => item.kind === 'custom')
         .map((item) => ({
           id: `custom.${item.id}`,
-          label: `Страница: ${item.label}`,
+          label: `Пользовательская: ${item.label}`,
         })),
     );
     return [
-      { id: 'page.dashboard', label: 'Дашборд (конфигурируемая)' },
+      { id: 'page.dashboard', label: 'Дашборд (page.dashboard) — секции, карточки и блоки' },
       ...customPages,
-      { id: 'page.workstation', label: 'Рабочая станция (защищена)' },
-      { id: 'page.projects', label: 'Проекты (защищена)' },
     ];
   }, [layout]);
+
+  const builtinInspectableOptions = useMemo(
+    () =>
+      BUILTIN_PAGE_STRUCTURE_CATALOG.filter((entry) => entry.pageId !== 'page.dashboard').map((entry) => ({
+        id: entry.pageId,
+        label: `${entry.title} (${entry.pageId})${entry.protectedTarget ? ' [SYSTEM: защищена]' : ' [SYSTEM: встроенная]'}`,
+      })),
+    [],
+  );
+
+  const selectedCustomItem = useMemo(() => {
+    if (!layout || !selectedTargetPageId.startsWith('custom.')) return null;
+    const itemId = selectedTargetPageId.slice('custom.'.length);
+    return layout.groups.flatMap((g) => g.items).find((i) => i.id === itemId && i.kind === 'custom') ?? null;
+  }, [layout, selectedTargetPageId]);
+
+  const selectedBuiltinMeta = useMemo(
+    () => (selectedTargetPageId.startsWith('custom.') ? undefined : getBuiltinPageStructureMeta(selectedTargetPageId)),
+    [selectedTargetPageId],
+  );
+
+  const isSelectedModularTarget = isModularBlockTargetPage(selectedTargetPageId);
 
   const activeTargetBlocks: PageBlockPlacement[] = useMemo(() => {
     if (!layout) return [];
     if (selectedTargetPageId.startsWith('custom.')) {
-      const itemId = selectedTargetPageId.slice('custom.'.length);
-      const item = layout.groups.flatMap((g) => g.items).find((i) => i.id === itemId && i.kind === 'custom');
-      return item?.customPage?.blocks ?? [];
+      return selectedCustomItem?.customPage?.blocks ?? [];
     }
     if (layout.pageBlocks?.[selectedTargetPageId]) {
       return layout.pageBlocks[selectedTargetPageId];
@@ -533,10 +668,10 @@ export const TemporaryNavigationEditor: React.FC = () => {
       return createDefaultDashboardPageBlocks();
     }
     return [];
-  }, [layout, selectedTargetPageId]);
+  }, [layout, selectedTargetPageId, selectedCustomItem]);
 
   const updateTargetBlocks = (updater: (current: PageBlockPlacement[]) => PageBlockPlacement[]) => {
-    if (!layout) return;
+    if (!layout || !isSelectedModularTarget) return;
     const nextBlocks = updater(activeTargetBlocks).map((item, idx) => ({ ...item, order: idx + 1 }));
     if (selectedTargetPageId.startsWith('custom.')) {
       const itemId = selectedTargetPageId.slice('custom.'.length);
@@ -558,6 +693,95 @@ export const TemporaryNavigationEditor: React.FC = () => {
     }
     setError('');
     setMessage('');
+  };
+
+  // Dashboard Level 4–5 mutators
+  const updateDashboardGrid = (patch: Partial<DashboardLayoutConfig['grid']>) => {
+    setDashboardLayout((current) => ({
+      ...current,
+      grid: { ...current.grid, ...patch },
+    }));
+    setError('');
+    setMessage('');
+  };
+
+  const updateDashboardElement = (sectionId: string, patch: Partial<DashboardLayoutElement>) => {
+    setDashboardLayout((current) => ({
+      ...current,
+      elements: current.elements.map((el) => (el.id === sectionId ? { ...el, ...patch } : el)),
+    }));
+    setError('');
+    setMessage('');
+  };
+
+  const updateDashboardCard = (cardId: string, patch: Partial<DashboardCardLayout>) => {
+    setDashboardLayout((current) => ({
+      ...current,
+      cards: (current.cards ?? createDefaultDashboardCards()).map((card) =>
+        card.id === cardId ? { ...card, ...patch } : card,
+      ),
+    }));
+    setError('');
+    setMessage('');
+  };
+
+  const moveDashboardCardWithinSection = (
+    sectionId: DashboardCardLayout['sectionId'],
+    cardId: string,
+    direction: -1 | 1,
+  ) => {
+    setDashboardLayout((current) => {
+      const cards = [...(current.cards ?? createDefaultDashboardCards())];
+      const sectionCards = cards
+        .filter((c) => c.sectionId === sectionId)
+        .sort((a, b) => a.order - b.order);
+      const index = sectionCards.findIndex((c) => c.id === cardId);
+      const targetIndex = index + direction;
+      if (index < 0 || targetIndex < 0 || targetIndex >= sectionCards.length) return current;
+      const currentCard = sectionCards[index];
+      const swapCard = sectionCards[targetIndex];
+      const nextCards = cards.map((card) => {
+        if (card.id === currentCard.id) return { ...card, order: swapCard.order };
+        if (card.id === swapCard.id) return { ...card, order: currentCard.order };
+        return card;
+      });
+      return { ...current, cards: nextCards };
+    });
+    setError('');
+    setMessage('');
+  };
+
+  const isDashboardSectionVisible = (sectionId: string): boolean => {
+    const blockId = DASHBOARD_BUILTIN_BLOCK_BY_SECTION[sectionId];
+    if (!blockId) return true;
+    const match = activeTargetBlocks.find((item) => item.blockId === blockId);
+    return match ? match.visible : false;
+  };
+
+  const toggleDashboardSectionVisibility = (sectionId: string, visible: boolean) => {
+    const blockId = DASHBOARD_BUILTIN_BLOCK_BY_SECTION[sectionId];
+    if (!blockId) return;
+    updateTargetBlocks((current) => {
+      const hasMatch = current.some((item) => item.blockId === blockId);
+      if (hasMatch) {
+        return current.map((item) => (item.blockId === blockId ? { ...item, visible } : item));
+      }
+      const def = getPageBlockDefinition(blockId);
+      if (!def) return current;
+      const existingIds = new Set(current.map((b) => b.instanceId));
+      const instanceId = slugifyId('dash', blockId.replace(/^block\./, ''), existingIds);
+      return [
+        ...current,
+        {
+          instanceId,
+          blockId,
+          visible,
+          order: current.length + 1,
+          span: def.defaultSpan,
+          instanceMode: def.defaultInstanceMode,
+        },
+      ];
+    });
   };
 
   const selectedBlockDef = getPageBlockDefinition(selectedCatalogBlockId);
@@ -593,7 +817,7 @@ export const TemporaryNavigationEditor: React.FC = () => {
         throw new Error(getResponseError(payload, 'Не удалось проверить переносимость блока'));
       }
       if (!payload.validation.allowed) {
-        setBlockValidationNotice(payload.validation.reasons.join(' ') || 'Перемещение блока запрещено контрактом.');
+        setBlockValidationNotice(payload.validation.reasons.join(' ') || 'Размещение блока заблокировано контрактом SYSTEM.');
         return;
       }
 
@@ -624,9 +848,13 @@ export const TemporaryNavigationEditor: React.FC = () => {
     setError('');
     setMessage('');
     try {
-      const validation = validateNavigationLayout(layout);
-      if (!validation.valid) {
-        throw new Error(validation.diagnostics.map((item) => item.message).join('; '));
+      const navValidation = validateNavigationLayout(layout);
+      if (!navValidation.valid) {
+        throw new Error(navValidation.diagnostics.map((item) => item.message).join('; '));
+      }
+      const dashValidation = validateDashboardLayout(dashboardLayout);
+      if (!dashValidation.valid) {
+        throw new Error(dashValidation.diagnostics.join('; '));
       }
 
       const draftResponse = await apiFetch('/api/designer/configuration/drafts', {
@@ -634,22 +862,24 @@ export const TemporaryNavigationEditor: React.FC = () => {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           scope: { type: 'global' },
-          changes: { navigation: layout },
+          changes: { navigation: layout, layout: dashboardLayout },
         }),
       });
       const draftPayload = (await draftResponse.json()) as DraftApiResponse;
       if (!draftResponse.ok || !draftPayload.ok || !draftPayload.draft) {
-        throw new Error(getResponseError(draftPayload, 'Не удалось проверить черновик меню'));
+        throw new Error(getResponseError(draftPayload, 'Не удалось проверить черновик структуры'));
       }
       if (
         draftPayload.analysis?.canApply === false ||
-        draftPayload.navigationValidation?.valid === false
+        draftPayload.navigationValidation?.valid === false ||
+        draftPayload.layoutValidation?.valid === false
       ) {
         const diagnostics = [
-          ...(draftPayload.analysis?.diagnostics ?? []),
-          ...(draftPayload.navigationValidation?.diagnostics ?? []),
-        ].map((item) => item.message);
-        throw new Error(diagnostics.join('; ') || 'Проверка конфигурации меню не пройдена');
+          ...(draftPayload.analysis?.diagnostics ?? []).map((item) => item.message),
+          ...(draftPayload.navigationValidation?.diagnostics ?? []).map((item) => item.message),
+          ...(draftPayload.layoutValidation?.diagnostics ?? []),
+        ];
+        throw new Error(diagnostics.join('; ') || 'Проверка конфигурации структуры не пройдена');
       }
 
       const applyResponse = await apiFetch('/api/designer/configuration/apply', {
@@ -666,7 +896,7 @@ export const TemporaryNavigationEditor: React.FC = () => {
         throw new Error('Конфигурация изменилась на сервере. Нажмите «Загрузить», чтобы обновить черновик.');
       }
       if (!applyResponse.ok || !applyPayload.ok || !applyPayload.configuration) {
-        throw new Error(getResponseError(applyPayload, 'Не удалось применить конфигурацию меню'));
+        throw new Error(getResponseError(applyPayload, 'Не удалось применить конфигурацию структуры'));
       }
 
       const appliedNav = applyPayload.configuration.config?.navigation;
@@ -677,13 +907,18 @@ export const TemporaryNavigationEditor: React.FC = () => {
       } else {
         setSavedLayoutSnapshot(JSON.stringify(layout));
       }
+
+      const appliedDash = normalizeDashboardLayout(applyPayload.configuration.config?.layout);
+      setDashboardLayout(appliedDash);
+      setSavedDashboardSnapshot(JSON.stringify(appliedDash));
+
       const nextRev = applyPayload.configuration.revision ?? revision + 1;
       setRevision(nextRev);
-      setMessage(`Конфигурация применена. Ревизия ${nextRev}.`);
+      setMessage(`Конфигурация структуры применена. Ревизия ${nextRev}.`);
       notifyNavigationUpdated();
       void loadHistory();
     } catch (saveError) {
-      setError(saveError instanceof Error ? saveError.message : 'Не удалось сохранить конфигурацию меню');
+      setError(saveError instanceof Error ? saveError.message : 'Не удалось сохранить конфигурацию структуры');
     } finally {
       setSaving(false);
     }
@@ -725,8 +960,11 @@ export const TemporaryNavigationEditor: React.FC = () => {
           ? (migrated as NavigationLayoutConfig)
           : createDefaultNavigationLayout();
       }
+      const restoredDash = normalizeDashboardLayout(payload.configuration.config?.layout);
       setLayout(nextLayout);
+      setDashboardLayout(restoredDash);
       setSavedLayoutSnapshot(JSON.stringify(nextLayout));
+      setSavedDashboardSnapshot(JSON.stringify(restoredDash));
       reconcileSelections(nextLayout);
       const nextRev = payload.configuration.revision ?? revision + 1;
       setRevision(nextRev);
@@ -741,14 +979,21 @@ export const TemporaryNavigationEditor: React.FC = () => {
   };
 
   const sectionForNewPage = layout?.groups.find((g) => g.id === newPageGroupId);
+  const disabledNavSet = moduleStatus.disabledNavIds;
+  const dashboardCards = dashboardLayout.cards ?? createDefaultDashboardCards();
+  const extraDashboardBlocks = selectedTargetPageId === 'page.dashboard'
+    ? activeTargetBlocks.filter((item) => !Object.values(DASHBOARD_BUILTIN_BLOCK_BY_SECTION).includes(item.blockId))
+    : activeTargetBlocks;
 
   return (
     <section className="rounded-xl border border-amber-300/70 bg-amber-50/40 p-5 space-y-4 dark:border-amber-900/70 dark:bg-amber-950/10">
       <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-2">
-            <h2 className="text-base font-semibold text-zinc-900 dark:text-zinc-100">Временный редактор структуры меню</h2>
-            <span className="rounded-md border border-amber-300 px-2 py-0.5 text-[10px] font-medium text-amber-800 dark:border-amber-800 dark:text-amber-300">Временный инструмент</span>
+            <h2 className="text-base font-semibold text-zinc-900 dark:text-zinc-100">Редактор структуры</h2>
+            <span className="rounded-md border border-amber-300 px-2 py-0.5 text-[10px] font-medium text-amber-800 dark:border-amber-800 dark:text-amber-300">
+              5 уровней
+            </span>
             {isDirty && (
               <span className="rounded-md border border-blue-300 bg-blue-50 px-2 py-0.5 text-[10px] font-medium text-blue-700 dark:border-blue-800 dark:bg-blue-950/40 dark:text-blue-300">
                 Есть неприменённые изменения
@@ -756,10 +1001,10 @@ export const TemporaryNavigationEditor: React.FC = () => {
             )}
           </div>
           <p className="mt-1 text-xs text-zinc-600 dark:text-zinc-400">
-            Управляйте 4-уровневой структурой (раздел → подраздел → страница → блоки), создавайте пользовательские разделы и страницы и проверяйте переносимость блоков до применения в ядро.
+            Управляйте 5-уровневой структурой (Раздел → Подраздел → Страница → Блоки → Элементы блоков). Операции, затрагивающие жёстко связанные компоненты, помечены красным статусом <strong className="text-rose-700 dark:text-rose-300">SYSTEM</strong>.
           </p>
           <p className="mt-1 text-[11px] text-zinc-500 dark:text-zinc-500">
-            Текущая ревизия: {revision}. Ядро работает полностью независимо от редактора: все изменения проходят проверку и подтверждение.
+            Текущая ревизия: {revision}. Изменения применяются атомарно через Configuration Engine (navigation + layout).
           </p>
         </div>
         <div className="flex shrink-0 items-center gap-2">
@@ -776,7 +1021,7 @@ export const TemporaryNavigationEditor: React.FC = () => {
         </div>
       </div>
 
-      {/* Mode Switch Tabs inside Temporary Tool */}
+      {/* Mode Switch Tabs */}
       <div className="flex flex-wrap items-center gap-1.5 border-b border-amber-200/70 pb-2 dark:border-amber-900/50">
         <button
           type="button"
@@ -788,7 +1033,7 @@ export const TemporaryNavigationEditor: React.FC = () => {
           }`}
         >
           <Layers className="h-3.5 w-3.5" />
-          Разделы, подразделы и страницы
+          1–3. Разделы, подразделы и страницы
         </button>
         <button
           type="button"
@@ -800,7 +1045,7 @@ export const TemporaryNavigationEditor: React.FC = () => {
           }`}
         >
           <Blocks className="h-3.5 w-3.5" />
-          Блоки страниц и переносимость
+          4–5. Блоки и элементы блоков
         </button>
         <button
           type="button"
@@ -819,18 +1064,56 @@ export const TemporaryNavigationEditor: React.FC = () => {
         </button>
       </div>
 
-      {loading && <p className="text-xs text-zinc-500">Загрузка конфигурации меню…</p>}
+      {loading && <p className="text-xs text-zinc-500">Загрузка конфигурации структуры…</p>}
       {error && <p role="alert" className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700 dark:border-rose-900 dark:bg-rose-950/30 dark:text-rose-300">{error}</p>}
       {message && <p role="status" className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-700 dark:border-emerald-900 dark:bg-emerald-950/30 dark:text-emerald-300">{message}</p>}
 
       {!loading && layout && activeTab === 'structure' && (
         <div className="space-y-4">
+          {/* Standalone System Routes outside left NAV_GROUPS */}
+          <div className="rounded-lg border border-zinc-200 bg-white/80 p-3 space-y-2 dark:border-zinc-800 dark:bg-zinc-950/40">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <LayoutGrid className="h-3.5 w-3.5 text-blue-600" />
+                <span className="text-xs font-semibold text-zinc-800 dark:text-zinc-200">
+                  Системные корневые маршруты (вне левых разделов меню)
+                </span>
+                <SystemBadge reason="Корневые маршруты App.tsx и PageContextSidebar; нельзя удалить или перенести в произвольную левую группу." />
+              </div>
+              <button
+                type="button"
+                onClick={() => jumpToPageBlocks('page.dashboard')}
+                className="inline-flex h-7 items-center gap-1 rounded border border-blue-200 bg-blue-50 px-2.5 text-[11px] font-medium text-blue-700 hover:bg-blue-100 dark:border-blue-800 dark:bg-blue-950/40 dark:text-blue-300"
+              >
+                <Blocks className="h-3 w-3" />
+                Дашборд: блоки и карточки (Уровень 4–5)
+              </button>
+            </div>
+            <div className="grid grid-cols-1 gap-1.5 md:grid-cols-2">
+              {STANDALONE_SYSTEM_ROUTES.map((route) => (
+                <div
+                  key={route.pageId}
+                  className="flex items-start justify-between gap-2 rounded-md border border-zinc-200/70 bg-zinc-50/70 px-2.5 py-1.5 text-[11px] dark:border-zinc-800 dark:bg-zinc-900/40"
+                >
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-1.5 font-medium text-zinc-800 dark:text-zinc-200">
+                      <span>{route.title}</span>
+                      <code className="text-[10px] text-zinc-500">tab:{route.tab}</code>
+                      <SystemBadge reason={route.systemReason} />
+                    </div>
+                    <p className="mt-0.5 text-[10px] text-zinc-500 dark:text-zinc-400">{route.entryPoint}</p>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+
           {/* Creation Panel: Custom Sections & Custom Pages */}
           <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
             <div className="rounded-lg border border-zinc-200 bg-white/80 p-3 space-y-2 dark:border-zinc-800 dark:bg-zinc-950/40">
               <div className="flex items-center gap-1.5 text-xs font-semibold text-zinc-800 dark:text-zinc-200">
                 <FolderPlus className="h-3.5 w-3.5 text-blue-600" />
-                Новый пользовательский раздел
+                Новый пользовательский раздел (Уровень 1)
               </div>
               <div className="flex flex-wrap items-center gap-2">
                 <input
@@ -870,7 +1153,7 @@ export const TemporaryNavigationEditor: React.FC = () => {
             <div className="rounded-lg border border-zinc-200 bg-white/80 p-3 space-y-2 dark:border-zinc-800 dark:bg-zinc-950/40">
               <div className="flex items-center gap-1.5 text-xs font-semibold text-zinc-800 dark:text-zinc-200">
                 <Plus className="h-3.5 w-3.5 text-blue-600" />
-                Новая пользовательская страница
+                Новая пользовательская страница (Уровень 3)
               </div>
               <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                 <input
@@ -947,15 +1230,40 @@ export const TemporaryNavigationEditor: React.FC = () => {
             </div>
           </div>
 
+          {/* Groups -> Subsections -> Pages */}
           <div className="space-y-3">
             {layout.groups.map((group, groupIndex) => {
               const subsections = group.subsections ?? [];
+              const isChatGroup = group.id === 'chat-group';
+              const isBuiltinGroup = BUILTIN_GROUP_SET.has(group.id) || group.kind !== 'custom';
+              const chatRules = SYSTEM_GROUP_RULES[group.id];
+              const canMoveUp = !isChatGroup && groupIndex > (layout.groups[0]?.id === 'chat-group' ? 1 : 0);
+              const canMoveDown = !isChatGroup && groupIndex < layout.groups.length - 1;
+
               return (
                 <div key={group.id} className="rounded-lg border border-zinc-200 bg-white/70 p-3 space-y-3 dark:border-zinc-800 dark:bg-zinc-950/40">
                   <div className="flex flex-wrap items-center gap-2">
                     <div className="flex shrink-0 items-center gap-1">
-                      <button type="button" aria-label="Переместить группу вверх" title="Вверх" disabled={groupIndex === 0} onClick={() => moveGroup(group.id, -1)} className="rounded p-1 text-zinc-500 hover:bg-zinc-100 disabled:opacity-30 dark:hover:bg-zinc-800"><ArrowUp className="h-3.5 w-3.5" /></button>
-                      <button type="button" aria-label="Переместить группу вниз" title="Вниз" disabled={groupIndex === layout.groups.length - 1} onClick={() => moveGroup(group.id, 1)} className="rounded p-1 text-zinc-500 hover:bg-zinc-100 disabled:opacity-30 dark:hover:bg-zinc-800"><ArrowDown className="h-3.5 w-3.5" /></button>
+                      <button
+                        type="button"
+                        aria-label="Переместить группу вверх"
+                        title={isChatGroup ? chatRules?.reorderLocked?.reason : 'Вверх'}
+                        disabled={!canMoveUp}
+                        onClick={() => moveGroup(group.id, -1)}
+                        className="rounded p-1 text-zinc-500 hover:bg-zinc-100 disabled:opacity-30 dark:hover:bg-zinc-800"
+                      >
+                        <ArrowUp className="h-3.5 w-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        aria-label="Переместить группу вниз"
+                        title={isChatGroup ? chatRules?.reorderLocked?.reason : 'Вниз'}
+                        disabled={!canMoveDown}
+                        onClick={() => moveGroup(group.id, 1)}
+                        className="rounded p-1 text-zinc-500 hover:bg-zinc-100 disabled:opacity-30 dark:hover:bg-zinc-800"
+                      >
+                        <ArrowDown className="h-3.5 w-3.5" />
+                      </button>
                     </div>
                     <input
                       aria-label={`Название группы ${group.label}`}
@@ -964,10 +1272,16 @@ export const TemporaryNavigationEditor: React.FC = () => {
                       onChange={(event) => updateGroup(group.id, (current) => ({ ...current, label: event.target.value }))}
                       className="h-8 min-w-[150px] flex-1 rounded-md border border-zinc-200 bg-transparent px-2 text-sm font-semibold text-zinc-800 dark:border-zinc-700 dark:text-zinc-100"
                     />
-                    {group.kind === 'custom' && (
+                    {group.kind === 'custom' ? (
                       <span className="rounded border border-blue-300 px-1.5 py-0.5 text-[10px] font-medium text-blue-700 dark:border-blue-800 dark:text-blue-300">
                         Пользовательский раздел
                       </span>
+                    ) : isChatGroup ? (
+                      <SystemBadge reason={chatRules?.reorderLocked?.reason ?? 'Системный слот чата'} label="SYSTEM · слот" />
+                    ) : (
+                      isBuiltinGroup && (
+                        <SystemBadge reason="Встроенный раздел: удаление заблокировано, переименование/порядок/видимость/подразделы разрешены." label="SYSTEM · раздел" />
+                      )
                     )}
                     <select
                       aria-label={`Иконка группы ${group.label}`}
@@ -977,7 +1291,7 @@ export const TemporaryNavigationEditor: React.FC = () => {
                     >
                       {BUILTIN_NAVIGATION_ICON_IDS.map((iconId) => <option key={iconId} value={iconId}>{iconId}</option>)}
                     </select>
-                    {group.id !== 'chat-group' && (
+                    {!isChatGroup ? (
                       <label className="inline-flex shrink-0 items-center gap-1.5 px-1 text-[11px] text-zinc-600 dark:text-zinc-400">
                         <input
                           type="checkbox"
@@ -989,6 +1303,13 @@ export const TemporaryNavigationEditor: React.FC = () => {
                         />
                         Видим
                       </label>
+                    ) : (
+                      <span
+                        title={chatRules?.visibilityLocked?.reason}
+                        className="text-[10px] font-medium text-rose-700 dark:text-rose-300"
+                      >
+                        Видим всегда
+                      </span>
                     )}
                     {group.kind === 'custom' && (
                       <button
@@ -1003,11 +1324,17 @@ export const TemporaryNavigationEditor: React.FC = () => {
                     )}
                   </div>
 
+                  {isChatGroup && (
+                    <div className="rounded-md border border-rose-200/80 bg-rose-50/50 px-2.5 py-1.5 text-[11px] text-rose-800 dark:border-rose-900/60 dark:bg-rose-950/20 dark:text-rose-200">
+                      <strong>SYSTEM:</strong> верхний слот «Чат» закреплён в <code>AppNavigation.tsx</code>. Скрытие, перенос слота, добавление подразделов и перенос пункта заблокированы; разрешено изменять название и иконку.
+                    </div>
+                  )}
+
                   {/* Level 2: Subsections */}
-                  {group.id !== 'chat-group' && (
+                  {!isChatGroup && (
                     <div className="rounded-md border border-zinc-200/70 bg-zinc-50/70 px-2.5 py-2 space-y-2 dark:border-zinc-800 dark:bg-zinc-900/40">
                       <div className="flex flex-wrap items-center justify-between gap-2">
-                        <span className="text-[11px] font-medium text-zinc-500">Подразделы раздела:</span>
+                        <span className="text-[11px] font-medium text-zinc-500">Уровень 2 · Подразделы раздела:</span>
                         <div className="flex items-center gap-1.5">
                           <input
                             value={newSubsectionLabels[group.id] ?? ''}
@@ -1099,115 +1426,165 @@ export const TemporaryNavigationEditor: React.FC = () => {
                     </div>
                   )}
 
+                  {/* Level 3: Pages */}
                   <div className="space-y-2">
-                    {group.items.map((item, itemIndex) => (
-                      <div key={item.id} className="space-y-1.5 rounded-md border border-zinc-100 px-2 py-2 dark:border-zinc-800/80">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <div className="flex shrink-0 items-center gap-0.5">
-                            <button
-                              type="button"
-                              aria-label={`Переместить пункт ${item.label} вверх`}
-                              title="Вверх"
-                              disabled={itemIndex === 0}
-                              onClick={() => {
-                                setLayout((current) =>
-                                  current ? { ...current, groups: moveItemWithinGroup(current.groups, group.id, item.id, -1) } : current,
-                                );
-                                setError('');
-                                setMessage('');
-                              }}
-                              className="rounded p-1 text-zinc-500 hover:bg-zinc-100 disabled:opacity-30 dark:hover:bg-zinc-800"
-                            >
-                              <ArrowUp className="h-3 w-3" />
-                            </button>
-                            <button
-                              type="button"
-                              aria-label={`Переместить пункт ${item.label} вниз`}
-                              title="Вниз"
-                              disabled={itemIndex === group.items.length - 1}
-                              onClick={() => {
-                                setLayout((current) =>
-                                  current ? { ...current, groups: moveItemWithinGroup(current.groups, group.id, item.id, 1) } : current,
-                                );
-                                setError('');
-                                setMessage('');
-                              }}
-                              className="rounded p-1 text-zinc-500 hover:bg-zinc-100 disabled:opacity-30 dark:hover:bg-zinc-800"
-                            >
-                              <ArrowDown className="h-3 w-3" />
-                            </button>
-                          </div>
-                          <input
-                            aria-label={`Название пункта ${item.id}`}
-                            value={item.label}
-                            maxLength={80}
-                            onChange={(event) => updateItem(item.id, (current) => ({ ...current, label: event.target.value }))}
-                            className="h-8 min-w-[140px] flex-1 rounded-md border border-zinc-200 bg-transparent px-2 text-xs text-zinc-800 dark:border-zinc-700 dark:text-zinc-100"
-                          />
-                          {item.kind === 'custom' && (
-                            <span className="rounded border border-blue-200 px-1.5 py-0.5 text-[10px] text-blue-700 dark:border-blue-900 dark:text-blue-300">
-                              Своя страница
-                            </span>
-                          )}
-                          <select
-                            aria-label={`Иконка пункта ${item.label}`}
-                            value={item.icon}
-                            onChange={(event) => updateItem(item.id, (current) => ({ ...current, icon: event.target.value }))}
-                            className="h-8 max-w-32 rounded-md border border-zinc-200 bg-white px-2 text-[11px] dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200"
-                          >
-                            {BUILTIN_NAVIGATION_ICON_IDS.map((iconId) => <option key={iconId} value={iconId}>{iconId}</option>)}
-                          </select>
-                          {subsections.length > 0 && (
-                            <select
-                              aria-label={`Подраздел пункта ${item.label}`}
-                              value={item.subsectionId ?? ''}
-                              onChange={(event) => {
-                                const nextSubId = event.target.value;
-                                updateItem(item.id, (current) => {
-                                  if (!nextSubId) {
-                                    const { subsectionId: _drop, ...rest } = current;
-                                    return rest;
-                                  }
-                                  return { ...current, subsectionId: nextSubId };
-                                });
-                              }}
-                              className="h-8 max-w-36 rounded-md border border-zinc-200 bg-white px-2 text-[11px] dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200"
-                            >
-                              <option value="">Без подраздела</option>
-                              {subsections.map((sub) => (
-                                <option key={sub.id} value={sub.id}>{sub.label}</option>
-                              ))}
-                            </select>
-                          )}
-                          <select
-                            aria-label={`Группа пункта ${item.label}`}
-                            value={group.id === 'chat-group' ? '' : group.id}
-                            disabled={saving || group.id === 'chat-group'}
-                            onChange={(event) => moveItemToGroup(item.id, event.target.value)}
-                            className="h-8 max-w-36 rounded-md border border-zinc-200 bg-white px-2 text-[11px] dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200 disabled:opacity-50"
-                          >
-                            {group.id === 'chat-group' && <option value="" disabled>Чат (недоступно)</option>}
-                            {layout.groups.filter((targetGroup) => targetGroup.id !== 'chat-group').map((targetGroup) => <option key={targetGroup.id} value={targetGroup.id}>{targetGroup.label}</option>)}
-                          </select>
-                          <label className="inline-flex shrink-0 items-center gap-1.5 px-1 text-[11px] text-zinc-600 dark:text-zinc-400">
-                            <input type="checkbox" checked={item.visible} onChange={(event) => updateItem(item.id, (current) => ({ ...current, visible: event.target.checked }))} className="h-3.5 w-3.5 accent-blue-600" />
-                            Видим
-                          </label>
-                          {item.kind === 'custom' && (
-                            <>
+                    {group.items.map((item, itemIndex) => {
+                      const isCustomItem = item.kind === 'custom';
+                      const componentId = isCustomItem
+                        ? `custom.${item.id}`
+                        : NAV_COMPONENT_BY_ITEM_ID.get(item.id);
+                      const componentMeta = componentId ? getBuiltinPageComponent(componentId) : undefined;
+                      const itemSystemRules = SYSTEM_ITEM_RULES[item.id];
+                      const isChatItem = item.id === 'chat';
+                      const moduleId = !isCustomItem ? MODULE_BY_NAV_ID.get(item.id) : undefined;
+                      const isModuleDisabled = Boolean(moduleId && disabledNavSet.has(item.id));
+                      const subItems = !isCustomItem ? (NAV_SUBITEMS_BY_ITEM_ID.get(item.id) ?? []) : [];
+
+                      return (
+                        <div key={item.id} className="space-y-1.5 rounded-md border border-zinc-100 px-2 py-2 dark:border-zinc-800/80">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <div className="flex shrink-0 items-center gap-0.5">
                               <button
                                 type="button"
+                                aria-label={`Переместить пункт ${item.label} вверх`}
+                                title="Вверх"
+                                disabled={itemIndex === 0}
                                 onClick={() => {
-                                  setSelectedTargetPageId(`custom.${item.id}`);
-                                  setBlockValidationNotice('');
-                                  setActiveTab('blocks');
+                                  setLayout((current) =>
+                                    current ? { ...current, groups: moveItemWithinGroup(current.groups, group.id, item.id, -1) } : current,
+                                  );
+                                  setError('');
+                                  setMessage('');
                                 }}
-                                title="Настроить блоки этой страницы"
+                                className="rounded p-1 text-zinc-500 hover:bg-zinc-100 disabled:opacity-30 dark:hover:bg-zinc-800"
+                              >
+                                <ArrowUp className="h-3 w-3" />
+                              </button>
+                              <button
+                                type="button"
+                                aria-label={`Переместить пункт ${item.label} вниз`}
+                                title="Вниз"
+                                disabled={itemIndex === group.items.length - 1}
+                                onClick={() => {
+                                  setLayout((current) =>
+                                    current ? { ...current, groups: moveItemWithinGroup(current.groups, group.id, item.id, 1) } : current,
+                                  );
+                                  setError('');
+                                  setMessage('');
+                                }}
+                                className="rounded p-1 text-zinc-500 hover:bg-zinc-100 disabled:opacity-30 dark:hover:bg-zinc-800"
+                              >
+                                <ArrowDown className="h-3 w-3" />
+                              </button>
+                            </div>
+                            <input
+                              aria-label={`Название пункта ${item.id}`}
+                              value={item.label}
+                              maxLength={80}
+                              onChange={(event) => updateItem(item.id, (current) => ({ ...current, label: event.target.value }))}
+                              className="h-8 min-w-[140px] flex-1 rounded-md border border-zinc-200 bg-transparent px-2 text-xs text-zinc-800 dark:border-zinc-700 dark:text-zinc-100"
+                            />
+                            {isCustomItem ? (
+                              <span className="rounded border border-blue-200 px-1.5 py-0.5 text-[10px] text-blue-700 dark:border-blue-900 dark:text-blue-300">
+                                Своя страница
+                              </span>
+                            ) : isChatItem ? (
+                              <SystemBadge
+                                reason={itemSystemRules?.groupMoveLocked?.reason ?? 'Закреплена в верхнем слоте chat-group'}
+                                label="SYSTEM"
+                              />
+                            ) : componentMeta?.protected ? (
+                              <SystemBadge
+                                reason={componentMeta.protectedReason || itemSystemRules?.directMoveApiLocked?.reason || 'Защищённый составной контракт'}
+                                label="SYSTEM · контракт"
+                              />
+                            ) : (
+                              <SystemBadge
+                                reason="Встроенная страница зарегистрирована в appNavigation/componentRegistry: удаление заблокировано (можно скрыть через Видим)."
+                                label="SYSTEM · не удал."
+                              />
+                            )}
+                            {moduleId && (
+                              <span
+                                className={`rounded border px-1.5 py-0.5 text-[10px] ${
+                                  isModuleDisabled
+                                    ? 'border-zinc-300 bg-zinc-100 text-zinc-500 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-400'
+                                    : 'border-emerald-200 bg-emerald-50/70 text-emerald-700 dark:border-emerald-900 dark:bg-emerald-950/30 dark:text-emerald-300'
+                                }`}
+                              >
+                                Модуль: {moduleId}{isModuleDisabled ? ' (откл.)' : ''}
+                              </span>
+                            )}
+                            <select
+                              aria-label={`Иконка пункта ${item.label}`}
+                              value={item.icon}
+                              onChange={(event) => updateItem(item.id, (current) => ({ ...current, icon: event.target.value }))}
+                              className="h-8 max-w-32 rounded-md border border-zinc-200 bg-white px-2 text-[11px] dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200"
+                            >
+                              {BUILTIN_NAVIGATION_ICON_IDS.map((iconId) => <option key={iconId} value={iconId}>{iconId}</option>)}
+                            </select>
+                            {!isChatGroup && subsections.length > 0 && (
+                              <select
+                                aria-label={`Подраздел пункта ${item.label}`}
+                                value={item.subsectionId ?? ''}
+                                onChange={(event) => {
+                                  const nextSubId = event.target.value;
+                                  updateItem(item.id, (current) => {
+                                    if (!nextSubId) {
+                                      const { subsectionId: _drop, ...rest } = current;
+                                      return rest;
+                                    }
+                                    return { ...current, subsectionId: nextSubId };
+                                  });
+                                }}
+                                className="h-8 max-w-36 rounded-md border border-zinc-200 bg-white px-2 text-[11px] dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200"
+                              >
+                                <option value="">Без подраздела</option>
+                                {subsections.map((sub) => (
+                                  <option key={sub.id} value={sub.id}>{sub.label}</option>
+                                ))}
+                              </select>
+                            )}
+                            <select
+                              aria-label={`Группа пункта ${item.label}`}
+                              value={isChatGroup || isChatItem ? '' : group.id}
+                              disabled={saving || isChatGroup || isChatItem}
+                              title={isChatItem ? itemSystemRules?.groupMoveLocked?.reason : 'Выбрать раздел меню'}
+                              onChange={(event) => moveItemToGroup(item.id, event.target.value)}
+                              className="h-8 max-w-36 rounded-md border border-zinc-200 bg-white px-2 text-[11px] dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200 disabled:opacity-50"
+                            >
+                              {(isChatGroup || isChatItem) && <option value="" disabled>Чат (SYSTEM)</option>}
+                              {layout.groups.filter((targetGroup) => targetGroup.id !== 'chat-group').map((targetGroup) => (
+                                <option key={targetGroup.id} value={targetGroup.id}>{targetGroup.label}</option>
+                              ))}
+                            </select>
+                            {!isChatItem ? (
+                              <label className="inline-flex shrink-0 items-center gap-1.5 px-1 text-[11px] text-zinc-600 dark:text-zinc-400">
+                                <input
+                                  type="checkbox"
+                                  checked={item.visible}
+                                  onChange={(event) => updateItem(item.id, (current) => ({ ...current, visible: event.target.checked }))}
+                                  className="h-3.5 w-3.5 accent-blue-600"
+                                />
+                                Видим
+                              </label>
+                            ) : (
+                              <span className="text-[10px] font-medium text-rose-700 dark:text-rose-300">Видим всегда</span>
+                            )}
+                            {componentId && (
+                              <button
+                                type="button"
+                                onClick={() => jumpToPageBlocks(componentId)}
+                                title="Открыть блоки (Уровень 4) и элементы (Уровень 5) этой страницы"
                                 className="inline-flex h-7 items-center gap-1 rounded border border-zinc-200 bg-white px-2 text-[11px] font-medium text-zinc-700 hover:bg-zinc-100 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200"
                               >
                                 <Blocks className="h-3 w-3 text-blue-600" />
-                                Блоки ({item.customPage?.blocks?.length ?? 0})
+                                {isCustomItem
+                                  ? `Блоки (${item.customPage?.blocks?.length ?? 0})`
+                                  : `Блоки (${getBuiltinPageStructureMeta(componentId)?.blocks.length ?? 0})`}
                               </button>
+                            )}
+                            {isCustomItem && (
                               <button
                                 type="button"
                                 onClick={() => removeCustomPage(item.id)}
@@ -1217,34 +1594,49 @@ export const TemporaryNavigationEditor: React.FC = () => {
                               >
                                 <Trash2 className="h-3.5 w-3.5" />
                               </button>
-                            </>
+                            )}
+                          </div>
+
+                          {isCustomItem && (
+                            <div className="pl-12">
+                              <input
+                                aria-label={`Описание страницы ${item.label}`}
+                                value={item.customPage?.description ?? ''}
+                                maxLength={300}
+                                onChange={(event) => {
+                                  const description = event.target.value;
+                                  updateItem(item.id, (current) => {
+                                    const blocks = current.customPage?.blocks ?? [];
+                                    return {
+                                      ...current,
+                                      customPage: description.trim()
+                                        ? { blocks, description }
+                                        : { blocks },
+                                    };
+                                  });
+                                }}
+                                placeholder="Назначение страницы (опционально)…"
+                                className="h-7 w-full rounded border border-zinc-200/80 bg-transparent px-2 text-[11px] text-zinc-600 dark:border-zinc-800 dark:text-zinc-300"
+                              />
+                            </div>
+                          )}
+
+                          {subItems.length > 0 && (
+                            <div className="ml-8 flex flex-wrap items-center gap-1.5 rounded bg-zinc-50 px-2 py-1 text-[10px] text-zinc-600 dark:bg-zinc-900/50 dark:text-zinc-400">
+                              <SystemBadge reason="Внутренние маршруты subItems привязаны к state/обработчикам вкладки страницы: перенос и удаление заблокированы." label="SYSTEM · вкладки" />
+                              {subItems.map((sub) => (
+                                <span
+                                  key={sub.id}
+                                  className="rounded border border-zinc-200 bg-white px-1.5 py-0.5 text-[10px] text-zinc-700 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-300"
+                                >
+                                  {sub.label}
+                                </span>
+                              ))}
+                            </div>
                           )}
                         </div>
-                        {item.kind === 'custom' && (
-                          <div className="pl-12">
-                            <input
-                              aria-label={`Описание страницы ${item.label}`}
-                              value={item.customPage?.description ?? ''}
-                              maxLength={300}
-                              onChange={(event) => {
-                                const description = event.target.value;
-                                updateItem(item.id, (current) => {
-                                  const blocks = current.customPage?.blocks ?? [];
-                                  return {
-                                    ...current,
-                                    customPage: description.trim()
-                                      ? { blocks, description }
-                                      : { blocks },
-                                  };
-                                });
-                              }}
-                              placeholder="Назначение страницы (опционально)…"
-                              className="h-7 w-full rounded border border-zinc-200/80 bg-transparent px-2 text-[11px] text-zinc-600 dark:border-zinc-800 dark:text-zinc-300"
-                            />
-                          </div>
-                        )}
-                      </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 </div>
               );
@@ -1255,11 +1647,13 @@ export const TemporaryNavigationEditor: React.FC = () => {
 
       {!loading && layout && activeTab === 'blocks' && (
         <div className="space-y-4">
+          {/* Target Page Selector + Block Addition */}
           <div className="rounded-lg border border-zinc-200 bg-white/80 p-3 space-y-3 dark:border-zinc-800 dark:bg-zinc-950/40">
             <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
               <div>
-                <label className="block text-[11px] font-medium text-zinc-500 mb-1">Целевая страница</label>
+                <label className="block text-[11px] font-medium text-zinc-500 mb-1">Целевая страница (Уровень 3)</label>
                 <select
+                  aria-label="Целевая страница"
                   value={selectedTargetPageId}
                   onChange={(e) => {
                     setSelectedTargetPageId(e.target.value);
@@ -1267,14 +1661,22 @@ export const TemporaryNavigationEditor: React.FC = () => {
                   }}
                   className="h-8 w-full rounded-md border border-zinc-200 bg-white px-2 text-xs dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200"
                 >
-                  {targetPageOptions.map((opt) => (
-                    <option key={opt.id} value={opt.id}>{opt.label}</option>
-                  ))}
+                  <optgroup label="Конфигурируемые и пользовательские">
+                    {modularTargetOptions.map((opt) => (
+                      <option key={opt.id} value={opt.id}>{opt.label}</option>
+                    ))}
+                  </optgroup>
+                  <optgroup label="Системные и встроенные страницы (просмотр + SYSTEM)">
+                    {builtinInspectableOptions.map((opt) => (
+                      <option key={opt.id} value={opt.id}>{opt.label}</option>
+                    ))}
+                  </optgroup>
                 </select>
               </div>
               <div>
-                <label className="block text-[11px] font-medium text-zinc-500 mb-1">Блок из каталога</label>
+                <label className="block text-[11px] font-medium text-zinc-500 mb-1">Блок из каталога (Уровень 4)</label>
                 <select
+                  aria-label="Блок из каталога"
                   value={selectedCatalogBlockId}
                   onChange={(e) => {
                     setSelectedCatalogBlockId(e.target.value);
@@ -1290,9 +1692,10 @@ export const TemporaryNavigationEditor: React.FC = () => {
                 </select>
               </div>
               <div>
-                <label className="block text-[11px] font-medium text-zinc-500 mb-1">Режим экземпляра</label>
+                <label className="block text-[11px] font-medium text-zinc-500 mb-1">Режим экземпляра и проверка</label>
                 <div className="flex items-center gap-2">
                   <select
+                    aria-label="Режим экземпляра"
                     value={selectedInstanceMode}
                     onChange={(e) => setSelectedInstanceMode(e.target.value as PageBlockInstanceMode)}
                     className="h-8 flex-1 rounded-md border border-zinc-200 bg-white px-2 text-xs dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200"
@@ -1304,10 +1707,14 @@ export const TemporaryNavigationEditor: React.FC = () => {
                     type="button"
                     onClick={() => void validateAndAddBlock()}
                     disabled={blockValidating}
-                    className="inline-flex h-8 shrink-0 items-center gap-1 rounded-md bg-blue-600 px-3 text-xs font-medium text-white hover:bg-blue-700 disabled:opacity-50"
+                    className={`inline-flex h-8 shrink-0 items-center gap-1 rounded-md px-3 text-xs font-medium text-white disabled:opacity-50 ${
+                      isSelectedModularTarget
+                        ? 'bg-blue-600 hover:bg-blue-700'
+                        : 'bg-rose-600 hover:bg-rose-700'
+                    }`}
                   >
-                    <Plus className="h-3.5 w-3.5" />
-                    {blockValidating ? 'Проверка…' : 'Добавить'}
+                    {isSelectedModularTarget ? <Plus className="h-3.5 w-3.5" /> : <ShieldAlert className="h-3.5 w-3.5" />}
+                    {blockValidating ? 'Проверка…' : isSelectedModularTarget ? 'Добавить' : 'Проверить SYSTEM'}
                   </button>
                 </div>
               </div>
@@ -1320,6 +1727,9 @@ export const TemporaryNavigationEditor: React.FC = () => {
                   <span className="rounded border border-zinc-300 px-1.5 py-0.5 text-[10px] dark:border-zinc-700">
                     {PORTABILITY_LABELS[selectedBlockDef.portability] ?? selectedBlockDef.portability}
                   </span>
+                  {selectedBlockDef.portability === 'page-bound' && (
+                    <SystemBadge reason={selectedBlockDef.boundReason || 'Блок жёстко привязан к конкретной странице'} label="SYSTEM · page-bound" />
+                  )}
                   {selectedBlockDef.requiredModuleId && (
                     <span className="rounded border border-blue-200 px-1.5 py-0.5 text-[10px] text-blue-700 dark:border-blue-800 dark:text-blue-300">
                       Модуль: {selectedBlockDef.requiredModuleId}
@@ -1336,229 +1746,572 @@ export const TemporaryNavigationEditor: React.FC = () => {
               </div>
             )}
 
+            {!isSelectedModularTarget && selectedBuiltinMeta && (
+              <div className="rounded-lg border border-rose-300 bg-rose-50/70 px-3 py-2 text-xs text-rose-800 space-y-1 dark:border-rose-900 dark:bg-rose-950/30 dark:text-rose-200">
+                <div className="flex flex-wrap items-center gap-2 font-semibold">
+                  <SystemBadge
+                    reason={selectedBuiltinMeta.systemLock?.reason || 'Добавление внешних блоков заблокировано'}
+                    label={PROTECTED_TARGET_PAGES.has(selectedTargetPageId) ? 'SYSTEM · защищённая страница' : 'SYSTEM · статичная страница'}
+                  />
+                  <span>{selectedBuiltinMeta.title} ({selectedBuiltinMeta.renderer})</span>
+                </div>
+                <p className="text-[11px]">
+                  {selectedBuiltinMeta.systemLock?.reason}
+                </p>
+              </div>
+            )}
+
             {blockValidationNotice && (
-              <div role="alert" className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-800 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200">
+              <div role="alert" className="rounded-lg border border-rose-300 bg-rose-50 px-3 py-2 text-xs text-rose-800 dark:border-rose-800 dark:bg-rose-950/40 dark:text-rose-200">
                 {blockValidationNotice}
               </div>
             )}
           </div>
 
-          <div className="rounded-lg border border-zinc-200 bg-white/80 p-3 space-y-2.5 dark:border-zinc-800 dark:bg-zinc-950/40">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <h3 className="text-xs font-semibold text-zinc-800 dark:text-zinc-200">
-                Размещённые блоки на странице ({activeTargetBlocks.length})
-              </h3>
-              {selectedTargetPageId === 'page.dashboard' && layout.pageBlocks?.['page.dashboard'] && (
-                <button
-                  type="button"
-                  onClick={() => updateTargetBlocks(() => createDefaultDashboardPageBlocks())}
-                  className="inline-flex h-7 items-center gap-1 rounded border border-zinc-200 bg-white px-2 text-[11px] text-zinc-600 hover:bg-zinc-100 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-300"
-                >
-                  <RotateCcw className="h-3 w-3" />
-                  Сбросить блоки Дашборда
-                </button>
-              )}
-            </div>
-            {activeTargetBlocks.length === 0 ? (
-              <p className="text-xs text-zinc-500">На выбранной странице нет настраиваемых блоков.</p>
-            ) : (
-              <div className="space-y-2">
-                {activeTargetBlocks.map((placement, index) => {
-                  const def = getPageBlockDefinition(placement.blockId);
-                  const configShape = placement.config ?? def?.defaultConfig ?? {};
-                  const effectiveMode = placement.instanceMode ?? def?.defaultInstanceMode ?? 'shared-data';
-                  const supportsMultipleModes = (def?.allowedInstanceModes.length ?? 0) > 1;
-                  const showInstanceConfig =
-                    effectiveMode === 'independent' || placement.blockId === 'block.workspace-banner';
-                  return (
-                    <div key={placement.instanceId} className="rounded-md border border-zinc-200/80 p-2.5 space-y-2 dark:border-zinc-800">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <div className="flex items-center gap-0.5">
-                          <button
-                            type="button"
-                            aria-label="Переместить блок вверх"
-                            disabled={index === 0}
-                            onClick={() => updateTargetBlocks((curr) => {
-                              const next = [...curr];
-                              [next[index - 1], next[index]] = [next[index], next[index - 1]];
-                              return next;
-                            })}
-                            className="rounded p-1 text-zinc-500 hover:bg-zinc-100 disabled:opacity-30 dark:hover:bg-zinc-800"
-                          >
-                            <ArrowUp className="h-3 w-3" />
-                          </button>
-                          <button
-                            type="button"
-                            aria-label="Переместить блок вниз"
-                            disabled={index === activeTargetBlocks.length - 1}
-                            onClick={() => updateTargetBlocks((curr) => {
-                              const next = [...curr];
-                              [next[index], next[index + 1]] = [next[index + 1], next[index]];
-                              return next;
-                            })}
-                            className="rounded p-1 text-zinc-500 hover:bg-zinc-100 disabled:opacity-30 dark:hover:bg-zinc-800"
-                          >
-                            <ArrowDown className="h-3 w-3" />
-                          </button>
+          {/* CASE A: page.dashboard — Full Level 4 (Sections + Grid + Extra Modular Blocks) & Level 5 (12 Cards + Config Elements) */}
+          {selectedTargetPageId === 'page.dashboard' && (
+            <div className="space-y-4">
+              <div className="rounded-lg border border-zinc-200 bg-white/80 p-3 space-y-3 dark:border-zinc-800 dark:bg-zinc-950/40">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-xs font-semibold text-zinc-800 dark:text-zinc-200">
+                      Уровень 4–5 · Секции Дашборда и 12 карточек метрик (DashboardLayoutConfig)
+                    </h3>
+                    <p className="text-[11px] text-zinc-500">
+                      Редактируйте заголовки и геометрию 4 секций, их видимость, а также порядок, оформление, плотность и названия вложенных карточек.
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <label className="inline-flex items-center gap-1.5 text-[11px] text-zinc-600 dark:text-zinc-400">
+                      Отступ сетки:
+                      <select
+                        aria-label="Отступ сетки Дашборда"
+                        value={dashboardLayout.grid.gap}
+                        onChange={(e) => updateDashboardGrid({ gap: Number(e.target.value) })}
+                        className="h-7 rounded border border-zinc-200 bg-white px-1.5 text-[11px] dark:border-zinc-700 dark:bg-zinc-900"
+                      >
+                        {[1, 2, 3, 4, 5, 6].map((gap) => (
+                          <option key={gap} value={gap}>{gap}</option>
+                        ))}
+                      </select>
+                    </label>
+                    <label className="inline-flex items-center gap-1.5 text-[11px] text-zinc-600 dark:text-zinc-400">
+                      Строк сетки:
+                      <input
+                        type="number"
+                        aria-label="Строк сетки Дашборда"
+                        min={4}
+                        max={12}
+                        value={dashboardLayout.grid.rows}
+                        onChange={(e) =>
+                          updateDashboardGrid({
+                            rows: Math.max(4, Math.min(12, Math.round(Number(e.target.value) || 4))),
+                          })
+                        }
+                        className="h-7 w-14 rounded border border-zinc-200 bg-transparent px-1.5 text-[11px] dark:border-zinc-700"
+                      />
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setDashboardLayout(createDefaultDashboardLayout());
+                        setMessage('Сетка и карточки Дашборда сброшены в черновике.');
+                      }}
+                      className="inline-flex h-7 items-center gap-1 rounded border border-zinc-200 bg-white px-2 text-[11px] text-zinc-600 hover:bg-zinc-100 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-300"
+                    >
+                      <RotateCcw className="h-3 w-3" />
+                      Сбросить сетку
+                    </button>
+                  </div>
+                </div>
+
+                {!dashboardValidation.valid && (
+                  <div role="alert" className="rounded-lg border border-rose-300 bg-rose-50 px-3 py-2 text-xs text-rose-800 dark:border-rose-800 dark:bg-rose-950/40 dark:text-rose-200">
+                    {dashboardValidation.diagnostics.join('; ')}
+                  </div>
+                )}
+
+                <div className="space-y-3">
+                  {dashboardLayout.elements.map((section) => {
+                    const sectionCards = dashboardCards
+                      .filter((c) => c.sectionId === section.id)
+                      .sort((a, b) => a.order - b.order);
+                    const sectionVisible = isDashboardSectionVisible(section.id);
+
+                    return (
+                      <div key={section.id} className="rounded-lg border border-zinc-200/80 p-3 space-y-2.5 dark:border-zinc-800">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <SystemBadge
+                            reason={`Обязательная секция Дашборда (${section.id}): удаление и пересечение с другими секциями заблокированы контрактом REQUIRED_DASHBOARD_SECTION_IDS.`}
+                            label="SYSTEM · блок"
+                          />
+                          <input
+                            aria-label={`Заголовок секции Дашборда ${section.id}`}
+                            value={section.title ?? ''}
+                            maxLength={120}
+                            onChange={(e) => updateDashboardElement(section.id, { title: e.target.value })}
+                            placeholder={section.id}
+                            className="h-7 min-w-[160px] flex-1 rounded border border-zinc-200 bg-transparent px-2 text-xs font-semibold dark:border-zinc-700"
+                          />
+                          <label className="inline-flex items-center gap-1 text-[11px] text-zinc-600 dark:text-zinc-400">
+                            Ряд:
+                            <input
+                              type="number"
+                              aria-label={`Ряд секции ${section.id}`}
+                              min={1}
+                              max={dashboardLayout.grid.rows}
+                              value={section.row}
+                              onChange={(e) => updateDashboardElement(section.id, { row: Math.max(1, Math.round(Number(e.target.value) || 1)) })}
+                              className="h-7 w-12 rounded border border-zinc-200 bg-transparent px-1.5 text-[11px] dark:border-zinc-700"
+                            />
+                          </label>
+                          <label className="inline-flex items-center gap-1 text-[11px] text-zinc-600 dark:text-zinc-400">
+                            Кол:
+                            <input
+                              type="number"
+                              aria-label={`Колонка секции ${section.id}`}
+                              min={1}
+                              max={dashboardLayout.grid.columns}
+                              value={section.column}
+                              onChange={(e) => updateDashboardElement(section.id, { column: Math.max(1, Math.round(Number(e.target.value) || 1)) })}
+                              className="h-7 w-12 rounded border border-zinc-200 bg-transparent px-1.5 text-[11px] dark:border-zinc-700"
+                            />
+                          </label>
+                          <label className="inline-flex items-center gap-1 text-[11px] text-zinc-600 dark:text-zinc-400">
+                            Шир:
+                            <input
+                              type="number"
+                              aria-label={`Ширина колонок секции ${section.id}`}
+                              min={1}
+                              max={dashboardLayout.grid.columns}
+                              value={section.columnSpan}
+                              onChange={(e) => updateDashboardElement(section.id, { columnSpan: Math.max(1, Math.round(Number(e.target.value) || 1)) })}
+                              className="h-7 w-12 rounded border border-zinc-200 bg-transparent px-1.5 text-[11px] dark:border-zinc-700"
+                            />
+                          </label>
+                          <label className="inline-flex items-center gap-1 text-[11px] text-zinc-600 dark:text-zinc-400">
+                            <input
+                              type="checkbox"
+                              checked={sectionVisible}
+                              onChange={(e) => toggleDashboardSectionVisibility(section.id, e.target.checked)}
+                              className="h-3.5 w-3.5 accent-blue-600"
+                            />
+                            Видим
+                          </label>
                         </div>
-                        <input
-                          aria-label={`Заголовок блока ${placement.instanceId}`}
-                          value={placement.title ?? def?.title ?? placement.blockId}
-                          maxLength={100}
-                          onChange={(e) => updateTargetBlocks((curr) =>
-                            curr.map((b) => (b.instanceId === placement.instanceId ? { ...b, title: e.target.value } : b)),
+
+                        {/* Level 5: Child Elements (Cards or Issue Controls) */}
+                        {sectionCards.length > 0 ? (
+                          <div className="space-y-1.5 border-l-2 border-zinc-200 pl-3 dark:border-zinc-800">
+                            <div className="flex flex-wrap items-center gap-2 text-[10px] text-zinc-500">
+                              <span className="font-medium">Уровень 5 · Карточки-элементы блока ({sectionCards.length}):</span>
+                              <SystemBadge
+                                reason={`Карточки привязаны к телеметрии секции ${section.id}: перенос между секциями и удаление заблокированы; разрешены порядок внутри секции, название, вид и плотность.`}
+                                label="SYSTEM · секция и удаление"
+                              />
+                            </div>
+                            {sectionCards.map((card, cardIdx) => (
+                              <div
+                                key={card.id}
+                                className="flex flex-wrap items-center gap-1.5 rounded border border-zinc-200/70 bg-zinc-50/70 px-2 py-1.5 text-[11px] dark:border-zinc-800 dark:bg-zinc-900/40"
+                              >
+                                <button
+                                  type="button"
+                                  aria-label={`Переместить карточку ${card.title} вверх`}
+                                  disabled={cardIdx === 0}
+                                  onClick={() => moveDashboardCardWithinSection(card.sectionId, card.id, -1)}
+                                  className="rounded p-0.5 text-zinc-500 hover:bg-zinc-100 disabled:opacity-30 dark:hover:bg-zinc-800"
+                                >
+                                  <ArrowUp className="h-3 w-3" />
+                                </button>
+                                <button
+                                  type="button"
+                                  aria-label={`Переместить карточку ${card.title} вниз`}
+                                  disabled={cardIdx === sectionCards.length - 1}
+                                  onClick={() => moveDashboardCardWithinSection(card.sectionId, card.id, 1)}
+                                  className="rounded p-0.5 text-zinc-500 hover:bg-zinc-100 disabled:opacity-30 dark:hover:bg-zinc-800"
+                                >
+                                  <ArrowDown className="h-3 w-3" />
+                                </button>
+                                <code className="text-[10px] text-zinc-400">{card.id}</code>
+                                <input
+                                  aria-label={`Название карточки ${card.id}`}
+                                  value={card.title}
+                                  maxLength={80}
+                                  onChange={(e) => updateDashboardCard(card.id, { title: e.target.value })}
+                                  className="h-6 min-w-[130px] flex-1 rounded border border-zinc-200 bg-white px-1.5 text-[11px] dark:border-zinc-700 dark:bg-zinc-950"
+                                />
+                                <select
+                                  aria-label={`Оформление карточки ${card.id}`}
+                                  value={card.appearance ?? 'default'}
+                                  onChange={(e) =>
+                                    updateDashboardCard(card.id, {
+                                      appearance: e.target.value as DashboardCardLayout['appearance'],
+                                    })
+                                  }
+                                  className="h-6 rounded border border-zinc-200 bg-white px-1.5 text-[10px] dark:border-zinc-700 dark:bg-zinc-950"
+                                >
+                                  <option value="default">Оформление: стандарт</option>
+                                  <option value="muted">Оформление: спокойное</option>
+                                  <option value="accent">Оформление: акцент</option>
+                                </select>
+                                <select
+                                  aria-label={`Плотность карточки ${card.id}`}
+                                  value={card.density ?? 'normal'}
+                                  onChange={(e) =>
+                                    updateDashboardCard(card.id, {
+                                      density: e.target.value as DashboardCardLayout['density'],
+                                    })
+                                  }
+                                  className="h-6 rounded border border-zinc-200 bg-white px-1.5 text-[10px] dark:border-zinc-700 dark:bg-zinc-950"
+                                >
+                                  <option value="compact">Плотность: компактная</option>
+                                  <option value="normal">Плотность: обычная</option>
+                                  <option value="spacious">Плотность: просторная</option>
+                                </select>
+                              </div>
+                            ))}
+                          </div>
+                        ) : (
+                          <div className="space-y-1 border-l-2 border-zinc-200 pl-3 text-[11px] text-zinc-600 dark:border-zinc-800 dark:text-zinc-400">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="text-[10px] font-medium text-zinc-500">Уровень 5 · Элементы секции внимания:</span>
+                              <SystemBadge reason="Элементы диагностики связаны с runtime ошибками и журналом операций" />
+                            </div>
+                            {(PAGE_BLOCK_ELEMENTS_META['block.attention-issues'] ?? []).map((el) => (
+                              <div key={el.id} className="flex items-center gap-2 text-[10px]">
+                                <span>• {el.label}</span>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* CASE A2 & CASE B: Modular PageBlockPlacement list + Level 5 elements (custom.* and extra blocks on page.dashboard) */}
+          {isSelectedModularTarget && (
+            <div className="rounded-lg border border-zinc-200 bg-white/80 p-3 space-y-2.5 dark:border-zinc-800 dark:bg-zinc-950/40">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="text-xs font-semibold text-zinc-800 dark:text-zinc-200">
+                  {selectedTargetPageId === 'page.dashboard'
+                    ? `Дополнительные модульные блоки на Дашборде (${extraDashboardBlocks.length})`
+                    : `Уровень 4–5 · Модульные блоки и элементы страницы (${activeTargetBlocks.length})`}
+                </h3>
+                {selectedTargetPageId === 'page.dashboard' && layout.pageBlocks?.['page.dashboard'] && (
+                  <button
+                    type="button"
+                    onClick={() => updateTargetBlocks(() => createDefaultDashboardPageBlocks())}
+                    className="inline-flex h-7 items-center gap-1 rounded border border-zinc-200 bg-white px-2 text-[11px] text-zinc-600 hover:bg-zinc-100 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-300"
+                  >
+                    <RotateCcw className="h-3 w-3" />
+                    Сбросить блоки Дашборда
+                  </button>
+                )}
+              </div>
+              {(selectedTargetPageId === 'page.dashboard' ? extraDashboardBlocks : activeTargetBlocks).length === 0 ? (
+                <p className="text-xs text-zinc-500">
+                  {selectedTargetPageId === 'page.dashboard'
+                    ? 'Дополнительных модульных блоков пока не добавлено. Выберите блок выше и нажмите «Добавить».'
+                    : 'На выбранной странице пока нет блоков. Выберите блок из каталога выше и нажмите «Добавить».'}
+                </p>
+              ) : (
+                <div className="space-y-2">
+                  {(selectedTargetPageId === 'page.dashboard' ? extraDashboardBlocks : activeTargetBlocks).map((placement) => {
+                    const actualIndex = activeTargetBlocks.findIndex((b) => b.instanceId === placement.instanceId);
+                    const def = getPageBlockDefinition(placement.blockId);
+                    const configShape = placement.config ?? def?.defaultConfig ?? {};
+                    const effectiveMode = placement.instanceMode ?? def?.defaultInstanceMode ?? 'shared-data';
+                    const supportsMultipleModes = (def?.allowedInstanceModes.length ?? 0) > 1;
+                    const showInstanceConfig =
+                      effectiveMode === 'independent' || placement.blockId === 'block.workspace-banner';
+                    const innerElements = PAGE_BLOCK_ELEMENTS_META[placement.blockId] ?? [];
+
+                    return (
+                      <div key={placement.instanceId} className="rounded-md border border-zinc-200/80 p-2.5 space-y-2 dark:border-zinc-800">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <div className="flex items-center gap-0.5">
+                            <button
+                              type="button"
+                              aria-label="Переместить блок вверх"
+                              disabled={actualIndex <= 0}
+                              onClick={() => updateTargetBlocks((curr) => {
+                                const next = [...curr];
+                                [next[actualIndex - 1], next[actualIndex]] = [next[actualIndex], next[actualIndex - 1]];
+                                return next;
+                              })}
+                              className="rounded p-1 text-zinc-500 hover:bg-zinc-100 disabled:opacity-30 dark:hover:bg-zinc-800"
+                            >
+                              <ArrowUp className="h-3 w-3" />
+                            </button>
+                            <button
+                              type="button"
+                              aria-label="Переместить блок вниз"
+                              disabled={actualIndex < 0 || actualIndex >= activeTargetBlocks.length - 1}
+                              onClick={() => updateTargetBlocks((curr) => {
+                                const next = [...curr];
+                                [next[actualIndex], next[actualIndex + 1]] = [next[actualIndex + 1], next[actualIndex]];
+                                return next;
+                              })}
+                              className="rounded p-1 text-zinc-500 hover:bg-zinc-100 disabled:opacity-30 dark:hover:bg-zinc-800"
+                            >
+                              <ArrowDown className="h-3 w-3" />
+                            </button>
+                          </div>
+                          <input
+                            aria-label={`Заголовок блока ${placement.instanceId}`}
+                            value={placement.title ?? def?.title ?? placement.blockId}
+                            maxLength={100}
+                            onChange={(e) => updateTargetBlocks((curr) =>
+                              curr.map((b) => (b.instanceId === placement.instanceId ? { ...b, title: e.target.value } : b)),
+                            )}
+                            className="h-7 min-w-[150px] flex-1 rounded border border-zinc-200 bg-transparent px-2 text-xs dark:border-zinc-700"
+                          />
+                          {supportsMultipleModes ? (
+                            <select
+                              aria-label={`Режим экземпляра ${placement.instanceId}`}
+                              value={effectiveMode}
+                              onChange={(e) => {
+                                const nextMode = e.target.value as PageBlockInstanceMode;
+                                updateTargetBlocks((curr) =>
+                                  curr.map((b) =>
+                                    b.instanceId === placement.instanceId
+                                      ? {
+                                          ...b,
+                                          instanceMode: nextMode,
+                                          ...(nextMode === 'independent' && !b.config && def?.defaultConfig
+                                            ? { config: { ...def.defaultConfig } }
+                                            : {}),
+                                        }
+                                      : b,
+                                  ),
+                                );
+                              }}
+                              className="h-7 rounded border border-zinc-200 bg-white px-1.5 text-[11px] dark:border-zinc-700 dark:bg-zinc-900"
+                            >
+                              {def!.allowedInstanceModes.map((mode) => (
+                                <option key={mode} value={mode}>{mode}</option>
+                              ))}
+                            </select>
+                          ) : (
+                            <span className="rounded bg-zinc-100 px-1.5 py-0.5 text-[10px] text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300">
+                              {effectiveMode}
+                            </span>
                           )}
-                          className="h-7 min-w-[150px] flex-1 rounded border border-zinc-200 bg-transparent px-2 text-xs dark:border-zinc-700"
-                        />
-                        {supportsMultipleModes ? (
                           <select
-                            aria-label={`Режим экземпляра ${placement.instanceId}`}
-                            value={effectiveMode}
-                            onChange={(e) => {
-                              const nextMode = e.target.value as PageBlockInstanceMode;
-                              updateTargetBlocks((curr) =>
-                                curr.map((b) =>
-                                  b.instanceId === placement.instanceId
-                                    ? {
-                                        ...b,
-                                        instanceMode: nextMode,
-                                        ...(nextMode === 'independent' && !b.config && def?.defaultConfig
-                                          ? { config: { ...def.defaultConfig } }
-                                          : {}),
-                                      }
-                                    : b,
-                                ),
-                              );
-                            }}
+                            aria-label={`Ширина блока ${placement.instanceId}`}
+                            value={placement.span ?? def?.defaultSpan ?? 2}
+                            onChange={(e) => updateTargetBlocks((curr) =>
+                              curr.map((b) => (b.instanceId === placement.instanceId ? { ...b, span: Number(e.target.value) as 1 | 2 | 3 } : b)),
+                            )}
                             className="h-7 rounded border border-zinc-200 bg-white px-1.5 text-[11px] dark:border-zinc-700 dark:bg-zinc-900"
                           >
-                            {def!.allowedInstanceModes.map((mode) => (
-                              <option key={mode} value={mode}>{mode}</option>
-                            ))}
+                            <option value={1}>Ширина: 1/3</option>
+                            <option value={2}>Ширина: 2/3</option>
+                            <option value={3}>Ширина: 3/3</option>
                           </select>
-                        ) : (
-                          <span className="rounded bg-zinc-100 px-1.5 py-0.5 text-[10px] text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300">
-                            {effectiveMode}
-                          </span>
-                        )}
-                        <select
-                          aria-label={`Ширина блока ${placement.instanceId}`}
-                          value={placement.span ?? def?.defaultSpan ?? 2}
-                          onChange={(e) => updateTargetBlocks((curr) =>
-                            curr.map((b) => (b.instanceId === placement.instanceId ? { ...b, span: Number(e.target.value) as 1 | 2 | 3 } : b)),
-                          )}
-                          className="h-7 rounded border border-zinc-200 bg-white px-1.5 text-[11px] dark:border-zinc-700 dark:bg-zinc-900"
-                        >
-                          <option value={1}>Ширина: 1/3</option>
-                          <option value={2}>Ширина: 2/3</option>
-                          <option value={3}>Ширина: 3/3</option>
-                        </select>
-                        <label className="inline-flex items-center gap-1 text-[11px] text-zinc-600 dark:text-zinc-400">
-                          <input
-                            type="checkbox"
-                            checked={placement.visible}
-                            onChange={(e) => updateTargetBlocks((curr) =>
-                              curr.map((b) => (b.instanceId === placement.instanceId ? { ...b, visible: e.target.checked } : b)),
-                            )}
-                          />
-                          Видим
-                        </label>
-                        <button
-                          type="button"
-                          onClick={() => updateTargetBlocks((curr) => curr.filter((b) => b.instanceId !== placement.instanceId))}
-                          title="Удалить блок со страницы"
-                          aria-label={`Удалить блок ${placement.title ?? def?.title ?? placement.blockId}`}
-                          className="rounded p-1 text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/30"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </button>
-                      </div>
+                          <label className="inline-flex items-center gap-1 text-[11px] text-zinc-600 dark:text-zinc-400">
+                            <input
+                              type="checkbox"
+                              checked={placement.visible}
+                              onChange={(e) => updateTargetBlocks((curr) =>
+                                curr.map((b) => (b.instanceId === placement.instanceId ? { ...b, visible: e.target.checked } : b)),
+                              )}
+                            />
+                            Видим
+                          </label>
+                          <button
+                            type="button"
+                            onClick={() => updateTargetBlocks((curr) => curr.filter((b) => b.instanceId !== placement.instanceId))}
+                            title="Удалить блок со страницы"
+                            aria-label={`Удалить блок ${placement.title ?? def?.title ?? placement.blockId}`}
+                            className="rounded p-1 text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/30"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
 
-                      {showInstanceConfig && (
-                        <div className="flex flex-wrap items-center gap-2 pt-1.5 border-t border-zinc-200/60 dark:border-zinc-800">
-                          {'heading' in configShape && (
-                            <input
-                              aria-label="Заголовок экземпляра"
-                              value={String(placement.config?.heading ?? def?.defaultConfig?.heading ?? '')}
-                              maxLength={120}
-                              onChange={(e) => updateTargetBlocks((curr) =>
-                                curr.map((b) => (b.instanceId === placement.instanceId
-                                  ? { ...b, config: { ...(b.config ?? {}), heading: e.target.value } }
-                                  : b)),
-                              )}
-                              placeholder="Заголовок экземпляра"
-                              className="h-7 min-w-[160px] flex-1 rounded border border-zinc-200 bg-transparent px-2 text-[11px] dark:border-zinc-700"
+                        {showInstanceConfig && (
+                          <div className="flex flex-wrap items-center gap-2 pt-1.5 border-t border-zinc-200/60 dark:border-zinc-800">
+                            {'heading' in configShape && (
+                              <input
+                                aria-label="Заголовок экземпляра"
+                                value={String(placement.config?.heading ?? def?.defaultConfig?.heading ?? '')}
+                                maxLength={120}
+                                onChange={(e) => updateTargetBlocks((curr) =>
+                                  curr.map((b) => (b.instanceId === placement.instanceId
+                                    ? { ...b, config: { ...(b.config ?? {}), heading: e.target.value } }
+                                    : b)),
+                                )}
+                                placeholder="Заголовок экземпляра"
+                                className="h-7 min-w-[160px] flex-1 rounded border border-zinc-200 bg-transparent px-2 text-[11px] dark:border-zinc-700"
+                              />
+                            )}
+                            {'body' in configShape && (
+                              <input
+                                aria-label="Текст памятки экземпляра"
+                                value={String(placement.config?.body ?? def?.defaultConfig?.body ?? '')}
+                                maxLength={500}
+                                onChange={(e) => updateTargetBlocks((curr) =>
+                                  curr.map((b) => (b.instanceId === placement.instanceId
+                                    ? { ...b, config: { ...(b.config ?? {}), body: e.target.value } }
+                                    : b)),
+                                )}
+                                placeholder="Текст памятки экземпляра"
+                                className="h-7 min-w-[200px] flex-1 rounded border border-zinc-200 bg-transparent px-2 text-[11px] dark:border-zinc-700"
+                              />
+                            )}
+                            {'limit' in configShape && (
+                              <label className="inline-flex items-center gap-1.5 text-[11px] text-zinc-600 dark:text-zinc-400">
+                                Лимит:
+                                <input
+                                  type="number"
+                                  min={1}
+                                  max={20}
+                                  value={Number(placement.config?.limit ?? def?.defaultConfig?.limit ?? 5)}
+                                  onChange={(e) => updateTargetBlocks((curr) =>
+                                    curr.map((b) => (b.instanceId === placement.instanceId
+                                      ? { ...b, config: { ...(b.config ?? {}), limit: clampBlockLimit(Number(e.target.value)) } }
+                                      : b)),
+                                  )}
+                                  className="h-7 w-16 rounded border border-zinc-200 bg-transparent px-2 text-[11px] dark:border-zinc-700"
+                                />
+                              </label>
+                            )}
+                            {'onlyErrors' in configShape && (
+                              <label className="inline-flex items-center gap-1.5 text-[11px] text-zinc-600 dark:text-zinc-400">
+                                <input
+                                  type="checkbox"
+                                  checked={Boolean(placement.config?.onlyErrors ?? def?.defaultConfig?.onlyErrors ?? false)}
+                                  onChange={(e) => updateTargetBlocks((curr) =>
+                                    curr.map((b) => (b.instanceId === placement.instanceId
+                                      ? { ...b, config: { ...(b.config ?? {}), onlyErrors: e.target.checked } }
+                                      : b)),
+                                  )}
+                                  className="h-3.5 w-3.5 accent-blue-600"
+                                />
+                                Только ошибки
+                              </label>
+                            )}
+                            {'showCompleted' in configShape && (
+                              <label className="inline-flex items-center gap-1.5 text-[11px] text-zinc-600 dark:text-zinc-400">
+                                <input
+                                  type="checkbox"
+                                  checked={Boolean(placement.config?.showCompleted ?? def?.defaultConfig?.showCompleted ?? false)}
+                                  onChange={(e) => updateTargetBlocks((curr) =>
+                                    curr.map((b) => (b.instanceId === placement.instanceId
+                                      ? { ...b, config: { ...(b.config ?? {}), showCompleted: e.target.checked } }
+                                      : b)),
+                                  )}
+                                  className="h-3.5 w-3.5 accent-blue-600"
+                                />
+                                Показывать выполненные
+                              </label>
+                            )}
+                          </div>
+                        )}
+
+                        {innerElements.length > 0 && (
+                          <div className="space-y-1 border-l-2 border-zinc-200 pl-2.5 text-[10px] dark:border-zinc-800">
+                            <span className="font-medium text-zinc-500">Уровень 5 · Состав элементов блока:</span>
+                            <div className="flex flex-wrap gap-1.5">
+                              {innerElements.map((elem) => (
+                                <span
+                                  key={elem.id}
+                                  title={elem.systemReason || elem.allowedOperations.join(', ')}
+                                  className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 ${
+                                    elem.systemLocked
+                                      ? 'border-zinc-200 bg-zinc-50 text-zinc-700 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-300'
+                                      : 'border-blue-200 bg-blue-50/70 text-blue-700 dark:border-blue-800 dark:bg-blue-950/30 dark:text-blue-300'
+                                  }`}
+                                >
+                                  {elem.label}
+                                  {elem.systemLocked && <span className="font-semibold text-rose-600 dark:text-rose-400">SYSTEM</span>}
+                                </span>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* CASE C: Built-in non-modular pages (Level 4 Blocks & Level 5 Elements with SYSTEM locks + reasons) */}
+          {!isSelectedModularTarget && selectedBuiltinMeta && (
+            <div className="rounded-lg border border-zinc-200 bg-white/80 p-3 space-y-3 dark:border-zinc-800 dark:bg-zinc-950/40">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="text-xs font-semibold text-zinc-800 dark:text-zinc-200">
+                  Уровень 4–5 · Внутренние блоки и элементы страницы «{selectedBuiltinMeta.title}» ({selectedBuiltinMeta.blocks.length})
+                </h3>
+                {selectedTargetPageId === 'page.workstation' && (
+                  <span className="text-[11px] text-zinc-500">
+                    Активный инспектор в store: {chatVisibility.showRightInspector ? 'Видим' : 'Скрыт'}
+                  </span>
+                )}
+              </div>
+
+              {selectedBuiltinMeta.blocks.length === 0 ? (
+                <p className="text-xs text-zinc-500">Для этой страницы не зарегистрированы отдельные внутренние блоки.</p>
+              ) : (
+                <div className="space-y-2.5">
+                  {selectedBuiltinMeta.blocks.map((block) => (
+                    <div key={block.id} className="rounded-md border border-zinc-200/80 p-2.5 space-y-2 dark:border-zinc-800">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="text-xs font-semibold text-zinc-800 dark:text-zinc-200">{block.title}</span>
+                          {block.systemLocked && (
+                            <SystemBadge
+                              reason={block.systemReason || 'Блок привязан к логике страницы'}
+                              label="SYSTEM · блок"
                             />
                           )}
-                          {'body' in configShape && (
-                            <input
-                              aria-label="Текст памятки экземпляра"
-                              value={String(placement.config?.body ?? def?.defaultConfig?.body ?? '')}
-                              maxLength={500}
-                              onChange={(e) => updateTargetBlocks((curr) =>
-                                curr.map((b) => (b.instanceId === placement.instanceId
-                                  ? { ...b, config: { ...(b.config ?? {}), body: e.target.value } }
-                                  : b)),
-                              )}
-                              placeholder="Текст памятки экземпляра"
-                              className="h-7 min-w-[200px] flex-1 rounded border border-zinc-200 bg-transparent px-2 text-[11px] dark:border-zinc-700"
-                            />
-                          )}
-                          {'limit' in configShape && (
-                            <label className="inline-flex items-center gap-1.5 text-[11px] text-zinc-600 dark:text-zinc-400">
-                              Лимит:
-                              <input
-                                type="number"
-                                min={1}
-                                max={20}
-                                value={Number(placement.config?.limit ?? def?.defaultConfig?.limit ?? 5)}
-                                onChange={(e) => updateTargetBlocks((curr) =>
-                                  curr.map((b) => (b.instanceId === placement.instanceId
-                                    ? { ...b, config: { ...(b.config ?? {}), limit: clampBlockLimit(Number(e.target.value)) } }
-                                    : b)),
+                        </div>
+                        <span className="text-[10px] text-zinc-500">
+                          Разрешено: {block.allowedOperations.join(', ')}
+                        </span>
+                      </div>
+                      {block.systemReason && (
+                        <p className="text-[11px] text-zinc-600 dark:text-zinc-400">{block.systemReason}</p>
+                      )}
+                      {block.elements.length > 0 && (
+                        <div className="space-y-1 border-l-2 border-zinc-200 pl-3 dark:border-zinc-800">
+                          <div className="text-[10px] font-medium text-zinc-500">
+                            Уровень 5 · Элементы блока ({block.elements.length}):
+                          </div>
+                          <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+                            {block.elements.map((elem) => (
+                              <div
+                                key={elem.id}
+                                className="flex items-start justify-between gap-2 rounded border border-zinc-200/70 bg-zinc-50/70 px-2 py-1 text-[11px] dark:border-zinc-800 dark:bg-zinc-900/40"
+                              >
+                                <div className="min-w-0">
+                                  <div className="font-medium text-zinc-800 dark:text-zinc-200">{elem.label}</div>
+                                  {elem.systemReason && (
+                                    <div className="text-[10px] text-zinc-500 dark:text-zinc-400">{elem.systemReason}</div>
+                                  )}
+                                </div>
+                                {elem.systemLocked && (
+                                  <SystemBadge reason={elem.systemReason || 'Системный элемент'} />
                                 )}
-                                className="h-7 w-16 rounded border border-zinc-200 bg-transparent px-2 text-[11px] dark:border-zinc-700"
-                              />
-                            </label>
-                          )}
-                          {'onlyErrors' in configShape && (
-                            <label className="inline-flex items-center gap-1.5 text-[11px] text-zinc-600 dark:text-zinc-400">
-                              <input
-                                type="checkbox"
-                                checked={Boolean(placement.config?.onlyErrors ?? def?.defaultConfig?.onlyErrors ?? false)}
-                                onChange={(e) => updateTargetBlocks((curr) =>
-                                  curr.map((b) => (b.instanceId === placement.instanceId
-                                    ? { ...b, config: { ...(b.config ?? {}), onlyErrors: e.target.checked } }
-                                    : b)),
-                                )}
-                                className="h-3.5 w-3.5 accent-blue-600"
-                              />
-                              Только ошибки
-                            </label>
-                          )}
-                          {'showCompleted' in configShape && (
-                            <label className="inline-flex items-center gap-1.5 text-[11px] text-zinc-600 dark:text-zinc-400">
-                              <input
-                                type="checkbox"
-                                checked={Boolean(placement.config?.showCompleted ?? def?.defaultConfig?.showCompleted ?? false)}
-                                onChange={(e) => updateTargetBlocks((curr) =>
-                                  curr.map((b) => (b.instanceId === placement.instanceId
-                                    ? { ...b, config: { ...(b.config ?? {}), showCompleted: e.target.checked } }
-                                    : b)),
-                                )}
-                                className="h-3.5 w-3.5 accent-blue-600"
-                              />
-                              Показывать выполненные
-                            </label>
-                          )}
+                              </div>
+                            ))}
+                          </div>
                         </div>
                       )}
                     </div>
-                  );
-                })}
-              </div>
-            )}
-          </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
         </div>
       )}
 
@@ -1571,6 +2324,7 @@ export const TemporaryNavigationEditor: React.FC = () => {
           ) : (
             historyEntries.map((entry) => {
               const nav = entry.config?.navigation;
+              const dash = entry.config?.layout;
               const groupsCount = Array.isArray(nav?.groups) ? nav.groups.length : 0;
               const customPagesCount = Array.isArray(nav?.groups)
                 ? nav.groups.reduce(
@@ -1578,6 +2332,8 @@ export const TemporaryNavigationEditor: React.FC = () => {
                     0,
                   )
                 : 0;
+              const dashSectionsCount = Array.isArray(dash?.elements) ? dash.elements.length : 0;
+              const dashCardsCount = Array.isArray(dash?.cards) ? dash.cards.length : 0;
               return (
                 <div key={entry.revision} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-zinc-200 bg-white/80 px-3 py-2 text-xs dark:border-zinc-800 dark:bg-zinc-950/40">
                   <div className="flex flex-wrap items-center gap-2">
@@ -1587,13 +2343,10 @@ export const TemporaryNavigationEditor: React.FC = () => {
                         Текущая
                       </span>
                     )}
-                    {nav ? (
-                      <span className="text-[11px] text-zinc-500">
-                        Разделов: {groupsCount} · Своих страниц: {customPagesCount}
-                      </span>
-                    ) : (
-                      <span className="text-[11px] text-zinc-500">Конфигурация без макета меню</span>
-                    )}
+                    <span className="text-[11px] text-zinc-500">
+                      {nav ? `Разделов: ${groupsCount} · Своих страниц: ${customPagesCount}` : 'Без макета меню'}
+                      {dash ? ` · Дашборд: ${dashSectionsCount} секц. / ${dashCardsCount} карт.` : ''}
+                    </span>
                     {entry.createdAt && (
                       <span className="text-[11px] text-zinc-500">{new Date(entry.createdAt).toLocaleString('ru-RU')}</span>
                     )}
@@ -1616,7 +2369,7 @@ export const TemporaryNavigationEditor: React.FC = () => {
 
       <div className="flex flex-wrap items-center justify-between gap-2 border-t border-zinc-200 pt-3 dark:border-zinc-800">
         <p className="max-w-2xl text-[11px] text-zinc-500">
-          Сначала проверяется черновик, затем после подтверждения создаётся новая ревизия. Черновик отдельно не сохраняется.
+          Сначала проверяются контракты всех 5 уровней, затем после подтверждения создаётся новая ревизия. Черновик отдельно не сохраняется.
         </p>
         <div className="flex items-center gap-2">
           <button
@@ -1630,7 +2383,7 @@ export const TemporaryNavigationEditor: React.FC = () => {
           <button
             type="button"
             onClick={() => void saveLayout()}
-            disabled={!layout || loading || saving}
+            disabled={!layout || loading || saving || !dashboardValidation.valid}
             className="inline-flex h-9 items-center justify-center gap-2 rounded-lg bg-blue-600 px-4 text-xs font-medium text-white transition-colors hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
           >
             <Save className="h-3.5 w-3.5" />

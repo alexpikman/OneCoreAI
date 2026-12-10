@@ -14,8 +14,14 @@ export const contextUiPages: BuiltinReactPageRegistration[] = [
     match: ({ tab }) => tab === 'projects',
     render: ({ hostProps }) => (
       <ProjectsPage
-        planModalOpen={Boolean(hostProps?.projectPlanModalOpen)}
-        onClosePlanModal={typeof hostProps?.onCloseProjectPlanModal === 'function' ? (hostProps.onCloseProjectPlanModal as () => void) : () => {}}
+        planModalOpen={Boolean(hostProps?.planModalOpen ?? hostProps?.projectPlanModalOpen)}
+        onClosePlanModal={
+          typeof hostProps?.onClosePlanModal === 'function'
+            ? (hostProps.onClosePlanModal as () => void)
+            : typeof hostProps?.onCloseProjectPlanModal === 'function'
+              ? (hostProps.onCloseProjectPlanModal as () => void)
+              : () => {}
+        }
       />
     ),
   },

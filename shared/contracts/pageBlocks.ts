@@ -255,7 +255,7 @@ export function createDefaultDashboardPageBlocks(): PageBlockPlacement[] {
   ];
 }
 
-const PROTECTED_TARGET_PAGES = new Set([
+export const PROTECTED_TARGET_PAGES: ReadonlySet<string> = new Set([
   'page.workstation',
   'page.system',
   'page.projects',
@@ -263,6 +263,10 @@ const PROTECTED_TARGET_PAGES = new Set([
   'page.processes',
   'page.project-history',
 ]);
+
+export function isModularBlockTargetPage(pageId: string): boolean {
+  return pageId === 'page.dashboard' || pageId.startsWith('custom.');
+}
 
 export function validatePageBlockPlacement(options: {
   blockId: string;
@@ -285,7 +289,14 @@ export function validatePageBlockPlacement(options: {
 
   if (PROTECTED_TARGET_PAGES.has(options.targetPageId) && (!def.allowedPageIds || !def.allowedPageIds.includes(options.targetPageId))) {
     reasons.push(
-      `Целевая страница "${options.targetPageId}" имеет защищённый составной контракт и не принимает произвольные внешние блоки.`,
+      `Целевая страница "${options.targetPageId}" имеет защищённый составной контракт (SYSTEM) и не принимает внешние блоки.`,
+    );
+    return { allowed: false, code: 'protected-target-page', reasons };
+  }
+
+  if (!isModularBlockTargetPage(options.targetPageId) && (!def.allowedPageIds || !def.allowedPageIds.includes(options.targetPageId))) {
+    reasons.push(
+      `Страница "${options.targetPageId}" имеет фиксированную встроенную разметку (SYSTEM) и не содержит слота PageBlockGrid в runtime.`,
     );
     return { allowed: false, code: 'protected-target-page', reasons };
   }

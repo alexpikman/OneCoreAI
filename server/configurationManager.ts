@@ -4,6 +4,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { ensureOneCoreDirs, getDesignerConfigurationsDir } from './paths';
 import { migrateNavigationLayout, validateNavigationLayout } from '../shared/contracts/navigationLayout';
 import { validateAppearanceTokens } from '../shared/contracts/appearanceTokens';
+import { validateDashboardLayout } from '../shared/contracts/dashboardLayout';
 import {
   analyzeConfigurationDraft,
   createConfigurationDocument,
@@ -104,12 +105,20 @@ function readDocument(filePath: string, expectedScope: ConfigurationScope): Conf
         document.config.navigation,
       ) as ConfigurationDocument['config']['navigation'];
     }
-    assertDesignerConfigurationValid(document.config);
+    assertDesignerConfigurationValid(document.config, expectedScope);
   }
   return document;
 }
 
-function assertDesignerConfigurationValid(config: ConfigurationDocument['config']): void {
+function isDashboardLayoutPayload(value: unknown): boolean {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  return 'schemaVersion' in value || 'grid' in value || 'elements' in value || 'cards' in value;
+}
+
+function assertDesignerConfigurationValid(
+  config: ConfigurationDocument['config'],
+  scope: ConfigurationScope,
+): void {
   if (config.navigation !== undefined) {
     const validation = validateNavigationLayout(config.navigation);
     if (!validation.valid) {
@@ -120,6 +129,12 @@ function assertDesignerConfigurationValid(config: ConfigurationDocument['config'
     const validation = validateAppearanceTokens(config.appearance);
     if (!validation.valid) {
       throw new Error(`Настройки оформления некорректны: ${validation.diagnostics.join('; ')}`);
+    }
+  }
+  if (config.layout !== undefined && (scope.type === 'global' || isDashboardLayoutPayload(config.layout))) {
+    const validation = validateDashboardLayout(config.layout);
+    if (!validation.valid) {
+      throw new Error(`Макет дашборда некорректен: ${validation.diagnostics.join('; ')}`);
     }
   }
 }
@@ -179,7 +194,7 @@ export async function applyConfigurationDraft(
   if (!analysis.canApply) {
     throw new Error(`Применение заблокировано: ${analysis.diagnostics.map((item) => item.message).join('; ')}`);
   }
-  if (draft.scope.type !== 'module') assertDesignerConfigurationValid(draft.config);
+  if (draft.scope.type !== 'module') assertDesignerConfigurationValid(draft.config, draft.scope);
 
   const key = scopeKey(draft.scope);
   return withScopeLock(key, async () => {
@@ -255,7 +270,7 @@ export async function restoreConfigurationRevision(
 
     const target = readDocument(path.join(paths.history, `${targetRevision}.json`), scope);
     if (!target) throw new Error(`Ревизия ${targetRevision} не найдена`);
-    if (scope.type !== 'module') assertDesignerConfigurationValid(target.config);
+    if (scope.type !== 'module') assertDesignerConfigurationValid(target.config, scope);
 
     const restored = createConfigurationDocument(
       scope,

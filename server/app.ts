@@ -2749,8 +2749,17 @@ export function createApiApp(
         res.status(400).json({ ok: false, code: 'invalid_item_id', error: 'Требуется корректный itemId' });
         return;
       }
+      if (itemId.trim() === 'chat') {
+        res.status(403).json({
+          ok: false,
+          code: 'protected_page',
+          error: 'Пункт «Чат» (page.workstation) имеет статус SYSTEM и закреплён в слоте chat-group.',
+          protectedReason: 'Составная рабочая область (CenterAgentPane + RightInspectorPane) закреплена в слоте chat-group.',
+        });
+        return;
+      }
       if (typeof targetGroupId !== 'string' || !targetGroupId.trim() || targetGroupId === 'chat-group') {
-        res.status(400).json({ ok: false, code: 'invalid_target_group', error: 'Целевая группа недопустима' });
+        res.status(400).json({ ok: false, code: 'invalid_target_group', error: 'Целевая группа недопустима: слот chat-group защищён (SYSTEM)' });
         return;
       }
       if (targetSubsectionIdRaw !== undefined && targetSubsectionIdRaw !== null && typeof targetSubsectionIdRaw !== 'string') {

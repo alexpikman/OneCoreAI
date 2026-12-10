@@ -166,21 +166,32 @@ export const DashboardPage: React.FC = () => {
   const { pageBlocks } = useDesignerNavigationLayout();
 
   useEffect(() => {
-    const controller = new AbortController();
-    void apiFetch('/api/designer/configuration?scope=global', { signal: controller.signal })
-      .then(async (response) => {
-        if (!response.ok) return null;
-        const payload = await response.json() as {
-          configuration?: { config?: { layout?: DashboardLayoutConfig } } | null;
-        };
-        const saved = payload.configuration?.config?.layout;
-        if (saved && validateDashboardLayout(saved).valid) {
-          setDashboardLayout(saved);
-        }
-        return null;
-      })
-      .catch(() => undefined);
-    return () => controller.abort();
+    let active = true;
+    const loadDashboardLayout = () => {
+      void apiFetch('/api/designer/configuration?scope=global')
+        .then(async (response) => {
+          if (!active || !response.ok) return null;
+          const payload = await response.json() as {
+            configuration?: { config?: { layout?: DashboardLayoutConfig } } | null;
+          };
+          const saved = payload.configuration?.config?.layout;
+          if (active && saved && validateDashboardLayout(saved).valid) {
+            setDashboardLayout(saved);
+          } else if (active && saved === undefined) {
+            setDashboardLayout(defaultDashboardLayout);
+          }
+          return null;
+        })
+        .catch(() => undefined);
+    };
+    loadDashboardLayout();
+    window.addEventListener('onecore:navigation-updated', loadDashboardLayout);
+    window.addEventListener('focus', loadDashboardLayout);
+    return () => {
+      active = false;
+      window.removeEventListener('onecore:navigation-updated', loadDashboardLayout);
+      window.removeEventListener('focus', loadDashboardLayout);
+    };
   }, []);
 
   const configuredDashboardBlocks = Array.isArray(pageBlocks['page.dashboard'])
