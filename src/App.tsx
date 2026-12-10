@@ -345,7 +345,7 @@ export default function App() {
   return (
     <DesignerNavigationProvider>
       <PageContextHeaderProvider>
-      <div
+        <div
         data-ui-style={uiStyle}
         className={cn('h-screen w-screen flex flex-col overflow-hidden', tokens.shellBg, theme === 'dark' && 'dark')}
       >
@@ -370,7 +370,7 @@ export default function App() {
         <DeleteWarningHost />
         <SideEffectApprovalHost />
         <NotificationHost />
-      </div>
+        </div>
       </PageContextHeaderProvider>
     </DesignerNavigationProvider>
   );
