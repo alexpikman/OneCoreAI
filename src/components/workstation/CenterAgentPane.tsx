@@ -1495,7 +1495,7 @@ export const CenterAgentPane: React.FC<CenterAgentPaneProps> = ({ onToggleInspec
                     aria-live="polite"
                   >
                     <img
-                      src="/assets/12-dots-scale-rotate.svg"
+                      src="/assets/blocks-shuffle-3.svg"
                       alt=""
                       aria-hidden="true"
                       className="h-4 w-4"
