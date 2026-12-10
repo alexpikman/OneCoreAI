@@ -158,12 +158,15 @@ export const StorageSettingsPage: React.FC = () => {
 
   return (
     <PageLayout>
-      <PageHeader>
-        <div className="min-w-0">
-          <h1 className="text-xl font-semibold text-zinc-900 dark:text-zinc-100">Хранение данных</h1>
+      <PageHeader
+        contextContent={
           <p className="mt-1 text-sm text-zinc-500 dark:text-zinc-400">
             Настройте расположение каждой папки данных OneCoreAI
           </p>
+        }
+      >
+        <div className="min-w-0">
+          <h1 className="text-xl font-semibold text-zinc-900 dark:text-zinc-100">Хранение данных</h1>
         </div>
       </PageHeader>
       <PageContent contentClassName="space-y-5 pb-6">
