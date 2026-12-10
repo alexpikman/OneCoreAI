@@ -3762,7 +3762,7 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
               const eventName = lines.find((line) => line.startsWith('event:'))?.slice(6).trim();
               const data = lines.filter((line) => line.startsWith('data:')).map((line) => line.slice(5).trimStart()).join('\n');
               if (!eventName || !data) return;
-              const payload = JSON.parse(data) as ProjectAgentResponse & { delta?: string };
+              const payload = JSON.parse(data) as ProjectAgentResponse & { delta?: string; reason?: 'next-round' | 'retry' };
               if (eventName === 'delta' && typeof payload.delta === 'string' && payload.delta) {
                 assistantText += payload.delta;
                 appendAssistantDelta(payload.delta);
