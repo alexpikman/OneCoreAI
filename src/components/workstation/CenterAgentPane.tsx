@@ -1494,11 +1494,12 @@ export const CenterAgentPane: React.FC<CenterAgentPaneProps> = ({ onToggleInspec
                     role="status"
                     aria-live="polite"
                   >
-                    <span className="inline-flex items-center gap-1" aria-hidden="true">
-                      <span className="h-1 w-1 rounded-full bg-current animate-bounce" />
-                      <span className="h-1 w-1 rounded-full bg-current animate-bounce [animation-delay:120ms]" />
-                      <span className="h-1 w-1 rounded-full bg-current animate-bounce [animation-delay:240ms]" />
-                    </span>
+                    <img
+                      src="/assets/12-dots-scale-rotate.svg"
+                      alt=""
+                      aria-hidden="true"
+                      className="h-4 w-4"
+                    />
                     {activityLabel}
                   </div>
                 )}
