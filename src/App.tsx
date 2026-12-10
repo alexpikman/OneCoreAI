@@ -8,7 +8,7 @@ import { PageContextHeaderProvider, PageContextSidebar } from './components/layo
 import { StartupScreen } from './components/layout/StartupScreen';
 import { ModelHubView } from './components/models/ModelHubView';
 import { OfflineIndicator } from './components/pwa/OfflineIndicator';
-import { GodProWarningModal } from './components/agent/GodProWarningModal';
+import { ProfiWarningModal } from './components/agent/ProfiWarningModal';
 import { ContextBudgetModal } from './components/workstation/ContextBudgetModal';
 import { ModelSwitcherModal } from './components/workstation/ModelSwitcherModal';
 import { AgentTeamPage } from './pages/ai-resources/AgentTeamPage';
@@ -366,7 +366,7 @@ export default function App() {
           <OfflineIndicator />
           <ModelSwitcherModal />
           <ContextBudgetModal />
-          <GodProWarningModal />
+          <ProfiWarningModal />
           <DeleteWarningHost />
           <SideEffectApprovalHost />
           <NotificationHost />
