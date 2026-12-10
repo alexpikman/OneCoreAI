@@ -5533,7 +5533,7 @@ export function createApiApp(
         messages,
         signal: requestSignal,
         onContentDelta: streamResponse ? (delta) => sendStreamEvent('delta', { delta }) : undefined,
-        onContentReset: streamResponse ? () => sendStreamEvent('reset', {}) : undefined,
+        onContentReset: streamResponse ? (reason) => sendStreamEvent('reset', { reason }) : undefined,
         onToolCall: (name, status, summary, trace, durationMs, meta) => {
           recordAgentEvent({
             category: 'tool',

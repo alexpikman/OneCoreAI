@@ -3356,7 +3356,7 @@ export async function executeGeneralAgentTask(input: {
     meta?: { diagnostic?: DiagnosticError },
   ) => void;
   onContentDelta?: (delta: string) => void;
-  onContentReset?: () => void;
+  onContentReset?: (reason: 'next-round' | 'retry') => void;
   runTeamExecution?: (objective: string) => Promise<TeamExecutionResult>;
 }): Promise<{
   content: string;
@@ -3957,7 +3957,7 @@ export async function executeGeneralAgentTask(input: {
 
   for (let round = 0; round <= maxLoopIterations; round += 1) {
     if (streamedDraftVisible) {
-      input.onContentReset?.();
+      input.onContentReset?.('next-round');
       streamedDraftVisible = false;
     }
     if (input.signal?.aborted) throw new Error('Запрос отменён.');
@@ -4366,7 +4366,7 @@ export async function executeGeneralAgentTask(input: {
         failedStage = null;
         retryCount += 1;
         if (streamedDraftVisible) {
-          input.onContentReset?.();
+          input.onContentReset?.('retry');
           streamedDraftVisible = false;
         }
         emitTrace(

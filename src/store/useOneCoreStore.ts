@@ -2849,6 +2849,34 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
         } : sess),
       }));
     };
+    const preserveAssistantStreamSegment = () => {
+      if (!assistantStreamMessageId) return;
+      const currentSession = get().sessions.find((sess) => sess.id === sessionId);
+      const currentMessage = currentSession?.messages.find((message) => message.id === assistantStreamMessageId);
+      if (!currentSession || !currentMessage?.content.trim()) return;
+
+      const previousMessageId = assistantStreamMessageId;
+      const nextMessageId = `msg-a-stream-${Date.now()}-${currentSession.messages.length}`;
+      const nextMessage = {
+        ...currentMessage,
+        id: nextMessageId,
+        timestamp: nowTime(),
+        content: '',
+        isStreaming: true,
+      };
+      set((s) => ({
+        sessions: s.sessions.map((sess) => sess.id === sessionId ? {
+          ...sess,
+          messages: [
+            ...sess.messages.map((message) =>
+              message.id === previousMessageId ? { ...message, isStreaming: false } : message,
+            ),
+            nextMessage,
+          ],
+        } : sess),
+      }));
+      assistantStreamMessageId = nextMessageId;
+    };
 
     // Handle local configuration slash commands
     if (commandPrompt.startsWith('/')) {
@@ -3748,7 +3776,11 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
               } else if (eventName === 'reset') {
                 assistantText = '';
                 firstDeltaAt = null;
-                clearAssistantStream();
+                if (payload.reason === 'next-round') {
+                  preserveAssistantStreamSegment();
+                } else {
+                  clearAssistantStream();
+                }
                 set({ tokensPerSec: 0 });
               } else if (eventName === 'result') {
                 streamedResult = payload;
