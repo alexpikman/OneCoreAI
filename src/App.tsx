@@ -4,7 +4,7 @@ import { DesignerNavigationProvider } from './components/layout/DesignerNavigati
 import { DeleteWarningHost } from './components/layout/DeleteWarningHost';
 import { NotificationHost } from './components/layout/NotificationHost';
 import { SideEffectApprovalHost } from './components/layout/SideEffectApprovalHost';
-import { PageContextSidebar } from './components/layout/PageContextSidebar';
+import { PageContextHeaderProvider, PageContextSidebar } from './components/layout/PageContextSidebar';
 import { StartupScreen } from './components/layout/StartupScreen';
 import { ModelHubView } from './components/models/ModelHubView';
 import { OfflineIndicator } from './components/pwa/OfflineIndicator';
@@ -344,6 +344,7 @@ export default function App() {
 
   return (
     <DesignerNavigationProvider>
+      <PageContextHeaderProvider>
       <div
         data-ui-style={uiStyle}
         className={cn('h-screen w-screen flex flex-col overflow-hidden', tokens.shellBg, theme === 'dark' && 'dark')}
@@ -370,6 +371,7 @@ export default function App() {
         <SideEffectApprovalHost />
         <NotificationHost />
       </div>
+      </PageContextHeaderProvider>
     </DesignerNavigationProvider>
   );
 }
