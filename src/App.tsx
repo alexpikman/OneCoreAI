@@ -370,7 +370,7 @@ export default function App() {
           <DeleteWarningHost />
           <SideEffectApprovalHost />
           <NotificationHost />
-          </div>
+        </div>
       </PageContextHeaderProvider>
     </DesignerNavigationProvider>
   );
