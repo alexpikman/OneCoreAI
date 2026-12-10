@@ -141,14 +141,10 @@ export const PageHeader: React.FC<PageHeaderProps> = ({
   return (
     <>
       <header className={`sticky top-0 z-30 w-full shrink-0 ${pageSurface}`}>
-        <div className={`${PAGE_CONTAINER_CLASS} flex h-12 min-w-0 items-center gap-4 ${showSubNavigation ? '' : 'border-b border-zinc-200 dark:border-zinc-800'}`}>
+        <div className={`${PAGE_CONTAINER_CLASS} flex h-10 min-w-0 items-center gap-4`}>
           <div className="min-w-0 flex-1 overflow-hidden [&_h1]:truncate [&_h1]:whitespace-nowrap">{headerChildren}</div>
         </div>
-        {showSubNavigation && (
-          <div className={`${PAGE_CONTAINER_CLASS} flex min-h-10 shrink-0 items-center border-b border-zinc-200 dark:border-zinc-800`}>
-            <PageSubNavigation />
-          </div>
-        )}
+        {showSubNavigation && <PageSubNavigation />}
       </header>
       <div className={`${PAGE_CONTAINER_CLASS} lg:hidden`}>
         <PageContextHeaderControls header={pageContextHeader} />

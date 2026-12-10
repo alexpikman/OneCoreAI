@@ -1058,16 +1058,19 @@ test('shared page header owns subsection navigation directly below the page titl
   const contentSource = fs.readFileSync(path.resolve(process.cwd(), 'src/components/layout/PageContent.tsx'), 'utf-8');
   assert.match(headerSource, /<PageSubNavigation \/>/);
   assert.match(headerSource, /showSubNavigation = true/);
-  assert.match(headerSource, /min-h-10 shrink-0 items-center border-b border-zinc-200 dark:border-zinc-800/);
+  assert.doesNotMatch(headerSource, /min-h-8 shrink-0 items-center/);
+  assert.doesNotMatch(headerSource, /border-b border-zinc-200 dark:border-zinc-800/);
   assert.doesNotMatch(contentSource, /PageSubNavigation|showSubNavigation/);
-  assert.match(contentSource, /PAGE_CONTAINER_CLASS} pt-5/);
+  assert.match(contentSource, /PAGE_CONTAINER_CLASS} pt-3/);
   const pageSubNavigationSource = fs.readFileSync(path.resolve(process.cwd(), 'src/components/layout/PageSubNavigation.tsx'), 'utf-8');
-  assert.match(pageSubNavigationSource, /h-10 shrink-0/);
+  assert.match(pageSubNavigationSource, /h-8 shrink-0/);
+  assert.match(pageSubNavigationSource, /PAGE_CONTAINER_CLASS/);
+  assert.doesNotMatch(pageSubNavigationSource, /<div className="h-8 shrink-0" aria-hidden="true" \/>/);
 
   const contextSidebarSource = fs.readFileSync(path.resolve(process.cwd(), 'src/components/layout/PageContextSidebar.tsx'), 'utf-8');
   const appSource = fs.readFileSync(path.resolve(process.cwd(), 'src/App.tsx'), 'utf-8');
   assert.match(headerSource, /registerHeader\(headerId/);
-  assert.match(headerSource, /flex h-12 min-w-0 items-center gap-4/);
+  assert.match(headerSource, /flex h-10 min-w-0 items-center gap-4/);
   assert.doesNotMatch(headerSource, /headerActions\.map/);
   assert.match(contextSidebarSource, /PageContextHeaderControls/);
   assert.match(contextSidebarSource, /header\.actions\.map/);
@@ -1077,7 +1080,7 @@ test('shared page header owns subsection navigation directly below the page titl
   assert.match(appSource, /<PageContextHeaderProvider>/);
 
   const dashboardSource = fs.readFileSync(path.resolve(process.cwd(), 'src/pages/workspace/DashboardPage.tsx'), 'utf-8');
-  assert.doesNotMatch(dashboardSource, /showSubNavigation=\{false\}/);
+  assert.match(dashboardSource, /showSubNavigation=\{false\}/);
 
   const storageSettingsSource = fs.readFileSync(path.resolve(process.cwd(), 'src/pages/settings/StorageSettingsPage.tsx'), 'utf-8');
   assert.match(storageSettingsSource, /contextContent=/);
@@ -1088,6 +1091,8 @@ test('shared navigation ribbon uses a single-row neutral track and pages share u
     fs.readFileSync(path.resolve(process.cwd(), relativePath), 'utf-8');
 
   const ribbonSource = readSource('src/components/layout/NavigationRibbon.tsx');
+  assert.match(ribbonSource, /track\?: boolean/);
+  assert.match(ribbonSource, /track = true/);
   assert.match(ribbonSource, /flex w-full max-w-full flex-nowrap items-center gap-1 overflow-x-auto rounded-lg bg-zinc-200\/75/);
   assert.match(ribbonSource, /px-3 py-1 text-xs font-medium/);
   assert.match(ribbonSource, /whitespace-nowrap/);
@@ -1095,6 +1100,7 @@ test('shared navigation ribbon uses a single-row neutral track and pages share u
 
   const pageNavigationSource = readSource('src/components/layout/PageSubNavigation.tsx');
   assert.match(pageNavigationSource, /NavigationRibbon/);
+  assert.match(pageNavigationSource, /track=\{false\}/);
   const secondaryTabBarSource = readSource('src/components/layout/SecondaryTabBar.tsx');
   assert.match(secondaryTabBarSource, /mb-5 min-h-10 shrink-0 border-b/);
   const universalListSource = readSource('src/components/shared/UniversalList.tsx');

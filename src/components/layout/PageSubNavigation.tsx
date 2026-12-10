@@ -5,6 +5,7 @@ import { useDesignerNavigationGroups } from './DesignerNavigationContext';
 import { isNavigationVisibilityEnabled } from '../../data/navigationVisibility';
 import { NavTablerIcon } from './NavTablerIcon';
 import { NavigationRibbon } from './NavigationRibbon';
+import { PAGE_CONTAINER_CLASS } from './pageLayout';
 
 export const PageSubNavigation: React.FC = () => {
   const navigationGroups = useDesignerNavigationGroups();
@@ -53,7 +54,7 @@ export const PageSubNavigation: React.FC = () => {
   );
   const group = navigationGroups.find((item) => item.id === activeGroupId);
   if (!group || !isNavigationVisibilityEnabled(navigationVisibility, `group.${group.id}`)) {
-    return <div className="h-10 shrink-0" aria-hidden="true" />;
+    return null;
   }
 
   const visibleItems = group.items.filter((item) => {
@@ -63,14 +64,15 @@ export const PageSubNavigation: React.FC = () => {
     const showLabel = isNavigationVisibilityEnabled(navigationVisibility, `item.${item.id}.label`);
     return showIcon || showLabel;
   });
-  if (visibleItems.length === 0) return <div className="h-10 shrink-0" aria-hidden="true" />;
+  if (visibleItems.length === 0) return null;
   const selectedItem = visibleItems.find((item) =>
     isNavigationItemActive(item, activeTab, settingsSection, sshGithubSection, aiSettingsCategory, toolsHooksSection, ggufHubTab, activeCustomPageId),
   );
 
   return (
-    <div className="flex w-full h-10 shrink-0 items-center py-1">
+    <div className={`${PAGE_CONTAINER_CLASS} flex h-8 shrink-0 items-center`}>
       <NavigationRibbon
+        track={false}
         ariaLabel={`Подразделы: ${group.label}`}
         items={visibleItems.map((item) => {
           const showIcon = isNavigationVisibilityEnabled(navigationVisibility, `item.${item.id}.icon`);

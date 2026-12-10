@@ -13,6 +13,8 @@ interface NavigationRibbonProps {
   selectedId: string | null;
   onSelect: (id: string) => void;
   ariaLabel: string;
+  /** Grey track background. Page header disables it; standalone uses keep it. */
+  track?: boolean;
 }
 
 export const NavigationRibbon: React.FC<NavigationRibbonProps> = ({
@@ -20,10 +22,15 @@ export const NavigationRibbon: React.FC<NavigationRibbonProps> = ({
   selectedId,
   onSelect,
   ariaLabel,
+  track = true,
 }) => (
   <nav
     aria-label={ariaLabel}
-    className="flex w-full max-w-full flex-nowrap items-center gap-1 overflow-x-auto rounded-lg bg-zinc-200/75 px-1 py-0.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden dark:bg-zinc-800/80"
+    className={cn(
+      track
+        ? 'flex w-full max-w-full flex-nowrap items-center gap-1 overflow-x-auto rounded-lg bg-zinc-200/75 px-1 py-0.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden dark:bg-zinc-800/80'
+        : 'flex w-full max-w-full flex-nowrap items-center gap-1 overflow-x-auto px-0 py-0 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden',
+    )}
   >
     {items.map((item) => {
       const active = item.id === selectedId;
