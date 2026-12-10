@@ -439,6 +439,7 @@ interface OneCoreStore {
 
   setActiveSession: (sessionId: string) => void;
   createNewSession: () => void;
+  continueInNewSession: (summary: string) => void;
   archiveSession: (sessionId: string) => Promise<void>;
   restoreSession: (sessionId: string) => Promise<void>;
   deleteSession: (sessionId: string) => Promise<void>;
@@ -2171,6 +2172,30 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
       activeSessionId: newSession.id,
       centerPaneMode: 'chat',
     }));
+  },
+  continueInNewSession: (summary) => {
+    const state = get();
+    const sourceSession = state.sessions.find((session) => session.id === state.activeSessionId);
+    if (!sourceSession || !summary.trim()) return;
+    const timestamp = new Date().toISOString();
+    const newSession = {
+      ...createChatSession(sourceSession.mode, sourceSession.projectId),
+      title: `Продолжение: ${sourceSession.title}`.slice(0, 44),
+      messages: [{
+        id: `msg-context-${Date.now()}`,
+        role: 'assistant' as const,
+        mode: sourceSession.mode,
+        timestamp,
+        content: summary.trim(),
+      }],
+    };
+    set((current) => ({
+      sessions: [newSession, ...current.sessions],
+      activeSessionId: newSession.id,
+      agentMode: newSession.mode,
+      centerPaneMode: 'chat',
+    }));
+    void get().saveChatHistory();
   },
   archiveSession: async (sessionId) => {
     const state = get();

@@ -77,6 +77,47 @@ interface AgentJournalActivityGroup {
   events: AgentJournalEvent[];
 }
 
+function buildSessionContinuationSummary(messages: Array<{ id: string; role: 'user' | 'assistant'; content: string; isStreaming?: boolean }>): string {
+  const usable = messages.filter((message) =>
+    !message.isStreaming &&
+    message.content.trim() &&
+    !/<<<?TOOLCALL|<tool_call>/i.test(message.content),
+  );
+  if (usable.length === 0) return '';
+
+  const clip = (value: string, maxLength: number) => {
+    const normalized = value.replace(/\\s+/g, ' ').trim();
+    return normalized.length > maxLength ? `${normalized.slice(0, maxLength).trimEnd()}…` : normalized;
+  };
+  const firstUserMessage = usable.find((message) => message.role === 'user');
+  const decisionMessages = usable
+    .filter((message) =>
+      message.role === 'user' &&
+      /(?:важно|требован|ограничен|решил|соглас|разрешаю|запрещ|не менять|не трогать|только main|только в|должен|необходимо|обязательно|предпочитаю)/i.test(message.content),
+    )
+    .slice(-8);
+  const recentMessages = usable.slice(-10);
+  const sections: string[] = [];
+
+  if (firstUserMessage) {
+    sections.push(`### Исходная цель\n${clip(firstUserMessage.content, 1400)}`);
+  }
+  if (decisionMessages.length > 0) {
+    sections.push(
+      `### Важные требования и решения\n${decisionMessages
+        .map((message) => `- Пользователь: ${clip(message.content, 650)}`)
+        .join('\n')}`,
+    );
+  }
+  sections.push(
+    `### Последние сообщения\n${recentMessages
+      .map((message) => `- ${message.role === 'user' ? 'Пользователь' : 'Ассистент'}: ${clip(message.content, 850)}`)
+      .join('\n')}`,
+  );
+  sections.push('Сохраняй эти цели, решения и ограничения. Если деталей недостаточно, уточни их; исходная сессия сохранена и остаётся доступной.');
+  return sections.join('\n\n').slice(0, 12000);
+}
+
 function formatActivityCount(count: number, one: string, few: string, many: string): string {
   const mod10 = count % 10;
   const mod100 = count % 100;
@@ -255,6 +296,7 @@ export const CenterAgentPane: React.FC<CenterAgentPaneProps> = ({ onToggleInspec
     projectFileError,
     checkpoints,
     sendPrompt,
+    continueInNewSession,
     cancelActiveChat,
     canCancelActiveChat,
     applyDiff,
@@ -413,6 +455,7 @@ export const CenterAgentPane: React.FC<CenterAgentPaneProps> = ({ onToggleInspec
     authorityMode,
     inferenceSettings.contextSize,
   ]);
+  const continuationSummary = useMemo(() => buildSessionContinuationSummary(chatMessages), [chatMessages]);
   const includedTokens = liveContextMetrics.totalTokens;
   const ctxPct = liveContextMetrics.pct;
 
@@ -857,7 +900,7 @@ export const CenterAgentPane: React.FC<CenterAgentPaneProps> = ({ onToggleInspec
         </div>
       )}
 
-      {chatVisibility.showTaskBanner && centerPaneMode === 'chat' && (liveContextMetrics.isRed90 || liveContextMetrics.isCritical95) && (
+      {chatVisibility.showTaskBanner && centerPaneMode === 'chat' && (liveContextMetrics.isOrange75 || liveContextMetrics.isRed90 || liveContextMetrics.isCritical95) && (
         <div
           role="alert"
           className="border-b border-rose-200 bg-rose-50/90 px-4 py-2 text-xs text-rose-800 dark:border-rose-900/60 dark:bg-rose-950/35 dark:text-rose-200 flex flex-wrap items-center justify-between gap-2"
@@ -867,10 +910,23 @@ export const CenterAgentPane: React.FC<CenterAgentPaneProps> = ({ onToggleInspec
             <span className="font-medium">
               {liveContextMetrics.isCritical95
                 ? `Критическая загрузка контекста ${ctxPct}% (${includedTokens} / ${inferenceSettings.contextSize}): возможна ошибка exceed_context_size_error или неполный ответ.`
-                : `Предупреждение: контекст заполнен на ${ctxPct}% (${includedTokens} / ${inferenceSettings.contextSize}). Место для ответа ограничено.`}
+                : liveContextMetrics.isRed90
+                  ? `Предупреждение: контекст заполнен на ${ctxPct}% (${includedTokens} / ${inferenceSettings.contextSize}). Место для ответа ограничено.`
+                  : `Контекст заполнен на ${ctxPct}% (${includedTokens} / ${inferenceSettings.contextSize}). Подготовьте продолжение в новом чате, чтобы не потерять ход работы.`}
             </span>
           </div>
           <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+            {continuationSummary && (
+              <button
+                type="button"
+                disabled={serverStatus === 'generating'}
+                onClick={() => continueInNewSession(continuationSummary)}
+                title="Создать новый чат с кратким контекстом текущего разговора; исходный чат останется без изменений"
+                className="inline-flex h-7 items-center gap-1 rounded-md bg-rose-600 px-2.5 text-[11px] font-semibold text-white hover:bg-rose-500 disabled:opacity-50"
+              >
+                <span>Продолжить в новом чате</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={() =>
