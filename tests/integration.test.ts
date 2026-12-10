@@ -1077,6 +1077,11 @@ test('shared navigation ribbon uses a single-row neutral track and pages share u
   assert.match(pageNavigationSource, /NavigationRibbon/);
   const secondaryTabBarSource = readSource('src/components/layout/SecondaryTabBar.tsx');
   assert.match(secondaryTabBarSource, /mb-5 min-h-10 shrink-0 border-b/);
+  const universalListSource = readSource('src/components/shared/UniversalList.tsx');
+  assert.match(universalListSource, /trailingCount === 3[\s\S]*sm:grid-cols-\[50fr_15fr_15fr_15fr\]/);
+  assert.match(universalListSource, /trailingCount === 2[\s\S]*sm:grid-cols-\[65fr_15fr_15fr\]/);
+  assert.match(universalListSource, /trailingCount === 1[\s\S]*sm:grid-cols-\[80fr_15fr\]/);
+  assert.match(universalListSource, /: 'sm:grid-cols-\[95fr_5fr\] sm:gap-x-0';/);
 
   for (const tabbedPage of [
     'src/pages/ai-resources/ProvidersPage.tsx',

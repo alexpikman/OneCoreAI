@@ -38,7 +38,7 @@ interface UniversalListToolbarProps {
 /**
  * Единая шапка списка OneCoreAI:
  * - поиск слева, далее 0..2 фильтра, опциональная кнопка добавления справа;
- * - суммарный бюджет межэлементных отступов 5% (50/15/15/15, 65/15/15, 80/15 или 100%).
+ * - суммарный бюджет межэлементных отступов 5% (50/15/15/15, 65/15/15, 80/15 или 95/5).
  */
 export const UniversalListToolbar: React.FC<UniversalListToolbarProps> = ({
   searchValue,
@@ -61,7 +61,7 @@ export const UniversalListToolbar: React.FC<UniversalListToolbarProps> = ({
         ? 'sm:grid-cols-[65fr_15fr_15fr] sm:gap-x-[2.5%]'
         : trailingCount === 1
           ? 'sm:grid-cols-[80fr_15fr] sm:gap-x-[5%]'
-          : 'grid-cols-1';
+          : 'sm:grid-cols-[95fr_5fr] sm:gap-x-0';
 
   return (
     <div className={cn('mb-3 grid grid-cols-1 gap-2', gridClass, className)}>
