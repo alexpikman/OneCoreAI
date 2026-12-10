@@ -1,10 +1,80 @@
-import React, { useState } from 'react';
+import React, {
+  createContext,
+  useCallback,
+  useContext,
+  useMemo,
+  useState,
+  type ReactNode,
+} from 'react';
 import { ChevronRight, Info } from 'lucide-react';
 import { useOneCoreStore } from '../../store/useOneCoreStore';
 import { cn } from '../../utils/cn';
 import { getUiTokens } from '../../utils/uiStyle';
 import { QuantGuideModal } from '../models/QuantGuideModal';
 import { ProjectsContextPanel } from '../projects/ProjectsContextPanel';
+
+export interface PageContextAction {
+  id: string;
+  label: string;
+  onClick: () => void;
+  icon?: ReactNode;
+  disabled?: boolean;
+  loading?: boolean;
+  title?: string;
+  variant?: 'primary' | 'secondary';
+}
+
+export interface PageContextHeaderData {
+  actions: PageContextAction[];
+  status?: { label: string; variant: 'success' | 'warning' };
+  content?: ReactNode;
+}
+
+interface PageContextHeaderContextValue {
+  header: PageContextHeaderData | null;
+  registerHeader: (owner: string, header: PageContextHeaderData) => void;
+  clearHeader: (owner: string) => void;
+}
+
+const PageContextHeaderContext = createContext<PageContextHeaderContextValue>({
+  header: null,
+  registerHeader: () => undefined,
+  clearHeader: () => undefined,
+});
+
+export function PageContextHeaderProvider({ children }: { children: ReactNode }) {
+  const [registeredHeader, setRegisteredHeader] = useState<{
+    owner: string;
+    data: PageContextHeaderData;
+  } | null>(null);
+
+  const registerHeader = useCallback((owner: string, data: PageContextHeaderData) => {
+    setRegisteredHeader({ owner, data });
+  }, []);
+
+  const clearHeader = useCallback((owner: string) => {
+    setRegisteredHeader((current) => current?.owner === owner ? null : current);
+  }, []);
+
+  const value = useMemo(
+    () => ({
+      header: registeredHeader?.data ?? null,
+      registerHeader,
+      clearHeader,
+    }),
+    [registeredHeader, registerHeader, clearHeader],
+  );
+
+  return (
+    <PageContextHeaderContext.Provider value={value}>
+      {children}
+    </PageContextHeaderContext.Provider>
+  );
+}
+
+export function usePageContextHeader() {
+  return useContext(PageContextHeaderContext);
+}
 
 interface PageContextSidebarProps {
   projectListCount: number;
