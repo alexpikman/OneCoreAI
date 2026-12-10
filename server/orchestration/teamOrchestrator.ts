@@ -46,6 +46,10 @@ export function getEnabledTeamSpecialistRoleKeys(
     .map((contract) => contract.roleKey);
 }
 
+export function normalizeTeamRoleKey(roleInput: string): string {
+  return roleInput.trim().toLowerCase().replace(/^role[.-]/, '');
+}
+
 export function filterEnabledTeamTasks<T extends { roleKey: string }>(
   tasks: T[],
   enabledRoleKeys: readonly string[],
@@ -392,7 +396,7 @@ export async function runTeamExecution(input: {
   }
 
   const requestedRoleKeys = Array.isArray(input.requestedRoles) && input.requestedRoles.length > 0
-    ? input.requestedRoles.filter((roleKey) => enabledRoleKeys.includes(roleKey))
+    ? [...new Set(input.requestedRoles.map(normalizeTeamRoleKey).filter((roleKey) => enabledRoleKeys.includes(roleKey)))]
     : undefined;
   if (Array.isArray(input.requestedRoles) && input.requestedRoles.length > 0 && requestedRoleKeys?.length === 0) {
     throw new Error('Все запрошенные специалисты отключены или отсутствуют в реестре.');
@@ -519,7 +523,7 @@ export async function runTeamExecution(input: {
               parsed.tasks.flatMap((task, idx) => {
                 if (typeof task.objective !== 'string' || !task.objective.trim()) return [];
                 const roleKey = typeof task.role === 'string' && task.role.trim()
-                  ? task.role.trim().toLowerCase()
+                  ? normalizeTeamRoleKey(task.role)
                   : defaultRoles[idx % defaultRoles.length];
                 if (!allowedRoleSet.has(roleKey)) return [];
                 return [{
