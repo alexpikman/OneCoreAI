@@ -9,7 +9,7 @@ import { recordAgentEvent } from '../agentJournal';
 import { createDiagnosticError } from '../errorDiagnostics';
 import { finishOperation, startOperation } from '../operationRegistry';
 import { validateAgentHandoff, validateWorkerResult, type VerifiedWorkerEvidence } from './contractValidator';
-import { resolveRoleContract } from './roleContracts';
+import { getEffectiveRoleContracts, resolveRoleContract } from './roleContracts';
 import { runLifecycleHooks } from './hookRunner';
 import { buildProvisionedWorkerContext } from './contextBuilder';
 import { buildTaskContextPackage, buildWorkerContextSubset } from './taskContextPackage';
@@ -34,6 +34,25 @@ import type {
 const MAX_CYCLES = 4;
 const MAX_TASKS_PER_CYCLE = 8;
 const MAX_NEEDS_MORE_CONTEXT_RETRIES = 2;
+
+export function getEnabledTeamSpecialistRoleKeys(
+  teamRoleSettings?: Record<string, { enabled?: boolean }>,
+): string[] {
+  return Object.values(getEffectiveRoleContracts())
+    .filter((contract) =>
+      !['coordinator', 'manager', 'dispatcher'].includes(contract.roleKey) &&
+      teamRoleSettings?.[contract.roleKey]?.enabled !== false
+    )
+    .map((contract) => contract.roleKey);
+}
+
+export function filterEnabledTeamTasks<T extends { roleKey: string }>(
+  tasks: T[],
+  enabledRoleKeys: readonly string[],
+): T[] {
+  const enabled = new Set(enabledRoleKeys);
+  return tasks.filter((task) => enabled.has(task.roleKey));
+}
 
 export function registerNeedsMoreContextRetry(
   taskId: string,
@@ -152,6 +171,24 @@ async function resolveRoleProvider(roleKey: string): Promise<{
   if (!manifest) return null;
   const settings = manifest.settings;
   const contract = resolveRoleContract(roleKey);
+  const teamRoleProfile = settings.subagentConfig?.teamRoleSettings?.[roleKey];
+  const teamProvider = settings.freeProviders.find(
+    (provider) => provider.id === teamRoleProfile?.providerId && provider.enabled !== false,
+  );
+  if (teamProvider) {
+    const connection = await getProviderConnection(teamProvider.id, 'primary');
+    const selectedModel = teamRoleProfile?.model?.trim() || teamProvider.selectedModel?.trim();
+    if (connection?.baseUrl && selectedModel && (!teamProvider.requiresKey || connection.apiKey)) {
+      return {
+        providerId: teamProvider.id,
+        baseUrl: connection.baseUrl,
+        apiKey: connection.apiKey ?? undefined,
+        model: selectedModel,
+        temperature: 0.2,
+      };
+    }
+  }
+
   const roleProfile = settings.subagentConfig?.providerProfilesByRole?.[contract.uiRoleId];
   const category = roleProfile?.providerCategory ?? settings.subagentConfig?.providerCategory;
   const selectedId = category ? roleProfile?.providerSelectionByCategory?.[category] : undefined;
@@ -221,6 +258,17 @@ export async function runTeamExecution(input: {
 
   const project = getProjectById(projectId);
   if (!project) throw new Error(`Проект ${projectId} не найден.`);
+
+  const settingsManifest = await readAppSettings();
+  if (settingsManifest?.settings.subagentConfig?.enabled === false) {
+    throw new Error('Командное выполнение отключено в настройках SUB Agents.');
+  }
+  const enabledRoleKeys = getEnabledTeamSpecialistRoleKeys(
+    settingsManifest?.settings.subagentConfig?.teamRoleSettings,
+  );
+  if (enabledRoleKeys.length === 0) {
+    throw new Error('Нет включённых специалистов для командного выполнения.');
+  }
 
   const sysCfg = readCurrentSystemConfig();
   const occLimits = readOccConfig().orchestrationLimits;
@@ -343,11 +391,19 @@ export async function runTeamExecution(input: {
     }
   }
 
-  const defaultRoles = Array.isArray(input.requestedRoles) && input.requestedRoles.length > 0
-    ? Number.isFinite(maxTasksPerCycleLimit)
-      ? input.requestedRoles.slice(0, maxTasksPerCycleLimit)
-      : input.requestedRoles
-    : ['researcher', 'architect', 'qa'];
+  const requestedRoleKeys = Array.isArray(input.requestedRoles) && input.requestedRoles.length > 0
+    ? input.requestedRoles.filter((roleKey) => enabledRoleKeys.includes(roleKey))
+    : undefined;
+  if (Array.isArray(input.requestedRoles) && input.requestedRoles.length > 0 && requestedRoleKeys?.length === 0) {
+    throw new Error('Все запрошенные специалисты отключены или отсутствуют в реестре.');
+  }
+  const allowedRoleKeys = requestedRoleKeys ?? enabledRoleKeys;
+  const preferredRoleOrder = ['researcher', 'architect', 'qa'];
+  const defaultRoles = [
+    ...preferredRoleOrder.filter((roleKey) => allowedRoleKeys.includes(roleKey)),
+    ...allowedRoleKeys.filter((roleKey) => !preferredRoleOrder.includes(roleKey)),
+  ].slice(0, maxTasksPerCycleLimit);
+  const allowedRoleSet = new Set(allowedRoleKeys);
 
   let riskLevel: 'low' | 'medium' | 'high' = 'medium';
   let acceptanceCriteria: string[] = [
@@ -425,6 +481,7 @@ export async function runTeamExecution(input: {
         `Active project: ${project.name}. Allowed tools: ${project.allowedTools.join(', ') || 'none'}.`,
         `Project tasks count: ${workspaceData.tasks.length}. Files found: ${projectFiles.length}.`,
         'Return strict JSON: {"riskLevel":"low|medium|high","acceptanceCriteria":["..."],"tasks":[{"taskId":"task-1","role":"researcher|analyst|architect|developer|coder|tester|qa","objective":"...","acceptanceCriteria":["..."],"files":["relative/path"]}]}. Maximum 8 tasks.',
+        `Only use enabled specialist roles: ${allowedRoleKeys.join(', ')}.`,
       ].join('\n\n');
 
       try {
@@ -459,18 +516,25 @@ export async function runTeamExecution(input: {
             acceptanceCriteria = parsed.acceptanceCriteria.filter((c): c is string => typeof c === 'string' && c.trim().length > 0).slice(0, 10);
           }
           if (Array.isArray(parsed?.tasks)) {
-            plannedSubtasks = parsed.tasks
-              .filter((t) => typeof t.objective === 'string' && t.objective.trim())
-              .slice(0, maxTasksPerCycleLimit)
-              .map((t, idx) => ({
-                taskId: typeof t.taskId === 'string' && t.taskId.trim() ? t.taskId.trim() : `c${cycle}-t${idx + 1}`,
-                roleKey: typeof t.role === 'string' && t.role.trim() ? t.role.trim() : defaultRoles[idx % defaultRoles.length],
-                objective: t.objective!.trim(),
-                acceptanceCriteria: Array.isArray(t.acceptanceCriteria) && t.acceptanceCriteria.length > 0
-                  ? t.acceptanceCriteria.filter((c): c is string => typeof c === 'string' && c.trim().length > 0).slice(0, 6)
-                  : acceptanceCriteria,
-                files: Array.isArray(t.files) ? t.files.filter((f): f is string => typeof f === 'string' && f.trim().length > 0).slice(0, 15) : [],
-              }));
+            plannedSubtasks = filterEnabledTeamTasks(
+              parsed.tasks.flatMap((task, idx) => {
+                if (typeof task.objective !== 'string' || !task.objective.trim()) return [];
+                const roleKey = typeof task.role === 'string' && task.role.trim()
+                  ? task.role.trim().toLowerCase()
+                  : defaultRoles[idx % defaultRoles.length];
+                if (!allowedRoleSet.has(roleKey)) return [];
+                return [{
+                  taskId: typeof task.taskId === 'string' && task.taskId.trim() ? task.taskId.trim() : ['c', cycle, '-t', idx + 1].join(''),
+                  roleKey,
+                  objective: task.objective.trim(),
+                  acceptanceCriteria: Array.isArray(task.acceptanceCriteria) && task.acceptanceCriteria.length > 0
+                    ? task.acceptanceCriteria.filter((item): item is string => typeof item === 'string' && item.trim().length > 0).slice(0, 6)
+                    : acceptanceCriteria,
+                  files: Array.isArray(task.files) ? task.files.filter((file): file is string => typeof file === 'string' && file.trim().length > 0).slice(0, 15) : [],
+                }];
+              }),
+              allowedRoleKeys,
+            ).slice(0, maxTasksPerCycleLimit);
           }
         }
       } catch (err) {
