@@ -1,11 +1,9 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Activity, Archive, Cpu, Download, FileJson, Keyboard, Play, RefreshCw, Server, Shield, Sliders, Terminal } from 'lucide-react';
+import { Archive, Cpu, Download, FileJson, Keyboard, Play, RefreshCw, Server, Shield, Sliders } from 'lucide-react';
 import { AIResourcePageLayout } from '../../components/layout/AIResourcePageLayout';
 import { PageContent } from '../../components/layout/PageContent';
 import { PageHeader } from '../../components/layout/PageHeader';
 import { SecondaryTabBar } from '../../components/layout/SecondaryTabBar';
-import { LlamaServerApiConsoleView } from '../../components/settings/LlamaServerApiConsoleView';
-import { LlamaServerBenchmarkView } from '../../components/settings/LlamaServerBenchmarkView';
 import { LlamaServerTelemetryView } from '../../components/settings/LlamaServerTelemetryView';
 import { LlamaServerWorkspace } from '../../components/settings/LlamaServerWorkspace';
 import { useOneCoreStore } from '../../store/useOneCoreStore';
@@ -14,14 +12,12 @@ import { apiFetch as fetch } from '../../utils/apiFetch';
 import { cn } from '../../utils/cn';
 import { getPageUiTokens } from '../../utils/uiStyle';
 
-type LlamaSubSection = 'engine-paths' | 'llama-launch' | 'llama-paged-attention' | 'llama-openai-api' | 'llama-benchmark';
+type LlamaSubSection = 'engine-paths' | 'llama-launch' | 'llama-paged-attention';
 
 const LLAMA_SECTIONS: Array<{ id: LlamaSubSection; label: string; icon: React.ReactNode }> = [
   { id: 'engine-paths', label: 'Настройки', icon: <Sliders className="h-3.5 w-3.5" /> },
   { id: 'llama-launch', label: 'Управление запуском', icon: <Play className="h-3.5 w-3.5" /> },
   { id: 'llama-paged-attention', label: 'PagedAttention', icon: <Cpu className="h-3.5 w-3.5" /> },
-  { id: 'llama-openai-api', label: 'API Console', icon: <Terminal className="h-3.5 w-3.5" /> },
-  { id: 'llama-benchmark', label: 'Бенчмарк', icon: <Activity className="h-3.5 w-3.5" /> },
 ];
 
 interface LlamaCppChecks {
@@ -48,9 +44,7 @@ export const LlamaServerSettingsPage: React.FC = () => {
 
   const activeSection: LlamaSubSection =
     settingsSection === 'llama-launch' ||
-    settingsSection === 'llama-paged-attention' ||
-    settingsSection === 'llama-openai-api' ||
-    settingsSection === 'llama-benchmark'
+    settingsSection === 'llama-paged-attention'
       ? settingsSection
       : 'engine-paths';
 
@@ -423,10 +417,6 @@ export const LlamaServerSettingsPage: React.FC = () => {
                 <LlamaServerWorkspace mode="launch" embedded />
               ) : activeSection === 'llama-paged-attention' ? (
                 <LlamaServerTelemetryView embedded />
-              ) : activeSection === 'llama-openai-api' ? (
-                <LlamaServerApiConsoleView embedded />
-              ) : activeSection === 'llama-benchmark' ? (
-                <LlamaServerBenchmarkView embedded />
               ) : (
                       <div className={cn('p-5 border space-y-6', tokens.cardRadius, tokens.cardBg, tokens.cardBorder)}>
                       <div
