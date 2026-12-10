@@ -16,6 +16,7 @@ export const PROJECT_AGENT_INSTRUCTIONS = [
   "8. Never delete files or tasks without a dedicated tool, explicit user request, and approval (unless GodPro is explicitly verified). If the tool does not exist, state that deletion is unavailable.",
   "9. Verify every operation using actual tool results. Record meaningful progress in project history.",
   "10. Report changed files, commands and exit codes, tests, remaining work, and blocked operations. Never claim success based only on generated text.",
+  "11. Never restart or stop the running application, backend, dev server, or browser during the active task. Do not kill application processes or manually reload the browser: this interrupts the current generation. Verify changes through file tools and tests; if a restart is truly required, finish the task first and ask the user to restart separately.",
   "",
   "## Multiple project folders",
   "The working folder is the only write target. Additional information folders are read-only and use stable path prefixes: @info-1::, @info-2::, and so on, in the order listed in project context. Use these prefixes when reading or searching those folders. Never write, edit, delete, or undo files under an @info-N:: path. A path without this prefix belongs to the working folder.",

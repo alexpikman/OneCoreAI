@@ -4442,7 +4442,7 @@ export function createApiApp(
         : systemConfig.unlimited.toolExecutionTimeoutMs ? null : systemConfig.toolExecutionTimeoutMs;
       const signal = res.locals.operationSignal as AbortSignal | undefined;
       await runLifecycleHooks({ event: 'pre_command', projectId: req.params.id, signal });
-      const result = await execProjectCommand(req.params.id, command, timeoutMs, signal);
+      const result = await execProjectCommand(req.params.id, command, timeoutMs, signal, { allowApplicationRestart: true });
       const hookOutcomes = await runLifecycleHooks({ event: 'post_command', projectId: req.params.id, signal });
       res.json({ ok: result.exitCode === 0, ...result, ...(hookOutcomes.length > 0 ? { hookOutcomes } : {}) });
     } catch (err) {
