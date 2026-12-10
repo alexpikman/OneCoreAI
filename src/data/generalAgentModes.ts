@@ -1,6 +1,6 @@
 import type { GeneralAgentAuthorityMode } from '../types/onecore';
 
-export const GOD_PRO_CONTROL_PHRASE = 'I understand that I could lose everything';
+export const PROFI_CONTROL_PHRASE = 'I understand that I could lose everything';
 
 export interface CriticalGodModeRule {
   id: string;
@@ -111,7 +111,7 @@ export const GENERAL_AGENT_AUTHORITY_META: Record<
     summaryRu:
       'Без жёсткой роли: открывает и читает файлы проекта, создаёт кастомных субагентов с точными правами и задачами, но на каждое опасное действие из списка краха ждёт вашего подтверждения.',
   },
-  'god-pro': {
+  'profi': {
     label: 'PROFI (Максимум без ограничений)',
     shortLabel: 'PROFI',
     badgeRu: 'PROFI MAX',
@@ -120,7 +120,7 @@ export const GENERAL_AGENT_AUTHORITY_META: Record<
   },
 };
 
-export const GOD_PRO_BILINGUAL_WARNINGS = {
+export const PROFI_BILINGUAL_WARNINGS = {
   stage1: {
     badgeRu: 'ПРЕДУПРЕЖДЕНИЕ 1 ИЗ 3 · КРИТИЧЕСКИЙ УРОВЕНЬ РИСКА',
     badgeEn: 'WARNING 1 OF 3 · CRITICAL RISK LEVEL',
