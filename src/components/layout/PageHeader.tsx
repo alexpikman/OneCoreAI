@@ -9,7 +9,7 @@ import { PageSubNavigation } from './PageSubNavigation';
 import { NavTablerIcon } from './NavTablerIcon';
 import { usePageContextHeader, type PageContextAction } from './PageContextSidebar';
 
-export interface PageHeaderAction extends PageContextAction {}
+export type PageHeaderAction = PageContextAction;
 
 interface PageHeaderProps {
   children: React.ReactNode;
@@ -51,7 +51,7 @@ function replaceHeaderHeading(
 }
 
 /**
- * Shared page header and action controls.
+ * Shared page heading and subsection navigation.
  * The header remains outside the page's scrolling content.
  */
 export const PageHeader: React.FC<PageHeaderProps> = ({
