@@ -660,9 +660,9 @@ export interface ModelRole {
   isCustom?: boolean;
 }
 
-export type GeneralAgentAuthorityMode = 'standard' | 'god' | 'god-pro';
+export type GeneralAgentAuthorityMode = 'standard' | 'god' | 'profi';
 
-export interface GodProActivationAudit {
+export interface ProfiActivationAudit {
   activatedAt: string;
   controlPhraseVerified: boolean;
   stage1Accepted: boolean;
@@ -706,7 +706,7 @@ export interface GeneralAgentConfig {
   behaviorSchema: string;
   systemPrompt: string;
   authorityMode?: GeneralAgentAuthorityMode;
-  godProActivation?: GodProActivationAudit | null;
+  profiActivation?: ProfiActivationAudit | null;
   customSubagents?: CustomSubagentBlueprint[];
 }
 
@@ -1411,7 +1411,7 @@ export interface OccWorkspaceState {
     overridden: boolean;
   }>;
   authorityMode: GeneralAgentAuthorityMode;
-  godProVerified: boolean;
+  profiVerified: boolean;
   pendingConfirmationsCount: number;
   files: OccWorkspaceFileEntry[];
   stats: {
