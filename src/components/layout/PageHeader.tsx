@@ -7,7 +7,7 @@ import { PAGE_CONTAINER_CLASS } from './pageLayout';
 import { useDesignerNavigationGroups } from './DesignerNavigationContext';
 import { PageSubNavigation } from './PageSubNavigation';
 import { NavTablerIcon } from './NavTablerIcon';
-import { usePageContextHeader, type PageContextAction } from './PageContextSidebar';
+import { PageContextHeaderControls, usePageContextHeader, type PageContextAction } from './PageContextSidebar';
 
 export type PageHeaderAction = PageContextAction;
 
@@ -112,7 +112,7 @@ export const PageHeader: React.FC<PageHeaderProps> = ({
   const pageSurface = getUiTokens(uiStyle).pageSurface;
 
   const headerId = useId();
-  const { registerHeader, clearHeader } = usePageContextHeader();
+  const { header: pageContextHeader, registerHeader, clearHeader } = usePageContextHeader();
   const headerActions = useMemo<PageHeaderAction[]>(() => [
     ...(showSave
       ? [{
@@ -139,15 +139,20 @@ export const PageHeader: React.FC<PageHeaderProps> = ({
   useEffect(() => () => clearHeader(headerId), [headerId, clearHeader]);
 
   return (
-    <header className={`sticky top-0 z-30 w-full shrink-0 ${pageSurface}`}>
-      <div className={`${PAGE_CONTAINER_CLASS} flex h-12 min-w-0 items-center gap-4 ${showSubNavigation ? '' : 'border-b border-zinc-200 dark:border-zinc-800'}`}>
-        <div className="min-w-0 flex-1 overflow-hidden [&_h1]:truncate [&_h1]:whitespace-nowrap">{headerChildren}</div>
-      </div>
-      {showSubNavigation && (
-        <div className={`${PAGE_CONTAINER_CLASS} flex min-h-10 shrink-0 items-center border-b border-zinc-200 dark:border-zinc-800`}>
-          <PageSubNavigation />
+    <>
+      <header className={`sticky top-0 z-30 w-full shrink-0 ${pageSurface}`}>
+        <div className={`${PAGE_CONTAINER_CLASS} flex h-12 min-w-0 items-center gap-4 ${showSubNavigation ? '' : 'border-b border-zinc-200 dark:border-zinc-800'}`}>
+          <div className="min-w-0 flex-1 overflow-hidden [&_h1]:truncate [&_h1]:whitespace-nowrap">{headerChildren}</div>
         </div>
-      )}
-    </header>
+        {showSubNavigation && (
+          <div className={`${PAGE_CONTAINER_CLASS} flex min-h-10 shrink-0 items-center border-b border-zinc-200 dark:border-zinc-800`}>
+            <PageSubNavigation />
+          </div>
+        )}
+      </header>
+      <div className={`${PAGE_CONTAINER_CLASS} lg:hidden`}>
+        <PageContextHeaderControls header={pageContextHeader} />
+      </div>
+    </>
   );
 };
