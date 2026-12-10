@@ -480,8 +480,7 @@ export async function runTeamExecution(input: {
         dispatcherDoc?.content ?? 'You are Dispatcher. Produce a concise JSON task graph.',
         `Active project: ${project.name}. Allowed tools: ${project.allowedTools.join(', ') || 'none'}.`,
         `Project tasks count: ${workspaceData.tasks.length}. Files found: ${projectFiles.length}.`,
-        \`Return strict JSON: {"riskLevel":"low|medium|high","acceptanceCriteria":["..."],"tasks":[{"taskId":"task-1","role":"\${allowedRoleKeys.join('|')}","objective":"...","acceptanceCriteria":["..."],"files":["relative/path"]}]}. Use only these enabled specialist roles. Maximum 8 tasks.\`,
-        `Only use enabled specialist roles: ${allowedRoleKeys.join(', ')}.`,
+        `Return strict JSON: {"riskLevel":"low|medium|high","acceptanceCriteria":["..."],"tasks":[{"taskId":"task-1","role":"${allowedRoleKeys.join('|')}","objective":"...","acceptanceCriteria":["..."],"files":["relative/path"]}]}. Use only these enabled specialist roles. Maximum 8 tasks.`,
       ].join('\n\n');
 
       try {
