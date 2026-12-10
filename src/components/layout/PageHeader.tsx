@@ -134,8 +134,9 @@ export const PageHeader: React.FC<PageHeaderProps> = ({
       status,
       content: contextContent,
     });
-    return () => clearHeader(headerId);
-  }, [headerId, registerHeader, clearHeader, headerActions, status, contextContent]);
+  }, [headerId, registerHeader, headerActions, status, contextContent]);
+
+  useEffect(() => () => clearHeader(headerId), [headerId, clearHeader]);
 
   return (
     <header className={`sticky top-0 z-30 w-full shrink-0 ${pageSurface}`}>
