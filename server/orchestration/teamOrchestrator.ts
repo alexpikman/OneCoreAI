@@ -172,21 +172,21 @@ async function resolveRoleProvider(roleKey: string): Promise<{
   const settings = manifest.settings;
   const contract = resolveRoleContract(roleKey);
   const teamRoleProfile = settings.subagentConfig?.teamRoleSettings?.[roleKey];
-  const teamProvider = settings.freeProviders.find(
-    (provider) => provider.id === teamRoleProfile?.providerId && provider.enabled !== false,
-  );
-  if (teamProvider) {
+  if (teamRoleProfile?.providerId) {
+    const teamProvider = settings.freeProviders.find(
+      (provider) => provider.id === teamRoleProfile.providerId && provider.enabled !== false,
+    );
+    if (!teamProvider) return null;
     const connection = await getProviderConnection(teamProvider.id, 'primary');
-    const selectedModel = teamRoleProfile?.model?.trim() || teamProvider.selectedModel?.trim();
-    if (connection?.baseUrl && selectedModel && (!teamProvider.requiresKey || connection.apiKey)) {
-      return {
-        providerId: teamProvider.id,
-        baseUrl: connection.baseUrl,
-        apiKey: connection.apiKey ?? undefined,
-        model: selectedModel,
-        temperature: 0.2,
-      };
-    }
+    const selectedModel = teamRoleProfile.model?.trim() || teamProvider.selectedModel?.trim();
+    if (!connection?.baseUrl || !selectedModel || (teamProvider.requiresKey && !connection.apiKey)) return null;
+    return {
+      providerId: teamProvider.id,
+      baseUrl: connection.baseUrl,
+      apiKey: connection.apiKey ?? undefined,
+      model: selectedModel,
+      temperature: 0.2,
+    };
   }
 
   const roleProfile = settings.subagentConfig?.providerProfilesByRole?.[contract.uiRoleId];
@@ -480,7 +480,7 @@ export async function runTeamExecution(input: {
         dispatcherDoc?.content ?? 'You are Dispatcher. Produce a concise JSON task graph.',
         `Active project: ${project.name}. Allowed tools: ${project.allowedTools.join(', ') || 'none'}.`,
         `Project tasks count: ${workspaceData.tasks.length}. Files found: ${projectFiles.length}.`,
-        'Return strict JSON: {"riskLevel":"low|medium|high","acceptanceCriteria":["..."],"tasks":[{"taskId":"task-1","role":"researcher|analyst|architect|developer|coder|tester|qa","objective":"...","acceptanceCriteria":["..."],"files":["relative/path"]}]}. Maximum 8 tasks.',
+        \`Return strict JSON: {"riskLevel":"low|medium|high","acceptanceCriteria":["..."],"tasks":[{"taskId":"task-1","role":"\${allowedRoleKeys.join('|')}","objective":"...","acceptanceCriteria":["..."],"files":["relative/path"]}]}. Use only these enabled specialist roles. Maximum 8 tasks.\`,
         `Only use enabled specialist roles: ${allowedRoleKeys.join(', ')}.`,
       ].join('\n\n');
 
