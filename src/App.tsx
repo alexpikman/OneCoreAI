@@ -363,14 +363,14 @@ export default function App() {
               }}
             />
           </div>
-        <OfflineIndicator />
-        <ModelSwitcherModal />
-        <ContextBudgetModal />
-        <GodProWarningModal />
-        <DeleteWarningHost />
-        <SideEffectApprovalHost />
-        <NotificationHost />
-        </div>
+          <OfflineIndicator />
+          <ModelSwitcherModal />
+          <ContextBudgetModal />
+          <GodProWarningModal />
+          <DeleteWarningHost />
+          <SideEffectApprovalHost />
+          <NotificationHost />
+          </div>
       </PageContextHeaderProvider>
     </DesignerNavigationProvider>
   );
