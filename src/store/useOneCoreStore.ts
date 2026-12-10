@@ -3776,7 +3776,7 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
               } else if (eventName === 'reset') {
                 assistantText = '';
                 firstDeltaAt = null;
-                if (payload.reason === 'next-round') {
+                if (payload.reason === 'next-round' || payload.reason === 'retry') {
                   preserveAssistantStreamSegment();
                 } else {
                   clearAssistantStream();

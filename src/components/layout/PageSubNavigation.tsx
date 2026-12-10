@@ -1,29 +1,11 @@
 import React from 'react';
 import { useOneCoreStore } from '../../store/useOneCoreStore';
 import { getActiveNavigationGroupId, isNavigationItemActive } from '../../data/appNavigation';
-import type { NavigationGroup } from '../../data/appNavigation';
 import { useDesignerNavigationGroups } from './DesignerNavigationContext';
 import { isNavigationVisibilityEnabled } from '../../data/navigationVisibility';
 import { NavTablerIcon } from './NavTablerIcon';
 import { NavigationRibbon } from './NavigationRibbon';
 import { PAGE_CONTAINER_CLASS } from './pageLayout';
-
-/**
- * Items of a navigation group that remain visible in the page sub-navigation
- * ribbon. Shared with PageHeader so the header can compact its title row
- * only when the ribbon will actually render.
- */
-export const getVisibleSubNavigationItems = (
-  group: NavigationGroup,
-  navigationVisibility: Record<string, boolean>,
-): NavigationGroup['items'] =>
-  group.items.filter((item) => {
-    if (item.tab === 'workstation') return false;
-    if (!isNavigationVisibilityEnabled(navigationVisibility, `item.${item.id}`)) return false;
-    const showIcon = isNavigationVisibilityEnabled(navigationVisibility, `item.${item.id}.icon`);
-    const showLabel = isNavigationVisibilityEnabled(navigationVisibility, `item.${item.id}.label`);
-    return showIcon || showLabel;
-  });
 
 export const PageSubNavigation: React.FC = () => {
   const navigationGroups = useDesignerNavigationGroups();
@@ -75,14 +57,20 @@ export const PageSubNavigation: React.FC = () => {
     return null;
   }
 
-  const visibleItems = getVisibleSubNavigationItems(group, navigationVisibility);
+  const visibleItems = group.items.filter((item) => {
+    if (item.tab === 'workstation') return false;
+    if (!isNavigationVisibilityEnabled(navigationVisibility, `item.${item.id}`)) return false;
+    const showIcon = isNavigationVisibilityEnabled(navigationVisibility, `item.${item.id}.icon`);
+    const showLabel = isNavigationVisibilityEnabled(navigationVisibility, `item.${item.id}.label`);
+    return showIcon || showLabel;
+  });
   if (visibleItems.length === 0) return null;
   const selectedItem = visibleItems.find((item) =>
     isNavigationItemActive(item, activeTab, settingsSection, sshGithubSection, aiSettingsCategory, toolsHooksSection, ggufHubTab, activeCustomPageId),
   );
 
   return (
-    <div className={`${PAGE_CONTAINER_CLASS} flex h-6 shrink-0 items-center`}>
+    <div className={`${PAGE_CONTAINER_CLASS} flex h-10 shrink-0 items-center`}>
       <NavigationRibbon
         track={false}
         ariaLabel={`Подразделы: ${group.label}`}

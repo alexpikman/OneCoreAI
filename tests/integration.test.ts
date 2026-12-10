@@ -1062,16 +1062,17 @@ test('shared page header owns subsection navigation directly below the page titl
   assert.doesNotMatch(headerSource, /border-b border-zinc-200 dark:border-zinc-800/);
   assert.doesNotMatch(contentSource, /PageSubNavigation|showSubNavigation/);
   assert.match(contentSource, /PAGE_CONTAINER_CLASS} pt-3/);
+  const storeSource = fs.readFileSync(path.resolve(process.cwd(), 'src/store/useOneCoreStore.ts'), 'utf-8');
+  assert.match(storeSource, /payload\.reason === 'next-round' \|\| payload\.reason === 'retry'[\s\S]*preserveAssistantStreamSegment\(\)/);
   const pageSubNavigationSource = fs.readFileSync(path.resolve(process.cwd(), 'src/components/layout/PageSubNavigation.tsx'), 'utf-8');
-  assert.match(pageSubNavigationSource, /h-6 shrink-0/);
+  assert.match(pageSubNavigationSource, /h-10 shrink-0/);
   assert.match(pageSubNavigationSource, /PAGE_CONTAINER_CLASS/);
-  assert.doesNotMatch(pageSubNavigationSource, /<div className="h-8 shrink-0" aria-hidden="true" \/>/);
+  assert.doesNotMatch(pageSubNavigationSource, /<div className="h-10 shrink-0" aria-hidden="true" \/>/);
 
   const contextSidebarSource = fs.readFileSync(path.resolve(process.cwd(), 'src/components/layout/PageContextSidebar.tsx'), 'utf-8');
   const appSource = fs.readFileSync(path.resolve(process.cwd(), 'src/App.tsx'), 'utf-8');
   assert.match(headerSource, /registerHeader\(headerId/);
-  assert.match(headerSource, /hasSubNavigation \? 'h-8' : 'h-10'/);
-  assert.match(headerSource, /getVisibleSubNavigationItems/);
+  assert.match(headerSource, /flex h-12 min-w-0 items-center gap-4/);
   assert.doesNotMatch(headerSource, /headerActions\.map/);
   assert.match(contextSidebarSource, /PageContextHeaderControls/);
   assert.match(contextSidebarSource, /header\.actions\.map/);
