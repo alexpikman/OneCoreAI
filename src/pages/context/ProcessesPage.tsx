@@ -310,6 +310,17 @@ export const ProcessesPage: React.FC<ProcessesPageProps> = ({
     <PageLayout>
       <PageHeader
         showSave={false}
+        contextContent={
+          <span
+            className={
+              connected
+                ? 'ml-1 inline-flex items-center gap-1 rounded-md bg-emerald-50 px-2 py-1 text-[10px] text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300'
+                : 'ml-1 inline-flex items-center gap-1 rounded-md bg-zinc-100 px-2 py-1 text-[10px] text-zinc-500 dark:bg-zinc-800 dark:text-zinc-400'
+            }
+          >
+            <Radio className="h-3 w-3" /> {connected ? 'Live' : 'Нет соединения'}
+          </span>
+        }
         actions={[
           {
             id: 'open-system-docs-window',
@@ -336,15 +347,6 @@ export const ProcessesPage: React.FC<ProcessesPageProps> = ({
         <div className="flex items-center gap-2 text-zinc-900 dark:text-zinc-100">
           <Workflow className="h-5 w-5 text-blue-600 dark:text-blue-400" />
           <h1 className="text-xl font-semibold">Процессы</h1>
-          <span
-            className={
-              connected
-                ? 'ml-1 inline-flex items-center gap-1 rounded-md bg-emerald-50 px-2 py-1 text-[10px] text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300'
-                : 'ml-1 inline-flex items-center gap-1 rounded-md bg-zinc-100 px-2 py-1 text-[10px] text-zinc-500 dark:bg-zinc-800 dark:text-zinc-400'
-            }
-          >
-            <Radio className="h-3 w-3" /> {connected ? 'Live' : 'Нет соединения'}
-          </span>
         </div>
       </PageHeader>
 
