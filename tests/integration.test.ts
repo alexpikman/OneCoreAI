@@ -193,7 +193,7 @@ import {
   saveRepoSyncConfig,
   validateGitBranch,
 } from '../server/githubRepoSync';
-import { GENERAL_AGENT_AUTHORITY_META, GOD_PRO_CONTROL_PHRASE } from '../src/data/generalAgentModes';
+import { GENERAL_AGENT_AUTHORITY_META, PROFI_CONTROL_PHRASE } from '../src/data/generalAgentModes';
 import { INITIAL_PERMISSIONS } from '../src/data/rolesAndRules';
 import { OCC_SCENARIOS } from '../src/features/occ/occRegistry';
 import { INITIAL_FREE_PROVIDERS, INITIAL_SUBAGENT_CONFIG } from '../src/data/oneCoreSeed';
@@ -6737,12 +6737,12 @@ test('General Agent GOD mode opens normalized ./ files, creates & delegates to c
   }
 });
 
-test('GodPro requires 3-stage verification with exact control phrase, unlocks unrestricted host file read without project, and restores guard on deactivate', async () => {
-  const outsideDir = fs.mkdtempSync(path.join(os.tmpdir(), 'onecore-godpro-outside-'));
+test('Profi requires 3-stage verification with exact control phrase, unlocks unrestricted host file read without project, and restores guard on deactivate', async () => {
+  const outsideDir = fs.mkdtempSync(path.join(os.tmpdir(), 'onecore-profi-outside-'));
   const outsideFile = path.join(outsideDir, 'host-note.txt');
-  fs.writeFileSync(outsideFile, 'GODPRO_HOST_FILE_OK', 'utf-8');
+  fs.writeFileSync(outsideFile, 'PROFI_HOST_FILE_OK', 'utf-8');
 
-  const badStage1 = await jsonReq('/api/agents/god-pro/activate', {
+  const badStage1 = await jsonReq('/api/agents/profi/activate', {
     method: 'POST',
     body: JSON.stringify({
       stage1Accepted: false,
@@ -6752,7 +6752,7 @@ test('GodPro requires 3-stage verification with exact control phrase, unlocks un
   });
   assert.equal(badStage1.status, 400);
 
-  const badPhrase = await jsonReq('/api/agents/god-pro/activate', {
+  const badPhrase = await jsonReq('/api/agents/profi/activate', {
     method: 'POST',
     body: JSON.stringify({
       stage1Accepted: true,
@@ -6762,7 +6762,7 @@ test('GodPro requires 3-stage verification with exact control phrase, unlocks un
   });
   assert.equal(badPhrase.status, 400);
 
-  const badWaiver = await jsonReq('/api/agents/god-pro/activate', {
+  const badWaiver = await jsonReq('/api/agents/profi/activate', {
     method: 'POST',
     body: JSON.stringify({
       stage1Accepted: true,
@@ -6772,10 +6772,10 @@ test('GodPro requires 3-stage verification with exact control phrase, unlocks un
   });
   assert.equal(badWaiver.status, 400);
 
-  const okActivate = await jsonReqApproved<{ ok: boolean; authorityMode: string; godProActivation: { controlPhraseVerified: boolean } }>(
-    '/api/agents/god-pro/activate',
-    'agent.god-pro',
-    'god-pro-activation',
+  const okActivate = await jsonReqApproved<{ ok: boolean; authorityMode: string; profiActivation: { controlPhraseVerified: boolean } }>(
+    '/api/agents/profi/activate',
+    'agent.profi',
+    'profi-activation',
     {
       method: 'POST',
       body: JSON.stringify({
@@ -6787,8 +6787,8 @@ test('GodPro requires 3-stage verification with exact control phrase, unlocks un
   );
   assert.equal(okActivate.status, 200);
   assert.equal(okActivate.data.ok, true);
-  assert.equal(okActivate.data.authorityMode, 'god-pro');
-  assert.equal(okActivate.data.godProActivation.controlPhraseVerified, true);
+  assert.equal(okActivate.data.authorityMode, 'profi');
+  assert.equal(okActivate.data.profiActivation.controlPhraseVerified, true);
 
   let step = 0;
   const providerServer = http.createServer((req, res) => {
@@ -6817,7 +6817,7 @@ test('GodPro requires 3-stage verification with exact control phrase, unlocks un
         res.end(JSON.stringify({
           choices: [{
             message: {
-              content: `GodPro прочитал внешний файл: ${(toolMsg?.content ?? '').includes('GODPRO_HOST_FILE_OK') ? 'да' : 'нет'}`,
+              content: `Profi прочитал внешний файл: ${(toolMsg?.content ?? '').includes('PROFI_HOST_FILE_OK') ? 'да' : 'нет'}`,
             },
           }],
         }));
@@ -6830,7 +6830,7 @@ test('GodPro requires 3-stage verification with exact control phrase, unlocks un
   if (!address || typeof address === 'string') throw new Error('Mock provider failed to bind');
 
   try {
-    await configureTestProvider('god-pro-test', `http://127.0.0.1:${address.port}/v1`);
+    await configureTestProvider('profi-test', `http://127.0.0.1:${address.port}/v1`);
     const chatRes = await jsonReq<{ ok: boolean; authorityMode: string; content: string; readFiles: string[] }>(
       '/api/agents/chat',
       {
@@ -6838,10 +6838,10 @@ test('GodPro requires 3-stage verification with exact control phrase, unlocks un
         body: JSON.stringify({
           projectId: '',
           mode: 'act',
-          authorityMode: 'god-pro',
+          authorityMode: 'profi',
           provider: {
-            providerId: 'god-pro-test',
-            model: 'mock-godpro-model',
+            providerId: 'profi-test',
+            model: 'mock-profi-model',
           },
           messages: [{ role: 'user', content: `Прочитай ${outsideFile}` }],
         }),
@@ -6849,27 +6849,27 @@ test('GodPro requires 3-stage verification with exact control phrase, unlocks un
     );
     assert.equal(chatRes.status, 200);
     assert.equal(chatRes.data.ok, true);
-    assert.equal(chatRes.data.authorityMode, 'god-pro');
+    assert.equal(chatRes.data.authorityMode, 'profi');
     assert.match(chatRes.data.content, /да/);
     assert.ok(chatRes.data.readFiles.includes(outsideFile));
 
-    const deactivateRes = await jsonReq<{ ok: boolean; authorityMode: string }>('/api/agents/god-pro/deactivate', {
+    const deactivateRes = await jsonReq<{ ok: boolean; authorityMode: string }>('/api/agents/profi/deactivate', {
       method: 'POST',
       body: JSON.stringify({ authorityMode: 'god' }),
     });
     assert.equal(deactivateRes.status, 200);
     assert.equal(deactivateRes.data.authorityMode, 'god');
 
-    // Empty projectId must once again be rejected when GodPro is deactivated
+    // Empty projectId must once again be rejected when Profi is deactivated
     const blockedAfterDeactivate = await jsonReq('/api/agents/chat', {
       method: 'POST',
       body: JSON.stringify({
         projectId: '',
         mode: 'act',
-        authorityMode: 'god-pro',
+        authorityMode: 'profi',
         provider: {
-          providerId: 'god-pro-test',
-          model: 'mock-godpro-model',
+          providerId: 'profi-test',
+          model: 'mock-profi-model',
         },
         messages: [{ role: 'user', content: 'test' }],
       }),
@@ -6883,9 +6883,9 @@ test('GodPro requires 3-stage verification with exact control phrase, unlocks un
   }
 });
 
-test('GodProWarningModal renders 3 bilingual RU+EN stages, no-paste control phrase check, and developer liability waiver via createPortal', () => {
+test('ProfiWarningModal renders 3 bilingual RU+EN stages, no-paste control phrase check, and developer liability waiver via createPortal', () => {
   const modalSrc = fs.readFileSync(
-    path.join(process.cwd(), 'src', 'components', 'agent', 'GodProWarningModal.tsx'),
+    path.join(process.cwd(), 'src', 'components', 'agent', 'ProfiWarningModal.tsx'),
     'utf-8',
   );
   const modesSrc = fs.readFileSync(
@@ -10142,10 +10142,10 @@ test('One Core Construct (OCC): navigation migration, registry refs, path sandbo
 
 test('Authority labels, OCC sidebar, pipeline/subagent provider resolution, OCC player scenarios, and live permission sync', () => {
   // 1. Display labels updated while internal IDs & control phrase preserved
-  assert.equal(GOD_PRO_CONTROL_PHRASE, 'I understand that I could lose everything');
+  assert.equal(PROFI_CONTROL_PHRASE, 'I understand that I could lose everything');
   assert.equal(GENERAL_AGENT_AUTHORITY_META.standard.label, 'STANDARD (Безопасный)');
   assert.equal(GENERAL_AGENT_AUTHORITY_META.god.label, 'EXPERT (Опасный с подтверждением)');
-  assert.equal(GENERAL_AGENT_AUTHORITY_META['god-pro'].label, 'PROFI (Максимум без ограничений)');
+  assert.equal(GENERAL_AGENT_AUTHORITY_META['profi'].label, 'PROFI (Максимум без ограничений)');
 
   // 2. Right sidebar is visible in One Core Construct
   const sidebarSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/layout/PageContextSidebar.tsx'), 'utf-8');
@@ -14024,7 +14024,7 @@ test('general agent avoids 2048-token truncation, recovers from LlamaServer tool
       body: JSON.stringify({
         projectId,
         mode: 'act',
-        authorityMode: 'god-pro',
+        authorityMode: 'profi',
         contextSize: 16384,
         tokenBudget: { responseReserveTokens: 2048 },
         provider: { providerId: 'llama-tool-json-test', model: 'mock-llama-gguf' },
@@ -14050,7 +14050,7 @@ test('general agent avoids 2048-token truncation, recovers from LlamaServer tool
       body: JSON.stringify({
         projectId,
         mode: 'act',
-        authorityMode: 'god-pro',
+        authorityMode: 'profi',
         stream: true,
         contextSize: 16384,
         provider: { providerId: 'llama-tool-json-test', model: 'mock-llama-gguf' },
@@ -14071,7 +14071,7 @@ test('general agent avoids 2048-token truncation, recovers from LlamaServer tool
       body: JSON.stringify({
         projectId,
         mode: 'act',
-        authorityMode: 'god-pro',
+        authorityMode: 'profi',
         contextSize: 16384,
         provider: { providerId: 'llama-tool-json-test', model: 'mock-llama-gguf' },
         messages: [{ role: 'user', content: 'Create broken.html' }],
@@ -14235,7 +14235,7 @@ test('write_project_file repairs malformed non-truncated JSON, supports chunked 
       body: JSON.stringify({
         projectId,
         mode: 'act',
-        authorityMode: 'god-pro',
+        authorityMode: 'profi',
         contextSize: 16384,
         provider: { providerId: 'chunked-write-provider', model: 'mock-chunk-model' },
         // Intentionally NO explicit filename in the prompt to verify resolved parse failures don't trip Verification Gate
