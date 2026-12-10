@@ -23,7 +23,7 @@ process.env.ONECORE_TEST_DISABLE_OS_KEYCHAIN = '1';
 import { createApiApp } from '../server/app';
 import { classifyDiagnosticError, createDiagnosticError } from '../server/errorDiagnostics';
 import { execSystemCommandDirect } from '../server/agentOrchestrator';
-import { filterEnabledTeamTasks, getEnabledTeamSpecialistRoleKeys } from '../server/orchestration/teamOrchestrator';
+import { filterEnabledTeamTasks, getEnabledTeamSpecialistRoleKeys, normalizeTeamRoleKey } from '../server/orchestration/teamOrchestrator';
 import { warmOllamaModel } from '../server/ollamaRuntime';
 import { buildLlamaCppArgs } from '../server/llamaCppRuntime';
 import { listLlamaRequestHistory, recordLlamaRequest } from '../server/llamaRequestHistory';
@@ -208,6 +208,8 @@ test('team orchestration only selects enabled specialist roles', () => {
   assert.ok(defaultRoles.includes('qa'));
   assert.equal(defaultRoles.includes('manager'), false);
   assert.equal(defaultRoles.includes('dispatcher'), false);
+  assert.equal(normalizeTeamRoleKey('role-researcher'), 'researcher');
+  assert.equal(normalizeTeamRoleKey('role.qa'), 'qa');
 
   const enabledRoles = getEnabledTeamSpecialistRoleKeys({
     researcher: { enabled: false },
