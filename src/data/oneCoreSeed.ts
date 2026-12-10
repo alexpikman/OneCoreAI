@@ -287,6 +287,16 @@ export const INITIAL_SUBAGENT_CONFIG: SubagentConfig = {
       createSubagentProviderSettings(),
     ]),
   ),
+  teamRoleSettings: {
+    researcher: { enabled: true },
+    analyst: { enabled: true },
+    architect: { enabled: true },
+    developer: { enabled: true },
+    coder: { enabled: true },
+    tester: { enabled: true },
+    qa: { enabled: true },
+    reviewer: { enabled: true },
+  },
   autoSummarizeResult: true,
   rules: [
     { id: 'sub-rule-plan', title: 'Сверяться с планом проекта', instruction: 'Перед выполнением изучи план проекта и выполняй только относящиеся к порученной подзадаче пункты.', enabled: true, locked: true, bindToPlan: true },
