@@ -33,6 +33,29 @@ import { NavigationGroupPopup } from './NavigationGroupPopup';
 import { WorkspaceControlsModal, type WorkspaceModalSection } from './WorkspaceControlsModal';
 import { LlamaStartupControl } from './LlamaStartupControl';
 import { CheckpointHistoryControl } from './CheckpointHistoryControl';
+import type { GeneralAgentAuthorityMode } from '../../types/onecore';
+
+const USER_AUTHORITY_MODES: Array<{
+  id: GeneralAgentAuthorityMode;
+  label: string;
+  title: string;
+}> = [
+  {
+    id: 'standard',
+    label: 'LITE',
+    title: 'LITE (Безопасный) — базовые ограничения и подтверждения',
+  },
+  {
+    id: 'god',
+    label: 'STANDARD',
+    title: 'STANDARD (EXPERT) — расширенные права со стоп-контролем подтверждений',
+  },
+  {
+    id: 'profi',
+    label: 'PROFI',
+    title: 'PROFI — максимум без ограничений (3-этапная верификация)',
+  },
+];
 
 export const AppNavigation: React.FC = () => {
   const {
@@ -87,7 +110,14 @@ export const AppNavigation: React.FC = () => {
     setErrorRegistryTaskFilterErrorId,
   } = useNavigationFacade();
   const { setAiSettingsCategory, aiSettingsCategory, serverStatus } = useProvidersFacade();
-  const { roles, activeRoleId, enabledRoleIds } = useAgentsFacade();
+  const {
+    roles,
+    activeRoleId,
+    enabledRoleIds,
+    generalAgentConfig,
+    setGeneralAgentAuthorityMode,
+    openProfiModal,
+  } = useAgentsFacade();
   const { agentMode, setAgentMode, debugMode, toggleDebugMode, agentActivity, createNewSession } = useChatFacade();
   const { projects, activeProjectId, files, projectWorkspace, projectLogs } = useProjectsFacade();
   const { occPresentation } = useSystemFacade();
@@ -104,6 +134,16 @@ export const AppNavigation: React.FC = () => {
   const showNav = (key: string) => isNavigationVisibilityEnabled(navigationVisibility, key);
   const activeRole = roles.find((role) => role.id === activeRoleId) ?? roles[0];
   const activeProject = projects.find((project) => project.id === activeProjectId) ?? null;
+  const authorityMode: GeneralAgentAuthorityMode = generalAgentConfig.authorityMode ?? 'god';
+  const authorityIndex = authorityMode === 'standard' ? 0 : authorityMode === 'profi' ? 2 : 1;
+  const handleSelectAuthorityMode = (nextMode: GeneralAgentAuthorityMode) => {
+    if (nextMode === authorityMode) return;
+    if (nextMode === 'profi') {
+      openProfiModal();
+      return;
+    }
+    void setGeneralAgentAuthorityMode(nextMode);
+  };
   const chatNavigationGroup = navigationGroups.find(
     (group) =>
       group.items.length === 1 &&
@@ -592,12 +632,61 @@ export const AppNavigation: React.FC = () => {
           )}
         </div>
 
-        {/* PLAN/ACT & DEBUG/PROD 50/50 Split Switches (pinned at bottom) */}
-        <div className={cn('mt-auto shrink-0 border-t border-zinc-200 pt-2.5 px-2 pb-2 dark:border-zinc-800 space-y-2', !mobileExpanded && 'hidden lg:block')}>
+        {/* Bottom Authority & PLAN/ACT + DEBUG/PROD Switches (pinned at bottom) */}
+        <div className={cn('mt-auto shrink-0', !mobileExpanded && 'hidden lg:block')}>
+          {/* 3-Mode User Authority Switch: LITE / STANDARD / PROFI */}
+          <div className="px-2 pt-2 pb-2">
+            <div
+              role="radiogroup"
+              aria-label="Режим пользователя"
+              className={cn(
+                'relative grid h-8 w-full grid-cols-3 items-center rounded-full border transition-colors',
+                authorityMode === 'profi'
+                  ? 'border-rose-500/40 bg-rose-500/10'
+                  : authorityMode === 'god'
+                    ? 'border-amber-500/40 bg-amber-500/10'
+                    : 'border-slate-400/45 bg-slate-500/10 dark:border-zinc-700 dark:bg-zinc-800/70',
+              )}
+            >
+              <span
+                aria-hidden="true"
+                className={cn(
+                  'pointer-events-none absolute h-5 w-[calc(33.333%-4px)] rounded-full shadow-sm transition-transform duration-200',
+                  authorityIndex === 0
+                    ? 'translate-x-[2px] bg-slate-600 dark:bg-zinc-600'
+                    : authorityIndex === 1
+                      ? 'translate-x-[calc(100%+6px)] bg-amber-500'
+                      : 'translate-x-[calc(200%+10px)] bg-rose-600',
+                )}
+              />
+              {USER_AUTHORITY_MODES.map((mode) => {
+                const active = authorityMode === mode.id;
+                return (
+                  <button
+                    key={mode.id}
+                    type="button"
+                    role="radio"
+                    aria-checked={active}
+                    title={mode.title}
+                    onClick={() => handleSelectAuthorityMode(mode.id)}
+                    className={cn(
+                      'relative z-10 h-full w-full rounded-full px-1 text-[8px] font-bold tracking-wide text-center transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/70',
+                      active
+                        ? 'text-white'
+                        : 'text-zinc-500 hover:text-zinc-800 dark:text-zinc-400 dark:hover:text-zinc-200',
+                    )}
+                  >
+                    {mode.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
 
-          <div className="grid grid-cols-2 gap-1.5">
-            {/* PLAN / ACT Switch */}
-            {showNav('nav.mode-switch') && (
+          <div className="border-t border-zinc-200 pt-2.5 px-2 pb-2 dark:border-zinc-800 space-y-2">
+            <div className="grid grid-cols-2 gap-1.5">
+              {/* PLAN / ACT Switch */}
+              {showNav('nav.mode-switch') && (
               <button
                 type="button"
                 onClick={() => setAgentMode(agentMode === 'act' ? 'plan' : 'act')}
@@ -655,7 +744,8 @@ export const AppNavigation: React.FC = () => {
               <span className={cn('relative z-10 w-1/2 text-[8px] font-bold text-center', debugMode ? 'text-white' : 'text-zinc-500')}>
                 DEBUG
               </span>
-            </button>
+              </button>
+            </div>
           </div>
         </div>
       </aside>

@@ -11,7 +11,6 @@ import {
   Copy,
   Eye,
   FileText,
-  Flame,
   FolderOpen,
   History,
   Headphones,
@@ -286,8 +285,6 @@ export const CenterAgentPane: React.FC<CenterAgentPaneProps> = ({ onToggleInspec
     setCenterPaneMode,
     agentMode,
     generalAgentConfig,
-    setGeneralAgentAuthorityMode,
-    openProfiModal,
     confirmCriticalAction,
     rejectCriticalAction,
     files,
@@ -829,33 +826,6 @@ export const CenterAgentPane: React.FC<CenterAgentPaneProps> = ({ onToggleInspec
             )}
           </div>
           <div className="ml-auto flex flex-wrap items-center justify-end gap-2.5 font-mono text-[11px] text-zinc-500 dark:text-zinc-400 tabular-nums text-right">
-            <button
-              type="button"
-              onClick={() => {
-                if (authorityMode === 'profi') {
-                  void setGeneralAgentAuthorityMode('god');
-                } else {
-                  openProfiModal();
-                }
-              }}
-              title={authorityMode === 'profi' ? 'Нажмите, чтобы вернуть режим EXPERT' : 'Нажмите, чтобы открыть 3-этапную активацию PROFI'}
-              className={cn(
-                'inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] font-semibold transition-colors',
-                authorityMode === 'profi'
-                  ? 'border-rose-500/60 bg-rose-500/15 text-rose-700 dark:text-rose-300'
-                  : authorityMode === 'god'
-                    ? 'border-amber-500/50 bg-amber-500/10 text-amber-700 dark:text-amber-300'
-                    : 'border-zinc-300 bg-zinc-100 text-zinc-600 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-300',
-              )}
-            >
-              {authorityMode === 'profi' ? (
-                <Flame className="h-3 w-3" />
-              ) : (
-                <ShieldAlert className="h-3 w-3" />
-              )}
-              <span>{authorityMode === 'profi' ? 'PROFI' : authorityMode === 'god' ? 'EXPERT' : 'STANDARD'}</span>
-            </button>
-            <span>·</span>
             <button
               type="button"
               onClick={() => window.dispatchEvent(new CustomEvent('onecore:open-model-switcher'))}

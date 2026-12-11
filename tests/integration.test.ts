@@ -15055,3 +15055,32 @@ test('Structure Editor supports reordering and hiding internal subItems and rend
   assert.doesNotMatch(editorSrc, />\s*SYSTEM\s*</);
 });
 
+test('User authority 3-mode switch (LITE/STANDARD/PROFI) moved from CenterAgentPane top bar to AppNavigation bottom above PLAN/ACT and PROD/DEBUG', () => {
+  const centerPaneSrc = fs.readFileSync(
+    path.join(process.cwd(), 'src', 'components', 'workstation', 'CenterAgentPane.tsx'),
+    'utf-8',
+  );
+  const appNavSrc = fs.readFileSync(
+    path.join(process.cwd(), 'src', 'components', 'layout', 'AppNavigation.tsx'),
+    'utf-8',
+  );
+
+  // CenterAgentPane header must no longer contain the authority switcher button or openProfiModal trigger
+  assert.doesNotMatch(centerPaneSrc, /openProfiModal/);
+  assert.doesNotMatch(centerPaneSrc, /setGeneralAgentAuthorityMode/);
+  assert.doesNotMatch(centerPaneSrc, /3-этапную активацию PROFI/);
+
+  // AppNavigation renders the 3-mode LITE / STANDARD / PROFI radiogroup above the divider and PLAN/ACT + PROD/DEBUG grid
+  assert.match(appNavSrc, /USER_AUTHORITY_MODES/);
+  assert.match(appNavSrc, /label:\s*'LITE'/);
+  assert.match(appNavSrc, /label:\s*'STANDARD'/);
+  assert.match(appNavSrc, /label:\s*'PROFI'/);
+  assert.match(appNavSrc, /role="radiogroup"[\s\S]*?aria-label="Режим пользователя"/);
+  assert.match(appNavSrc, /openProfiModal\(\)/);
+  assert.match(appNavSrc, /setGeneralAgentAuthorityMode\(nextMode\)/);
+
+  const authoritySwitchIdx = appNavSrc.indexOf('aria-label="Режим пользователя"');
+  const dividerAndGridIdx = appNavSrc.indexOf('border-t border-zinc-200 pt-2.5 px-2 pb-2 dark:border-zinc-800 space-y-2');
+  const planActIdx = appNavSrc.indexOf('PLAN / ACT');
+  assert.ok(authoritySwitchIdx > 0 && dividerAndGridIdx > authoritySwitchIdx && planActIdx > dividerAndGridIdx);
+});
