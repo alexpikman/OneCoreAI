@@ -36,12 +36,6 @@
           "label": "Файлы",
           "icon": "files",
           "visible": true
-        },
-        {
-          "id": "project-history",
-          "label": "История проекта",
-          "icon": "history",
-          "visible": true
         }
       ]
     },
@@ -68,7 +62,8 @@
           "icon": "mic",
           "visible": true
         }
-      ]
+      ],
+      "visible": true
     },
     {
       "id": "models-group",
@@ -169,6 +164,18 @@
       "icon": "puzzle",
       "items": [
         {
+          "id": "remote-connection",
+          "label": "Remote connection",
+          "icon": "terminal",
+          "visible": true
+        },
+        {
+          "id": "messenger-gateway",
+          "label": "Messaging Gateway",
+          "icon": "message",
+          "visible": true
+        },
+        {
           "id": "terminal",
           "label": "Терминал",
           "icon": "terminal",
@@ -184,18 +191,6 @@
           "id": "notes",
           "label": "Заметки",
           "icon": "book",
-          "visible": true
-        },
-        {
-          "id": "remote-connection",
-          "label": "Remote connection",
-          "icon": "terminal",
-          "visible": true
-        },
-        {
-          "id": "messenger-gateway",
-          "label": "Messaging Gateway",
-          "icon": "message",
           "visible": true
         },
         {
@@ -220,19 +215,13 @@
     },
     {
       "id": "knowledge",
-      "label": "Система OCAI",
+      "label": "Система",
       "icon": "brain",
       "items": [
         {
           "id": "intelligence-library",
           "label": "Intelligence Library",
           "icon": "workflow",
-          "visible": true
-        },
-        {
-          "id": "skills",
-          "label": "Skills",
-          "icon": "brain",
           "visible": true
         },
         {
@@ -245,6 +234,12 @@
           "id": "instructions",
           "label": "Regulations",
           "icon": "book",
+          "visible": true
+        },
+        {
+          "id": "skills",
+          "label": "Skills",
+          "icon": "brain",
           "visible": true
         },
         {
@@ -283,6 +278,12 @@
           "id": "operations-log",
           "label": "Журнал операций",
           "icon": "journal",
+          "visible": true
+        },
+        {
+          "id": "project-history",
+          "label": "История проекта",
+          "icon": "history",
           "visible": true
         },
         {
