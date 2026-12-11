@@ -2720,6 +2720,7 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
         : trimmed;
 
     let assistantStreamMessageId: string | null = null;
+    let assistantPreservedText = '';
     const pushReply = (
       replyText: string,
       opts: {
@@ -2753,7 +2754,9 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
             providerLabel: opts.providerLabel,
             tokenUsage: opts.tokenUsage,
             timestamp: nowTime(),
-            content: replyText,
+            content: assistantPreservedText
+              ? `${assistantPreservedText}\n\n${replyText}`
+              : replyText,
             readFiles: opts.readFiles,
             openedFiles: opts.openedFiles,
             criticalConfirmations: opts.criticalConfirmations,
@@ -2801,6 +2804,7 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
         }),
       }));
       assistantStreamMessageId = null;
+      assistantPreservedText = '';
     };
     const beginAssistantResponse = (metadata: { operationId?: string; roleId?: string; roleName?: string; modelName?: string }) => {
       const timestamp = nowTime();
@@ -2853,29 +2857,10 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
       if (!assistantStreamMessageId) return;
       const currentSession = get().sessions.find((sess) => sess.id === sessionId);
       const currentMessage = currentSession?.messages.find((message) => message.id === assistantStreamMessageId);
-      if (!currentSession || !currentMessage?.content.trim()) return;
+      if (!currentMessage?.content.trim()) return;
 
-      const previousMessageId = assistantStreamMessageId;
-      const nextMessageId = `msg-a-stream-${Date.now()}-${currentSession.messages.length}`;
-      const nextMessage = {
-        ...currentMessage,
-        id: nextMessageId,
-        timestamp: nowTime(),
-        content: '',
-        isStreaming: true,
-      };
-      set((s) => ({
-        sessions: s.sessions.map((sess) => sess.id === sessionId ? {
-          ...sess,
-          messages: [
-            ...sess.messages.map((message) =>
-              message.id === previousMessageId ? { ...message, isStreaming: false } : message,
-            ),
-            nextMessage,
-          ],
-        } : sess),
-      }));
-      assistantStreamMessageId = nextMessageId;
+      // Keep every completed model round in the same message and preserve its stable IDs.
+      assistantPreservedText = currentMessage.content;
     };
 
     // Handle local configuration slash commands
