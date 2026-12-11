@@ -5666,7 +5666,6 @@ export function createApiApp(
         diagnostic,
       };
       if (streamResponse && res.headersSent) {
-        sendStreamEvent('reset', {});
         sendStreamEvent('error', errorPayload);
         res.end();
       } else {
