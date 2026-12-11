@@ -805,9 +805,9 @@ export const CenterAgentPane: React.FC<CenterAgentPaneProps> = ({ onToggleInspec
       )}
       {/* Task Banner */}
       {chatVisibility.showTaskBanner && centerPaneMode === 'chat' && (
-        <div className={cn('px-4 py-2 border-b text-xs flex flex-wrap items-center justify-between gap-2', tokens.taskBannerBg)}>
-          <div className="flex items-center gap-2 min-w-0">
-            <span className="font-mono text-[11px] text-zinc-500 dark:text-zinc-400 shrink-0">
+        <div className={cn('h-12 px-4 py-2 border rounded-t-xl text-xs flex flex-wrap items-center justify-between gap-2', tokens.taskBannerBg)}>
+          <div className="flex items-center gap-1 min-w-0">
+            <span className="font-mono text-[12px] text-zinc-500 dark:text-zinc-400 shrink-0">
               {uiStyle === 'cyber-terminal' ? '> PROJECT:' : 'Проект:'}
             </span>
             {activeProject ? (
