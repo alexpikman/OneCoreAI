@@ -105,7 +105,25 @@
           "id": "subagents-delegation",
           "label": "SUB Agents",
           "icon": "workflow",
-          "visible": true
+          "visible": true,
+          "subItems": [
+            {
+              "id": "sub-registry",
+              "visible": true
+            },
+            {
+              "id": "sub-subagents-settings",
+              "visible": true
+            },
+            {
+              "id": "sub-orchestration",
+              "visible": false
+            },
+            {
+              "id": "sub-pipeline",
+              "visible": false
+            }
+          ]
         },
         {
           "id": "memory",
@@ -127,9 +145,29 @@
           "visible": true
         },
         {
-          "id": "voice",
-          "label": "Голос",
-          "icon": "mic",
+          "id": "system",
+          "label": "Система",
+          "icon": "settings",
+          "visible": true,
+          "subItems": [
+            {
+              "id": "sub-system-ai",
+              "visible": true
+            },
+            {
+              "id": "sub-system-tokens",
+              "visible": true
+            },
+            {
+              "id": "sub-system-install",
+              "visible": false
+            }
+          ]
+        },
+        {
+          "id": "storage",
+          "label": "Хранение данных",
+          "icon": "folder",
           "visible": true
         },
         {
@@ -139,21 +177,15 @@
           "visible": true
         },
         {
-          "id": "system",
-          "label": "Система",
-          "icon": "settings",
+          "id": "voice",
+          "label": "Голос",
+          "icon": "mic",
           "visible": true
         },
         {
           "id": "updates",
           "label": "Обновления",
           "icon": "refresh",
-          "visible": true
-        },
-        {
-          "id": "storage",
-          "label": "Хранение данных",
-          "icon": "folder",
           "visible": true
         }
       ]
@@ -222,7 +254,41 @@
           "id": "intelligence-library",
           "label": "Intelligence Library",
           "icon": "workflow",
-          "visible": true
+          "visible": true,
+          "subItems": [
+            {
+              "id": "sub-intel-playbook",
+              "visible": true
+            },
+            {
+              "id": "sub-intel-rt",
+              "visible": true
+            },
+            {
+              "id": "sub-intel-fund",
+              "visible": true
+            },
+            {
+              "id": "sub-intel-exec",
+              "visible": true
+            },
+            {
+              "id": "sub-intel-deleg",
+              "visible": true
+            },
+            {
+              "id": "sub-intel-ctx",
+              "visible": true
+            },
+            {
+              "id": "sub-intel-impl",
+              "visible": true
+            },
+            {
+              "id": "sub-intel-src",
+              "visible": true
+            }
+          ]
         },
         {
           "id": "one-core-construct",
