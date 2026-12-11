@@ -592,6 +592,14 @@ function sanitizeTextForSpeech(rawText: string): string {
     .replace(/!\[[^\]]*\]\([^)]+\)/g, '')
     .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
     .replace(/[#>*_~|-]+/g, ' ')
+    .replace(/\/[\s\S]*?\//g, ' ')
+    .replace(/\[[\s\S]*?\]/g, ' ')
+    .replace(/[\u0250-\u02AF\u02B0-\u02FF\u1D00-\u1D7F\u1D80-\u1DBF\u0300-\u036F]/g, '')
+    .replace(/\baɪ\b/gi, 'ай')
+    .replace(/\beɪ\b/gi, 'эй')
+    .replace(/\boʊ\b/gi, 'оу')
+    .replace(/\baʊ\b/gi, 'ау')
+    .replace(/\bɔɪ\b/gi, 'ой')
     .replace(/\s+/g, ' ')
     .trim();
   return Number.isFinite(maxTtsTextChars) ? normalized.slice(0, maxTtsTextChars) : normalized;

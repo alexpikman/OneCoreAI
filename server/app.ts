@@ -3590,7 +3590,6 @@ export function createApiApp(
   });
 
   app.post('/api/models/llama-cpp/start', async (req, res) => {
-    if (!requireSideEffectApproval(req, res, 'model.manage', 'llama-cpp-server')) return;
     updateLlamaCppOperationProgress({ active: true, action: 'start', phase: 'starting', message: 'Запускаю llama-server…', sourcePath: null, targetPath: null, percent: null });
     try {
       const state = await startLlamaCppServer();
@@ -7423,7 +7422,6 @@ export function createApiApp(
   });
 
   app.post('/api/voice/server/start', async (req, res) => {
-    if (!requireSideEffectApproval(req, res, 'voice.server-manage', 'voice-server-start')) return;
     try {
       const port = typeof req.body?.port === 'number' ? req.body.port : undefined;
       const projectId = typeof req.body?.projectId === 'string' ? req.body.projectId : undefined;
@@ -7439,7 +7437,6 @@ export function createApiApp(
   });
 
   app.post('/api/voice/server/stop', async (req, res) => {
-    if (!requireSideEffectApproval(req, res, 'voice.server-manage', 'voice-server-stop')) return;
     try {
       const server = await stopVoiceServer();
       const probe = await probeVoiceRuntime();
@@ -7453,7 +7450,6 @@ export function createApiApp(
   });
 
   app.post('/api/voice/project/connect', async (req, res) => {
-    if (!requireSideEffectApproval(req, res, 'voice.server-manage', 'voice-project-connect')) return;
     try {
       const projectId = typeof req.body?.projectId === 'string' ? req.body.projectId : undefined;
       const startServer = req.body?.startServer !== false;
