@@ -1063,6 +1063,21 @@ export const SYSTEM_TEST_DESCRIPTIONS: Record<string, SystemTestDescriptor> = {
     descriptionRu: 'Проверяет покрытие всех тестов расшифровкой по номерам, защиту эндпоинтов запуска и подключение вкладки в SystemPage.',
     category: 'navigation-ui',
   },
+  'FilesPage uses unified list components, external folder header filtering, and modal editor with read-only external protection': {
+    titleRu: 'Страница «Файлы» приведена к регламенту списков, учитывает сторонние папки и открывает файлы в модалке',
+    descriptionRu: 'Проверяет единую шапку списка, фильтр рабочей/сторонних папок, редактирование в модальном окне и запрет записи во внешние папки.',
+    category: 'projects-tools',
+  },
+  'Agent response note formatter captures prompt, reasoning, journal actions, and answer and persists via Notes API': {
+    titleRu: 'Сохранение полного ответа агента в заметки включает запрос, размышления, действия и ответ',
+    descriptionRu: 'Проверяет форматирование ответа агента со всеми шагами журнала и мыслями и его сохранение через API заметок.',
+    category: 'projects-tools',
+  },
+  'Learned skills build complete SKILL.md frontmatter, persist to settings, and remain active in agent prompts': {
+    titleRu: 'Сохраняемые навыки формируют полный SKILL.md, сохраняются в настройках и передаются агентам',
+    descriptionRu: 'Проверяет отсутствие обрезки SKILL.md, сохранение навыка на диск через настройки и подстановку активных навыков в системный контекст.',
+    category: 'agent-streaming',
+  },
 };
 
 export function inferSystemTestCategory(rawName: string): SystemTestCategoryId {

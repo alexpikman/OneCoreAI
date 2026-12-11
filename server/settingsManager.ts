@@ -9,6 +9,7 @@ import type {
   ProfiActivationAudit,
 } from '../src/types/onecore';
 import { normalizeSystemConfig, type SystemConfig } from '../src/data/systemConfig';
+import { INITIAL_SKILLS } from '../src/data/oneCoreSeed';
 import { normalizeTokenBudget } from '../src/utils/tokenEstimator';
 import { normalizeVoiceConfig } from '../src/data/voiceModelsCatalog';
 
@@ -588,7 +589,7 @@ function createDefaultPersistedSettings(): PersistedAppSettings {
     },
     freeProviders: [],
     activeProviderId: 'prov-deepseek-api',
-    skills: [],
+    skills: structuredClone(INITIAL_SKILLS),
     memoryDocs: [],
     subagentConfig: {
       enabled: true,

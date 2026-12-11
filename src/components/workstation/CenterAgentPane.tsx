@@ -26,6 +26,7 @@ import {
   Square,
   Save,
   ShieldCheck,
+  StickyNote,
   UserCheck,
   Volume2,
   X,
@@ -33,6 +34,7 @@ import {
 import { ONECORE_SLASH_COMMANDS } from '../../data/oneCoreSeed';
 import { useOneCoreStore } from '../../store/useOneCoreStore';
 import { apiFetch } from '../../utils/apiFetch';
+import { formatAgentResponseAsNote } from '../../utils/agentNoteFormatter';
 import { connectAgentJournalStream } from '../../utils/agentJournalStream';
 import { SystemTrayControl } from '../layout/SystemTrayControl';
 import { useNavigationFacade } from '../../store/facades';
@@ -330,6 +332,7 @@ export const CenterAgentPane: React.FC<CenterAgentPaneProps> = ({ onToggleInspec
     setSettingsSection,
     setSystemSection,
     learnSkillFromMessage,
+    saveMessageToNote,
     voiceConfig,
     voiceState,
     voiceError,
@@ -357,6 +360,10 @@ export const CenterAgentPane: React.FC<CenterAgentPaneProps> = ({ onToggleInspec
   const [editingFile, setEditingFile] = useState(false);
   const [fileDraft, setFileDraft] = useState('');
   const [copiedMessageId, setCopiedMessageId] = useState<string | null>(null);
+  const [savingNoteMessageId, setSavingNoteMessageId] = useState<string | null>(null);
+  const [noteSaveErrors, setNoteSaveErrors] = useState<Record<string, string>>({});
+  const [savingSkillMessageId, setSavingSkillMessageId] = useState<string | null>(null);
+  const [skillSaveErrors, setSkillSaveErrors] = useState<Record<string, string>>({});
   const [fileSaveMsg, setFileSaveMsg] = useState<string | null>(null);
   const [journalEvents, setJournalEvents] = useState<AgentJournalEvent[]>([]);
 
@@ -1610,70 +1617,184 @@ export const CenterAgentPane: React.FC<CenterAgentPaneProps> = ({ onToggleInspec
                 )}
 
                 {msg.role === 'assistant' && !msg.isStreaming && msg.content && (
-                  <div className="mt-3 flex items-center justify-between border-t border-zinc-200/70 pt-2 dark:border-zinc-800/70">
-                    <div className="inline-flex items-center gap-1">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          if (voiceState === 'speaking' && speakingMessageId === msg.id) {
-                            stopSpeaking();
-                            setSpeakingMessageId(null);
-                          } else {
-                            setSpeakingMessageId(msg.id);
-                            void speakText(msg.content);
-                          }
-                        }}
-                        aria-label={voiceState === 'speaking' && speakingMessageId === msg.id ? 'Остановить озвучку' : 'Озвучить ответ'}
-                        title={voiceState === 'speaking' && speakingMessageId === msg.id ? 'Остановить озвучку' : 'Озвучить нейросетевым голосом'}
-                        className={cn(
-                          'inline-flex h-6 w-6 items-center justify-center rounded-md transition-colors',
-                          voiceState === 'speaking' && speakingMessageId === msg.id
-                            ? 'bg-violet-500/15 text-violet-600 dark:text-violet-300'
-                            : 'text-zinc-400 hover:bg-zinc-100 hover:text-violet-600 dark:hover:bg-zinc-800 dark:hover:text-violet-300',
+                  <div className="mt-3 space-y-1.5 border-t border-zinc-200/70 pt-2 dark:border-zinc-800/70">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="inline-flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (voiceState === 'speaking' && speakingMessageId === msg.id) {
+                              stopSpeaking();
+                              setSpeakingMessageId(null);
+                            } else {
+                              setSpeakingMessageId(msg.id);
+                              void speakText(msg.content);
+                            }
+                          }}
+                          aria-label={voiceState === 'speaking' && speakingMessageId === msg.id ? 'Остановить озвучку' : 'Озвучить ответ'}
+                          title={voiceState === 'speaking' && speakingMessageId === msg.id ? 'Остановить озвучку' : 'Озвучить нейросетевым голосом'}
+                          className={cn(
+                            'inline-flex h-6 w-6 items-center justify-center rounded-md transition-colors',
+                            voiceState === 'speaking' && speakingMessageId === msg.id
+                              ? 'bg-violet-500/15 text-violet-600 dark:text-violet-300'
+                              : 'text-zinc-400 hover:bg-zinc-100 hover:text-violet-600 dark:hover:bg-zinc-800 dark:hover:text-violet-300',
+                          )}
+                        >
+                          {voiceState === 'speaking' && speakingMessageId === msg.id ? (
+                            <Square className="h-3 w-3" />
+                          ) : (
+                            <Volume2 className="h-3.5 w-3.5" />
+                          )}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => copyMessage(msg.id, msg.content)}
+                          aria-label={copiedMessageId === msg.id ? 'Сообщение скопировано' : 'Копировать сообщение'}
+                          title={copiedMessageId === msg.id ? 'Скопировано' : 'Копировать сообщение'}
+                          className="inline-flex h-6 w-6 items-center justify-center rounded-md text-zinc-400 transition-colors hover:bg-zinc-100 hover:text-zinc-700 dark:hover:bg-zinc-800 dark:hover:text-zinc-200"
+                        >
+                          {copiedMessageId === msg.id
+                            ? <Check className="h-3.5 w-3.5 text-emerald-500" />
+                            : <Copy className="h-3.5 w-3.5" />}
+                        </button>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-3">
+                        <div className="inline-flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            disabled={savingNoteMessageId === msg.id || Boolean(msg.savedNoteId)}
+                            onClick={() => {
+                              void (async () => {
+                                setSavingNoteMessageId(msg.id);
+                                setNoteSaveErrors((prev) => {
+                                  const next = { ...prev };
+                                  delete next[msg.id];
+                                  return next;
+                                });
+                                let precedingUserMsg;
+                                for (let u = index - 1; u >= 0; u -= 1) {
+                                  if (chatMessages[u]?.role === 'user') {
+                                    precedingUserMsg = chatMessages[u];
+                                    break;
+                                  }
+                                }
+                                const notePayload = formatAgentResponseAsNote({
+                                  message: msg,
+                                  userPromptMessage: precedingUserMsg,
+                                  sessionTitle: activeSession?.title,
+                                  projectName: activeProject?.name,
+                                  roleName: messageRoleName,
+                                  modelName: messageModelName,
+                                  activityEvents: messageActivityEvents,
+                                  activityDurationMs,
+                                });
+                                const res = await saveMessageToNote({
+                                  sessionId: activeSession?.id,
+                                  messageId: msg.id,
+                                  title: notePayload.title,
+                                  content: notePayload.content,
+                                });
+                                setSavingNoteMessageId((cur) => (cur === msg.id ? null : cur));
+                                if (!res.ok) {
+                                  setNoteSaveErrors((prev) => ({
+                                    ...prev,
+                                    [msg.id]: res.error || 'Не удалось сохранить в заметки',
+                                  }));
+                                }
+                              })();
+                            }}
+                            aria-label={msg.savedNoteId ? 'Ответ сохранён в заметки' : 'Сохранить полный ответ в заметки'}
+                            title="Сохранить ответ, размышления и все действия агента в заметки"
+                            className={cn(
+                              'text-[11px] font-medium inline-flex items-center gap-1 whitespace-nowrap transition-colors',
+                              msg.savedNoteId
+                                ? 'text-emerald-600 dark:text-emerald-400 cursor-default'
+                                : 'text-zinc-500 hover:text-blue-600 dark:text-zinc-400 dark:hover:text-blue-400',
+                            )}
+                          >
+                            {savingNoteMessageId === msg.id ? (
+                              <>
+                                <Loader2 className="w-3 h-3 animate-spin" />
+                                <span>Сохранение в заметки…</span>
+                              </>
+                            ) : msg.savedNoteId ? (
+                              <>
+                                <Check className="w-3 h-3" />
+                                <span>В заметках</span>
+                              </>
+                            ) : (
+                              <>
+                                <StickyNote className="w-3 h-3" />
+                                <span>В заметки</span>
+                              </>
+                            )}
+                          </button>
+                          {msg.savedNoteId && (
+                            <button
+                              type="button"
+                              onClick={() => setActiveTab('notes')}
+                              className="text-[11px] font-medium text-blue-600 hover:underline dark:text-blue-400 whitespace-nowrap"
+                            >
+                              Открыть
+                            </button>
+                          )}
+                        </div>
+
+                        {!msg.subagentRun && (
+                          <button
+                            type="button"
+                            disabled={msg.skillLearned || savingSkillMessageId === msg.id}
+                            onClick={() => {
+                              void (async () => {
+                                setSavingSkillMessageId(msg.id);
+                                setSkillSaveErrors((prev) => {
+                                  const next = { ...prev };
+                                  delete next[msg.id];
+                                  return next;
+                                });
+                                const res = await learnSkillFromMessage(msg.id);
+                                setSavingSkillMessageId((cur) => (cur === msg.id ? null : cur));
+                                if (!res.ok) {
+                                  setSkillSaveErrors((prev) => ({
+                                    ...prev,
+                                    [msg.id]: res.error || 'Не удалось сохранить навык',
+                                  }));
+                                }
+                              })();
+                            }}
+                            title="Сохранить ответ как переиспользуемый навык SKILL.md"
+                            className={cn(
+                              'text-[11px] font-medium inline-flex items-center gap-1 whitespace-nowrap transition-colors',
+                              msg.skillLearned
+                                ? 'text-emerald-600 dark:text-emerald-400 cursor-default'
+                                : 'text-zinc-500 hover:text-blue-600 dark:text-zinc-400 dark:hover:text-blue-400',
+                            )}
+                          >
+                            {savingSkillMessageId === msg.id ? (
+                              <>
+                                <Loader2 className="w-3 h-3 animate-spin" />
+                                <span>Сохранение навыка…</span>
+                              </>
+                            ) : msg.skillLearned ? (
+                              <>
+                                <Check className="w-3 h-3" />
+                                <span>Сохранено в SKILL.md</span>
+                              </>
+                            ) : (
+                              <>
+                                <BookmarkPlus className="w-3 h-3" />
+                                <span>Сохранить как навык</span>
+                              </>
+                            )}
+                          </button>
                         )}
-                      >
-                        {voiceState === 'speaking' && speakingMessageId === msg.id ? (
-                          <Square className="h-3 w-3" />
-                        ) : (
-                          <Volume2 className="h-3.5 w-3.5" />
-                        )}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => copyMessage(msg.id, msg.content)}
-                        aria-label={copiedMessageId === msg.id ? 'Сообщение скопировано' : 'Копировать сообщение'}
-                        title={copiedMessageId === msg.id ? 'Скопировано' : 'Копировать сообщение'}
-                        className="inline-flex h-6 w-6 items-center justify-center rounded-md text-zinc-400 transition-colors hover:bg-zinc-100 hover:text-zinc-700 dark:hover:bg-zinc-800 dark:hover:text-zinc-200"
-                      >
-                        {copiedMessageId === msg.id
-                          ? <Check className="h-3.5 w-3.5 text-emerald-500" />
-                          : <Copy className="h-3.5 w-3.5" />}
-                      </button>
+                      </div>
                     </div>
-                    {!msg.subagentRun && (
-                      <button
-                        type="button"
-                        disabled={msg.skillLearned}
-                        onClick={() => learnSkillFromMessage(msg.id)}
-                        className={cn(
-                          'text-[11px] font-medium inline-flex items-center gap-1 transition-colors',
-                          msg.skillLearned
-                            ? 'text-emerald-600 dark:text-emerald-400 cursor-default'
-                            : 'text-zinc-500 hover:text-blue-600 dark:hover:text-blue-400',
-                        )}
-                      >
-                        {msg.skillLearned ? (
-                          <>
-                            <Check className="w-3 h-3" />
-                            <span>Сохранено в SKILL.md</span>
-                          </>
-                        ) : (
-                          <>
-                            <BookmarkPlus className="w-3 h-3" />
-                            <span>Сохранить как навык</span>
-                          </>
-                        )}
-                      </button>
+                    {(noteSaveErrors[msg.id] || skillSaveErrors[msg.id]) && (
+                      <div className="text-[11px] text-rose-600 dark:text-rose-400">
+                        {noteSaveErrors[msg.id] || skillSaveErrors[msg.id]}
+                      </div>
                     )}
                   </div>
                 )}

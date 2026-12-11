@@ -45,6 +45,7 @@ export function useAgentsFacade() {
       updateSkill: s.updateSkill,
       deleteSkill: s.deleteSkill,
       learnSkillFromMessage: s.learnSkillFromMessage,
+      saveMessageToNote: s.saveMessageToNote,
       incrementSkillUsage: s.incrementSkillUsage,
       updateMemoryDoc: s.updateMemoryDoc,
       appendMemoryFact: s.appendMemoryFact,

@@ -12,6 +12,8 @@ export function useProjectsFacade() {
       projectsWorkspaceLoading: s.projectsWorkspaceLoading,
       projectWorkspaceError: s.projectWorkspaceError,
       files: s.files,
+      filesLoading: s.filesLoading,
+      filesError: s.filesError,
       selectedFilePath: s.selectedFilePath,
       projectFileLoading: s.projectFileLoading,
       projectFileError: s.projectFileError,

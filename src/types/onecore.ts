@@ -814,6 +814,7 @@ export interface AgentMessage {
   subagentRun?: SubagentRun;
   criticalConfirmations?: CriticalActionConfirmationRequest[];
   skillLearned?: boolean;
+  savedNoteId?: string;
   tokenUsage?: ModelTokenUsage;
   diagnostic?: DiagnosticError;
   isStreaming?: boolean;

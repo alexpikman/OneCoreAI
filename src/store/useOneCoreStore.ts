@@ -14,6 +14,7 @@ import { createChatSession, selectChatForProject } from '../utils/projectChatSes
 import { grantScopedSideEffectClickApproval } from '../utils/sideEffectApproval';
 import { getProviderCategory } from '../utils/providerCategories';
 import { inferAgentMode, isClearlyGeneralChatPrompt, isPureConversationalGreeting, routeAgentPrompt } from '../utils/agentRouter';
+import { buildLearnedSkillPayload } from '../utils/skillMarkdown';
 import {
   INITIAL_GITHUB_SETTINGS,
   INITIAL_SSH_HOSTS,
@@ -31,6 +32,7 @@ import {
 import type {
   AgentMemoryDoc,
   AgentMemoryKey,
+  AgentMessage,
   AgentActivity,
   AgentMode,
   AgentSkill,
@@ -303,6 +305,8 @@ interface OneCoreStore {
   pipelineError: string | null;
 
   files: ProjectFile[];
+  filesLoading: boolean;
+  filesError: string | null;
   selectedFilePath: string;
   projectFileLoading: boolean;
   projectFileError: string | null;
@@ -386,6 +390,7 @@ interface OneCoreStore {
     expectedSha256: string | null,
     operationContext?: { operationId?: string; messageId?: string; sessionId?: string },
     agentChange?: boolean,
+    switchToPreview?: boolean,
   ) => Promise<{ ok: boolean; error?: string }>;
   execDirectCommand: (
     command: string,
@@ -589,7 +594,13 @@ interface OneCoreStore {
   }) => void;
   updateSkill: (skillId: string, patch: Partial<AgentSkill>) => void;
   deleteSkill: (skillId: string) => void;
-  learnSkillFromMessage: (messageId: string) => void;
+  learnSkillFromMessage: (messageId: string) => Promise<{ ok: boolean; error?: string }>;
+  saveMessageToNote: (payload: {
+    sessionId?: string;
+    messageId: string;
+    title: string;
+    content: string;
+  }) => Promise<{ ok: boolean; noteId?: string; error?: string }>;
 
   updateMemoryDoc: (key: AgentMemoryKey, content: string) => void;
   appendMemoryFact: (fact: string) => void;
@@ -1004,6 +1015,8 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
   pipelineError: null,
 
   files: [],
+  filesLoading: false,
+  filesError: null,
   selectedFilePath: '',
   projectFileLoading: false,
   projectFileError: null,
@@ -1288,13 +1301,15 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
   refreshProjectFiles: async (projectId) => {
     const id = projectId || get().activeProjectId;
     if (!id) {
-      set({ files: [], selectedFilePath: '' });
+      set({ files: [], filesLoading: false, filesError: null, selectedFilePath: '' });
       return;
     }
+    set({ filesLoading: true, filesError: null });
     try {
       const res = await fetch(`/api/projects/${encodeURIComponent(id)}/files`);
       const data = (await res.json()) as {
         ok?: boolean;
+        error?: string;
         files?: Array<{
           path: string;
           name: string;
@@ -1304,7 +1319,9 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
           tokensEstimate: number;
         }>;
       };
-      if (!res.ok || !data.ok || !data.files) return;
+      if (!res.ok || !data.ok || !data.files) {
+        throw new Error(data.error || `Не удалось загрузить список файлов (HTTP ${res.status})`);
+      }
 
       const existingMap = new Map<string, ProjectFile>();
       for (const f of get().files) {
@@ -1332,9 +1349,12 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
           ? currentSel
           : nextFiles[0]?.path ?? '';
 
-      set({ files: nextFiles, selectedFilePath: nextSel });
-    } catch {
-      // keep state
+      set({ files: nextFiles, filesLoading: false, filesError: null, selectedFilePath: nextSel });
+    } catch (err) {
+      set({
+        filesLoading: false,
+        filesError: err instanceof Error ? err.message : 'Ошибка загрузки списка файлов',
+      });
     }
   },
 
@@ -1472,6 +1492,11 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
       await get().refreshProjects();
       if (get().pendingProjectPrompt || !payload.id) {
         await get().selectProject(data.project.id);
+      } else if (get().activeProjectId === data.project.id) {
+        await Promise.all([
+          get().refreshProjectFiles(data.project.id),
+          get().refreshProjectLogs(data.project.id),
+        ]);
       }
       set((s) => ({
         notifications: [
@@ -1600,7 +1625,7 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
     }
   },
 
-  createOrWriteProjectFile: async (filePath, content, summary, expectedSha256, operationContext, agentChange = false) => {
+  createOrWriteProjectFile: async (filePath, content, summary, expectedSha256, operationContext, agentChange = false, switchToPreview = true) => {
     const projectId = get().activeProjectId;
     if (!projectId) {
       return { ok: false, error: 'Сначала выберите или создайте проект с папкой' };
@@ -1622,7 +1647,7 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
         return { ok: false, error: data.error || `HTTP ${res.status}` };
       }
       await Promise.all([get().refreshProjectFiles(projectId), get().refreshProjectLogs(projectId)]);
-      await get().selectFile(filePath, true, operationContext);
+      await get().selectFile(filePath, switchToPreview, operationContext);
       return { ok: true };
     } catch (err) {
       return { ok: false, error: err instanceof Error ? err.message : 'Ошибка записи файла' };
@@ -1945,7 +1970,10 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
           saved.freeProviders,
           saved.providerSelectionByCategory as Partial<Record<AiProviderCategory | 'runtime', string>> | undefined,
         ),
-        skills: saved.skills,
+        skills:
+          Array.isArray(saved.skills) && saved.skills.length > 0
+            ? saved.skills
+            : state.skills,
         memoryDocs: saved.memoryDocs,
         subagentConfig: saved.subagentConfig
           ? {
@@ -3249,7 +3277,7 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
         : '',
       state.memoryDocs.map((m) => `### ${m.filename}\n${m.content}`).join('\n\n'),
       activeSkills.length > 0
-        ? `### Активные навыки\n${activeSkills.map((s) => `#### ${s.title}\n${s.contentMarkdown}`).join('\n\n')}`
+        ? `### Активные навыки\n${activeSkills.map((s) => `#### ${s.title}\nТриггер: ${s.triggerHint}\n${s.contentMarkdown}`).join('\n\n')}`
         : '',
     ]
       .filter(Boolean)
@@ -5730,12 +5758,14 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
     }
   },
 
-  toggleSkill: (skillId) =>
+  toggleSkill: (skillId) => {
     set((s) => ({
       skills: s.skills.map((sk) => (sk.id === skillId ? { ...sk, enabled: !sk.enabled } : sk)),
-    })),
+    }));
+    void get().saveSettings();
+  },
 
-  addSkill: ({ title, category, triggerHint, contentMarkdown, source = 'custom' }) =>
+  addSkill: ({ title, category, triggerHint, contentMarkdown, source = 'custom' }) => {
     set((s) => {
       const slug =
         title
@@ -5755,44 +5785,73 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
         updatedAt: new Date().toISOString(),
       };
       return { skills: [created, ...s.skills] };
-    }),
+    });
+    void get().saveSettings();
+  },
 
-  updateSkill: (skillId, patch) =>
+  updateSkill: (skillId, patch) => {
     set((s) => ({
       skills: s.skills.map((sk) =>
         sk.id === skillId ? { ...sk, ...patch, updatedAt: new Date().toISOString() } : sk,
       ),
-    })),
+    }));
+    void get().saveSettings();
+  },
 
-  deleteSkill: (skillId) =>
+  deleteSkill: (skillId) => {
     set((s) => ({
       skills: s.skills.filter((sk) => sk.id !== skillId),
-    })),
+    }));
+    void get().saveSettings();
+  },
 
-  learnSkillFromMessage: (messageId) => {
+  learnSkillFromMessage: async (messageId) => {
     const state = get();
     const session = state.sessions.find((s) => s.id === state.activeSessionId);
-    const msg = session?.messages.find((m) => m.id === messageId);
-    if (!msg || msg.skillLearned) return;
+    const msgIndex = session?.messages.findIndex((m) => m.id === messageId) ?? -1;
+    const msg = msgIndex >= 0 ? session?.messages[msgIndex] : undefined;
+    if (!msg) return { ok: false, error: 'Сообщение не найдено' };
+    if (msg.skillLearned) return { ok: true };
 
-    const cleanSnippet = msg.content.replace(/\s+/g, ' ').trim();
-    const title = msg.diff
-      ? `Патч: ${msg.diff.filePath.split('/').pop()}`
-      : msg.command
-        ? `Команда: ${msg.command.command.slice(0, 32)}`
-        : cleanSnippet.slice(0, 42) || 'Автообученный навык';
+    let userPromptMessage: AgentMessage | undefined;
+    for (let i = msgIndex - 1; i >= 0; i -= 1) {
+      if (session?.messages[i]?.role === 'user') {
+        userPromptMessage = session.messages[i];
+        break;
+      }
+    }
 
-    const markdown = `---\nname: learned-${Date.now()}\ndescription: Извлечённый навык из сессии "${session?.title ?? 'ONE CORE AI'}"\n---\n${msg.content.slice(0, 600)}`;
+    const activeProj = session?.projectId
+      ? state.projects.find((p) => p.id === session.projectId)
+      : state.projects.find((p) => p.id === state.activeProjectId);
 
-    get().addSkill({
-      title,
-      category: 'Автоматизация',
-      triggerHint: msg.diff?.summary ?? msg.command?.description ?? 'Решение из чата',
-      contentMarkdown: markdown,
-      source: 'learned',
+    const payload = buildLearnedSkillPayload({
+      message: msg,
+      userPromptMessage,
+      sessionTitle: session?.title,
+      projectName: activeProj?.name,
     });
 
+    const slug =
+      payload.title
+        .toLowerCase()
+        .replace(/[^a-zа-я0-9]+/gi, '-')
+        .replace(/^-+|-+$/g, '') || `skill-${Date.now()}`;
+    const created: AgentSkill = {
+      id: `skill-${Date.now()}`,
+      slug,
+      title: payload.title.trim() || 'Автообученный навык',
+      category: payload.category,
+      triggerHint: payload.triggerHint,
+      contentMarkdown: payload.contentMarkdown,
+      enabled: true,
+      usageCount: 0,
+      source: 'learned',
+      updatedAt: new Date().toISOString(),
+    };
+
     set((s) => ({
+      skills: [created, ...s.skills],
       sessions: s.sessions.map((sess) =>
         sess.id === s.activeSessionId
           ? {
@@ -5804,6 +5863,61 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
           : sess,
       ),
     }));
+
+    const saveResult = await get().saveSettings();
+    if (!saveResult.ok) {
+      return { ok: false, error: saveResult.error || 'Не удалось сохранить навык на диск' };
+    }
+    return { ok: true };
+  },
+
+  saveMessageToNote: async ({ sessionId, messageId, title, content }) => {
+    const targetSessionId = sessionId || get().activeSessionId;
+    try {
+      const res = await fetch('/api/notes', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ title, content }),
+      });
+      const data = (await res.json()) as {
+        ok?: boolean;
+        note?: { id: string; title: string };
+        error?: string;
+      };
+      if (!res.ok || !data.ok || !data.note?.id) {
+        return { ok: false, error: data.error || `Не удалось сохранить заметку (HTTP ${res.status})` };
+      }
+
+      const savedNoteId = data.note.id;
+      set((s) => ({
+        sessions: s.sessions.map((sess) =>
+          sess.id === targetSessionId
+            ? {
+                ...sess,
+                messages: sess.messages.map((m) =>
+                  m.id === messageId ? { ...m, savedNoteId } : m,
+                ),
+              }
+            : sess,
+        ),
+        notifications: [
+          {
+            id: `notif-note-${Date.now()}`,
+            title: 'Ответ сохранён в заметки',
+            detail: data.note!.title,
+            timestamp: nowTime(),
+            read: false,
+          },
+          ...s.notifications,
+        ],
+      }));
+      return { ok: true, noteId: savedNoteId };
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : 'Сетевая ошибка сохранения в заметки',
+      };
+    }
   },
 
   updateMemoryDoc: (key, content) =>

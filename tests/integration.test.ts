@@ -122,6 +122,8 @@ import { listKnowledgeDocuments, readApprovedKnowledgeDocument } from '../server
 import { deleteExternalReference, listExternalReferences, saveExternalReference } from '../server/externalReferences';
 import { isApplicationRestartCommand, listProjectFiles, readProjectFile, recordProjectMemory, safeResolveInside, searchProjectCode, writeProjectFile } from '../server/projectAgent';
 import { verifyCommandResult, verifyFileContent, verifyFileRemoved } from '../server/verificationGate';
+import { formatAgentResponseAsNote } from '../src/utils/agentNoteFormatter';
+import { buildLearnedSkillPayload } from '../src/utils/skillMarkdown';
 import {
   ALL_SYSTEM_UNLIMITED_KEYS,
   countUnlimitedSystemLimits,
@@ -15173,4 +15175,355 @@ test('System tests catalog, numbered breakdown, runner API validation, and Syste
   assert.equal(badNumberRes.status, 400);
   assert.equal(badNumberRes.data.ok, false);
 });
+
+test('FilesPage uses unified list components, external folder header filtering, and modal editor with read-only external protection', async () => {
+  const filesPageSrc = fs.readFileSync(
+    path.join(process.cwd(), 'src', 'pages', 'context', 'FilesPage.tsx'),
+    'utf-8',
+  );
+  assert.match(filesPageSrc, /UniversalListToolbar/);
+  assert.match(filesPageSrc, /UniversalListStateView/);
+  assert.match(filesPageSrc, /UniversalListCard/);
+  assert.match(filesPageSrc, /UniversalModal/);
+  assert.match(filesPageSrc, /ProjectModal/);
+  assert.match(filesPageSrc, /folderPathinfo/);
+  assert.match(filesPageSrc, /@info-/);
+
+  const workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'onecore-files-work-'));
+  const infoDir = fs.mkdtempSync(path.join(os.tmpdir(), 'onecore-files-info-'));
+  try {
+    fs.writeFileSync(path.join(workDir, 'app.ts'), 'export const version = 1;\n', 'utf-8');
+    fs.writeFileSync(path.join(infoDir, 'spec.md'), '# External Docs\nRead only spec.\n', 'utf-8');
+
+    const createProj = await jsonReq<{ ok: boolean; project?: { id: string } }>('/api/projects', {
+      method: 'POST',
+      body: JSON.stringify({
+        name: 'Files External Modal Test',
+        description: 'Testing working + external folders',
+        folderSource: 'local',
+        folderPath: workDir,
+        folderPathinfo: [infoDir],
+        folderPathinfoComments: { [infoDir]: 'Reference docs' },
+      }),
+    });
+    assert.equal(createProj.status, 201);
+    assert.equal(createProj.data.ok, true);
+    const projectId = createProj.data.project!.id;
+
+    const listRes = await jsonReq<{ ok: boolean; files?: Array<{ path: string }> }>(
+      `/api/projects/${encodeURIComponent(projectId)}/files`,
+    );
+    assert.equal(listRes.status, 200);
+    assert.ok(listRes.data.files?.some((f) => f.path === 'app.ts'));
+    assert.ok(listRes.data.files?.some((f) => f.path === '@info-1::spec.md'));
+
+    const readWork = await jsonReq<{ ok: boolean; content?: string; sha256?: string }>(
+      `/api/projects/${encodeURIComponent(projectId)}/file?path=app.ts`,
+    );
+    assert.equal(readWork.status, 200);
+    assert.match(readWork.data.content ?? '', /version = 1/);
+
+    const writeWork = await jsonReqApproved<{ ok: boolean }>(
+      `/api/projects/${encodeURIComponent(projectId)}/file`,
+      'project.file.write',
+      projectId,
+      {
+        method: 'PUT',
+        body: JSON.stringify({
+          path: 'app.ts',
+          content: 'export const version = 2;\n',
+          summary: 'Update from Files modal',
+          expectedSha256: readWork.data.sha256,
+        }),
+      },
+    );
+    assert.equal(writeWork.status, 200);
+    assert.equal(writeWork.data.ok, true);
+
+    const writeInfo = await jsonReqApproved<{ ok: boolean; error?: string }>(
+      `/api/projects/${encodeURIComponent(projectId)}/file`,
+      'project.file.write',
+      projectId,
+      {
+        method: 'PUT',
+        body: JSON.stringify({
+          path: '@info-1::spec.md',
+          content: 'mutated',
+          summary: 'Should fail on read-only info folder',
+          expectedSha256: null,
+        }),
+      },
+    );
+    assert.equal(writeInfo.status, 400);
+    assert.equal(writeInfo.data.ok, false);
+    assert.match(writeInfo.data.error ?? '', /только для чтения/);
+  } finally {
+    fs.rmSync(workDir, { recursive: true, force: true });
+    fs.rmSync(infoDir, { recursive: true, force: true });
+  }
+});
+
+test('Agent response note formatter captures prompt, reasoning, journal actions, and answer and persists via Notes API', async () => {
+  const centerPaneSrc = fs.readFileSync(
+    path.join(process.cwd(), 'src', 'components', 'workstation', 'CenterAgentPane.tsx'),
+    'utf-8',
+  );
+  assert.match(centerPaneSrc, /formatAgentResponseAsNote/);
+  assert.match(centerPaneSrc, /saveMessageToNote/);
+  assert.match(centerPaneSrc, /В заметки/);
+
+  const note = formatAgentResponseAsNote({
+    sessionTitle: 'Проверка отчёта',
+    projectName: 'CoreApp',
+    roleName: 'Архитектор',
+    modelName: 'deepseek-reasoner',
+    activityDurationMs: 2450,
+    userPromptMessage: {
+      id: 'u-1',
+      role: 'user',
+      mode: 'act',
+      timestamp: '10:00:00',
+      content: 'Проверь конфигурацию и обнови порт.',
+    },
+    message: {
+      id: 'a-1',
+      operationId: 'op-note-test',
+      role: 'assistant',
+      mode: 'act',
+      timestamp: '10:00:03',
+      checkpointId: 'cp-99',
+      readFiles: ['server/config.ts'],
+      openedFiles: ['server/app.ts'],
+      webSources: [{ title: 'Node Docs', url: 'https://nodejs.org' }],
+      diff: {
+        id: 'diff-1',
+        filePath: 'server/config.ts',
+        summary: 'Обновлён порт 3000',
+        oldContent: 'port = 3001',
+        expectedSha256: null,
+        newContent: 'port = 3000',
+        status: 'applied',
+      },
+      command: {
+        id: 'cmd-1',
+        shell: 'sh',
+        command: 'npm test',
+        cwd: '/app',
+        description: 'Прогон тестов',
+        status: 'success',
+        output: ['PASS 191/191'],
+        exitCode: 0,
+      },
+      content: '<think>Сначала проверяю текущий порт в server/config.ts.</think>\nПорт обновлён на 3000, тесты прошли.',
+    },
+    activityEvents: [
+      {
+        id: 'ev-1',
+        operationId: 'op-note-test',
+        timestamp: new Date().toISOString(),
+        category: 'tool',
+        level: 'info',
+        status: 'completed',
+        title: 'Чтение server/config.ts',
+        summary: 'Файл прочитан успешно',
+        source: 'project-agent',
+        durationMs: 120,
+        trace: {
+          stageId: 'tool-1',
+          stageLabel: 'read_project_file',
+          actorType: 'tool',
+          toolName: 'read_project_file',
+          inputSummary: 'path=server/config.ts',
+          outputSummary: '42 lines',
+        },
+      },
+    ],
+  });
+
+  assert.match(note.title, /^Ответ агента:/);
+  assert.match(note.content, /## Запрос пользователя[\s\S]*Проверь конфигурацию и обнови порт\./);
+  assert.match(note.content, /## Размышления агента[\s\S]*Сначала проверяю текущий порт/);
+  assert.match(note.content, /## Действия агента[\s\S]*read_project_file/);
+  assert.match(note.content, /server\/config\.ts/);
+  assert.match(note.content, /npm test/);
+  assert.match(note.content, /## Ответ агента[\s\S]*Порт обновлён на 3000/);
+
+  const createNoteRes = await jsonReq<{ ok: boolean; note?: { id: string; title: string; content: string } }>(
+    '/api/notes',
+    {
+      method: 'POST',
+      body: JSON.stringify(note),
+    },
+  );
+  assert.equal(createNoteRes.status, 201);
+  assert.equal(createNoteRes.data.ok, true);
+  const createdId = createNoteRes.data.note!.id;
+
+  const listNotesRes = await jsonReq<{ ok: boolean; notes?: Array<{ id: string; content: string }> }>('/api/notes');
+  assert.equal(listNotesRes.status, 200);
+  const saved = listNotesRes.data.notes?.find((item) => item.id === createdId);
+  assert.ok(saved);
+  assert.match(saved!.content, /## Размышления агента/);
+  assert.match(saved!.content, /## Действия агента/);
+});
+
+test('Learned skills build complete SKILL.md frontmatter, persist to settings, and remain active in agent prompts', async () => {
+  const longSteps = 'Шаг решения 1. '.repeat(90); // > 1200 chars, beyond legacy 600-char truncation
+  const built = buildLearnedSkillPayload({
+    sessionTitle: 'Сессия "PROFI"\nс переносом',
+    projectName: 'OneCoreAI',
+    timestampMs: 1700000000000,
+    userPromptMessage: {
+      id: 'u-skill',
+      role: 'user',
+      mode: 'act',
+      timestamp: '12:00:00',
+      content: 'Настрой сборку TypeScript без обрезки ответа',
+    },
+    message: {
+      id: 'a-skill',
+      role: 'assistant',
+      mode: 'act',
+      timestamp: '12:00:05',
+      readFiles: ['tsconfig.json'],
+      diff: {
+        id: 'd-skill',
+        filePath: 'tsconfig.json',
+        summary: 'Включён strict режим и проверка модулей',
+        oldContent: '{}',
+        expectedSha256: null,
+        newContent: '{"compilerOptions":{"strict":true}}',
+        status: 'applied',
+      },
+      content: `<think>Внутреннее рассуждение не должно засорять тело навыка</think>\n${longSteps}Итог: сборка проходит.`,
+    },
+  });
+
+  assert.match(built.contentMarkdown, /^---\nname: learned-/);
+  assert.match(built.contentMarkdown, /\nversion: 1\.0\.0\n/);
+  assert.match(built.contentMarkdown, /\ndescription: ".*"\n---/);
+  assert.doesNotMatch(built.contentMarkdown, /Внутреннее рассуждение не должно засорять/);
+  assert.match(built.contentMarkdown, /Итог: сборка проходит\./);
+  assert.ok(built.contentMarkdown.length > 1000);
+
+  const storeSrc = fs.readFileSync(
+    path.join(process.cwd(), 'src', 'store', 'useOneCoreStore.ts'),
+    'utf-8',
+  );
+  assert.match(storeSrc, /learnSkillFromMessage:[\s\S]*buildLearnedSkillPayload[\s\S]*saveSettings\(\)/);
+  assert.match(storeSrc, /### Активные навыки\\n\$\{activeSkills\.map/);
+
+  // Verify /api/settings persists learned skill cleanly across GET
+  const currentRes = await jsonReq<{ ok: boolean; settings?: Record<string, unknown> }>('/api/settings');
+  assert.equal(currentRes.status, 200);
+  const baseSettings = (currentRes.data.settings ?? {
+    theme: 'dark',
+    uiStyle: 'compact',
+    pageHeaderStyle: { showBreadcrumbs: true },
+    settingsSection: 'general',
+    appNavigationWidth: 264,
+    chatVisibility: {},
+    navigationVisibility: {},
+    inferenceSettings: {
+      gpuBackend: 'auto',
+      temperature: 0.3,
+      contextSize: 8192,
+      gpuLayers: null,
+      maxVramGb: 8,
+      maxRamGb: 16,
+    },
+    appSettings: {
+      modelsDir: '/tmp/models',
+      llamaServerPath: '',
+      autoStartLlamaServer: false,
+      llamaServerStartupDelaySeconds: 10,
+      autoCheckSha256: true,
+      includeOpenFilesByDefault: true,
+      includeTreeByDefault: true,
+      cloudFallbackProvider: 'none',
+      cloudFallbackKey: '',
+    },
+    roles: [],
+    activeRoleId: 'role-developer',
+    modelCategory: 'cloud',
+    modelSource: 'cloud',
+    permissions: [],
+    directives: [],
+    pipelineStages: [],
+    pipelineProjectName: 'Test',
+    pipelineStack: 'TS',
+    sshKeys: [],
+    activeSshKeyId: '',
+    sshHosts: [],
+    sshSettings: {
+      openSshAgentAutoStart: false,
+      windowsOpenSshPath: '',
+      defaultKeyDir: '',
+      useGitSshCommandEnv: true,
+    },
+    githubAccess: {
+      authMethod: 'pat',
+      repoOwnerSlashName: '',
+      defaultBranch: 'main',
+      gitUserName: '',
+      gitUserEmail: '',
+      tokenInput: '',
+      scopes: { repo: true, workflow: false, writePackages: false, readUser: true },
+      autoSignCommits: false,
+      lastVerifyStatus: 'idle',
+      lastVerifyMessage: '',
+    },
+    freeProviders: [],
+    activeProviderId: 'prov-deepseek-api',
+    skills: [],
+    memoryDocs: [],
+    executionEnv: {
+      activeEnv: 'local',
+      localShell: 'sh',
+      localWorkdir: '',
+      sshHostId: '',
+      dockerImage: '',
+      dockerWorkdir: '/workspace',
+      dockerMountWorkspace: true,
+      dockerNetworkMode: 'bridge',
+      requireApprovalBeforeExec: true,
+    },
+    gateways: [],
+  }) as Record<string, unknown>;
+
+  const prevSkills = Array.isArray(baseSettings.skills) ? baseSettings.skills : [];
+  const learnedSkill = {
+    id: 'skill-learned-test-1',
+    slug: 'learned-ts-build',
+    title: built.title,
+    category: built.category,
+    triggerHint: built.triggerHint,
+    contentMarkdown: built.contentMarkdown,
+    enabled: true,
+    usageCount: 0,
+    source: 'learned',
+    updatedAt: new Date().toISOString(),
+  };
+
+  const putRes = await jsonReq<{ ok: boolean }>('/api/settings', {
+    method: 'PUT',
+    body: JSON.stringify({
+      settings: {
+        ...baseSettings,
+        skills: [learnedSkill, ...prevSkills],
+      },
+    }),
+  });
+  assert.equal(putRes.status, 200);
+  assert.equal(putRes.data.ok, true);
+
+  const afterRes = await jsonReq<{ ok: boolean; settings?: { skills?: Array<{ id: string; contentMarkdown: string; enabled: boolean }> } }>('/api/settings');
+  assert.equal(afterRes.status, 200);
+  const foundSkill = afterRes.data.settings?.skills?.find((sk) => sk.id === 'skill-learned-test-1');
+  assert.ok(foundSkill);
+  assert.equal(foundSkill!.enabled, true);
+  assert.match(foundSkill!.contentMarkdown, /version: 1\.0\.0/);
+  assert.match(foundSkill!.contentMarkdown, /Итог: сборка проходит\./);
+});
+
 
