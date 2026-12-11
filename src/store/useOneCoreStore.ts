@@ -2863,6 +2863,12 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
       // Keep every completed model round in the same message and preserve its stable IDs.
       assistantPreservedText = currentMessage.content;
     };
+    const preserveCurrentAssistantText = () => {
+      if (!assistantStreamMessageId) return;
+      const currentSession = get().sessions.find((sess) => sess.id === sessionId);
+      const currentMessage = currentSession?.messages.find((message) => message.id === assistantStreamMessageId);
+      if (currentMessage?.content.trim()) assistantPreservedText = currentMessage.content;
+    };
 
     // Handle local configuration slash commands
     if (commandPrompt.startsWith('/')) {
@@ -4053,6 +4059,7 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
     } catch (err) {
       agentCancelled = Boolean(chatAbortController?.signal.aborted);
       if (agentCancelled) {
+        preserveCurrentAssistantText();
         pushReply(activeChatCancellationReason ?? 'Запрос отменён или соединение закрыто.', {
           roleName: resolvedHeaderTitle,
           roleId: activeRole.id,
@@ -4076,6 +4083,7 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
         });
       } else {
         agentFailed = true;
+        preserveCurrentAssistantText();
         const errText = err instanceof Error ? err.message : 'Сетевая ошибка';
         if (!responseDiagnostic) {
           try {
