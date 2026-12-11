@@ -16,7 +16,9 @@ import {
 import {
   migrateNavigationLayout,
   resolveNavigationLayout,
+  resolveNavigationSubItemsForItem,
   type NavigationLayoutConfig,
+  type NavigationLayoutSubItem,
 } from '../../data/navigationLayout';
 import type { PageBlockPlacement } from '../../../shared/contracts/pageBlocks';
 import { useModuleSystemStatus } from '../../modules/moduleStatusClient';
@@ -36,6 +38,7 @@ export interface DesignerNavigationLayoutContextValue {
   groups: readonly NavigationGroup[];
   pageBlocks: Record<string, PageBlockPlacement[]>;
   customPagesById: Record<string, NavigationItem>;
+  subItemsByItemId: Record<string, NavigationLayoutSubItem[]>;
   revision: number;
   reloadNavigation: () => Promise<void>;
 }
@@ -45,6 +48,7 @@ const NavigationLayoutContext = createContext<DesignerNavigationLayoutContextVal
   groups: NAV_GROUPS,
   pageBlocks: {},
   customPagesById: {},
+  subItemsByItemId: {},
   revision: 0,
   reloadNavigation: async () => undefined,
 });
@@ -53,6 +57,7 @@ function resolveNavigationSnapshot(layout: unknown): {
   groups: NavigationGroup[];
   pageBlocks: Record<string, PageBlockPlacement[]>;
   customPagesById: Record<string, NavigationItem>;
+  subItemsByItemId: Record<string, NavigationLayoutSubItem[]>;
 } {
   const migrated = migrateNavigationLayout(layout);
   const resolved = resolveNavigationLayout(migrated);
@@ -80,12 +85,14 @@ function resolveNavigationSnapshot(layout: unknown): {
       }
       const original = originalItems.get(item.id);
       if (!original) throw new Error(`Navigation target "${item.id}" is not registered`);
+      const resolvedSubItems = resolveNavigationSubItemsForItem(original.subItems, item.subItems);
       return {
         ...original,
         label: item.label,
         icon: item.icon,
         ...(item.kind ? { kind: item.kind } : {}),
         ...(item.subsectionId ? { subsectionId: item.subsectionId } : {}),
+        ...(resolvedSubItems ? { subItems: resolvedSubItems } : {}),
       };
     });
 
@@ -106,14 +113,23 @@ function resolveNavigationSnapshot(layout: unknown): {
 
   const typed = migrated as Partial<NavigationLayoutConfig> | null | undefined;
   const pageBlocks = typed?.pageBlocks && typeof typed.pageBlocks === 'object' ? typed.pageBlocks : {};
+  const subItemsByItemId: Record<string, NavigationLayoutSubItem[]> = {};
+  for (const rawGroup of typed?.groups ?? []) {
+    for (const rawItem of rawGroup.items ?? []) {
+      if (Array.isArray(rawItem.subItems) && rawItem.subItems.length > 0) {
+        subItemsByItemId[rawItem.id] = rawItem.subItems;
+      }
+    }
+  }
 
-  return { groups, pageBlocks, customPagesById };
+  return { groups, pageBlocks, customPagesById, subItemsByItemId };
 }
 
 export function DesignerNavigationProvider({ children }: { children: ReactNode }) {
   const [baseGroups, setBaseGroups] = useState<readonly NavigationGroup[]>(NAV_GROUPS);
   const [pageBlocks, setPageBlocks] = useState<Record<string, PageBlockPlacement[]>>({});
   const [customPagesById, setCustomPagesById] = useState<Record<string, NavigationItem>>({});
+  const [subItemsByItemId, setSubItemsByItemId] = useState<Record<string, NavigationLayoutSubItem[]>>({});
   const [revision, setRevision] = useState(0);
   const [reloadTick, setReloadTick] = useState(0);
   const moduleStatus = useModuleSystemStatus();
@@ -146,11 +162,12 @@ export function DesignerNavigationProvider({ children }: { children: ReactNode }
           const layout = data.configuration?.config?.navigation;
           const snapshot = layout
             ? resolveNavigationSnapshot(layout)
-            : { groups: [...NAV_GROUPS], pageBlocks: {}, customPagesById: {} };
+            : { groups: [...NAV_GROUPS], pageBlocks: {}, customPagesById: {}, subItemsByItemId: {} };
           if (active && sequence === requestSequence) {
             setBaseGroups(snapshot.groups);
             setPageBlocks(snapshot.pageBlocks);
             setCustomPagesById(snapshot.customPagesById);
+            setSubItemsByItemId(snapshot.subItemsByItemId);
             setRevision(data.configuration?.revision ?? 0);
             hasLoadedConfiguration = true;
           }
@@ -159,6 +176,7 @@ export function DesignerNavigationProvider({ children }: { children: ReactNode }
             setBaseGroups(NAV_GROUPS);
             setPageBlocks({});
             setCustomPagesById({});
+            setSubItemsByItemId({});
             setRevision(0);
           }
         }
@@ -166,6 +184,7 @@ export function DesignerNavigationProvider({ children }: { children: ReactNode }
         setBaseGroups(NAV_GROUPS);
         setPageBlocks({});
         setCustomPagesById({});
+        setSubItemsByItemId({});
         setRevision(0);
       }
 
@@ -223,10 +242,11 @@ export function DesignerNavigationProvider({ children }: { children: ReactNode }
       groups,
       pageBlocks,
       customPagesById,
+      subItemsByItemId,
       revision,
       reloadNavigation,
     }),
-    [groups, pageBlocks, customPagesById, revision, reloadNavigation],
+    [groups, pageBlocks, customPagesById, subItemsByItemId, revision, reloadNavigation],
   );
 
   return (

@@ -44,7 +44,9 @@ export const PageSubNavigation: React.FC = () => {
     setLlamaModelsSection,
     setProjectsSection,
     setAgentTeamSection,
+    setInstructionsSection,
     setIntelligenceSection,
+    setGatewayPlatform,
     setGeneralAgentTab,
     setSubAgentsTab,
     setAgentTeamFocus,
@@ -135,8 +137,31 @@ export const PageSubNavigation: React.FC = () => {
           if (item.tab === 'tools-hooks') setToolsHooksSection(item.toolsHooksSection ?? 'hooks');
           if (item.id === 'github' || item.id === 'remote-connection') setSshGithubSection('github');
           if (item.id === 'ssh') setSshGithubSection('ssh-keys');
-          setActiveNavSubItemId(item.id === 'intelligence-library' ? null : item.subItems?.[0]?.id ?? null);
-          setActiveTab(item.tab);
+          const firstSub = item.id === 'intelligence-library' ? undefined : item.subItems?.[0];
+          if (firstSub) {
+            if (firstSub.section) setSettingsSection(firstSub.section);
+            if (firstSub.initialSection) setAgentTeamSection(firstSub.initialSection);
+            if (firstSub.generalAgentTab) setGeneralAgentTab(firstSub.generalAgentTab);
+            if (firstSub.subAgentsTab) setSubAgentsTab(firstSub.subAgentsTab);
+            if (firstSub.agentFocus) setAgentTeamFocus(firstSub.agentFocus);
+            if (firstSub.providerCategory) setAiSettingsCategory(firstSub.providerCategory);
+            if (firstSub.sshGithubSection) setSshGithubSection(firstSub.sshGithubSection);
+            if (firstSub.ggufTab) setGgufHubTab(firstSub.ggufTab);
+            if (firstSub.llamaModelsSection) setLlamaModelsSection(firstSub.llamaModelsSection);
+            if (firstSub.projectsSection) setProjectsSection(firstSub.projectsSection);
+            if (firstSub.instructionsSection) setInstructionsSection(firstSub.instructionsSection);
+            if (firstSub.gatewayPlatform) setGatewayPlatform(firstSub.gatewayPlatform);
+            if (firstSub.toolsHooksSection) setToolsHooksSection(firstSub.toolsHooksSection);
+            if (firstSub.systemSection) setSystemSection(firstSub.systemSection);
+            if (firstSub.modulesSection) setModulesSection(firstSub.modulesSection);
+            if (firstSub.occSubPage) setOccSubPage(firstSub.occSubPage);
+            if (firstSub.errorRegistrySection) {
+              setErrorRegistrySection(firstSub.errorRegistrySection);
+              if (firstSub.errorRegistrySection === 'tasks') setErrorRegistryTaskFilterErrorId(null);
+            }
+          }
+          setActiveNavSubItemId(firstSub?.id ?? null);
+          setActiveTab(firstSub?.tab ?? item.tab);
         }}
       />
     </div>

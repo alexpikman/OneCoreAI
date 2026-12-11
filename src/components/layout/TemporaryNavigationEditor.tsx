@@ -32,10 +32,12 @@ import {
 import {
   createDefaultNavigationLayout,
   migrateNavigationLayout,
+  resolveEffectiveSubItemEntries,
   validateNavigationLayout,
   type NavigationLayoutConfig,
   type NavigationLayoutGroup,
   type NavigationLayoutItem,
+  type NavigationLayoutSubItem,
   type NavigationLayoutSubsection,
 } from '../../../shared/contracts/navigationLayout';
 import {
@@ -198,13 +200,13 @@ const PORTABILITY_LABELS: Record<string, string> = {
   'page-bound': 'Привязан к странице',
 };
 
-const SystemBadge: React.FC<{ reason: string; label?: string }> = ({ reason, label = 'SYSTEM' }) => (
+const SystemBadge: React.FC<{ reason: string; label?: string }> = ({ reason }) => (
   <span
     title={reason}
-    className="inline-flex shrink-0 items-center gap-1 rounded border border-rose-300 bg-rose-50 px-1.5 py-0.5 text-[10px] font-semibold tracking-wide text-rose-700 dark:border-rose-800 dark:bg-rose-950/60 dark:text-rose-300"
+    aria-label={reason}
+    className="inline-flex shrink-0 items-center justify-center rounded border border-rose-300 bg-rose-50 p-1 text-rose-700 dark:border-rose-800 dark:bg-rose-950/60 dark:text-rose-300"
   >
-    <Lock className="h-2.5 w-2.5 shrink-0" />
-    {label}
+    <Lock className="h-3 w-3 shrink-0" aria-hidden="true" />
   </span>
 );
 
@@ -367,6 +369,46 @@ export const TemporaryNavigationEditor: React.FC = () => {
     );
     setError('');
     setMessage('');
+  };
+
+  const moveSubItemWithinItem = (itemId: string, subId: string, direction: -1 | 1) => {
+    const canonical = NAV_SUBITEMS_BY_ITEM_ID.get(itemId) ?? [];
+    if (canonical.length < 2) return;
+    updateItem(itemId, (current) => {
+      const entries = resolveEffectiveSubItemEntries(canonical, current.subItems);
+      const index = entries.findIndex((sub) => sub.id === subId);
+      const target = index + direction;
+      if (index < 0 || target < 0 || target >= entries.length) return current;
+      [entries[index], entries[target]] = [entries[target], entries[index]];
+      const existingById = new Map((current.subItems ?? []).map((sub) => [sub.id, sub] as const));
+      const nextSubItems: NavigationLayoutSubItem[] = entries.map((entry) => {
+        const prev = existingById.get(entry.id);
+        return {
+          id: entry.id,
+          ...(prev?.label ? { label: prev.label } : {}),
+          visible: entry.visible,
+        };
+      });
+      return { ...current, subItems: nextSubItems };
+    });
+  };
+
+  const toggleSubItemVisibility = (itemId: string, subId: string, visible: boolean) => {
+    const canonical = NAV_SUBITEMS_BY_ITEM_ID.get(itemId) ?? [];
+    if (canonical.length === 0) return;
+    updateItem(itemId, (current) => {
+      const entries = resolveEffectiveSubItemEntries(canonical, current.subItems);
+      const existingById = new Map((current.subItems ?? []).map((sub) => [sub.id, sub] as const));
+      const nextSubItems: NavigationLayoutSubItem[] = entries.map((entry) => {
+        const prev = existingById.get(entry.id);
+        return {
+          id: entry.id,
+          ...(prev?.label ? { label: prev.label } : {}),
+          visible: entry.id === subId ? visible : entry.visible,
+        };
+      });
+      return { ...current, subItems: nextSubItems };
+    });
   };
 
   const addCustomSection = () => {
@@ -988,7 +1030,7 @@ export const TemporaryNavigationEditor: React.FC = () => {
             )}
           </div>
           <p className="mt-1 text-xs text-zinc-600 dark:text-zinc-400">
-            Управляйте 5-уровневой структурой (Раздел → Подраздел → Страница → Блоки → Элементы блоков). Операции, затрагивающие жёстко связанные компоненты, помечены красным статусом <strong className="text-rose-700 dark:text-rose-300">SYSTEM</strong>.
+            Управляйте 5-уровневой структурой (Раздел → Подраздел → Страница → Блоки → Элементы блоков). Заблокированные элементы помечены красным замочком.
           </p>
           <p className="mt-1 text-[11px] text-zinc-500 dark:text-zinc-500">
             Текущая ревизия: {revision}. Изменения применяются атомарно через Configuration Engine (navigation + layout).
@@ -1425,7 +1467,8 @@ export const TemporaryNavigationEditor: React.FC = () => {
                       const isChatItem = item.id === 'chat';
                       const moduleId = !isCustomItem ? MODULE_BY_NAV_ID.get(item.id) : undefined;
                       const isModuleDisabled = Boolean(moduleId && disabledNavSet.has(item.id));
-                      const subItems = !isCustomItem ? (NAV_SUBITEMS_BY_ITEM_ID.get(item.id) ?? []) : [];
+                      const canonicalSubItems = !isCustomItem ? (NAV_SUBITEMS_BY_ITEM_ID.get(item.id) ?? []) : [];
+                      const effectiveSubItems = resolveEffectiveSubItemEntries(canonicalSubItems, item.subItems);
 
                       return (
                         <div key={item.id} className="space-y-1.5 rounded-md border border-zinc-100 px-2 py-2 dark:border-zinc-800/80">
@@ -1540,7 +1583,7 @@ export const TemporaryNavigationEditor: React.FC = () => {
                               onChange={(event) => moveItemToGroup(item.id, event.target.value)}
                               className="h-8 max-w-36 rounded-md border border-zinc-200 bg-white px-2 text-[11px] dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200 disabled:opacity-50"
                             >
-                              {(isChatGroup || isChatItem) && <option value="" disabled>Чат (SYSTEM)</option>}
+                              {(isChatGroup || isChatItem) && <option value="" disabled>Чат</option>}
                               {layout.groups.filter((targetGroup) => targetGroup.id !== 'chat-group').map((targetGroup) => (
                                 <option key={targetGroup.id} value={targetGroup.id}>{targetGroup.label}</option>
                               ))}
@@ -1608,17 +1651,62 @@ export const TemporaryNavigationEditor: React.FC = () => {
                             </div>
                           )}
 
-                          {subItems.length > 0 && (
-                            <div className="ml-8 flex flex-wrap items-center gap-1.5 rounded bg-zinc-50 px-2 py-1 text-[10px] text-zinc-600 dark:bg-zinc-900/50 dark:text-zinc-400">
-                              <SystemBadge reason="Внутренние маршруты subItems привязаны к state/обработчикам вкладки страницы: перенос и удаление заблокированы." label="SYSTEM · вкладки" />
-                              {subItems.map((sub) => (
-                                <span
-                                  key={sub.id}
-                                  className="rounded border border-zinc-200 bg-white px-1.5 py-0.5 text-[10px] text-zinc-700 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-300"
-                                >
-                                  {sub.label}
+                          {effectiveSubItems.length > 0 && (
+                            <div className="ml-8 space-y-1.5 rounded-md border border-zinc-200/70 bg-zinc-50 px-2.5 py-2 text-[11px] text-zinc-600 dark:border-zinc-800 dark:bg-zinc-900/50 dark:text-zinc-400">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <SystemBadge
+                                  reason="Внутренние вкладки привязаны к своей странице: перенос в другой раздел и удаление заблокированы; можно менять порядок и скрывать."
+                                />
+                                <span className="text-[10px] font-medium text-zinc-500">
+                                  Внутренние вкладки ({effectiveSubItems.length})
                                 </span>
-                              ))}
+                              </div>
+                              <div className="space-y-1">
+                                {effectiveSubItems.map((sub, subIdx) => (
+                                  <div
+                                    key={sub.id}
+                                    className="flex flex-wrap items-center justify-between gap-2 rounded border border-zinc-200/80 bg-white px-2 py-1 text-[11px] text-zinc-700 dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-300"
+                                  >
+                                    <div className="flex min-w-0 items-center gap-1.5">
+                                      <button
+                                        type="button"
+                                        aria-label={`Переместить вкладку ${sub.label} вверх`}
+                                        title="Вверх"
+                                        disabled={subIdx === 0}
+                                        onClick={() => moveSubItemWithinItem(item.id, sub.id, -1)}
+                                        className="rounded p-0.5 text-zinc-500 hover:bg-zinc-100 disabled:opacity-30 dark:hover:bg-zinc-800"
+                                      >
+                                        <ArrowUp className="h-3 w-3" />
+                                      </button>
+                                      <button
+                                        type="button"
+                                        aria-label={`Переместить вкладку ${sub.label} вниз`}
+                                        title="Вниз"
+                                        disabled={subIdx === effectiveSubItems.length - 1}
+                                        onClick={() => moveSubItemWithinItem(item.id, sub.id, 1)}
+                                        className="rounded p-0.5 text-zinc-500 hover:bg-zinc-100 disabled:opacity-30 dark:hover:bg-zinc-800"
+                                      >
+                                        <ArrowDown className="h-3 w-3" />
+                                      </button>
+                                      <span className={sub.visible ? 'truncate font-medium' : 'truncate line-through opacity-55'}>
+                                        {sub.label}
+                                      </span>
+                                    </div>
+                                    <label className="inline-flex shrink-0 items-center gap-1.5 text-[11px] text-zinc-600 dark:text-zinc-400">
+                                      <input
+                                        type="checkbox"
+                                        aria-label={`Видимость вкладки ${sub.label}`}
+                                        checked={sub.visible}
+                                        onChange={(event) =>
+                                          toggleSubItemVisibility(item.id, sub.id, event.target.checked)
+                                        }
+                                        className="h-3.5 w-3.5 accent-blue-600"
+                                      />
+                                      Видим
+                                    </label>
+                                  </div>
+                                ))}
+                              </div>
                             </div>
                           )}
                         </div>
@@ -2217,7 +2305,12 @@ export const TemporaryNavigationEditor: React.FC = () => {
                                   }`}
                                 >
                                   {elem.label}
-                                  {elem.systemLocked && <span className="font-semibold text-rose-600 dark:text-rose-400">SYSTEM</span>}
+                                  {elem.systemLocked && (
+                                    <Lock
+                                      className="h-2.5 w-2.5 shrink-0 text-rose-600 dark:text-rose-400"
+                                      aria-label={elem.systemReason || 'Системный элемент'}
+                                    />
+                                  )}
                                 </span>
                               ))}
                             </div>

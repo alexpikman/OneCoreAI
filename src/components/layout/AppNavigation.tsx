@@ -209,7 +209,12 @@ export const AppNavigation: React.FC = () => {
     if (item.modulesSection) {
       setModulesSection(item.modulesSection);
     }
-    setActiveNavSubItemId(item.id === 'intelligence-library' ? null : item.subItems?.[0]?.id ?? null);
+    const firstSub = item.id === 'intelligence-library' ? undefined : item.subItems?.[0];
+    if (firstSub) {
+      handleSelectSubItem(firstSub);
+      return;
+    }
+    setActiveNavSubItemId(null);
     setActiveTab(item.tab);
     if (typeof window !== 'undefined' && window.innerWidth < 1024) setMobileExpanded(false);
   };

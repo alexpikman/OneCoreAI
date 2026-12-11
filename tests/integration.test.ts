@@ -65,8 +65,12 @@ import {
 } from '../shared/contracts/componentRegistry';
 import { validateDashboardLayout as sharedValidateDashboardLayout } from '../shared/contracts/dashboardLayout';
 import {
+  applySubItemLayoutToPageTabs,
   createDefaultNavigationLayout as sharedCreateDefaultNavigationLayout,
+  inferNavItemIdForPageTabs,
+  resolveEffectiveSubItemEntries,
   resolveModuleAwareNavigationLayout,
+  resolveNavigationSubItemsForItem,
   validateNavigationLayout as sharedValidateNavigationLayout,
 } from '../shared/contracts/navigationLayout';
 import {
@@ -14968,3 +14972,86 @@ test('PROFI end-to-end SSE multi-round streaming, retry, mid-stream error, cance
     fs.rmSync(projectDir, { recursive: true, force: true });
   }
 });
+
+test('Structure Editor supports reordering and hiding internal subItems and renders lock-only indicators', () => {
+  const layout = sharedCreateDefaultNavigationLayout();
+  const settingsGroup = layout.groups.find((group) => group.id === 'settings');
+  const systemItem = settingsGroup?.items.find((item) => item.id === 'system');
+  assert.ok(systemItem);
+
+  // Valid custom order and hiding for internal tabs
+  systemItem.subItems = [
+    { id: 'sub-system-tokens', visible: true },
+    { id: 'sub-system-install', visible: false },
+    { id: 'sub-system-ai', visible: true },
+  ];
+  assert.equal(sharedValidateNavigationLayout(layout).valid, true);
+
+  // Reject unknown or duplicate subItem ids, or subItems on custom pages
+  const invalidUnknownSub = sharedCreateDefaultNavigationLayout();
+  invalidUnknownSub.groups[5].items.find((i) => i.id === 'system')!.subItems = [
+    { id: 'sub-unknown', visible: true },
+  ];
+  assert.equal(sharedValidateNavigationLayout(invalidUnknownSub).valid, false);
+
+  const invalidDuplicateSub = sharedCreateDefaultNavigationLayout();
+  invalidDuplicateSub.groups[5].items.find((i) => i.id === 'system')!.subItems = [
+    { id: 'sub-system-tokens', visible: true },
+    { id: 'sub-system-tokens', visible: false },
+  ];
+  assert.equal(sharedValidateNavigationLayout(invalidDuplicateSub).valid, false);
+
+  const canonicalSystemSubs = NAV_GROUPS.flatMap((g) => g.items).find((i) => i.id === 'system')?.subItems ?? [];
+  const effectiveEntries = resolveEffectiveSubItemEntries(canonicalSystemSubs, systemItem.subItems);
+  assert.deepEqual(effectiveEntries.map((e) => [e.id, e.visible]), [
+    ['sub-system-tokens', true],
+    ['sub-system-install', false],
+    ['sub-system-ai', true],
+  ]);
+
+  const resolvedPopupSubs = resolveNavigationSubItemsForItem(canonicalSystemSubs, systemItem.subItems);
+  assert.deepEqual(resolvedPopupSubs?.map((s) => s.id), ['sub-system-tokens', 'sub-system-ai']);
+
+  const pageTabs = [
+    { id: 'installation', label: 'Установка приложения' },
+    { id: 'ai-config', label: 'AI и диагностика' },
+    { id: 'tokens', label: 'Токены и контекст' },
+  ];
+  assert.equal(inferNavItemIdForPageTabs(pageTabs), 'system');
+  const filteredPageTabs = applySubItemLayoutToPageTabs(pageTabs, undefined, {
+    system: systemItem.subItems,
+  });
+  assert.deepEqual(filteredPageTabs.map((t) => t.id), ['tokens', 'ai-config']);
+
+  // Unmapped summary tab (like "all" in Intelligence Library) remains preserved alongside reordered/hidden tabs
+  const intelTabs = [
+    { id: 'all', label: 'Все разделы' },
+    { id: 'fundament', label: 'Фундамент' },
+    { id: 'playbook', label: 'Playbook Engine' },
+    { id: 'execution', label: 'Исполнение' },
+  ];
+  const filteredIntelTabs = applySubItemLayoutToPageTabs(intelTabs, 'intelligence-library', {
+    'intelligence-library': [
+      { id: 'sub-intel-exec', visible: true },
+      { id: 'sub-intel-fund', visible: false },
+      { id: 'sub-intel-playbook', visible: true },
+    ],
+  });
+  assert.deepEqual(
+    filteredIntelTabs.map((t) => t.id),
+    ['all', 'execution', 'playbook', 'delegation', 'context', 'runtime', 'implementation', 'sources'].filter((id) =>
+      intelTabs.some((t) => t.id === id),
+    ),
+  );
+
+  // Verify lock-only SystemBadge and interactive subItems controls in TemporaryNavigationEditor.tsx
+  const editorSrc = fs.readFileSync(
+    path.join(process.cwd(), 'src', 'components', 'layout', 'TemporaryNavigationEditor.tsx'),
+    'utf-8',
+  );
+  assert.match(editorSrc, /moveSubItemWithinItem/);
+  assert.match(editorSrc, /toggleSubItemVisibility/);
+  assert.doesNotMatch(editorSrc, /const SystemBadge[^;]*\{label\}/);
+  assert.doesNotMatch(editorSrc, />\s*SYSTEM\s*</);
+});
+

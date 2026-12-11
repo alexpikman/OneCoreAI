@@ -26,6 +26,12 @@ export interface CustomModularPageConfig {
   blocks: PageBlockPlacement[];
 }
 
+export interface NavigationLayoutSubItem {
+  id: string;
+  label?: string;
+  visible: boolean;
+}
+
 export interface NavigationLayoutItem {
   id: string;
   label: string;
@@ -33,6 +39,7 @@ export interface NavigationLayoutItem {
   visible: boolean;
   kind?: 'builtin' | 'custom' | 'module';
   subsectionId?: string;
+  subItems?: NavigationLayoutSubItem[];
   customPage?: CustomModularPageConfig;
 }
 
@@ -69,6 +76,7 @@ export interface NavigationLayoutDiagnostic {
     | 'unknown-item'
     | 'duplicate-item'
     | 'missing-item'
+    | 'invalid-subitem'
     | 'invalid-page-blocks';
   message: string;
   itemIds: string[];
@@ -81,6 +89,11 @@ export interface NavigationLayoutValidation {
 
 const NAVIGATION_BINDINGS = new Map(
   BUILTIN_NAVIGATION_REGISTRY.map((binding) => [binding.id, binding]),
+);
+const CANONICAL_SUBITEMS_BY_ITEM_ID = new Map(
+  NAV_GROUPS.flatMap((group) =>
+    group.items.map((item) => [item.id, item.subItems ?? []] as const),
+  ),
 );
 const SAFE_ID = /^[a-z0-9][a-z0-9._-]{0,63}$/i;
 const SAFE_ICON = /^[a-z0-9-]{1,48}$/i;
@@ -237,7 +250,7 @@ export function validateNavigationLayout(value: unknown): NavigationLayoutValida
     for (const rawItem of rawGroup.items) {
       if (
         !isRecord(rawItem) ||
-        !hasOnlyKeys(rawItem, ['id', 'label', 'icon', 'visible', 'kind', 'subsectionId', 'customPage']) ||
+        !hasOnlyKeys(rawItem, ['id', 'label', 'icon', 'visible', 'kind', 'subsectionId', 'subItems', 'customPage']) ||
         typeof rawItem.id !== 'string' ||
         !SAFE_ID.test(rawItem.id) ||
         FORBIDDEN_KEYS.has(rawItem.id) ||
@@ -307,6 +320,56 @@ export function validateNavigationLayout(value: unknown): NavigationLayoutValida
             message: `Пункт навигации "${rawItem.id}" отсутствует во встроенном реестре`,
             itemIds: [rawItem.id],
           });
+        }
+      }
+
+      if (rawItem.subItems !== undefined) {
+        const canonicalSubItems = CANONICAL_SUBITEMS_BY_ITEM_ID.get(rawItem.id) ?? [];
+        const allowedSubIds = new Set(canonicalSubItems.map((sub) => sub.id));
+        if (isCustomPage || !Array.isArray(rawItem.subItems) || rawItem.subItems.length > 32) {
+          diagnostics.push({
+            code: 'invalid-subitem',
+            message: `Список внутренних вкладок пункта "${rawItem.id}" некорректен`,
+            itemIds: [rawItem.id],
+          });
+        } else {
+          const seenSubIds = new Set<string>();
+          for (const rawSub of rawItem.subItems) {
+            if (
+              !isRecord(rawSub) ||
+              !hasOnlyKeys(rawSub, ['id', 'label', 'visible']) ||
+              typeof rawSub.id !== 'string' ||
+              !SAFE_ID.test(rawSub.id) ||
+              FORBIDDEN_KEYS.has(rawSub.id) ||
+              typeof rawSub.visible !== 'boolean' ||
+              (rawSub.label !== undefined &&
+                (typeof rawSub.label !== 'string' || !rawSub.label.trim() || rawSub.label.length > 80))
+            ) {
+              diagnostics.push({
+                code: 'invalid-subitem',
+                message: `Внутренняя вкладка пункта "${rawItem.id}" содержит некорректные параметры`,
+                itemIds: [rawItem.id],
+              });
+              continue;
+            }
+            if (!allowedSubIds.has(rawSub.id)) {
+              diagnostics.push({
+                code: 'invalid-subitem',
+                message: `Внутренняя вкладка "${rawSub.id}" не зарегистрирована для пункта "${rawItem.id}"`,
+                itemIds: [rawItem.id, rawSub.id],
+              });
+              continue;
+            }
+            if (seenSubIds.has(rawSub.id)) {
+              diagnostics.push({
+                code: 'invalid-subitem',
+                message: `Внутренняя вкладка "${rawSub.id}" в пункте "${rawItem.id}" дублируется`,
+                itemIds: [rawItem.id, rawSub.id],
+              });
+              continue;
+            }
+            seenSubIds.add(rawSub.id);
+          }
         }
       }
 
@@ -449,7 +512,7 @@ export function migrateNavigationLayout(value: unknown): unknown {
     for (const rawItem of rawGroup.items) {
       if (
         !isRecord(rawItem) ||
-        !hasOnlyKeys(rawItem, ['id', 'label', 'icon', 'visible', 'kind', 'subsectionId', 'customPage']) ||
+        !hasOnlyKeys(rawItem, ['id', 'label', 'icon', 'visible', 'kind', 'subsectionId', 'subItems', 'customPage']) ||
         typeof rawItem.id !== 'string' ||
         typeof rawItem.label !== 'string' ||
         !rawItem.label.trim() ||
@@ -716,3 +779,183 @@ export function resolveModuleAwareNavigationLayout(
     }))
     .filter((group) => group.items.length > 0 || group.kind === 'custom');
 }
+
+export interface EffectiveSubItemEntry {
+  id: string;
+  label: string;
+  visible: boolean;
+}
+
+export function resolveEffectiveSubItemEntries<T extends { id: string; label: string }>(
+  canonicalSubItems: readonly T[],
+  configuredSubItems?: readonly NavigationLayoutSubItem[],
+): EffectiveSubItemEntry[] {
+  if (canonicalSubItems.length === 0) return [];
+  if (!configuredSubItems || configuredSubItems.length === 0) {
+    return canonicalSubItems.map((sub) => ({ id: sub.id, label: sub.label, visible: true }));
+  }
+
+  const canonicalById = new Map(canonicalSubItems.map((sub) => [sub.id, sub] as const));
+  const seenIds = new Set<string>();
+  const entries: EffectiveSubItemEntry[] = [];
+
+  for (const configured of configuredSubItems) {
+    const canonical = canonicalById.get(configured.id);
+    if (!canonical || seenIds.has(configured.id)) continue;
+    seenIds.add(configured.id);
+    entries.push({
+      id: canonical.id,
+      label: configured.label?.trim() ? configured.label.trim() : canonical.label,
+      visible: configured.visible,
+    });
+  }
+
+  for (const canonical of canonicalSubItems) {
+    if (seenIds.has(canonical.id)) continue;
+    entries.push({ id: canonical.id, label: canonical.label, visible: true });
+  }
+
+  return entries;
+}
+
+export function resolveNavigationSubItemsForItem<T extends { id: string; label: string }>(
+  canonicalSubItems: readonly T[] | undefined,
+  configuredSubItems?: readonly NavigationLayoutSubItem[],
+): T[] | undefined {
+  if (!canonicalSubItems) return undefined;
+  if (canonicalSubItems.length === 0) return [];
+  if (!configuredSubItems || configuredSubItems.length === 0) {
+    return [...canonicalSubItems];
+  }
+
+  const canonicalById = new Map(canonicalSubItems.map((sub) => [sub.id, sub] as const));
+  const seenIds = new Set<string>();
+  const result: T[] = [];
+
+  for (const configured of configuredSubItems) {
+    const canonical = canonicalById.get(configured.id);
+    if (!canonical || seenIds.has(configured.id)) continue;
+    seenIds.add(configured.id);
+    if (!configured.visible) continue;
+    result.push(
+      configured.label?.trim()
+        ? { ...canonical, label: configured.label.trim() }
+        : canonical,
+    );
+  }
+
+  for (const canonical of canonicalSubItems) {
+    if (seenIds.has(canonical.id)) continue;
+    result.push(canonical);
+  }
+
+  return result;
+}
+
+export function getNavigationSubItemSectionKey(sub: {
+  section?: string;
+  providerCategory?: string;
+  sshGithubSection?: string;
+  ggufTab?: string;
+  projectsSection?: string;
+  generalAgentTab?: string;
+  subAgentsTab?: string;
+  occSubPage?: string;
+  systemSection?: string;
+  gatewayPlatform?: string;
+  intelligenceSection?: string;
+  instructionsSection?: string;
+  modulesSection?: string;
+  errorRegistrySection?: string;
+}): string | null {
+  if (sub.projectsSection) return sub.projectsSection;
+  if (sub.providerCategory) return sub.providerCategory;
+  if (sub.ggufTab) return sub.ggufTab;
+  if (sub.generalAgentTab) return sub.generalAgentTab;
+  if (sub.subAgentsTab) return sub.subAgentsTab;
+  if (sub.occSubPage) return sub.occSubPage;
+  if (sub.systemSection) return sub.systemSection;
+  if (sub.sshGithubSection) return sub.sshGithubSection;
+  if (sub.gatewayPlatform) return sub.gatewayPlatform;
+  if (sub.intelligenceSection) return sub.intelligenceSection;
+  if (sub.instructionsSection) return sub.instructionsSection;
+  if (sub.modulesSection) return sub.modulesSection;
+  if (sub.errorRegistrySection) return sub.errorRegistrySection;
+  if (sub.section) return sub.section;
+  return null;
+}
+
+export function inferNavItemIdForPageTabs(tabs: readonly { id: string }[]): string | undefined {
+  if (tabs.length === 0) return undefined;
+  const tabIds = new Set(tabs.map((tab) => tab.id));
+  let bestMatchId: string | undefined;
+  let bestMatchSize = 0;
+
+  for (const group of NAV_GROUPS) {
+    for (const item of group.items) {
+      if (!item.subItems?.length) continue;
+      const keys = item.subItems
+        .map((sub) => getNavigationSubItemSectionKey(sub))
+        .filter((key): key is string => Boolean(key));
+      if (keys.length === 0) continue;
+      if (keys.every((key) => tabIds.has(key)) && keys.length > bestMatchSize) {
+        bestMatchId = item.id;
+        bestMatchSize = keys.length;
+      }
+    }
+  }
+
+  return bestMatchId;
+}
+
+export function applySubItemLayoutToPageTabs<T extends { id: string }>(
+  tabs: readonly T[],
+  navItemId: string | undefined,
+  subItemsByItemId: Record<string, NavigationLayoutSubItem[] | undefined>,
+): T[] {
+  if (tabs.length === 0) return [];
+  const resolvedItemId = navItemId ?? inferNavItemIdForPageTabs(tabs);
+  const targetItem = resolvedItemId
+    ? NAV_GROUPS.flatMap((group) => group.items).find((item) => item.id === resolvedItemId)
+    : undefined;
+  if (!targetItem?.subItems?.length) return [...tabs];
+
+  const configuredSubItems = subItemsByItemId[targetItem.id];
+  if (!configuredSubItems || configuredSubItems.length === 0) return [...tabs];
+
+  const tabBySectionKey = new Map(tabs.map((tab) => [tab.id, tab] as const));
+  const subIdToTab = new Map<string, T>();
+  for (const canonicalSub of targetItem.subItems) {
+    const key = getNavigationSubItemSectionKey(canonicalSub);
+    if (!key) continue;
+    const matchedTab = tabBySectionKey.get(key);
+    if (matchedTab) subIdToTab.set(canonicalSub.id, matchedTab);
+  }
+
+  const effectiveEntries = resolveEffectiveSubItemEntries(targetItem.subItems, configuredSubItems);
+  const mappedTabIds = new Set(Array.from(subIdToTab.values(), (tab) => tab.id));
+
+  const orderedMappedTabs: T[] = [];
+  for (const entry of effectiveEntries) {
+    const tab = subIdToTab.get(entry.id);
+    if (!tab) continue;
+    if (!entry.visible) continue;
+    orderedMappedTabs.push(tab);
+  }
+
+  const unmappedPrefixTabs: T[] = [];
+  const unmappedSuffixTabs: T[] = [];
+  let seenMapped = false;
+  for (const tab of tabs) {
+    if (mappedTabIds.has(tab.id)) {
+      seenMapped = true;
+    } else if (!seenMapped) {
+      unmappedPrefixTabs.push(tab);
+    } else {
+      unmappedSuffixTabs.push(tab);
+    }
+  }
+
+  return [...unmappedPrefixTabs, ...orderedMappedTabs, ...unmappedSuffixTabs];
+}
+
