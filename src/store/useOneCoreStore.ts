@@ -2807,6 +2807,7 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
       assistantPreservedText = '';
     };
     const beginAssistantResponse = (metadata: { operationId?: string; roleId?: string; roleName?: string; modelName?: string }) => {
+      assistantPreservedText = '';
       const timestamp = nowTime();
       const userMessageId = `msg-u-${Date.now()}`;
       assistantStreamMessageId = `msg-a-stream-${Date.now() + 1}`;
