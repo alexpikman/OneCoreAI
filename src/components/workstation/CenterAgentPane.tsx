@@ -546,8 +546,10 @@ export const CenterAgentPane: React.FC<CenterAgentPaneProps> = ({ onToggleInspec
     }
   }, [selectedFilePath, selectedFile?.content]);
 
+  const initialVoiceProbeRequestedRef = useRef(false);
   useEffect(() => {
-    if (!voiceRuntimeProbe) {
+    if (!voiceRuntimeProbe && !initialVoiceProbeRequestedRef.current) {
+      initialVoiceProbeRequestedRef.current = true;
       void refreshVoiceRuntimeProbe();
     }
   }, [voiceRuntimeProbe, refreshVoiceRuntimeProbe]);

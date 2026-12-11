@@ -57,6 +57,7 @@ import {
   getIntegrationSecret,
   getProviderConnection,
   readAppSettings,
+  readVoiceSettingsSnapshot,
   saveAppSettings,
   saveGeneralAgentAuthorityState,
   setIntegrationSecret,
@@ -7367,10 +7368,9 @@ export function createApiApp(
 
   app.get('/api/voice/runtime/checks', async (_req, res) => {
     try {
-      const manifest = await readAppSettings().catch(() => null);
-      const voiceCfg = manifest?.settings.voiceConfig;
+      const voiceCfg = readVoiceSettingsSnapshot();
       const [install, server] = await Promise.all([
-        getVoiceInstallationStatus(voiceCfg?.sttBinaryPath, voiceCfg?.ttsBinaryPath),
+        getVoiceInstallationStatus(voiceCfg.sttBinaryPath, voiceCfg.ttsBinaryPath),
         getVoiceServerStatus(),
       ]);
       res.setHeader('Cache-Control', 'no-store');
@@ -7392,13 +7392,12 @@ export function createApiApp(
     if (!requireSideEffectApproval(req, res, 'voice.server-manage', `voice-install-${engine}`)) return;
     try {
       const result = await installVoiceEngineRuntime(engine);
-      const [probe, server, manifest] = await Promise.all([
+      const [probe, server] = await Promise.all([
         probeVoiceRuntime(),
         getVoiceServerStatus(),
-        readAppSettings().catch(() => null),
       ]);
-      const voiceCfg = manifest?.settings.voiceConfig;
-      const install = await getVoiceInstallationStatus(voiceCfg?.sttBinaryPath, voiceCfg?.ttsBinaryPath);
+      const voiceCfg = readVoiceSettingsSnapshot();
+      const install = await getVoiceInstallationStatus(voiceCfg.sttBinaryPath, voiceCfg.ttsBinaryPath);
       res.json({ ok: true, result, install, probe, server });
     } catch (err) {
       res.status(400).json({

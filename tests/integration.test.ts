@@ -54,7 +54,8 @@ import { classifyDiagnosticError, createDiagnosticError } from '../server/errorD
 import { execSystemCommandDirect } from '../server/agentOrchestrator';
 import { filterEnabledTeamTasks, getEnabledTeamSpecialistRoleKeys, normalizeTeamRoleKey } from '../server/orchestration/teamOrchestrator';
 import { warmOllamaModel } from '../server/ollamaRuntime';
-import { buildLlamaCppArgs } from '../server/llamaCppRuntime';
+import { buildLlamaCppArgs, stopLlamaCppServer } from '../server/llamaCppRuntime';
+import { stopVoiceServer } from '../server/voiceServerRuntime';
 import { listLlamaRequestHistory, recordLlamaRequest } from '../server/llamaRequestHistory';
 import { recommendModelForHardware, type HardwareProfile } from '../server/hardware';
 import { flushAgentJournal, readAgentJournal, recordAgentEvent, recoverAgentJournal, runWithAgentOperationContext } from '../server/agentJournal';
@@ -570,16 +571,13 @@ test('llama.cpp API reports stopped state and rejects start without an active GG
   assert.equal(benchmarkHistory.status, 200);
   assert.ok(Array.isArray(benchmarkHistory.data.history));
 
-  const startPreview = await jsonReq<{
-    ok: boolean;
-    challenge?: { preview?: { title: string; details: string[] } };
-  }>('/api/models/llama-cpp/start', {
+  const directStartWithoutModel = await jsonReq<{ ok: boolean; error: string }>('/api/models/llama-cpp/start', {
     method: 'POST',
     body: JSON.stringify({}),
   });
-  assert.equal(startPreview.status, 403);
-  assert.equal(startPreview.data.challenge?.preview?.title, 'Запустить локальный llama-server');
-  assert.ok(startPreview.data.challenge?.preview?.details.some((detail) => /активная GGUF-модель/i.test(detail)));
+  assert.equal(directStartWithoutModel.status, 400);
+  assert.equal(directStartWithoutModel.data.ok, false);
+  assert.match(directStartWithoutModel.data.error, /не найден подходящий GGUF-файл/i);
 
   const modelLoadPreview = await jsonReq<{
     ok: boolean;
@@ -621,19 +619,6 @@ test('llama.cpp API reports stopped state and rejects start without an active GG
   assert.match(modelPreviewText, /org\/model/);
   assert.equal(modelPreviewText.includes('secret'), false);
   assert.equal(modelPreviewText.includes('private'), false);
-
-  const started = await jsonReqApproved<{ ok: boolean; error: string }>(
-    '/api/models/llama-cpp/start',
-    'model.manage',
-    'llama-cpp-server',
-    {
-      method: 'POST',
-      body: JSON.stringify({}),
-    },
-  );
-  assert.equal(started.status, 400);
-  assert.equal(started.data.ok, false);
-  assert.match(started.data.error, /не найден подходящий GGUF-файл/i);
 });
 
 test('local model library discovers valid GGUF files copied into the models directory', async () => {
@@ -3440,10 +3425,16 @@ before(async () => {
 });
 
 after(async () => {
+  console.log('[ЗАВЕРШЕНИЕ] Останавливаю фоновые серверы...');
+  await stopVoiceServer().catch(() => undefined);
+  await stopLlamaCppServer().catch(() => undefined);
+
   console.log('[ЗАВЕРШЕНИЕ] Закрываю API-сервер...');
+  apiServer?.closeAllConnections?.();
   await new Promise<void>((resolve) => apiServer.close(() => resolve()));
 
   console.log('[ЗАВЕРШЕНИЕ] Закрываю сервер загрузок...');
+  rangeServer?.closeAllConnections?.();
   await new Promise<void>((resolve) => rangeServer.close(() => resolve()));
 
   console.log('[ЗАВЕРШЕНИЕ] Сохраняю журнал агента...');
@@ -8049,20 +8040,13 @@ test('Voice runtime checks, managed Voice Server lifecycle, and project auto-con
     assert.equal(unauth.status, 401, `Expected 401 on unauthenticated ${routePath}`);
   }
 
-  // Approval checks on side-effect endpoints
-  for (const [routePath, payload] of [
-    ['/api/voice/runtime/install', { engine: 'piper' }],
-    ['/api/voice/server/start', { port: 0 }],
-    ['/api/voice/server/stop', {}],
-    ['/api/voice/project/connect', { port: 0 }],
-  ] as const) {
-    const unapproved = await jsonReq<{ ok: boolean; error: string }>(routePath, {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    });
-    assert.equal(unapproved.status, 403, `Expected 403 without approval on ${routePath}`);
-    assert.equal(unapproved.data.ok, false);
-  }
+  // Approval check on runtime binary installation (voice server start/stop/connect execute directly without prompts)
+  const unapprovedInstall = await jsonReq<{ ok: boolean; error: string }>('/api/voice/runtime/install', {
+    method: 'POST',
+    body: JSON.stringify({ engine: 'piper' }),
+  });
+  assert.equal(unapprovedInstall.status, 403, 'Expected 403 without approval on /api/voice/runtime/install');
+  assert.equal(unapprovedInstall.data.ok, false);
 
   // Runtime checks & initial server status
   const checksRes = await jsonReq<{
@@ -8092,8 +8076,8 @@ test('Voice runtime checks, managed Voice Server lifecycle, and project auto-con
   assert.equal(invalidEngineRes.data.ok, false);
 
   try {
-    // Start managed Voice Server on ephemeral loopback port 0
-    const startRes = await jsonReqApproved<{
+    // Start managed Voice Server directly on ephemeral loopback port 0 without approval prompt
+    const startRes = await jsonReq<{
       ok: boolean;
       server: {
         status: string;
@@ -8104,7 +8088,7 @@ test('Voice runtime checks, managed Voice Server lifecycle, and project auto-con
         ttsReady: boolean;
       };
       probe: { stt: { ready: boolean }; tts: { ready: boolean } };
-    }>('/api/voice/server/start', 'voice.server-manage', 'voice-server-start', {
+    }>('/api/voice/server/start', {
       method: 'POST',
       body: JSON.stringify({ port: 0 }),
     });
@@ -8138,10 +8122,10 @@ test('Voice runtime checks, managed Voice Server lifecycle, and project auto-con
     assert.ok(Array.isArray(modelsJson.data));
 
     // Stop managed Voice Server
-    const stopRes = await jsonReqApproved<{
+    const stopRes = await jsonReq<{
       ok: boolean;
       server: { status: string };
-    }>('/api/voice/server/stop', 'voice.server-manage', 'voice-server-stop', {
+    }>('/api/voice/server/stop', {
       method: 'POST',
       body: JSON.stringify({}),
     });
@@ -8149,7 +8133,7 @@ test('Voice runtime checks, managed Voice Server lifecycle, and project auto-con
     assert.equal(stopRes.data.server.status, 'stopped');
 
     // Auto-connect to project updates settings, starts server, and provides actionable nextSteps
-    const connectRes = await jsonReqApproved<{
+    const connectRes = await jsonReq<{
       ok: boolean;
       voiceConfig: {
         voiceModeEnabled: boolean;
@@ -8159,7 +8143,7 @@ test('Voice runtime checks, managed Voice Server lifecycle, and project auto-con
       server: { status: string; port: number };
       probe: { usesWindowsSystemTts: boolean; stt: { ready: boolean }; tts: { ready: boolean } };
       nextSteps: string[];
-    }>('/api/voice/project/connect', 'voice.server-manage', 'voice-project-connect', {
+    }>('/api/voice/project/connect', {
       method: 'POST',
       body: JSON.stringify({ port: 0 }),
     });
@@ -8172,7 +8156,7 @@ test('Voice runtime checks, managed Voice Server lifecycle, and project auto-con
     assert.equal(connectRes.data.probe.usesWindowsSystemTts, false);
     assert.ok(connectRes.data.nextSteps.length > 0);
   } finally {
-    await jsonReqApproved('/api/voice/server/stop', 'voice.server-manage', 'voice-server-stop', {
+    await jsonReq('/api/voice/server/stop', {
       method: 'POST',
       body: JSON.stringify({}),
     });
@@ -8309,10 +8293,10 @@ test('Voice audit: deduplication by physical file, Piper/Kokoro engine isolation
     assert.equal(matchingEntries.length, 1, 'Expected canonical deduplication to keep exactly 1 entry for the same physical model');
 
     // 4. Managed Voice Server exposes /v1/audio/voices with ready Piper voice & does not overwrite saved port on ephemeral 0
-    const startZeroRes = await jsonReqApproved<{
+    const startZeroRes = await jsonReq<{
       ok: boolean;
       server: { status: string; port: number };
-    }>('/api/voice/server/start', 'voice.server-manage', 'voice-server-start', {
+    }>('/api/voice/server/start', {
       method: 'POST',
       body: JSON.stringify({ port: 0 }),
     });
@@ -8335,8 +8319,8 @@ test('Voice audit: deduplication by physical file, Piper/Kokoro engine isolation
     }>('/api/settings');
     assert.notEqual(settingsAfterEphemeral.data.settings.voiceConfig?.voiceServerPort, 0);
 
-    // Restarting on a specific ephemeral/non-zero port (pick free port or verify restart path via stop+start)
-    await jsonReqApproved('/api/voice/server/stop', 'voice.server-manage', 'voice-server-stop', {
+    // Stop server after verification
+    await jsonReq('/api/voice/server/stop', {
       method: 'POST',
       body: JSON.stringify({}),
     });
@@ -8356,6 +8340,10 @@ test('Voice audit: deduplication by physical file, Piper/Kokoro engine isolation
     assert.match(voiceRuntimeSrc, /fetchWithValidatedServiceRedirects/);
     assert.doesNotMatch(voiceModelsMgrSrc, /redirect:\s*'follow'/);
   } finally {
+    await jsonReq('/api/voice/server/stop', {
+      method: 'POST',
+      body: JSON.stringify({}),
+    }).catch(() => undefined);
     if (importedKokoroId) {
       await jsonReqApproved(
         `/api/voice/models/${encodeURIComponent(importedKokoroId)}`,
@@ -8381,7 +8369,7 @@ test('Voice audit: deduplication by physical file, Piper/Kokoro engine isolation
     await jsonReq('/api/settings', {
       method: 'PUT',
       body: JSON.stringify({ settings: originalSettings }),
-    }).catch(() => undefined);
+    });
     fs.rmSync(tempDir, { recursive: true, force: true });
   }
 });

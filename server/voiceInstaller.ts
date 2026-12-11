@@ -46,6 +46,23 @@ let operationProgress: VoiceInstallOperationProgress = {
 
 let activeInstallPromise: Promise<{ engine: 'piper' | 'whisper'; executablePath: string; version: string }> | null = null;
 
+const BINARY_CACHE_TTL_MS = 5_000;
+const binaryLookupCache = new Map<
+  string,
+  { result: { found: boolean; executablePath: string | null; version: string | null }; cachedAt: number }
+>();
+const binaryLookupInFlight = new Map<
+  string,
+  Promise<{ found: boolean; executablePath: string | null; version: string | null }>
+>();
+const installStatusInFlight = new Map<string, Promise<VoiceEngineInstallStatus>>();
+
+export function invalidateVoiceBinaryCache(): void {
+  binaryLookupCache.clear();
+  binaryLookupInFlight.clear();
+  installStatusInFlight.clear();
+}
+
 function setOperationProgress(patch: Partial<VoiceInstallOperationProgress>): void {
   operationProgress = {
     ...operationProgress,
@@ -102,7 +119,7 @@ function expandBasicUserPath(input: string): string {
   );
 }
 
-async function resolveBinaryCandidate(
+async function resolveBinaryCandidateUncached(
   configuredInput: string | undefined,
   managedSubdir: 'piper' | 'whisper',
   binaryNames: string[],
@@ -200,6 +217,37 @@ async function resolveBinaryCandidate(
   return { found: false, executablePath: null, version: null };
 }
 
+async function resolveBinaryCandidate(
+  configuredInput: string | undefined,
+  managedSubdir: 'piper' | 'whisper',
+  binaryNames: string[],
+): Promise<{ found: boolean; executablePath: string | null; version: string | null }> {
+  const key = `${getVoiceRuntimeRoot()}|${managedSubdir}|${configuredInput?.trim() ?? ''}|${binaryNames.join(',')}`;
+  const cached = binaryLookupCache.get(key);
+  if (cached && Date.now() - cached.cachedAt < BINARY_CACHE_TTL_MS) {
+    if (!cached.result.found || (cached.result.executablePath && fs.existsSync(cached.result.executablePath))) {
+      return cached.result;
+    }
+    binaryLookupCache.delete(key);
+  }
+  const existing = binaryLookupInFlight.get(key);
+  if (existing) {
+    return existing;
+  }
+  const pending = resolveBinaryCandidateUncached(configuredInput, managedSubdir, binaryNames)
+    .then((result) => {
+      binaryLookupCache.set(key, { result, cachedAt: Date.now() });
+      return result;
+    })
+    .finally(() => {
+      if (binaryLookupInFlight.get(key) === pending) {
+        binaryLookupInFlight.delete(key);
+      }
+    });
+  binaryLookupInFlight.set(key, pending);
+  return pending;
+}
+
 export async function findVoiceBinary(
   kind: 'stt' | 'tts',
   configuredInput?: string,
@@ -217,19 +265,27 @@ export async function getVoiceInstallationStatus(
   sttBinaryPath = 'whisper-cli',
   ttsBinaryPath = 'piper',
 ): Promise<VoiceEngineInstallStatus> {
-  const piperNames = process.platform === 'win32' ? ['piper.exe', 'piper'] : ['piper'];
-  const whisperCliNames = process.platform === 'win32'
-    ? ['whisper-cli.exe', 'main.exe', 'whisper-cli']
-    : ['whisper-cli', 'main', 'whisper'];
-  const whisperSrvNames = process.platform === 'win32'
-    ? ['whisper-server.exe', 'server.exe']
-    : ['whisper-server'];
+  const statusKey = `${getVoiceRuntimeRoot()}|${sttBinaryPath}|${ttsBinaryPath}`;
+  const inFlight = installStatusInFlight.get(statusKey);
+  if (inFlight) {
+    const snapshot = await inFlight;
+    return { ...snapshot, operation: getVoiceInstallOperationProgress() };
+  }
 
-  const [piperHit, whisperCliHit, whisperSrvHit] = await Promise.all([
-    resolveBinaryCandidate(ttsBinaryPath, 'piper', piperNames),
-    resolveBinaryCandidate(sttBinaryPath, 'whisper', whisperCliNames),
-    resolveBinaryCandidate(undefined, 'whisper', whisperSrvNames),
-  ]);
+  const pending = (async (): Promise<VoiceEngineInstallStatus> => {
+    const piperNames = process.platform === 'win32' ? ['piper.exe', 'piper'] : ['piper'];
+    const whisperCliNames = process.platform === 'win32'
+      ? ['whisper-cli.exe', 'main.exe', 'whisper-cli']
+      : ['whisper-cli', 'main', 'whisper'];
+    const whisperSrvNames = process.platform === 'win32'
+      ? ['whisper-server.exe', 'server.exe']
+      : ['whisper-server'];
+
+    const [piperHit, whisperCliHit, whisperSrvHit] = await Promise.all([
+      resolveBinaryCandidate(ttsBinaryPath, 'piper', piperNames),
+      resolveBinaryCandidate(sttBinaryPath, 'whisper', whisperCliNames),
+      resolveBinaryCandidate(undefined, 'whisper', whisperSrvNames),
+    ]);
 
   const plat = process.platform;
   const arch = process.arch;
@@ -250,18 +306,26 @@ export async function getVoiceInstallationStatus(
         ? 'Доступна автоустановка официального релиза rhasspy/piper.'
         : `Готовые сборки Piper для ${plat}/${arch} не публикуются — укажите путь к piper вручную или используйте HTTP TTS.`,
     },
-    whisper: {
-      installed: whisperCliHit.found,
-      executablePath: whisperCliHit.executablePath,
-      serverExecutablePath: whisperSrvHit.executablePath,
-      version: whisperCliHit.version,
-      canAutoInstall: whisperCanAutoInstall,
-      installNote: whisperCanAutoInstall
-        ? 'Доступна автоустановка официального релиза ggml-org/whisper.cpp.'
-        : `Официальные бинарники whisper.cpp на GitHub собираются только для Windows. На ${plat}/${arch} установите whisper-cli через пакетный менеджер или используйте HTTP Whisper.`,
-    },
-    operation: getVoiceInstallOperationProgress(),
-  };
+      whisper: {
+        installed: whisperCliHit.found,
+        executablePath: whisperCliHit.executablePath,
+        serverExecutablePath: whisperSrvHit.executablePath,
+        version: whisperCliHit.version,
+        canAutoInstall: whisperCanAutoInstall,
+        installNote: whisperCanAutoInstall
+          ? 'Доступна автоустановка официального релиза ggml-org/whisper.cpp.'
+          : `Официальные бинарники whisper.cpp на GitHub собираются только для Windows. На ${plat}/${arch} установите whisper-cli через пакетный менеджер или используйте HTTP Whisper.`,
+      },
+      operation: getVoiceInstallOperationProgress(),
+    };
+  })().finally(() => {
+    if (installStatusInFlight.get(statusKey) === pending) {
+      installStatusInFlight.delete(statusKey);
+    }
+  });
+
+  installStatusInFlight.set(statusKey, pending);
+  return pending;
 }
 
 function selectAssetForPlatform(engine: 'piper' | 'whisper', releases: GithubRelease[]): { release: GithubRelease; asset: GithubAsset } {
@@ -613,6 +677,7 @@ async function installVoiceEngineInternal(engine: 'piper' | 'whisper'): Promise<
     } else {
       await saveVoiceConfigPatch({ sttBinaryPath: finalExe, sttProvider: 'local-whisper' });
     }
+    invalidateVoiceBinaryCache();
 
     setOperationProgress({
       active: false,

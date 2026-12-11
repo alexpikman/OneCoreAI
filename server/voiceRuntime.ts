@@ -2,6 +2,7 @@ import { execFile } from 'child_process';
 import crypto from 'crypto';
 import fs from 'fs';
 import net from 'net';
+import os from 'os';
 import path from 'path';
 import { promisify } from 'util';
 import type {
@@ -10,9 +11,9 @@ import type {
   VoiceRuntimeProbe,
   VoiceSettingsConfig,
 } from '../src/types/onecore';
-import { DEFAULT_VOICE_CONFIG, normalizeVoiceConfig } from '../src/data/voiceModelsCatalog';
+import { normalizeVoiceConfig } from '../src/data/voiceModelsCatalog';
 import { ensureOneCoreDirs } from './paths';
-import { getVoiceRuntimeSecrets, readAppSettings, readCurrentSystemConfig } from './settingsManager';
+import { getVoiceRuntimeSecrets, readCurrentSystemConfig, readVoiceSettingsSnapshot } from './settingsManager';
 import { getVoiceModel, listVoiceModels } from './voiceModelsManager';
 import { findVoiceBinary } from './voiceInstaller';
 
@@ -20,6 +21,28 @@ const execFileAsync = promisify(execFile);
 
 const MAX_AUDIO_INPUT_BYTES = 20 * 1024 * 1024;
 const PROBE_TIMEOUT_MS = 1_500;
+const probeInFlight = new Map<string, Promise<VoiceRuntimeProbe>>();
+const inferenceQueues: Record<'stt' | 'tts', Promise<void>> = {
+  stt: Promise.resolve(),
+  tts: Promise.resolve(),
+};
+
+function resolveVoiceCpuThreadCount(): number {
+  const cpuCount = typeof os.availableParallelism === 'function' ? os.availableParallelism() : os.cpus().length;
+  return Math.max(1, Math.min(4, Math.floor((cpuCount || 2) / 2) || 1));
+}
+
+function withVoiceInferenceSlot<T>(kind: 'stt' | 'tts', task: () => Promise<T>): Promise<T> {
+  const prev = inferenceQueues[kind];
+  let release!: () => void;
+  const next = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  inferenceQueues[kind] = prev.then(() => next, () => next);
+  return prev.then(task, task).finally(() => {
+    release();
+  });
+}
 
 function resolveVoiceRuntimeLimits(): { maxTtsTextChars: number; inferenceTimeoutMs: number | undefined } {
   const cfg = readCurrentSystemConfig();
@@ -229,7 +252,8 @@ async function probeHttpEndpoint(
         return true;
       }
     } catch {
-      // try next probe URL
+      // Stop probing remaining URLs on the same unreachable host/port.
+      break;
     }
   }
   return false;
@@ -299,16 +323,16 @@ async function fetchRemoteTtsVoices(baseUrl: string, apiKey?: string | null): Pr
   return [];
 }
 
-async function loadEffectiveVoiceConfig(): Promise<{
+async function loadEffectiveVoiceConfig(includeSecrets = false): Promise<{
   config: VoiceSettingsConfig;
   sttApiKey: string | null;
   ttsApiKey: string | null;
 }> {
-  const [settingsManifest, secrets] = await Promise.all([
-    readAppSettings().catch(() => null),
-    getVoiceRuntimeSecrets().catch(() => ({ sttApiKey: null, ttsApiKey: null })),
-  ]);
-  const config = normalizeVoiceConfig(settingsManifest?.settings.voiceConfig ?? DEFAULT_VOICE_CONFIG);
+  const config = normalizeVoiceConfig(readVoiceSettingsSnapshot());
+  if (!includeSecrets) {
+    return { config, sttApiKey: null, ttsApiKey: null };
+  }
+  const secrets = await getVoiceRuntimeSecrets().catch(() => ({ sttApiKey: null, ttsApiKey: null }));
   return {
     config,
     sttApiKey: secrets.sttApiKey,
@@ -340,26 +364,52 @@ export function selectActiveVoiceModel(
 
 function buildVoiceBinaryEnv(binaryPath: string): NodeJS.ProcessEnv {
   const binaryDir = path.dirname(binaryPath);
+  const threads = String(resolveVoiceCpuThreadCount());
+  const baseEnv: NodeJS.ProcessEnv = {
+    ...process.env,
+    OMP_NUM_THREADS: process.env.OMP_NUM_THREADS || threads,
+    ORT_INTRA_OP_NUM_THREADS: process.env.ORT_INTRA_OP_NUM_THREADS || threads,
+    ONNXRUNTIME_INTRA_OP_NUM_THREADS: process.env.ONNXRUNTIME_INTRA_OP_NUM_THREADS || threads,
+    MKL_NUM_THREADS: process.env.MKL_NUM_THREADS || threads,
+    OPENBLAS_NUM_THREADS: process.env.OPENBLAS_NUM_THREADS || threads,
+  };
   if (process.platform === 'linux') {
     const prevLd = process.env.LD_LIBRARY_PATH || '';
-    return {
-      ...process.env,
-      LD_LIBRARY_PATH: prevLd ? `${binaryDir}:${prevLd}` : binaryDir,
-    };
+    baseEnv.LD_LIBRARY_PATH = prevLd ? `${binaryDir}:${prevLd}` : binaryDir;
   }
-  return process.env;
+  return baseEnv;
 }
 
 export async function probeVoiceRuntime(
   overrideConfig?: Partial<VoiceSettingsConfig>,
   options: { includeVaultCredentials?: boolean } = {},
 ): Promise<VoiceRuntimeProbe> {
+  const includeCredentials = options.includeVaultCredentials === true;
+  const inFlightKey = `${includeCredentials ? '1' : '0'}:${JSON.stringify(overrideConfig ?? null)}`;
+  const existing = probeInFlight.get(inFlightKey);
+  if (existing) {
+    return existing;
+  }
+
+  const pending = probeVoiceRuntimeInternal(overrideConfig, includeCredentials).finally(() => {
+    if (probeInFlight.get(inFlightKey) === pending) {
+      probeInFlight.delete(inFlightKey);
+    }
+  });
+  probeInFlight.set(inFlightKey, pending);
+  return pending;
+}
+
+async function probeVoiceRuntimeInternal(
+  overrideConfig: Partial<VoiceSettingsConfig> | undefined,
+  includeVaultCredentials: boolean,
+): Promise<VoiceRuntimeProbe> {
   const { voiceModelsDir } = ensureOneCoreDirs();
-  const { config: persistedConfig, sttApiKey, ttsApiKey } = await loadEffectiveVoiceConfig();
+  const { config: persistedConfig, sttApiKey, ttsApiKey } = await loadEffectiveVoiceConfig(includeVaultCredentials);
   const config = overrideConfig ? normalizeVoiceConfig({ ...persistedConfig, ...overrideConfig }) : persistedConfig;
   const { models } = listVoiceModels();
-  const sttProbeKey = options.includeVaultCredentials ? sttApiKey : null;
-  const ttsProbeKey = options.includeVaultCredentials ? ttsApiKey : null;
+  const sttProbeKey = includeVaultCredentials ? sttApiKey : null;
+  const ttsProbeKey = includeVaultCredentials ? ttsApiKey : null;
 
   // Probe STT
   const sttModel = selectActiveVoiceModel(
@@ -481,7 +531,8 @@ export async function transcribeAudioBuffer(input: {
     throw new Error('Размер аудиозаписи превышает допустимый лимит 20 MB.');
   }
 
-  const { config, sttApiKey } = await loadEffectiveVoiceConfig();
+  const needsRemoteCredentials = !input.forceLocal && readVoiceSettingsSnapshot().sttProvider === 'openai-compatible';
+  const { config, sttApiKey } = await loadEffectiveVoiceConfig(needsRemoteCredentials);
   const language = (input.language?.trim() || config.sttLanguage || 'ru').toLowerCase();
 
   if (!input.forceLocal && config.sttProvider === 'openai-compatible') {
@@ -548,40 +599,51 @@ export async function transcribeAudioBuffer(input: {
     );
   }
 
-  const tempDir = fs.mkdtempSync(path.join(ensureOneCoreDirs().tempDir, 'onecore-stt-'));
-  const audioPath = path.join(tempDir, `input-${crypto.randomBytes(4).toString('hex')}.wav`);
-  try {
-    fs.writeFileSync(audioPath, input.audioBuffer);
-    const args = ['-m', model.localPath, '-f', audioPath, '-nt', '--no-prints'];
-    if (language && language !== 'auto') {
-      args.push('-l', language);
-    } else {
-      args.push('-l', 'auto');
+  return withVoiceInferenceSlot('stt', async () => {
+    const tempDir = fs.mkdtempSync(path.join(ensureOneCoreDirs().tempDir, 'onecore-stt-'));
+    const audioPath = path.join(tempDir, `input-${crypto.randomBytes(4).toString('hex')}.wav`);
+    try {
+      fs.writeFileSync(audioPath, input.audioBuffer);
+      const args = [
+        '-m',
+        model.localPath,
+        '-f',
+        audioPath,
+        '-t',
+        String(resolveVoiceCpuThreadCount()),
+        '-nt',
+        '--no-prints',
+      ];
+      if (language && language !== 'auto') {
+        args.push('-l', language);
+      } else {
+        args.push('-l', 'auto');
+      }
+
+      const { inferenceTimeoutMs } = resolveVoiceRuntimeLimits();
+      const { stdout } = await execFileAsync(binary.resolvedPath!, args, {
+        cwd: path.dirname(binary.resolvedPath!),
+        env: buildVoiceBinaryEnv(binary.resolvedPath!),
+        windowsHide: true,
+        ...(inferenceTimeoutMs !== undefined ? { timeout: inferenceTimeoutMs } : {}),
+        maxBuffer: 2 * 1024 * 1024,
+      });
+      const text = stdout
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .filter((line) => line && !line.startsWith('['))
+        .join(' ')
+        .trim();
+
+      return {
+        text,
+        adapter: 'whisper-cpp',
+        model: model.filename,
+      };
+    } finally {
+      fs.rmSync(tempDir, { recursive: true, force: true });
     }
-
-    const { inferenceTimeoutMs } = resolveVoiceRuntimeLimits();
-    const { stdout } = await execFileAsync(binary.resolvedPath, args, {
-      cwd: path.dirname(binary.resolvedPath),
-      env: buildVoiceBinaryEnv(binary.resolvedPath),
-      windowsHide: true,
-      ...(inferenceTimeoutMs !== undefined ? { timeout: inferenceTimeoutMs } : {}),
-      maxBuffer: 2 * 1024 * 1024,
-    });
-    const text = stdout
-      .split(/\r?\n/)
-      .map((line) => line.trim())
-      .filter((line) => line && !line.startsWith('['))
-      .join(' ')
-      .trim();
-
-    return {
-      text,
-      adapter: 'whisper-cpp',
-      model: model.filename,
-    };
-  } finally {
-    fs.rmSync(tempDir, { recursive: true, force: true });
-  }
+  });
 }
 
 function sanitizeTextForSpeech(rawText: string): string {
@@ -617,7 +679,9 @@ export async function synthesizeSpeechAudio(input: {
     throw new Error('Нет текста для синтеза речи.');
   }
 
-  const { config, ttsApiKey } = await loadEffectiveVoiceConfig();
+  const snapshotCfg = readVoiceSettingsSnapshot();
+  const needsRemoteCredentials = !input.forceLocal && (snapshotCfg.ttsProvider === 'kokoro-http' || snapshotCfg.ttsProvider === 'openai-compatible');
+  const { config, ttsApiKey } = await loadEffectiveVoiceConfig(needsRemoteCredentials);
   const speed = typeof input.speed === 'number' && Number.isFinite(input.speed)
     ? Math.max(0.7, Math.min(1.5, input.speed))
     : config.ttsSpeed;
@@ -704,56 +768,59 @@ export async function synthesizeSpeechAudio(input: {
     );
   }
 
-  const tempDir = fs.mkdtempSync(path.join(ensureOneCoreDirs().tempDir, 'onecore-tts-'));
-  const outputPath = path.join(tempDir, `speech-${crypto.randomBytes(4).toString('hex')}.wav`);
-  try {
-    const lengthScale = Number((1 / Math.max(0.7, Math.min(1.5, speed))).toFixed(2));
-    const args = [
-      '--model',
-      model.localPath,
-      '--config',
-      configPath,
-      '--output_file',
-      outputPath,
-      '--length_scale',
-      String(lengthScale),
-    ];
+  return withVoiceInferenceSlot('tts', async () => {
+    const tempDir = fs.mkdtempSync(path.join(ensureOneCoreDirs().tempDir, 'onecore-tts-'));
+    const outputPath = path.join(tempDir, `speech-${crypto.randomBytes(4).toString('hex')}.wav`);
+    try {
+      const lengthScale = Number((1 / Math.max(0.7, Math.min(1.5, speed))).toFixed(2));
+      const args = [
+        '--model',
+        model.localPath,
+        '--config',
+        configPath,
+        '--output_file',
+        outputPath,
+        '--length_scale',
+        String(lengthScale),
+      ];
 
-    await new Promise<void>((resolve, reject) => {
-      const { inferenceTimeoutMs } = resolveVoiceRuntimeLimits();
-      const proc = execFile(
-        binary.resolvedPath!,
-        args,
-        {
-          cwd: path.dirname(binary.resolvedPath!),
-          env: buildVoiceBinaryEnv(binary.resolvedPath!),
-          windowsHide: true,
-          ...(inferenceTimeoutMs !== undefined ? { timeout: inferenceTimeoutMs } : {}),
-        },
-        (error, _stdout, stderr) => {
-          if (error) {
-            reject(new Error(stderr?.trim() || error.message));
-          } else {
-            resolve();
-          }
-        },
-      );
-      proc.stdin?.end(`${cleanText}\n`);
-    });
+      await new Promise<void>((resolve, reject) => {
+        const { inferenceTimeoutMs } = resolveVoiceRuntimeLimits();
+        const proc = execFile(
+          binary.resolvedPath!,
+          args,
+          {
+            cwd: path.dirname(binary.resolvedPath!),
+            env: buildVoiceBinaryEnv(binary.resolvedPath!),
+            windowsHide: true,
+            ...(inferenceTimeoutMs !== undefined ? { timeout: inferenceTimeoutMs } : {}),
+          },
+          (error, _stdout, stderr) => {
+            if (error) {
+              reject(new Error(stderr?.trim() || error.message));
+            } else {
+              resolve();
+            }
+          },
+        );
+        proc.stdin?.on('error', () => undefined);
+        proc.stdin?.end(`${cleanText}\n`);
+      });
 
-    if (!fs.existsSync(outputPath)) {
-      throw new Error('Piper завершился без создания WAV-файла.');
+      if (!fs.existsSync(outputPath)) {
+        throw new Error('Piper завершился без создания WAV-файла.');
+      }
+      const audioBuffer = fs.readFileSync(outputPath);
+      return {
+        audioBuffer,
+        contentType: 'audio/wav',
+        adapter: 'piper',
+        voiceId: model.name,
+      };
+    } finally {
+      fs.rmSync(tempDir, { recursive: true, force: true });
     }
-    const audioBuffer = fs.readFileSync(outputPath);
-    return {
-      audioBuffer,
-      contentType: 'audio/wav',
-      adapter: 'piper',
-      voiceId: model.name,
-    };
-  } finally {
-    fs.rmSync(tempDir, { recursive: true, force: true });
-  }
+  });
 }
 
 export function getVoiceModelForBinding(modelId: string): LocalVoiceModel | null {

@@ -227,7 +227,7 @@ export const VoiceSettingsPage: React.FC<{ view?: VoiceSettingsViewMode }> = ({ 
     if (!voiceServerBusy) return;
     const timer = window.setInterval(() => {
       void refreshVoiceServerStatus();
-    }, 800);
+    }, 1500);
     return () => window.clearInterval(timer);
   }, [voiceServerBusy, refreshVoiceServerStatus]);
 

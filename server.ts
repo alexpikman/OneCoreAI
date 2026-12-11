@@ -14,16 +14,16 @@ import { initModuleSystem, listBuiltinServerKeys } from './server/module-system'
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
 
 function resolvePort(): number {
-  const envPort = Number(process.env.PORT);
-  if (Number.isInteger(envPort) && envPort > 0 && envPort <= 65535) {
-    return envPort;
-  }
   const portFlagIndex = process.argv.indexOf('--port');
   if (portFlagIndex >= 0) {
     const cliPort = Number(process.argv[portFlagIndex + 1]);
     if (Number.isInteger(cliPort) && cliPort > 0 && cliPort <= 65535) {
       return cliPort;
     }
+  }
+  const envPort = Number(process.env.PORT);
+  if (Number.isInteger(envPort) && envPort > 0 && envPort <= 65535) {
+    return envPort;
   }
   return 3000;
 }
@@ -143,36 +143,6 @@ export const removeStyle = (id) => {
       ? requestedHost || '127.0.0.1'
       : explicitPublicHost;
 
-  let retriedIpv4Fallback = false;
-  httpServer.on('error', (error: NodeJS.ErrnoException) => {
-    if (
-      !retriedIpv4Fallback &&
-      targetHost === undefined &&
-      (error.code === 'EAFNOSUPPORT' || error.code === 'EADDRNOTAVAIL')
-    ) {
-      retriedIpv4Fallback = true;
-      httpServer.listen(PORT, '0.0.0.0');
-      return;
-    }
-    console.error('ONE CORE AI HTTP server error:', error);
-    process.exitCode = 1;
-  });
-
-  const onListening = () => {
-    const address = httpServer.address();
-    const actualPort = address && typeof address === 'object' ? address.port : PORT;
-    console.log(`ONE CORE AI server listening on http://localhost:${actualPort}`);
-    void autoStartLlamaCppServer().catch((error) => {
-      console.warn('Automatic llama.cpp startup was skipped:', error instanceof Error ? error.message : error);
-    });
-  };
-
-  if (targetHost) {
-    httpServer.listen(PORT, targetHost, onListening);
-  } else {
-    httpServer.listen(PORT, onListening);
-  }
-
   let shuttingDown = false;
   const shutdown = async (exitCode: number) => {
     if (shuttingDown) return;
@@ -197,6 +167,36 @@ export const removeStyle = (id) => {
       process.exitCode = 1;
     }
   };
+
+  let retriedIpv4Fallback = false;
+  httpServer.on('error', (error: NodeJS.ErrnoException) => {
+    if (
+      !retriedIpv4Fallback &&
+      targetHost === undefined &&
+      (error.code === 'EAFNOSUPPORT' || error.code === 'EADDRNOTAVAIL')
+    ) {
+      retriedIpv4Fallback = true;
+      httpServer.listen(PORT, '0.0.0.0');
+      return;
+    }
+    console.error('ONE CORE AI HTTP server error:', error);
+    void shutdown(1);
+  });
+
+  const onListening = () => {
+    const address = httpServer.address();
+    const actualPort = address && typeof address === 'object' ? address.port : PORT;
+    console.log(`ONE CORE AI server listening on http://localhost:${actualPort}`);
+    void autoStartLlamaCppServer().catch((error) => {
+      console.warn('Automatic llama.cpp startup was skipped:', error instanceof Error ? error.message : error);
+    });
+  };
+
+  if (targetHost) {
+    httpServer.listen(PORT, targetHost, onListening);
+  } else {
+    httpServer.listen(PORT, onListening);
+  }
 
   process.once('SIGINT', () => {
     void shutdown(130);

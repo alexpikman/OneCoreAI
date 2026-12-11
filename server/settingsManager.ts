@@ -7,11 +7,12 @@ import type {
   GeneralAgentAuthorityMode,
   PersistedAppSettings,
   ProfiActivationAudit,
+  VoiceSettingsConfig,
 } from '../src/types/onecore';
 import { normalizeSystemConfig, type SystemConfig } from '../src/data/systemConfig';
 import { INITIAL_SKILLS } from '../src/data/oneCoreSeed';
 import { normalizeTokenBudget } from '../src/utils/tokenEstimator';
-import { normalizeVoiceConfig } from '../src/data/voiceModelsCatalog';
+import { DEFAULT_VOICE_CONFIG, normalizeVoiceConfig } from '../src/data/voiceModelsCatalog';
 
 interface SettingsManifest {
   settings: PersistedAppSettings;
@@ -222,21 +223,8 @@ export async function readAppSettings(): Promise<SettingsManifest | null> {
   const manifest = await readInternalAppSettings();
   if (!manifest) return null;
   const settings = manifest.settings;
-  const [cloudFallbackKey, githubToken, voiceSttKey, voiceTtsKey, providerKeys, subagentKeys, roleKeys, gatewayTokens] = await Promise.all([
-    getSecret(CLOUD_FALLBACK_KEY),
-    getSecret(GITHUB_TOKEN),
-    getSecret(VOICE_STT_KEY),
-    getSecret(VOICE_TTS_KEY),
-    Promise.all(settings.freeProviders.map(async (p) => [p.id, await getSecret(`settings:provider:${p.id}`)] as const)),
-    Promise.all((settings.subagentConfig?.providers ?? []).map(async (p) => [p.id, await getSecret(`settings:subagent-provider:${p.id}`)] as const)),
-    Promise.all(Object.entries(settings.subagentConfig?.providerProfilesByRole ?? {}).flatMap(([roleId, profile]) =>
-      profile.providers.map(async (p) => [`${roleId}:${p.id}`, await getSecret(`settings:subagent-provider:${roleId}:${p.id}`)] as const))),
-    Promise.all(settings.gateways.map(async (g) => [g.id, await getSecret(`settings:gateway:${g.id}`)] as const)),
-  ]);
-  const providerMap = new Map(providerKeys);
-  const subagentMap = new Map(subagentKeys);
-  const roleMap = new Map(roleKeys);
-  const gatewayMap = new Map(gatewayTokens);
+  const hasCloudFallback = Boolean(settings.appSettings.cloudFallbackKey);
+  const hasGithubToken = Boolean(settings.githubAccess.tokenInput);
   return {
     ...manifest,
     settings: {
@@ -248,22 +236,55 @@ export async function readAppSettings(): Promise<SettingsManifest | null> {
           ...settings.voiceConfig,
           sttApiKey: '',
           ttsApiKey: '',
-          sttSecretConfigured: Boolean(voiceSttKey),
-          ttsSecretConfigured: Boolean(voiceTtsKey),
+          sttSecretConfigured: Boolean(settings.voiceConfig.sttSecretConfigured || settings.voiceConfig.sttApiKey),
+          ttsSecretConfigured: Boolean(settings.voiceConfig.ttsSecretConfigured || settings.voiceConfig.ttsApiKey),
         }),
       } : {}),
-      freeProviders: settings.freeProviders.map((p) => ({ ...p, apiKey: '', secretConfigured: Boolean(providerMap.get(p.id)) })),
+      freeProviders: settings.freeProviders.map((p) => ({
+        ...p,
+        apiKey: '',
+        secretConfigured: Boolean(p.apiKey),
+      })),
       subagentConfig: settings.subagentConfig ? {
         ...settings.subagentConfig,
-        providers: (settings.subagentConfig.providers ?? []).map((p) => ({ ...p, apiKey: '', secretConfigured: Boolean(subagentMap.get(p.id)) })),
-        providerProfilesByRole: Object.fromEntries(Object.entries(settings.subagentConfig.providerProfilesByRole ?? {}).map(([roleId, profile]) => [
-          roleId, { ...profile, providers: profile.providers.map((p) => ({ ...p, apiKey: '', secretConfigured: Boolean(roleMap.get(`${roleId}:${p.id}`)) })) },
-        ])),
+        providers: (settings.subagentConfig.providers ?? []).map((p) => ({
+          ...p,
+          apiKey: '',
+          secretConfigured: Boolean(p.apiKey),
+        })),
+        providerProfilesByRole: Object.fromEntries(
+          Object.entries(settings.subagentConfig.providerProfilesByRole ?? {}).map(([roleId, profile]) => [
+            roleId,
+            {
+              ...profile,
+              providers: profile.providers.map((p) => ({
+                ...p,
+                apiKey: '',
+                secretConfigured: Boolean(p.apiKey),
+              })),
+            },
+          ]),
+        ),
       } : settings.subagentConfig,
-      gateways: settings.gateways.map((g) => ({ ...g, botToken: '', secretConfigured: Boolean(gatewayMap.get(g.id)) })),
-      security: { cloudFallbackConfigured: Boolean(cloudFallbackKey), githubTokenConfigured: Boolean(githubToken) },
+      gateways: settings.gateways.map((g) => ({
+        ...g,
+        botToken: '',
+        secretConfigured: Boolean(g.botToken),
+      })),
+      security: { cloudFallbackConfigured: hasCloudFallback, githubTokenConfigured: hasGithubToken },
     } as SettingsManifest['settings'],
   };
+}
+
+export function readVoiceSettingsSnapshot(): VoiceSettingsConfig {
+  try {
+    const manifest = readSettingsManifest();
+    return manifest?.settings.voiceConfig
+      ? normalizeStoredVoiceConfig(manifest.settings.voiceConfig)
+      : normalizeStoredVoiceConfig(DEFAULT_VOICE_CONFIG);
+  } catch {
+    return normalizeStoredVoiceConfig(DEFAULT_VOICE_CONFIG);
+  }
 }
 
 export function readCurrentSystemConfig(): SystemConfig {

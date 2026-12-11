@@ -3,17 +3,34 @@ import http from 'node:http';
 import type { VoiceRuntimeProbe, VoiceServerStatusSnapshot, VoiceSettingsConfig } from '../src/types/onecore';
 import { DEFAULT_VOICE_CONFIG, normalizeVoiceConfig } from '../src/data/voiceModelsCatalog';
 import { getProjectById, listProjects } from './projectsManager';
-import { readAppSettings, saveVoiceConfigPatch } from './settingsManager';
+import { readVoiceSettingsSnapshot, saveVoiceConfigPatch } from './settingsManager';
 import { getVoiceInstallationStatus } from './voiceInstaller';
 import { listVoiceModels } from './voiceModelsManager';
 import { probeVoiceRuntime, synthesizeSpeechAudio, transcribeAudioBuffer } from './voiceRuntime';
 
 const MAX_REQUEST_BYTES = 20 * 1024 * 1024;
 const MAX_LOGS = 60;
+const READINESS_CACHE_TTL_MS = 1_000;
+
+interface ServerReadinessSnapshot {
+  sttReady: boolean;
+  ttsReady: boolean;
+  sttReason: string;
+  ttsReason: string;
+  config: VoiceSettingsConfig;
+  connectedProjectId: string | null;
+  connectedProjectName: string | null;
+}
 
 let httpServer: http.Server | null = null;
 let startInFlight: Promise<VoiceServerStatusSnapshot> | null = null;
+let readinessInFlight: Promise<ServerReadinessSnapshot> | null = null;
+let cachedReadiness: { port: number; value: ServerReadinessSnapshot; cachedAt: number } | null = null;
 let logs: string[] = [];
+
+function invalidateReadinessCache(): void {
+  cachedReadiness = null;
+}
 
 let runtimeState: VoiceServerStatusSnapshot = {
   status: 'stopped',
@@ -121,23 +138,15 @@ function isPointingToManagedServer(urlStr: string, port: number): boolean {
     const parsed = new URL(urlStr.trim());
     const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
     const parsedPort = parsed.port ? Number(parsed.port) : parsed.protocol === 'https:' ? 443 : 80;
-    return (host === '127.0.0.1' || host === 'localhost' || host === '::1') && parsedPort === port;
+    const isLocalHost = host === '127.0.0.1' || host === 'localhost' || host === '::1' || host === '0.0.0.0';
+    return isLocalHost && (parsedPort === port || (Boolean(httpServer) && parsedPort === runtimeState.port));
   } catch {
     return false;
   }
 }
 
-async function computeServerReadiness(port: number): Promise<{
-  sttReady: boolean;
-  ttsReady: boolean;
-  sttReason: string;
-  ttsReason: string;
-  config: VoiceSettingsConfig;
-  connectedProjectId: string | null;
-  connectedProjectName: string | null;
-}> {
-  const manifest = await readAppSettings().catch(() => null);
-  const config = normalizeVoiceConfig(manifest?.settings.voiceConfig ?? DEFAULT_VOICE_CONFIG);
+async function computeServerReadinessUncached(port: number): Promise<ServerReadinessSnapshot> {
+  const config = normalizeVoiceConfig(readVoiceSettingsSnapshot());
 
   // Probe underlying local binaries or external (non-self) endpoints without recursion.
   const override: Partial<VoiceSettingsConfig> = {};
@@ -167,6 +176,27 @@ async function computeServerReadiness(port: number): Promise<{
   };
 }
 
+async function computeServerReadiness(port: number, bypassCache = false): Promise<ServerReadinessSnapshot> {
+  if (!bypassCache && cachedReadiness && cachedReadiness.port === port && Date.now() - cachedReadiness.cachedAt < READINESS_CACHE_TTL_MS) {
+    return cachedReadiness.value;
+  }
+  if (readinessInFlight) {
+    return readinessInFlight;
+  }
+  const pending = computeServerReadinessUncached(port)
+    .then((value) => {
+      cachedReadiness = { port, value, cachedAt: Date.now() };
+      return value;
+    })
+    .finally(() => {
+      if (readinessInFlight === pending) {
+        readinessInFlight = null;
+      }
+    });
+  readinessInFlight = pending;
+  return pending;
+}
+
 function sendJson(res: http.ServerResponse, statusCode: number, payload: unknown): void {
   const body = JSON.stringify(payload);
   res.writeHead(statusCode, {
@@ -181,12 +211,13 @@ async function handleVoiceServerRequest(
   res: http.ServerResponse,
   getPort: () => number,
 ): Promise<void> {
-  const urlPath = (req.url || '/').split('?')[0];
-  const method = (req.method || 'GET').toUpperCase();
+  try {
+    const urlPath = (req.url || '/').split('?')[0];
+    const method = (req.method || 'GET').toUpperCase();
 
-  if (method === 'GET' && (urlPath === '/health' || urlPath === '/v1/health')) {
-    const port = getPort();
-    const readiness = await computeServerReadiness(port);
+    if (method === 'GET' && (urlPath === '/health' || urlPath === '/v1/health')) {
+      const port = getPort();
+      const readiness = await computeServerReadiness(port);
     runtimeState = {
       ...runtimeState,
       sttReady: readiness.sttReady,
@@ -255,10 +286,10 @@ async function handleVoiceServerRequest(
       const contentType = String(req.headers['content-type'] || '');
       const rawBody = await readBodyBuffer(req);
       const port = getPort();
-      const readiness = await computeServerReadiness(port);
+      const config = normalizeVoiceConfig(readVoiceSettingsSnapshot());
       const useLocal =
-        readiness.config.sttProvider === 'local-whisper' ||
-        isPointingToManagedServer(readiness.config.sttEndpointUrl, port);
+        config.sttProvider === 'local-whisper' ||
+        isPointingToManagedServer(config.sttEndpointUrl, port);
 
       let audioBuffer: Buffer;
       let mimeType = contentType || 'audio/wav';
@@ -314,10 +345,10 @@ async function handleVoiceServerRequest(
       };
       const text = typeof payload.input === 'string' ? payload.input : typeof payload.text === 'string' ? payload.text : '';
       const port = getPort();
-      const readiness = await computeServerReadiness(port);
+      const config = normalizeVoiceConfig(readVoiceSettingsSnapshot());
       const useLocal =
-        readiness.config.ttsProvider === 'local-piper' ||
-        isPointingToManagedServer(readiness.config.ttsEndpointUrl, port);
+        config.ttsProvider === 'local-piper' ||
+        isPointingToManagedServer(config.ttsEndpointUrl, port);
 
       const result = await synthesizeSpeechAudio({
         text,
@@ -341,7 +372,15 @@ async function handleVoiceServerRequest(
     return;
   }
 
-  sendJson(res, 404, { ok: false, error: 'Неизвестный маршрут голосового сервера.' });
+    sendJson(res, 404, { ok: false, error: 'Неизвестный маршрут голосового сервера.' });
+  } catch (err) {
+    if (!res.headersSent && !res.writableEnded) {
+      sendJson(res, 500, {
+        ok: false,
+        error: err instanceof Error ? err.message : 'Внутренняя ошибка голосового сервера.',
+      });
+    }
+  }
 }
 
 export async function getVoiceServerStatus(): Promise<VoiceServerStatusSnapshot> {
@@ -386,8 +425,7 @@ export async function startVoiceServer(options?: {
     return startInFlight;
   }
 
-  const manifestBefore = await readAppSettings().catch(() => null);
-  const configBefore = normalizeVoiceConfig(manifestBefore?.settings.voiceConfig ?? DEFAULT_VOICE_CONFIG);
+  const configBefore = normalizeVoiceConfig(readVoiceSettingsSnapshot());
   const targetRequestedPort =
     typeof options?.port === 'number' &&
     Number.isInteger(options.port) &&
@@ -404,9 +442,10 @@ export async function startVoiceServer(options?: {
     }
   }
 
+  invalidateReadinessCache();
+
   startInFlight = (async () => {
-    const manifest = await readAppSettings().catch(() => null);
-    const config = normalizeVoiceConfig(manifest?.settings.voiceConfig ?? DEFAULT_VOICE_CONFIG);
+    const config = normalizeVoiceConfig(readVoiceSettingsSnapshot());
     const requestedPort =
       typeof options?.port === 'number' &&
       Number.isInteger(options.port) &&
@@ -424,16 +463,22 @@ export async function startVoiceServer(options?: {
     const server = http.createServer((req, res) => {
       void handleVoiceServerRequest(req, res, () => runtimeState.port);
     });
+    server.keepAliveTimeout = 2_000;
+    server.headersTimeout = 5_000;
 
     await new Promise<void>((resolve, reject) => {
-      server.once('error', (err: NodeJS.ErrnoException) => {
+      const onListenError = (err: NodeJS.ErrnoException) => {
         const msg =
           err.code === 'EADDRINUSE'
             ? `Порт ${requestedPort} уже занят. Выберите другой порт голосового сервера в настройках.`
             : err.message;
         reject(new Error(msg));
+      };
+      server.once('error', onListenError);
+      server.listen(requestedPort, '127.0.0.1', () => {
+        server.off('error', onListenError);
+        resolve();
       });
-      server.listen(requestedPort, '127.0.0.1', () => resolve());
     }).catch((err) => {
       runtimeState = {
         ...runtimeState,
@@ -442,6 +487,10 @@ export async function startVoiceServer(options?: {
       };
       appendLog(`SERVER ERROR: ${runtimeState.error}`);
       throw err;
+    });
+
+    server.on('error', (err) => {
+      appendLog(`SERVER ERROR: ${err.message}`);
     });
 
     httpServer = server;
@@ -461,7 +510,7 @@ export async function startVoiceServer(options?: {
       await saveVoiceConfigPatch(settingsPatch);
     }
 
-    const readiness = await computeServerReadiness(actualPort);
+    const readiness = await computeServerReadiness(actualPort, true);
     runtimeState = {
       status: 'ready',
       host: '127.0.0.1',
@@ -486,6 +535,10 @@ export async function startVoiceServer(options?: {
 }
 
 export async function stopVoiceServer(): Promise<VoiceServerStatusSnapshot> {
+  if (startInFlight) {
+    await startInFlight.catch(() => undefined);
+  }
+  invalidateReadinessCache();
   const active = httpServer;
   httpServer = null;
   if (active) {
@@ -517,8 +570,8 @@ export async function connectVoiceToProject(options?: {
   connectedProject: { id: string; name: string } | null;
   nextSteps: string[];
 }> {
-  const manifest = await readAppSettings().catch(() => null);
-  const currentConfig = normalizeVoiceConfig(manifest?.settings.voiceConfig ?? DEFAULT_VOICE_CONFIG);
+  invalidateReadinessCache();
+  const currentConfig = normalizeVoiceConfig(readVoiceSettingsSnapshot());
   const { models } = listVoiceModels();
   const [install, initialProbe] = await Promise.all([
     getVoiceInstallationStatus(currentConfig.sttBinaryPath, currentConfig.ttsBinaryPath),

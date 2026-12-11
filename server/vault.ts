@@ -172,13 +172,42 @@ interface VaultStore {
 
 const VAULT_VERSION = 2;
 const VAULT_SCRYPT_COST = 32768;
+const DERIVED_KEY_CACHE_LIMIT = 32;
+const OS_KEYCHAIN_CACHE_TTL_MS = 15_000;
+
+const derivedKeyCache = new Map<string, Buffer>();
+const osKeychainCache = new Map<string, { value: string | null; cachedAt: number }>();
+const osKeychainInFlight = new Map<string, Promise<string | null>>();
 
 function vaultKeySeed(): string {
   return `${os.hostname()}|${os.userInfo().username}|${getOneCoreHome()}|onecoreai-v1`;
 }
 
-function deriveVaultKey(salt: string): Buffer {
-  return crypto.scryptSync(vaultKeySeed(), salt, 32, { N: VAULT_SCRYPT_COST, r: 8, p: 1, maxmem: 64 * 1024 * 1024 });
+function deriveVaultKey(salt: string, cost = VAULT_SCRYPT_COST): Buffer {
+  const cacheKey = `${vaultKeySeed()}|${salt}|${cost}`;
+  const cached = derivedKeyCache.get(cacheKey);
+  if (cached) {
+    return cached;
+  }
+  const derived = crypto.scryptSync(vaultKeySeed(), salt, 32, { N: cost, r: 8, p: 1, maxmem: 64 * 1024 * 1024 });
+  if (derivedKeyCache.size >= DERIVED_KEY_CACHE_LIMIT) {
+    const oldestKey = derivedKeyCache.keys().next().value;
+    if (oldestKey !== undefined) {
+      derivedKeyCache.delete(oldestKey);
+    }
+  }
+  derivedKeyCache.set(cacheKey, derived);
+  return derived;
+}
+
+function osKeychainCacheKey(account: string): string {
+  return `${SERVICE_NAME}|${getOneCoreHome()}|${account}`;
+}
+
+function invalidateOsKeychainCache(account: string): void {
+  const key = osKeychainCacheKey(account);
+  osKeychainCache.delete(key);
+  osKeychainInFlight.delete(key);
 }
 
 function encryptVaultEntry(key: Buffer, plaintext: string): VaultEntry {
@@ -209,7 +238,8 @@ function readEncryptedVault(): VaultStore {
 
 function ensureCurrentVault(store: VaultStore): { store: VaultStore; key: Buffer } {
   if (store.version === VAULT_VERSION && store.kdf?.algorithm === 'scrypt' && /^[a-f0-9]{64}$/i.test(store.kdf.salt)) {
-    return { store, key: deriveVaultKey(store.kdf.salt) };
+    const cost = typeof store.kdf.cost === 'number' && store.kdf.cost >= 1024 ? store.kdf.cost : VAULT_SCRYPT_COST;
+    return { store, key: deriveVaultKey(store.kdf.salt, cost) };
   }
   if (store.version !== undefined || Object.keys(store.entries).length > 0) {
     throw new Error('Формат хранилища секретов не поддерживается. Исходный файл сохранён без изменений.');
@@ -221,7 +251,7 @@ function ensureCurrentVault(store: VaultStore): { store: VaultStore; key: Buffer
       kdf: { algorithm: 'scrypt', salt, cost: VAULT_SCRYPT_COST },
       entries: {},
     },
-    key: deriveVaultKey(salt),
+    key: deriveVaultKey(salt, VAULT_SCRYPT_COST),
   };
 }
 function writeEncryptedVault(store: VaultStore): void {
@@ -251,10 +281,12 @@ async function tryOsKeychainSet(account: string, secret: string): Promise<boolea
         secret,
         '-U',
       ]);
+      osKeychainCache.set(osKeychainCacheKey(account), { value: secret, cachedAt: Date.now() });
       return true;
     }
     if (platform === 'win32') {
       await runWindowsCredentialBridge('write', account, secret);
+      osKeychainCache.set(osKeychainCacheKey(account), { value: secret, cachedAt: Date.now() });
       return true;
     }
     if (platform === 'linux' && process.env.DBUS_SESSION_BUS_ADDRESS) {
@@ -263,16 +295,17 @@ async function tryOsKeychainSet(account: string, secret: string): Promise<boolea
         ['store', '--label=ONE CORE AI', 'service', SERVICE_NAME, 'account', account],
         secret,
       );
+      osKeychainCache.set(osKeychainCacheKey(account), { value: secret, cachedAt: Date.now() });
       return true;
     }
   } catch {
+    invalidateOsKeychainCache(account);
     return false;
   }
   return false;
 }
 
-async function tryOsKeychainGet(account: string): Promise<string | null> {
-  if (process.env.ONECORE_TEST_DISABLE_OS_KEYCHAIN === '1') return null;
+async function readOsKeychainUncached(account: string): Promise<string | null> {
   const platform = os.platform();
   try {
     if (platform === 'darwin') {
@@ -299,7 +332,38 @@ async function tryOsKeychainGet(account: string): Promise<string | null> {
   return null;
 }
 
+async function tryOsKeychainGet(account: string): Promise<string | null> {
+  if (process.env.ONECORE_TEST_DISABLE_OS_KEYCHAIN === '1') return null;
+  const platform = os.platform();
+  if (platform !== 'darwin' && platform !== 'win32' && !(platform === 'linux' && process.env.DBUS_SESSION_BUS_ADDRESS)) {
+    return null;
+  }
+  const key = osKeychainCacheKey(account);
+  const now = Date.now();
+  const cached = osKeychainCache.get(key);
+  if (cached && now - cached.cachedAt < OS_KEYCHAIN_CACHE_TTL_MS) {
+    return cached.value;
+  }
+  const existing = osKeychainInFlight.get(key);
+  if (existing) {
+    return existing;
+  }
+  const pending = readOsKeychainUncached(account)
+    .then((value) => {
+      osKeychainCache.set(key, { value, cachedAt: Date.now() });
+      return value;
+    })
+    .finally(() => {
+      if (osKeychainInFlight.get(key) === pending) {
+        osKeychainInFlight.delete(key);
+      }
+    });
+  osKeychainInFlight.set(key, pending);
+  return pending;
+}
+
 async function tryOsKeychainDelete(account: string): Promise<void> {
+  invalidateOsKeychainCache(account);
   if (process.env.ONECORE_TEST_DISABLE_OS_KEYCHAIN === '1') return;
   const platform = os.platform();
   try {
@@ -332,6 +396,7 @@ export async function setSecret(account: string, plaintext: string): Promise<{ b
 }
 
 export function setEncryptedVaultSecret(account: string, plaintext: string): void {
+  invalidateOsKeychainCache(account);
   const current = ensureCurrentVault(readEncryptedVault());
   current.store.entries[account] = encryptVaultEntry(current.key, plaintext);
   writeEncryptedVault(current.store);
