@@ -80,9 +80,9 @@ export const PageSubNavigation: React.FC = () => {
   );
 
   return (
-    <div className={`${PAGE_CONTAINER_CLASS} flex h-10 shrink-0 items-center`}>
+    <div className={`${PAGE_CONTAINER_CLASS} flex h-10 shrink-0 items-center border-b border-zinc-200 dark:border-zinc-800`}>
       <NavigationRibbon
-        track={false}
+        track
         ariaLabel={`Подразделы: ${group.label}`}
         items={visibleItems.map((item) => {
           const showIcon = isNavigationVisibilityEnabled(navigationVisibility, `item.${item.id}.icon`);

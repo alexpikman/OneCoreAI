@@ -41,7 +41,7 @@ The left navigation remains the permanent primary navigation. Non-chat pages (ex
 
 - The ribbon is generated from the same `NAV_GROUPS` source as the left navigation; it never maintains a second list of labels or route mappings.
 - Group and destination visibility settings are shared across `AppNavigation`, `NavigationGroupPopup`, and `PageSubNavigation`; hidden destinations do not reappear in the header.
-- The ribbon renders directly on the page surface without a grey track (`track={false}`, `flex-nowrap overflow-x-auto`) with natural button widths and no horizontal wrapping.
+- The ribbon sits on a single-row neutral grey track (`bg-zinc-200/75 dark:bg-zinc-800/80`, `flex-nowrap overflow-x-auto`) with natural button widths and no horizontal wrapping.
 - Chat is explicitly excluded (`activeTab === 'workstation'`), and Dashboard hides the sub-navigation strip (`showSubNavigation={false}`).
 - `PageHeader` renders `PageSubNavigation`; `PageContent` contains only page content.
 - The page-title row keeps the same `h-12` height on every page, regardless of subsection visibility. The subsection row remains `h-10`, while `PageContent` uses `pt-3` to reduce the gap below the menu. If no subsection items are visible, `PageSubNavigation` returns `null` rather than reserving an empty row.

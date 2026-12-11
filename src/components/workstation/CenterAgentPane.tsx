@@ -1546,7 +1546,7 @@ export const CenterAgentPane: React.FC<CenterAgentPaneProps> = ({ onToggleInspec
                 {msg.isStreaming && (
                   <div
                     data-active-activity-indicator={msg.id}
-                    className="mt-3 inline-flex items-center gap-2 rounded-lg border border-blue-100 bg-blue-50/75 px-3 py-2 text-xs text-blue-700 shadow-sm dark:border-blue-900/50 dark:bg-blue-950/30 dark:text-blue-300"
+                    className="mt-3 inline-flex items-center gap-2 px-1 py-0.5 text-xs text-blue-700 dark:text-blue-300"
                     role="status"
                     aria-live="polite"
                   >

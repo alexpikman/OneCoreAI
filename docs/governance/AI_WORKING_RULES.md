@@ -266,7 +266,7 @@ These rules govern all screens and shared UI, not just the dashboard. The visual
 - The row and the left navigation must consume one authoritative navigation catalog and the same route/state mapping. Never duplicate destination labels, route mappings, or active-state logic in page components.
 - Selecting a destination must update the existing application tab and, where applicable, settings subsection or SSH/GitHub subsection. The active destination must be synchronized in both navigation surfaces, including when navigation is initiated by another component.
 - The horizontal row is not sticky or fixed. It belongs to the page content flow and scrolls away with that content. The shared page header retains its independently defined sticky behavior.
-- Render destinations directly on the page surface (no grey track) using the shared `NavigationRibbon` component with `track={false}` for page-level navigation and equivalent in-page section navigation where applicable.
+- Render destinations on a thin, neutral grey track using the shared `NavigationRibbon` component for page-level navigation and equivalent in-page section navigation where applicable.
 - Buttons have consistent vertical sizing and padding, but their widths follow their labels. Keep the buttons visually light and compact on the track; allow wrapping only when the available width requires it.
 - Use clear selected, hover, keyboard-focus, and disabled states. Support light and dark themes using existing tokens and Tailwind theme variants.
 - Remove explanatory subtitle text from standard page headers; the horizontal navigation row occupies the space directly below the page title.

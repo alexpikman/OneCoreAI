@@ -1104,7 +1104,8 @@ test('shared navigation ribbon uses a single-row neutral track and pages share u
 
   const pageNavigationSource = readSource('src/components/layout/PageSubNavigation.tsx');
   assert.match(pageNavigationSource, /NavigationRibbon/);
-  assert.match(pageNavigationSource, /track=\{false\}/);
+  assert.match(pageNavigationSource, /track(?![\w={])/);
+  assert.doesNotMatch(pageNavigationSource, /track=\{false\}/);
   const secondaryTabBarSource = readSource('src/components/layout/SecondaryTabBar.tsx');
   assert.match(secondaryTabBarSource, /mb-5 min-h-10 shrink-0 border-b/);
   const universalListSource = readSource('src/components/shared/UniversalList.tsx');
