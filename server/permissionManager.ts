@@ -49,7 +49,7 @@ export const SIDE_EFFECT_PERMISSION_SCOPES = [
   'agent.team-run',
   'agent.playbook-run',
   'agent.god-confirm',
-  'agent.god-pro',
+  'agent.profi',
   'agent.skill-manage',
   'configuration.apply',
   'configuration.pair',

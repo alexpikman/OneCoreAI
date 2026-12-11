@@ -245,7 +245,7 @@ function buildTools(options: {
   const knowledgeModuleActive = isBuiltinModuleActive('builtin.knowledge');
   const agentsModuleActive = isBuiltinModuleActive('builtin.agents');
   const hasProject = Boolean(projectId) && contextModuleActive;
-  const isGodOrPro = authorityMode === 'god' || authorityMode === 'god-pro';
+  const isGodOrPro = authorityMode === 'god' || authorityMode === 'profi';
   const canReadProject =
     hasProject &&
     (isGodOrPro || (isProjectToolAllowed(projectId, 'read_file') && permissions.fsRead !== 'deny'));
@@ -342,7 +342,7 @@ function buildTools(options: {
     canRunTeamExecution &&
     agentsModuleActive &&
     canReadProject &&
-    (authorityMode === 'god-pro' || permissions.subagentExec !== 'deny')
+    (authorityMode === 'profi' || permissions.subagentExec !== 'deny')
   ) {
     tools.push({
       type: 'function',
@@ -387,7 +387,7 @@ function buildTools(options: {
   const canWriteProject =
     hasProject &&
     mode === 'act' &&
-    (authorityMode === 'god-pro' ||
+    (authorityMode === 'profi' ||
       (permissions.fsWrite !== 'deny' && (isGodOrPro || isProjectToolAllowed(projectId, 'write_file'))));
 
   if (canWriteProject) {
@@ -457,7 +457,7 @@ function buildTools(options: {
   const canRunShellTool =
     hasProject &&
     mode === 'act' &&
-    (authorityMode === 'god-pro' ||
+    (authorityMode === 'profi' ||
       authorityMode === 'god' ||
       (isProjectToolAllowed(projectId, 'run_command') && permissions.shellExec !== 'deny'));
 
@@ -501,7 +501,7 @@ function buildTools(options: {
 
   const canUseSubagents =
     agentsModuleActive &&
-    (authorityMode === 'god-pro' ||
+    (authorityMode === 'profi' ||
       (permissions.subagentExec !== 'deny' && (isGodOrPro || mode === 'act')));
 
   if (canUseSubagents) {
@@ -549,13 +549,13 @@ function buildTools(options: {
     );
   }
 
-  if (authorityMode === 'god-pro') {
+  if (authorityMode === 'profi') {
     tools.push(
       {
         type: 'function',
         function: {
           name: 'list_directory',
-          description: 'GodPro unrestricted: list entries in any absolute or relative filesystem directory.',
+          description: 'PROFI unrestricted: list entries in any absolute or relative filesystem directory.',
           parameters: {
             type: 'object',
             properties: {
@@ -570,7 +570,7 @@ function buildTools(options: {
         type: 'function',
         function: {
           name: 'read_any_file',
-          description: 'GodPro unrestricted: read any readable file on the host filesystem.',
+          description: 'PROFI unrestricted: read any readable file on the host filesystem.',
           parameters: {
             type: 'object',
             properties: {
@@ -587,7 +587,7 @@ function buildTools(options: {
         type: 'function',
         function: {
           name: 'write_any_file',
-          description: 'GodPro unrestricted: write or append (append: true) any file on the host filesystem without confirmation. For large files (>10 KB), split across calls using append: true.',
+          description: 'PROFI unrestricted: write or append (append: true) any file on the host filesystem without confirmation. For large files (>10 KB), split across calls using append: true.',
           parameters: {
             type: 'object',
             properties: {
@@ -604,7 +604,7 @@ function buildTools(options: {
         type: 'function',
         function: {
           name: 'delete_any_file',
-          description: 'GodPro unrestricted: delete any file on the host filesystem without confirmation.',
+          description: 'PROFI unrestricted: delete any file on the host filesystem without confirmation.',
           parameters: {
             type: 'object',
             properties: {
@@ -619,7 +619,7 @@ function buildTools(options: {
         type: 'function',
         function: {
           name: 'exec_system_command',
-          description: 'GodPro unrestricted: run any OS shell command directly without confirmation.',
+          description: 'PROFI unrestricted: run any OS shell command directly without confirmation.',
           parameters: {
             type: 'object',
             properties: {
@@ -1469,7 +1469,7 @@ async function runScopedSubagentTurn(input: {
       projectId,
       knowledgeRoot,
       mode: canSubagentWrite ? 'act' : 'plan',
-      authorityMode: authorityMode === 'god-pro' ? 'god-pro' : authorityMode === 'god' ? 'god' : 'standard',
+      authorityMode: authorityMode === 'profi' ? 'profi' : authorityMode === 'god' ? 'god' : 'standard',
       permissions,
     }).filter((tool) => {
       const n = tool.function.name;
@@ -1809,7 +1809,7 @@ async function runScopedSubagentTurn(input: {
             if (authorityMode === 'standard' && ENV_SECRET_PATH_RE.test(norm) && permissions.secEnv === 'deny') {
               throw new Error(`Доступ к секретам/конфигу ${norm} запрещён Библиотекой разрешений.`);
             }
-            const file = authorityMode === 'god' || authorityMode === 'god-pro'
+            const file = authorityMode === 'god' || authorityMode === 'profi'
               ? readProjectFileWithoutGate(projectId, norm, signal)
               : readProjectFile(projectId, norm, signal);
             subReadFiles.add(file.path);
@@ -1839,7 +1839,7 @@ async function runScopedSubagentTurn(input: {
               content: JSON.stringify({ count: matches.length, matches }),
             });
           } else if (toolName === 'write_project_file' && projectId && canSubagentWrite) {
-            if (authorityMode !== 'god-pro' && permissions.fsWrite === 'deny') {
+            if (authorityMode !== 'profi' && permissions.fsWrite === 'deny') {
               throw new Error('Запись файлов запрещена Библиотекой разрешений (perm-fs-write = deny).');
             }
             if (authorityMode === 'standard') {
@@ -1855,7 +1855,7 @@ async function runScopedSubagentTurn(input: {
             const existingSha256 = getProjectFileSha256(projectId, normPath);
             const effectiveContent = (() => {
               if (!appendMode || existingSha256 === null) return content;
-              const prev = authorityMode === 'god' || authorityMode === 'god-pro'
+              const prev = authorityMode === 'god' || authorityMode === 'profi'
                 ? readProjectFileWithoutGate(projectId, normPath, signal)
                 : readProjectFile(projectId, normPath, signal);
               return prev.content + content;
@@ -2238,7 +2238,7 @@ async function executeTool(options: {
 
   if (signal?.aborted) throw new Error('Запрос отменён.');
   const args = parseArguments(rawArguments, { finishReason, toolName: name });
-  const bypassProjectGate = authorityMode === 'god' || authorityMode === 'god-pro';
+  const bypassProjectGate = authorityMode === 'god' || authorityMode === 'profi';
 
   if (name === 'run_approved_team_execution') {
     if (!runTeamExecution) throw new Error('Автоматический запуск команды недоступен в этом контексте.');
@@ -2465,7 +2465,7 @@ async function executeTool(options: {
     if (mode !== 'act') {
       throw new Error('Запись файлов доступна только в режиме ACT.');
     }
-    if (authorityMode !== 'god-pro' && permissions.fsWrite === 'deny') {
+    if (authorityMode !== 'profi' && permissions.fsWrite === 'deny') {
       throw new Error('Запись файлов запрещена Библиотекой разрешений (perm-fs-write = deny).');
     }
     if (authorityMode === 'standard') {
@@ -2619,7 +2619,7 @@ async function executeTool(options: {
     if (mode !== 'act') {
       throw new Error('Редактирование файлов доступно только в режиме ACT.');
     }
-    if (authorityMode !== 'god-pro' && permissions.fsWrite === 'deny') {
+    if (authorityMode !== 'profi' && permissions.fsWrite === 'deny') {
       throw new Error('Запись файлов запрещена Библиотекой разрешений (perm-fs-write = deny).');
     }
     if (authorityMode === 'standard') {
@@ -2890,7 +2890,7 @@ async function executeTool(options: {
     if (!bypassProjectGate) assertProjectToolAllowed(projectId, 'git');
     const action = typeof args.action === 'string' ? args.action.trim().toLowerCase() : 'status';
     const message = typeof args.message === 'string' ? args.message : undefined;
-    if (authorityMode !== 'god-pro') {
+    if (authorityMode !== 'profi') {
       const risk = evaluateCriticalActionRisk({
         toolName: 'run_project_git',
         args: { action, message },
@@ -2934,7 +2934,7 @@ async function executeTool(options: {
   }
 
   if (name === 'create_custom_subagent') {
-    if (authorityMode !== 'god-pro' && permissions.subagentExec === 'deny') {
+    if (authorityMode !== 'profi' && permissions.subagentExec === 'deny') {
       throw new Error('Создание субагентов отключено в Библиотеке разрешений (perm-subagent-exec = deny).');
     }
     if (!bypassProjectGate && mode !== 'act') {
@@ -3000,7 +3000,7 @@ async function executeTool(options: {
   }
 
   if (name === 'delegate_subagent_task') {
-    if (authorityMode !== 'god-pro' && permissions.subagentExec === 'deny') {
+    if (authorityMode !== 'profi' && permissions.subagentExec === 'deny') {
       throw new Error('Запуск субагентов отключён в Библиотеке разрешений (perm-subagent-exec = deny).');
     }
     if (!bypassProjectGate && mode !== 'act') {
@@ -3058,8 +3058,8 @@ async function executeTool(options: {
     };
   }
 
-  // Unrestricted GodPro host tools
-  if (authorityMode === 'god-pro') {
+  // Unrestricted PROFI host tools
+  if (authorityMode === 'profi') {
     const resolveHostPath = (raw: string): string => {
       const p = raw.trim();
       if (!p) throw new Error('Не указан путь.');
@@ -3379,11 +3379,11 @@ export async function executeGeneralAgentTask(input: {
   const projectId = input.projectId.trim();
   const authorityMode: GeneralAgentAuthorityMode = input.authorityMode ?? 'standard';
   const mode: 'plan' | 'act' = input.mode ?? 'plan';
-  const bypassProjectGate = authorityMode === 'god' || authorityMode === 'god-pro';
+  const bypassProjectGate = authorityMode === 'god' || authorityMode === 'profi';
   const taskStartedAt = Date.now();
 
   if (input.signal?.aborted) throw new Error('Запрос отменён до подготовки контекста.');
-  if (!projectId && authorityMode !== 'god-pro') {
+  if (!projectId && authorityMode !== 'profi') {
     throw new Error('Для анализа кода необходимо подключить проект.');
   }
   const baseUrl = input.provider.baseUrl.trim().replace(/\/+$/, '');
@@ -3772,9 +3772,9 @@ export async function executeGeneralAgentTask(input: {
     input.runTeamExecution &&
     projectId &&
     isBuiltinModuleActive('builtin.context') &&
-    (authorityMode === 'god' || authorityMode === 'god-pro' || (permissions.fsRead !== 'deny' && isProjectToolAllowed(projectId, 'read_file'))) &&
+    (authorityMode === 'god' || authorityMode === 'profi' || (permissions.fsRead !== 'deny' && isProjectToolAllowed(projectId, 'read_file'))) &&
     agentsModuleActive &&
-    (authorityMode === 'god-pro' || permissions.subagentExec !== 'deny') &&
+    (authorityMode === 'profi' || permissions.subagentExec !== 'deny') &&
     teamExecutionProcedure &&
     teamExecutionProcedure.triggers.length > 0
   );
@@ -3793,19 +3793,19 @@ export async function executeGeneralAgentTask(input: {
       ? '\n\n## Размер вызовов записи файлов\nПри создании или обновлении крупных файлов (> ~10–12 КБ или > ~200 строк, например больших HTML-страниц со стилями/скриптами) разбивай запись на компактные части: сначала запиши каркас/первую часть через write_project_file, затем дописывай остальные части через write_project_file с append: true или через edit_project_file, чтобы JSON аргументов не обрезался по лимиту длины вывода.'
       : '';
   const subagentExecutionGuidance =
-    agentsModuleActive && mode === 'act' && (authorityMode === 'god-pro' || permissions.subagentExec !== 'deny')
+    agentsModuleActive && mode === 'act' && (authorityMode === 'profi' || permissions.subagentExec !== 'deny')
       ? '\n\n## Автоматическое выполнение и создание файлов\nНикогда не выводи код в ответ с просьбой к пользователю создать файл вручную. Для точечного изменения существующих или больших файлов предпочитай edit_project_file (oldText -> newText) вместо полной перезаписи. Когда требуется создать или полностью перезаписать файл с кодом либо выполнить промежуточную подзадачу, используй write_project_file напрямую или создай файлового субагента через create_custom_subagent (allowedCapabilities: ["list_files", "read_file", "write_file"], readOnly: false), поручи ему задачу через delegate_subagent_task и дождись фактического сохранения файла на диске в реальном времени. Не утверждай, что файл создан или изменён, пока инструмент не подтвердил запись через Verification Gate. Ошибку записи называй ошибкой; если операция ожидает подтверждения, сообщай об ожидании, а не об успехе.'
       : '';
 
   const projectDiscoveryGuidance =
     projectId && contextModuleActive
-      ? agentsModuleActive && mode === 'act' && (authorityMode === 'god-pro' || permissions.subagentExec !== 'deny')
+      ? agentsModuleActive && mode === 'act' && (authorityMode === 'profi' || permissions.subagentExec !== 'deny')
         ? '\n\n## Обязательное обнаружение проекта перед чтением исходников\nНачальный контекст содержит только проверенный список путей. Для незнакомой области проекта сначала создай read-only субагента-исследователя с capabilities ["list_files", "search_code", "read_file"] и поручением вернуть компактный file manifest: релевантные пути, причины выбора, связи импортов/вызовов и пробелы контекста. Делегируй ему поиск; не передавай ему задачу реализации. После результата самостоятельно прочитай только файлы, необходимые для критериев задачи. Если делегирование недоступно или не удалось, используй list_project_files/search_project_code и продолжай без массового чтения.'
         : '\n\n## Обнаружение проекта\nНачальный контекст содержит только список проверенных путей, а не содержимое исходников. Перед чтением определи минимальный набор файлов через list_project_files и search_project_code. Читай только релевантные файлы. Не имитируй делегирование: если субагентные инструменты недоступны в текущем режиме, выполняй точечное обнаружение самостоятельно.'
       : '';
 
   const authorityInstructions =
-    authorityMode === 'god-pro'
+    authorityMode === 'profi'
       ? `\n\n## Режим полномочий: PROFI (Максимум без ограничений)\nТебе открыт полный системный доступ (${projectId ? 'включая текущий проект и ' : ''}любые пути на диске и команды ОС). Все операции выполняются напрямую без остановок на подтверждение.${subagentExecutionGuidance}`
       : authorityMode === 'god'
         ? `\n\n## Режим полномочий: EXPERT (Опасный с подтверждением)\nУ тебя нет жёсткой узкой роли — ты главный оркестратор. Ты можешь свободно открывать и читать файлы (open_project_file, read_project_file, list_project_files, search_project_code), создавать кастомных субагентов с точными правами и инструкциями (create_custom_subagent) и делегировать им задачи (delegate_subagent_task), а в ACT — сохранять файлы через write_project_file или через субагента с правом write_file.\nКРИТИЧЕСКОЕ ПРАВИЛО БЕЗОПАСНОСТИ EXPERT: при попытке любого действия с риском краха или необратимых изменений (удаление файлов, команды терминала, изменение .env/секретов/package.json/settings.json/server.ts, git commit/push/fetch/reset, выход за пределы папки проекта) инструмент поставит действие на паузу (requiresConfirmation: true) и будет ждать явного подтверждения пользователя. В этом случае НЕ пытайся обойти запрет — чётко сообщи пользователю, какое действие ждёт его подтверждения.${subagentExecutionGuidance}`

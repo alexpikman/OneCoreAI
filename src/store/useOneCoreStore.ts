@@ -1886,15 +1886,26 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
         systemConfig: normalizeSystemConfig(saved.systemConfig),
         tokenBudget: normalizeTokenBudget(saved.tokenBudget),
         roles: saved.roles,
-        generalAgentConfig: {
-          ...INITIAL_GENERAL_AGENT_CONFIG,
-          ...(saved.generalAgentConfig ?? {}),
-          authorityMode: saved.generalAgentConfig?.authorityMode ?? INITIAL_GENERAL_AGENT_CONFIG.authorityMode ?? 'god',
-          profiActivation: saved.generalAgentConfig?.profiActivation ?? null,
-          customSubagents: Array.isArray(saved.generalAgentConfig?.customSubagents)
-            ? saved.generalAgentConfig.customSubagents
-            : [],
-        },
+        generalAgentConfig: (() => {
+          const rawCfg = (saved.generalAgentConfig ?? {}) as Omit<GeneralAgentConfig, 'authorityMode'> & {
+            authorityMode?: GeneralAgentAuthorityMode | 'god-pro';
+            godProActivation?: ProfiActivationAudit | null;
+          };
+          const { godProActivation: legacyProfiActivation, ...restCfg } = rawCfg;
+          const normalizedAuthorityMode: GeneralAgentAuthorityMode =
+            rawCfg.authorityMode === 'god-pro'
+              ? 'profi'
+              : rawCfg.authorityMode ?? INITIAL_GENERAL_AGENT_CONFIG.authorityMode ?? 'god';
+          return {
+            ...INITIAL_GENERAL_AGENT_CONFIG,
+            ...restCfg,
+            authorityMode: normalizedAuthorityMode,
+            profiActivation: rawCfg.profiActivation ?? legacyProfiActivation ?? null,
+            customSubagents: Array.isArray(rawCfg.customSubagents)
+              ? rawCfg.customSubagents
+              : [],
+          };
+        })(),
         activeRoleId: saved.activeRoleId,
         enabledRoleIds: [],
         permissions: (() => {
@@ -2721,6 +2732,7 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
 
     let assistantStreamMessageId: string | null = null;
     let assistantPreservedText = '';
+    let needsAssistantSegmentSeparator = false;
     const pushReply = (
       replyText: string,
       opts: {
@@ -2805,9 +2817,11 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
       }));
       assistantStreamMessageId = null;
       assistantPreservedText = '';
+      needsAssistantSegmentSeparator = false;
     };
     const beginAssistantResponse = (metadata: { operationId?: string; roleId?: string; roleName?: string; modelName?: string }) => {
       assistantPreservedText = '';
+      needsAssistantSegmentSeparator = false;
       const timestamp = nowTime();
       const userMessageId = `msg-u-${Date.now()}`;
       assistantStreamMessageId = `msg-a-stream-${Date.now() + 1}`;
@@ -2838,15 +2852,29 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
     };
     const appendAssistantDelta = (delta: string) => {
       if (!assistantStreamMessageId || !delta) return;
+      const applySeparator = needsAssistantSegmentSeparator;
+      needsAssistantSegmentSeparator = false;
       set((s) => ({
         sessions: s.sessions.map((sess) => sess.id === sessionId ? {
           ...sess,
-          messages: sess.messages.map((message) => message.id === assistantStreamMessageId ? { ...message, content: message.content + delta, isStreaming: true } : message),
+          messages: sess.messages.map((message) => {
+            if (message.id !== assistantStreamMessageId) return message;
+            const separator =
+              applySeparator && message.content.trim().length > 0
+                ? message.content.endsWith('\n\n')
+                  ? ''
+                  : message.content.endsWith('\n')
+                    ? '\n'
+                    : '\n\n'
+                : '';
+            return { ...message, content: message.content + separator + delta, isStreaming: true };
+          }),
         } : sess),
       }));
     };
     const clearAssistantStream = () => {
       if (!assistantStreamMessageId) return;
+      needsAssistantSegmentSeparator = false;
       set((s) => ({
         sessions: s.sessions.map((sess) => sess.id === sessionId ? {
           ...sess,
@@ -2862,6 +2890,7 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
 
       // Keep every completed model round in the same message and preserve its stable IDs.
       assistantPreservedText = currentMessage.content;
+      needsAssistantSegmentSeparator = true;
     };
     const preserveCurrentAssistantText = () => {
       if (!assistantStreamMessageId) return;
@@ -3754,7 +3783,12 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
               const eventName = lines.find((line) => line.startsWith('event:'))?.slice(6).trim();
               const data = lines.filter((line) => line.startsWith('data:')).map((line) => line.slice(5).trimStart()).join('\n');
               if (!eventName || !data) return;
-              const payload = JSON.parse(data) as ProjectAgentResponse & { delta?: string; reason?: 'next-round' | 'retry' };
+              let payload: ProjectAgentResponse & { delta?: string; reason?: 'next-round' | 'retry' };
+              try {
+                payload = JSON.parse(data) as ProjectAgentResponse & { delta?: string; reason?: 'next-round' | 'retry' };
+              } catch {
+                return;
+              }
               if (eventName === 'delta' && typeof payload.delta === 'string' && payload.delta) {
                 assistantText += payload.delta;
                 appendAssistantDelta(payload.delta);

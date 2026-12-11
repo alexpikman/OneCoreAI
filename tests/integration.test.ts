@@ -14505,3 +14505,466 @@ test('Agent terminal blocks application restarts during an active task', () => {
     assert.equal(isApplicationRestartCommand(command), false, command);
   }
 });
+
+test('PROFI legacy settings migration: god-pro and godProActivation normalize to profi and profiActivation without breaking authorization', async () => {
+  const { getSettingsManifestPath } = await import('../server/paths');
+  const { resolveVerifiedAuthorityMode, isVerifiedProfiSettings } = await import('../server/orchestration/godModeGuard');
+
+  const manifestPath = getSettingsManifestPath();
+  const previousRaw = fs.existsSync(manifestPath) ? fs.readFileSync(manifestPath, 'utf-8') : null;
+
+  try {
+    const current = await readAppSettings();
+    assert.ok(current?.settings, 'Persisted settings should exist before legacy migration test');
+    const legacyActivation = {
+      activatedAt: '2026-12-01T10:00:00.000Z',
+      controlPhraseVerified: true,
+      stage1Accepted: true,
+      stage3WaiverAccepted: true,
+    };
+    const legacyManifest = {
+      savedAt: new Date().toISOString(),
+      settings: {
+        ...current.settings,
+        generalAgentConfig: {
+          ...(current.settings.generalAgentConfig ?? {}),
+          instructions: current.settings.generalAgentConfig?.instructions ?? '',
+          behaviorSchema: current.settings.generalAgentConfig?.behaviorSchema ?? '',
+          systemPrompt: current.settings.generalAgentConfig?.systemPrompt ?? '',
+          authorityMode: 'god-pro',
+          godProActivation: legacyActivation,
+        },
+      },
+    };
+    delete (legacyManifest.settings.generalAgentConfig as Record<string, unknown>).profiActivation;
+    fs.writeFileSync(manifestPath, JSON.stringify(legacyManifest, null, 2), 'utf-8');
+
+    const migrated = await readAppSettings();
+    assert.equal(migrated?.settings.generalAgentConfig?.authorityMode, 'profi');
+    assert.deepEqual(migrated?.settings.generalAgentConfig?.profiActivation, legacyActivation);
+    assert.equal('godProActivation' in ((migrated?.settings.generalAgentConfig ?? {}) as unknown as Record<string, unknown>), false);
+
+    assert.equal(
+      isVerifiedProfiSettings({
+        ...current.settings,
+        generalAgentConfig: {
+          instructions: '',
+          behaviorSchema: '',
+          systemPrompt: '',
+          authorityMode: 'god-pro',
+          godProActivation: legacyActivation,
+        },
+      } as unknown as Parameters<typeof isVerifiedProfiSettings>[0]),
+      true,
+    );
+    assert.equal(
+      resolveVerifiedAuthorityMode('god-pro', migrated?.settings),
+      'profi',
+    );
+
+    const apiSettings = await jsonReq<{
+      ok: boolean;
+      settings?: { generalAgentConfig?: Record<string, unknown> };
+    }>('/api/settings');
+    assert.equal(apiSettings.status, 200);
+    assert.equal(apiSettings.data.settings?.generalAgentConfig?.authorityMode, 'profi');
+    assert.equal('godProActivation' in (apiSettings.data.settings?.generalAgentConfig ?? {}), false);
+
+    const storeSource = fs.readFileSync(path.join(process.cwd(), 'src/store/useOneCoreStore.ts'), 'utf-8');
+    assert.match(storeSource, /rawCfg\.authorityMode === 'god-pro'\s*\?\s*'profi'/);
+    assert.match(storeSource, /rawCfg\.profiActivation \?\? legacyProfiActivation \?\? null/);
+  } finally {
+    if (previousRaw !== null) {
+      fs.writeFileSync(manifestPath, previousRaw, 'utf-8');
+    } else {
+      await jsonReq('/api/agents/profi/deactivate', {
+        method: 'POST',
+        body: JSON.stringify({ authorityMode: 'god' }),
+      });
+    }
+  }
+});
+
+test('PROFI end-to-end SSE multi-round streaming, retry, mid-stream error, cancellation, and re-run preserve a single message, IDs, partial text, and operation/journal consistency', async () => {
+  const projectDir = fs.mkdtempSync(path.join(os.tmpdir(), 'onecore-profi-sse-e2e-'));
+  fs.writeFileSync(path.join(projectDir, 'seed.txt'), 'SEED_OK\n', 'utf-8');
+
+  const createProjectRes = await jsonReq<{ ok: boolean; project: { id: string } }>('/api/projects', {
+    method: 'POST',
+    body: JSON.stringify({ name: 'profi-sse-e2e', folderSource: 'local', folderPath: projectDir }),
+  });
+  assert.equal(createProjectRes.status, 201);
+  const projectId = createProjectRes.data.project.id;
+
+  const okActivate = await jsonReqApproved<{ ok: boolean; authorityMode: string }>(
+    '/api/agents/profi/activate',
+    'agent.profi',
+    'profi-activation',
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        stage1Accepted: true,
+        typedPhrase: 'I understand that I could lose everything',
+        stage3WaiverAccepted: true,
+      }),
+    },
+  );
+  assert.equal(okActivate.status, 200);
+
+  let scenario: 'multi-round-retry' | 'mid-stream-error' | 'client-abort' | 'rerun-clean' = 'multi-round-retry';
+  let roundCall = 0;
+
+  const mockProvider = http.createServer((req, res) => {
+    let body = '';
+    req.setEncoding('utf8');
+    req.on('data', (chunk) => { body += chunk; });
+    req.on('end', () => {
+      void body;
+      roundCall += 1;
+
+      if (scenario === 'multi-round-retry') {
+        if (roundCall === 1) {
+          res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8' });
+          res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: 'Раунд 1: ' } }] })}\n\n`);
+          res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: 'читаю проект.' } }] })}\n\n`);
+          res.write(`data: ${JSON.stringify({ choices: [{ delta: { tool_calls: [{ index: 0, id: 'call-list-1', type: 'function', function: { name: 'list_project_files', arguments: '{}' } }] } }] })}\n\n`);
+          res.write(`data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: 'tool_calls' }] })}\n\n`);
+          res.end('data: [DONE]\n\n');
+          return;
+        }
+        if (roundCall === 2) {
+          res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8' });
+          res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: 'Раунд 2: пробую записать.' } }] })}\n\n`);
+          res.write(`data: ${JSON.stringify({ error: { code: 500, message: 'Failed to parse tool call arguments as JSON: unterminated string' } })}\n\n`);
+          res.end('data: [DONE]\n\n');
+          return;
+        }
+        if (roundCall === 3) {
+          res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8' });
+          res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: 'Раунд 3: повторяю запись.' } }] })}\n\n`);
+          res.write(`data: ${JSON.stringify({ choices: [{ delta: { tool_calls: [{ index: 0, id: 'call-write-3', type: 'function', function: { name: 'write_project_file', arguments: JSON.stringify({ path: 'e2e.txt', content: 'PROFI_SSE_OK' }) } }] } }] })}\n\n`);
+          res.write(`data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: 'tool_calls' }] })}\n\n`);
+          res.end('data: [DONE]\n\n');
+          return;
+        }
+        res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8' });
+        res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: 'Итог: файл e2e.txt записан.' } }] })}\n\n`);
+        res.write(`data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: 'stop' }] })}\n\n`);
+        res.end('data: [DONE]\n\n');
+        return;
+      }
+
+      if (scenario === 'mid-stream-error') {
+        if (roundCall === 1) {
+          res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8' });
+          res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: 'Шаг 1 до сбоя.' } }] })}\n\n`);
+          res.write(`data: ${JSON.stringify({ choices: [{ delta: { tool_calls: [{ index: 0, id: 'call-err-1', type: 'function', function: { name: 'list_project_files', arguments: '{}' } }] } }] })}\n\n`);
+          res.write(`data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: 'tool_calls' }] })}\n\n`);
+          res.end('data: [DONE]\n\n');
+          return;
+        }
+        res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8' });
+        res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: 'Частичный текст перед обрывом' } }] })}\n\n`);
+        res.write(`data: ${JSON.stringify({ error: { message: 'Synthetic mid-stream provider failure' } })}\n\n`);
+        res.end('data: [DONE]\n\n');
+        return;
+      }
+
+      if (scenario === 'client-abort') {
+        if (roundCall === 1) {
+          res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8' });
+          res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: 'Первый раунд до отмены.' } }] })}\n\n`);
+          res.write(`data: ${JSON.stringify({ choices: [{ delta: { tool_calls: [{ index: 0, id: 'call-abort-1', type: 'function', function: { name: 'list_project_files', arguments: '{}' } }] } }] })}\n\n`);
+          res.write(`data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: 'tool_calls' }] })}\n\n`);
+          res.end('data: [DONE]\n\n');
+          return;
+        }
+        res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8' });
+        res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: 'Второй раунд прерван' } }] })}\n\n`);
+        const keepOpen = setTimeout(() => {
+          if (!res.destroyed) res.end('data: [DONE]\n\n');
+        }, 5000);
+        res.on('close', () => clearTimeout(keepOpen));
+        return;
+      }
+
+      // scenario === 'rerun-clean'
+      res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8' });
+      res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: 'Повторный запуск выполнен чисто.' } }] })}\n\n`);
+      res.write(`data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: 'stop' }] })}\n\n`);
+      res.end('data: [DONE]\n\n');
+    });
+  });
+
+  await new Promise<void>((resolve) => mockProvider.listen(0, '127.0.0.1', resolve));
+  const address = mockProvider.address();
+  if (!address || typeof address === 'string') throw new Error('Mock SSE provider failed to bind');
+
+  // Replicates exact client message-merging behavior from src/store/useOneCoreStore.ts
+  const createStreamCollector = (operationId: string, messageId: string) => {
+    const messages = [{ id: messageId, operationId, content: '', isStreaming: true }];
+    let preservedText = '';
+    let needsSep = false;
+    const resetReasons: string[] = [];
+    let finalResult: { ok?: boolean; content?: string; authorityMode?: string } | null = null;
+    let streamError: string | null = null;
+
+    const appendDelta = (delta: string) => {
+      const msg = messages[0];
+      const sep =
+        needsSep && msg.content.trim().length > 0
+          ? msg.content.endsWith('\n\n') ? '' : msg.content.endsWith('\n') ? '\n' : '\n\n'
+          : '';
+      needsSep = false;
+      msg.content = msg.content + sep + delta;
+    };
+    const preserveSegment = () => {
+      if (!messages[0].content.trim()) return;
+      preservedText = messages[0].content;
+      needsSep = true;
+    };
+    const consumeEvent = (rawEvent: string) => {
+      const lines = rawEvent.split(/\r?\n/);
+      const eventName = lines.find((line) => line.startsWith('event:'))?.slice(6).trim();
+      const data = lines.filter((line) => line.startsWith('data:')).map((line) => line.slice(5).trimStart()).join('\n');
+      if (!eventName || !data) return;
+      const payload = JSON.parse(data) as { delta?: string; reason?: string; error?: string; ok?: boolean; content?: string; authorityMode?: string };
+      if (eventName === 'delta' && payload.delta) {
+        appendDelta(payload.delta);
+      } else if (eventName === 'reset') {
+        if (payload.reason) resetReasons.push(payload.reason);
+        if (payload.reason === 'next-round' || payload.reason === 'retry') {
+          preserveSegment();
+        }
+      } else if (eventName === 'result') {
+        finalResult = payload;
+      } else if (eventName === 'error') {
+        streamError = payload.error ?? 'Stream error';
+      }
+    };
+    const finalize = (replyText: string) => {
+      messages[0].content = preservedText ? `${preservedText}\n\n${replyText}` : replyText;
+      messages[0].isStreaming = false;
+    };
+    const preserveOnFailure = () => {
+      if (messages[0].content.trim()) preservedText = messages[0].content;
+    };
+
+    return { messages, resetReasons, getFinalResult: () => finalResult, getStreamError: () => streamError, consumeEvent, finalize, preserveOnFailure };
+  };
+
+  const sessionId = `sess-profi-e2e-${Date.now()}`;
+  const origin = new URL(apiBaseUrl).origin;
+
+  try {
+    await configureTestProvider('profi-sse-e2e-provider', `http://127.0.0.1:${address.port}/v1`);
+
+    // 1. Multi-round + retry SSE flow
+    scenario = 'multi-round-retry';
+    roundCall = 0;
+    const op1 = `op-profi-e2e-1-${Date.now()}`;
+    const msg1 = `msg-profi-e2e-1-${Date.now()}`;
+    const resp1 = await fetch(`${apiBaseUrl}/api/agents/chat`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Origin: origin,
+        Authorization: `Bearer ${testApiToken}`,
+        'X-OneCore-Operation-Id': op1,
+        'X-OneCore-Message-Id': msg1,
+        'X-OneCore-Session-Id': sessionId,
+      },
+      body: JSON.stringify({
+        projectId,
+        mode: 'act',
+        authorityMode: 'profi',
+        stream: true,
+        contextSize: 16384,
+        provider: { providerId: 'profi-sse-e2e-provider', model: 'mock-profi-sse' },
+        messages: [{ role: 'user', content: 'Проверь проект и запиши e2e.txt.' }],
+      }),
+    });
+    assert.equal(resp1.status, 200);
+    const collector1 = createStreamCollector(op1, msg1);
+    const sse1Text = await resp1.text();
+    for (const ev of sse1Text.split(/\r?\n\r?\n/)) collector1.consumeEvent(ev);
+
+    assert.equal(collector1.messages.length, 1);
+    assert.equal(collector1.messages[0].id, msg1);
+    assert.equal(collector1.messages[0].operationId, op1);
+    assert.deepEqual(collector1.resetReasons, ['next-round', 'retry', 'next-round']);
+    assert.equal(
+      collector1.messages[0].content,
+      'Раунд 1: читаю проект.\n\nРаунд 2: пробую записать.\n\nРаунд 3: повторяю запись.\n\nИтог: файл e2e.txt записан.',
+    );
+    const final1 = collector1.getFinalResult();
+    assert.equal(final1?.ok, true);
+    assert.equal(final1?.authorityMode, 'profi');
+    collector1.finalize(final1!.content!);
+    assert.equal(
+      collector1.messages[0].content,
+      'Раунд 1: читаю проект.\n\nРаунд 2: пробую записать.\n\nРаунд 3: повторяю запись.\n\nИтог: файл e2e.txt записан.',
+    );
+    assert.equal(fs.readFileSync(path.join(projectDir, 'e2e.txt'), 'utf-8'), 'PROFI_SSE_OK');
+    const findOpByHeaderId = (headerOpId: string) =>
+      listOperations(200).find((op) => op.id === headerOpId || op.parentOperationId === headerOpId);
+    const op1Record = findOpByHeaderId(op1);
+    assert.equal(op1Record?.status, 'completed');
+    assert.equal(op1Record?.messageId, msg1);
+    assert.equal(op1Record?.sessionId, sessionId);
+    const op1Journal = readAgentJournal(500).filter((ev) => ev.operationId === op1);
+    assert.ok(op1Journal.some((ev) => ev.messageId === msg1 && ev.trace?.stepKind === 'retry'));
+    assert.ok(op1Journal.some((ev) => ev.messageId === msg1 && ev.status === 'completed'));
+
+    // 2. Mid-stream error preserves partial multi-round text in the same message
+    scenario = 'mid-stream-error';
+    roundCall = 0;
+    const op2 = `op-profi-e2e-2-${Date.now()}`;
+    const msg2 = `msg-profi-e2e-2-${Date.now()}`;
+    const resp2 = await fetch(`${apiBaseUrl}/api/agents/chat`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Origin: origin,
+        Authorization: `Bearer ${testApiToken}`,
+        'X-OneCore-Operation-Id': op2,
+        'X-OneCore-Message-Id': msg2,
+        'X-OneCore-Session-Id': sessionId,
+      },
+      body: JSON.stringify({
+        projectId,
+        mode: 'act',
+        authorityMode: 'profi',
+        stream: true,
+        contextSize: 16384,
+        provider: { providerId: 'profi-sse-e2e-provider', model: 'mock-profi-sse' },
+        messages: [{ role: 'user', content: 'Симулируй ошибку посреди потока.' }],
+      }),
+    });
+    assert.equal(resp2.status, 200);
+    const collector2 = createStreamCollector(op2, msg2);
+    const sse2Text = await resp2.text();
+    for (const ev of sse2Text.split(/\r?\n\r?\n/)) collector2.consumeEvent(ev);
+    assert.match(collector2.getStreamError() ?? '', /Synthetic mid-stream provider failure/);
+    collector2.preserveOnFailure();
+    collector2.finalize(`Ошибка запроса: ${collector2.getStreamError()}`);
+    assert.equal(collector2.messages.length, 1);
+    assert.equal(collector2.messages[0].id, msg2);
+    assert.equal(collector2.messages[0].operationId, op2);
+    assert.equal(
+      collector2.messages[0].content,
+      'Шаг 1 до сбоя.\n\nЧастичный текст перед обрывом\n\nОшибка запроса: Synthetic mid-stream provider failure',
+    );
+    const op2Journal = readAgentJournal(500).filter((ev) => ev.operationId === op2);
+    assert.ok(op2Journal.some((ev) => ev.messageId === msg2 && ev.status === 'failed'));
+
+    // 3. Client abort mid-stream preserves streamed rounds and marks operation cancelled
+    scenario = 'client-abort';
+    roundCall = 0;
+    const op3 = `op-profi-e2e-3-${Date.now()}`;
+    const msg3 = `msg-profi-e2e-3-${Date.now()}`;
+    const abortController = new AbortController();
+    const resp3 = await fetch(`${apiBaseUrl}/api/agents/chat`, {
+      method: 'POST',
+      signal: abortController.signal,
+      headers: {
+        'Content-Type': 'application/json',
+        Origin: origin,
+        Authorization: `Bearer ${testApiToken}`,
+        'X-OneCore-Operation-Id': op3,
+        'X-OneCore-Message-Id': msg3,
+        'X-OneCore-Session-Id': sessionId,
+      },
+      body: JSON.stringify({
+        projectId,
+        mode: 'act',
+        authorityMode: 'profi',
+        stream: true,
+        contextSize: 16384,
+        provider: { providerId: 'profi-sse-e2e-provider', model: 'mock-profi-sse' },
+        messages: [{ role: 'user', content: 'Проверь отмену во время второго раунда.' }],
+      }),
+    });
+    assert.equal(resp3.status, 200);
+    const collector3 = createStreamCollector(op3, msg3);
+    const reader3 = resp3.body!.getReader();
+    const decoder3 = new TextDecoder();
+    let buf3 = '';
+    try {
+      while (true) {
+        const { done, value } = await reader3.read();
+        if (done) break;
+        buf3 += decoder3.decode(value, { stream: true });
+        const events = buf3.split(/\r?\n\r?\n/);
+        buf3 = events.pop() ?? '';
+        for (const ev of events) collector3.consumeEvent(ev);
+        if (collector3.messages[0].content.includes('Второй раунд прерван')) {
+          abortController.abort();
+          break;
+        }
+      }
+    } catch {
+      // Expected AbortError on abort
+    } finally {
+      await reader3.cancel().catch(() => undefined);
+    }
+    collector3.preserveOnFailure();
+    collector3.finalize('Запрос отменён или соединение закрыто.');
+    assert.equal(
+      collector3.messages[0].content,
+      'Первый раунд до отмены.\n\nВторой раунд прерван\n\nЗапрос отменён или соединение закрыто.',
+    );
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    assert.equal(findOpByHeaderId(op3)?.status, 'cancelled');
+    assert.ok(readAgentJournal(500).some((ev) => ev.operationId === op3 && ev.status === 'cancelled'));
+
+    // 4. Re-run in the same session starts cleanly without inheriting failed/cancelled text
+    scenario = 'rerun-clean';
+    roundCall = 0;
+    const op4 = `op-profi-e2e-4-${Date.now()}`;
+    const msg4 = `msg-profi-e2e-4-${Date.now()}`;
+    const resp4 = await fetch(`${apiBaseUrl}/api/agents/chat`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Origin: origin,
+        Authorization: `Bearer ${testApiToken}`,
+        'X-OneCore-Operation-Id': op4,
+        'X-OneCore-Message-Id': msg4,
+        'X-OneCore-Session-Id': sessionId,
+      },
+      body: JSON.stringify({
+        projectId,
+        mode: 'act',
+        authorityMode: 'profi',
+        stream: true,
+        contextSize: 16384,
+        provider: { providerId: 'profi-sse-e2e-provider', model: 'mock-profi-sse' },
+        messages: [{ role: 'user', content: 'Повторный чистый запрос.' }],
+      }),
+    });
+    assert.equal(resp4.status, 200);
+    const collector4 = createStreamCollector(op4, msg4);
+    for (const ev of (await resp4.text()).split(/\r?\n\r?\n/)) collector4.consumeEvent(ev);
+    assert.equal(collector4.getFinalResult()?.ok, true);
+    collector4.finalize(collector4.getFinalResult()!.content!);
+    assert.equal(collector4.messages[0].content, 'Повторный запуск выполнен чисто.');
+    assert.equal(findOpByHeaderId(op4)?.status, 'completed');
+    assert.equal(findOpByHeaderId(op4)?.messageId, msg4);
+  } finally {
+    await new Promise<void>((resolve, reject) =>
+      mockProvider.close((error) => (error ? reject(error) : resolve())),
+    );
+    await jsonReq('/api/agents/profi/deactivate', {
+      method: 'POST',
+      body: JSON.stringify({ authorityMode: 'god' }),
+    });
+    await jsonReqApproved(
+      `/api/projects/${encodeURIComponent(projectId)}`,
+      'project.delete',
+      projectId,
+      { method: 'DELETE' },
+    );
+    fs.rmSync(projectDir, { recursive: true, force: true });
+  }
+});

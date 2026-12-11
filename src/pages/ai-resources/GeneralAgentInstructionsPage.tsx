@@ -15,8 +15,8 @@ export const GeneralAgentInstructionsPage: React.FC = () => {
     generalAgentConfig,
     updateGeneralAgentConfig,
     setGeneralAgentAuthorityMode,
-    openGodProModal,
-    deactivateGodProMode,
+    openProfiModal,
+    deactivateProfiMode,
     createCustomSubagent,
     deleteCustomSubagent,
     saveSettings,
@@ -40,9 +40,9 @@ export const GeneralAgentInstructionsPage: React.FC = () => {
   };
 
   const handleAuthoritySelect = async (mode: GeneralAgentAuthorityMode) => {
-    if (mode === 'god-pro') {
-      if (authorityMode === 'god-pro') return;
-      openGodProModal();
+    if (mode === 'profi') {
+      if (authorityMode === 'profi') return;
+      openProfiModal();
       return;
     }
     const result = await setGeneralAgentAuthorityMode(mode);
@@ -90,10 +90,10 @@ export const GeneralAgentInstructionsPage: React.FC = () => {
               Основной агент работает без навязанной роли: свободно открывает и читает файлы, конструирует субагентов с правами и задачами. В режиме EXPERT любое действие из списка краха ставится на паузу до вашего подтверждения.
             </p>
           </div>
-          {authorityMode === 'god-pro' && (
+          {authorityMode === 'profi' && (
             <button
               type="button"
-              onClick={() => void deactivateGodProMode('god')}
+              onClick={() => void deactivateProfiMode('god')}
               className="h-8 rounded-lg border border-rose-500/50 bg-rose-500/10 px-3 text-xs font-semibold text-rose-700 hover:bg-rose-500/20 dark:text-rose-300 whitespace-nowrap"
             >
               Отключить PROFI (вернуть EXPERT)
@@ -102,7 +102,7 @@ export const GeneralAgentInstructionsPage: React.FC = () => {
         </div>
 
         <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
-          {(['standard', 'god', 'god-pro'] as const).map((mode) => {
+          {(['standard', 'god', 'profi'] as const).map((mode) => {
             const meta = GENERAL_AGENT_AUTHORITY_META[mode];
             const active = authorityMode === mode;
             return (
@@ -113,7 +113,7 @@ export const GeneralAgentInstructionsPage: React.FC = () => {
                 className={cn(
                   'rounded-xl border p-3.5 text-left transition-colors',
                   active
-                    ? mode === 'god-pro'
+                    ? mode === 'profi'
                       ? 'border-rose-500 bg-rose-500/10'
                       : mode === 'god'
                         ? 'border-amber-500 bg-amber-500/10'
@@ -123,7 +123,7 @@ export const GeneralAgentInstructionsPage: React.FC = () => {
               >
                 <div className="flex items-center justify-between gap-2">
                   <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-zinc-900 dark:text-zinc-100">
-                    {mode === 'god-pro' ? (
+                    {mode === 'profi' ? (
                       <Flame className="h-3.5 w-3.5 text-rose-500" />
                     ) : mode === 'god' ? (
                       <ShieldAlert className="h-3.5 w-3.5 text-amber-500" />
@@ -144,9 +144,9 @@ export const GeneralAgentInstructionsPage: React.FC = () => {
           })}
         </div>
 
-        {authorityMode === 'god-pro' && generalAgentConfig.godProActivation && (
+        {authorityMode === 'profi' && generalAgentConfig.profiActivation && (
           <div className="rounded-lg border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-[11px] text-rose-800 dark:text-rose-200">
-            PROFI активирован: {new Date(generalAgentConfig.godProActivation.activatedAt).toLocaleString('ru-RU')} · контрольная фраза и отказ от ответственности разработчика подтверждены.
+            PROFI активирован: {new Date(generalAgentConfig.profiActivation.activatedAt).toLocaleString('ru-RU')} · контрольная фраза и отказ от ответственности разработчика подтверждены.
           </div>
         )}
 

@@ -7,7 +7,7 @@ export const INITIAL_GENERAL_AGENT_CONFIG: GeneralAgentConfig = {
   behaviorSchema: '1. Анализ запроса: определи цель, контекст, критерии результата и недостающие данные.\n2. Исследование: открой и прочитай нужные файлы проекта через инструменты (list_project_files, read_project_file, open_project_file, search_project_code).\n3. Оркестрация и субагенты: при промежуточных задачах (например, создание и сохранение файлов с кодом) создай профильного субагента (create_custom_subagent с write_file и readOnly: false) и делегируй задачу (delegate_subagent_task), дождавшись результата в реальном времени.\n4. Контроль рисков (режим EXPERT и Библиотека разрешений): перед любым действием из списка краха (удаление файлов, опасные команды, секреты/конфиги, git push/reset, выход за корень) остановись и запроси подтверждение пользователя.\n5. Проверка результата по фактическому сохранению на диске и краткий точный отчёт.',
   systemPrompt: GENERAL_AGENT_SYSTEM_PROMPT,
   authorityMode: 'god',
-  godProActivation: null,
+  profiActivation: null,
   customSubagents: [],
 };
 

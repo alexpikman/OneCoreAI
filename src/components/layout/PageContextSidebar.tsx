@@ -530,7 +530,7 @@ export const PageContextSidebar: React.FC<PageContextSidebarProps> = ({
                 return (
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">
-                      {mode === 'god-pro'
+                      {mode === 'profi'
                         ? 'PROFI (Максимум без ограничений)'
                         : mode === 'god'
                           ? 'EXPERT (Опасный с подтверждением)'

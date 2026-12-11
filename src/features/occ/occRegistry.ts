@@ -74,7 +74,7 @@ export const OCC_SCENARIOS: OccScenarioDefinition[] = [
         outputs: 'Сформированный контекст запуска и операция в Agent Journal',
         contractsAndRules: ['Поток чата UI -> Store', 'Фиксация активной сессии и токенов'],
         files: ['src/components/workstation/CenterAgentPane.tsx', 'src/store/useOneCoreStore.ts'],
-        failurePath: 'Если проект не выбран и режим != PROFI (god-pro), агент работает без записи в проект или запрашивает выбор проекта.',
+        failurePath: 'Если проект не выбран и режим != PROFI (profi), агент работает без записи в проект или запрашивает выбор проекта.',
         statusTag: 'normal',
       },
       {
@@ -634,7 +634,7 @@ export const OCC_SCENARIOS: OccScenarioDefinition[] = [
         y: 165,
         plainExplanation:
           'В LITE правило perm-sec-env=deny блокирует доступ. В EXPERT (Опасный с подтверждением) операция ставится на паузу до подтверждения. В PROFI ограничения сняты.',
-        inputs: 'authorityMode (standard|god|god-pro), perm-sec-env',
+        inputs: 'authorityMode (standard|god|profi), perm-sec-env',
         outputs: 'deny | requiresConfirmation | allow',
         contractsAndRules: ['perm-sec-env', 'evaluateCriticalActionRisk()'],
         files: ['server/orchestration/godModeGuard.ts', 'server/permissionManager.ts'],

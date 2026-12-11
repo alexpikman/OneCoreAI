@@ -77,15 +77,9 @@ export function resolveVerifiedAuthorityMode(
   requestedMode: unknown,
   settings?: PersistedAppSettings | null,
 ): GeneralAgentAuthorityMode {
-  const cfg = settings?.generalAgentConfig;
-  const profiVerified = Boolean(
-    cfg?.authorityMode === 'profi' &&
-      cfg?.profiActivation?.controlPhraseVerified === true &&
-      cfg?.profiActivation?.stage1Accepted === true &&
-      cfg?.profiActivation?.stage3WaiverAccepted === true,
-  );
+  const profiVerified = isVerifiedProfiSettings(settings);
 
-  if (requestedMode === 'profi') {
+  if (requestedMode === 'profi' || requestedMode === 'god-pro') {
     return profiVerified ? 'profi' : 'god';
   }
   if (requestedMode === 'god') return 'god';
@@ -95,11 +89,16 @@ export function resolveVerifiedAuthorityMode(
 
 export function isVerifiedProfiSettings(settings?: PersistedAppSettings | null): boolean {
   const cfg = settings?.generalAgentConfig;
+  const legacyCfg = cfg as unknown as Record<string, unknown> | undefined;
+  const mode = typeof legacyCfg?.authorityMode === 'string' ? legacyCfg.authorityMode : cfg?.authorityMode;
+  const activation =
+    cfg?.profiActivation ??
+    (legacyCfg?.godProActivation as NonNullable<PersistedAppSettings['generalAgentConfig']>['profiActivation']);
   return Boolean(
-    cfg?.authorityMode === 'profi' &&
-      cfg?.profiActivation?.controlPhraseVerified === true &&
-      cfg?.profiActivation?.stage1Accepted === true &&
-      cfg?.profiActivation?.stage3WaiverAccepted === true,
+    (mode === 'profi' || mode === 'god-pro') &&
+      activation?.controlPhraseVerified === true &&
+      activation?.stage1Accepted === true &&
+      activation?.stage3WaiverAccepted === true,
   );
 }
 

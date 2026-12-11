@@ -287,7 +287,7 @@ export const CenterAgentPane: React.FC<CenterAgentPaneProps> = ({ onToggleInspec
     agentMode,
     generalAgentConfig,
     setGeneralAgentAuthorityMode,
-    openGodProModal,
+    openProfiModal,
     confirmCriticalAction,
     rejectCriticalAction,
     files,
@@ -427,7 +427,7 @@ export const CenterAgentPane: React.FC<CenterAgentPaneProps> = ({ onToggleInspec
     const historyTokens = estimateChatMessagesTokens(historyMsgs);
     const draftAttachmentsText = attachments.map((a) => a.content).join('\n');
     const draftTokens = estimateTextTokens(`${input}\n${draftAttachmentsText}`);
-    const toolSchemaTokens = activeProject || authorityMode === 'god-pro' ? 1800 : 0;
+    const toolSchemaTokens = activeProject || authorityMode === 'profi' ? 1800 : 0;
     const totalTokens = systemTokens + filesTokens + historyTokens + draftTokens + toolSchemaTokens;
     const maxTokens = Math.max(1, inferenceSettings.contextSize);
     const pct = Math.round((totalTokens / maxTokens) * 100);
@@ -832,28 +832,28 @@ export const CenterAgentPane: React.FC<CenterAgentPaneProps> = ({ onToggleInspec
             <button
               type="button"
               onClick={() => {
-                if (authorityMode === 'god-pro') {
+                if (authorityMode === 'profi') {
                   void setGeneralAgentAuthorityMode('god');
                 } else {
-                  openGodProModal();
+                  openProfiModal();
                 }
               }}
-              title={authorityMode === 'god-pro' ? 'Нажмите, чтобы вернуть режим EXPERT' : 'Нажмите, чтобы открыть 3-этапную активацию PROFI'}
+              title={authorityMode === 'profi' ? 'Нажмите, чтобы вернуть режим EXPERT' : 'Нажмите, чтобы открыть 3-этапную активацию PROFI'}
               className={cn(
                 'inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] font-semibold transition-colors',
-                authorityMode === 'god-pro'
+                authorityMode === 'profi'
                   ? 'border-rose-500/60 bg-rose-500/15 text-rose-700 dark:text-rose-300'
                   : authorityMode === 'god'
                     ? 'border-amber-500/50 bg-amber-500/10 text-amber-700 dark:text-amber-300'
                     : 'border-zinc-300 bg-zinc-100 text-zinc-600 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-300',
               )}
             >
-              {authorityMode === 'god-pro' ? (
+              {authorityMode === 'profi' ? (
                 <Flame className="h-3 w-3" />
               ) : (
                 <ShieldAlert className="h-3 w-3" />
               )}
-              <span>{authorityMode === 'god-pro' ? 'PROFI' : authorityMode === 'god' ? 'EXPERT' : 'STANDARD'}</span>
+              <span>{authorityMode === 'profi' ? 'PROFI' : authorityMode === 'god' ? 'EXPERT' : 'STANDARD'}</span>
             </button>
             <span>·</span>
             <button

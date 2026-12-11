@@ -63,7 +63,7 @@ export interface BuiltinToolExecutionContext {
   moduleId: string;
   projectId: string;
   mode: 'plan' | 'act';
-  authorityMode: 'standard' | 'god' | 'god-pro';
+  authorityMode: 'standard' | 'god' | 'profi';
   signal?: AbortSignal;
   timeoutMs: number;
   operationId?: string;

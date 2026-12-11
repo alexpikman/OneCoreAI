@@ -1584,11 +1584,11 @@ export function buildAgentToolsRegistry(rootDir: string): AgentToolsRegistryPayl
       generalAgentAccess: {
         allowed: true,
         modeConstraint: 'Только после 3-этапной активации PROFI с ручным вводом контрольной фразы и отказом от ответственности',
-        mechanism: 'POST /api/agents/god-pro/activate -> resolveVerifiedAuthorityMode() === "god-pro"',
+        mechanism: 'POST /api/agents/profi/activate -> resolveVerifiedAuthorityMode() === "profi"',
       },
       subagentAccessNote: 'Субагентам недоступен: PROFI действует только в рамках осознанно разблокированной сессии Основного агента.',
       interactionSchema: {
-        operationId: 'system.god_pro.unrestricted',
+        operationId: 'system.profi.unrestricted',
         protocol: '3-Stage Bilingual Warning + Manual Control Phrase -> Server Verified Session',
         inputSchema: {
           stage1Accepted: 'boolean (ответственность за всю IT-инфраструктуру)',
@@ -1597,19 +1597,19 @@ export function buildAgentToolsRegistry(rootDir: string): AgentToolsRegistryPayl
         },
         outputSchema: {
           ok: 'boolean',
-          authorityMode: '"god-pro"',
-          godProActivation: 'GodProActivationAudit',
+          authorityMode: '"profi"',
+          profiActivation: 'ProfiActivationAudit',
         },
         effects: ['filesystem.read', 'filesystem.write', 'filesystem.delete', 'process.exec'],
         authorizationAndGuardrails: [
-          'Серверная проверка resolveVerifiedAuthorityMode() отклоняет запрос PROFI (god-pro), если не пройдены все 3 этапа в /api/agents/god-pro/activate',
+          'Серверная проверка resolveVerifiedAuthorityMode() отклоняет запрос PROFI (profi), если не пройдены все 3 этапа в /api/agents/profi/activate',
           'Включает аудит-запись в Agent Journal и отображает быстрый переключатель отключения в интерфейсе',
         ],
         confirmationPolicy: '3-stage-bilingual-manual-phrase-and-liability-waiver',
         flowSteps: [
           '1. Пользователь выбирает PROFI и проходит 3 двуязычных предупреждения (RU+EN)',
           '2. На 2-м этапе вручную вводит контрольную фразу без возможности копирования',
-          '3. На 3-м этапе подтверждает отказ от ответственности разработчика -> POST /api/agents/god-pro/activate',
+          '3. На 3-м этапе подтверждает отказ от ответственности разработчика -> POST /api/agents/profi/activate',
           '4. Сервер разблокирует list_directory / read_any_file / write_any_file / delete_any_file / exec_system_command',
         ],
         documentSpecs: [
@@ -1625,8 +1625,8 @@ export function buildAgentToolsRegistry(rootDir: string): AgentToolsRegistryPayl
           },
         ],
         entityBindings: [
-          { entityType: 'Module', name: 'verifyGodProActivationInput() / resolveVerifiedAuthorityMode()', path: 'server/orchestration/godModeGuard.ts', note: 'Серверная верификация 3-этапной активации PROFI' },
-          { entityType: 'Endpoint', name: 'POST /api/agents/god-pro/activate', path: 'server/app.ts', note: 'Включение и аудит режима PROFI' },
+          { entityType: 'Module', name: 'verifyProfiActivationInput() / resolveVerifiedAuthorityMode()', path: 'server/orchestration/godModeGuard.ts', note: 'Серверная верификация 3-этапной активации PROFI' },
+          { entityType: 'Endpoint', name: 'POST /api/agents/profi/activate', path: 'server/app.ts', note: 'Включение и аудит режима PROFI' },
         ],
       },
     }),

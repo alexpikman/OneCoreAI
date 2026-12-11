@@ -171,7 +171,7 @@ export const OneCoreConstructPage: React.FC = () => {
                   </div>
                   <div className="mt-0.5 text-[11px] text-zinc-400">
                     Режим:{' '}
-                    {occState.authorityMode === 'god-pro'
+                    {occState.authorityMode === 'profi'
                       ? 'PROFI'
                       : occState.authorityMode === 'god'
                         ? 'EXPERT'

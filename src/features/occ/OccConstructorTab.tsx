@@ -61,13 +61,13 @@ const AUTHORITY_MODES: Array<{
 }> = [
   { id: 'standard', label: 'LITE (Безопасный)', desc: 'Базовые ограничения и подтверждения' },
   { id: 'god', label: 'EXPERT (Опасный с подтверждением)', desc: 'Расширенные права внутри проектов и команд со стоп-контролем' },
-  { id: 'god-pro', label: 'PROFI (Максимум без ограничений)', desc: 'Максимум без ограничений и без проекта (требует 3-этапную верификацию)' },
+  { id: 'profi', label: 'PROFI (Максимум без ограничений)', desc: 'Максимум без ограничений и без проекта (требует 3-этапную верификацию)' },
 ];
 
 const AUTHORITIES_SHORT: Record<GeneralAgentAuthorityMode, string> = {
   standard: 'LITE',
   god: 'EXPERT',
-  'god-pro': 'PROFI',
+  profi: 'PROFI',
 };
 
 export const OccConstructorTab: React.FC<OccConstructorTabProps> = ({
@@ -77,7 +77,7 @@ export const OccConstructorTab: React.FC<OccConstructorTabProps> = ({
   const {
     generalAgentConfig,
     setGeneralAgentAuthorityMode,
-    openGodProModal,
+    openProfiModal,
   } = useOneCoreStore();
 
   const [draft, setDraft] = useState<OccRuntimeConfig>(() => structuredClone(occState.config));
@@ -181,8 +181,8 @@ export const OccConstructorTab: React.FC<OccConstructorTabProps> = ({
 
   const handleAuthorityClick = async (nextMode: GeneralAgentAuthorityMode) => {
     setStatusMessage(null);
-    if (nextMode === 'god-pro' && authorityMode !== 'god-pro') {
-      openGodProModal();
+    if (nextMode === 'profi' && authorityMode !== 'profi') {
+      openProfiModal();
       return;
     }
     setAuthorityBusy(true);
@@ -301,7 +301,7 @@ export const OccConstructorTab: React.FC<OccConstructorTabProps> = ({
           </div>
           <span className="font-mono text-xs text-zinc-500">
             Серверный статус: <strong className="text-zinc-800 dark:text-zinc-200">{AUTHORITIES_SHORT[occState.authorityMode] ?? occState.authorityMode}</strong>
-            {occState.godProVerified ? ' · PROFI подтверждён' : ''}
+            {occState.profiVerified ? ' · PROFI подтверждён' : ''}
           </span>
         </div>
 
@@ -317,7 +317,7 @@ export const OccConstructorTab: React.FC<OccConstructorTabProps> = ({
                 className={cn(
                   'rounded-xl border p-3.5 text-left transition',
                   active
-                    ? mode.id === 'god-pro'
+                    ? mode.id === 'profi'
                       ? 'border-rose-500 bg-rose-50/70 dark:border-rose-500 dark:bg-rose-950/30'
                       : 'border-blue-500 bg-blue-50/70 dark:border-blue-500 dark:bg-blue-950/30'
                     : 'border-zinc-200 bg-zinc-50/50 hover:border-zinc-300 dark:border-zinc-800 dark:bg-zinc-900/40',
@@ -326,7 +326,7 @@ export const OccConstructorTab: React.FC<OccConstructorTabProps> = ({
                 <div className="flex items-center justify-between">
                   <span className="text-xs font-bold text-zinc-900 dark:text-zinc-100">{mode.label}</span>
                   {active && <CheckCircle2 className="h-4 w-4 text-blue-500" />}
-                  {!active && mode.id === 'god-pro' && <Lock className="h-3.5 w-3.5 text-rose-500" />}
+                  {!active && mode.id === 'profi' && <Lock className="h-3.5 w-3.5 text-rose-500" />}
                 </div>
                 <p className="mt-1 text-[11.5px] text-zinc-600 dark:text-zinc-400">{mode.desc}</p>
               </button>

@@ -3,7 +3,11 @@ import os from 'os';
 import path from 'path';
 import { getDefaultModelsDir, getDefaultVoiceModelsDir, getSettingsManifestPath } from './paths';
 import { deleteSecret, getSecret, setSecret } from './vault';
-import type { PersistedAppSettings } from '../src/types/onecore';
+import type {
+  GeneralAgentAuthorityMode,
+  PersistedAppSettings,
+  ProfiActivationAudit,
+} from '../src/types/onecore';
 import { normalizeSystemConfig, type SystemConfig } from '../src/data/systemConfig';
 import { normalizeTokenBudget } from '../src/utils/tokenEstimator';
 import { normalizeVoiceConfig } from '../src/data/voiceModelsCatalog';
@@ -34,6 +38,33 @@ function normalizeStoredVoiceConfig(raw: NonNullable<PersistedAppSettings['voice
       ? getDefaultVoiceModelsDir()
       : configuredDir,
   });
+}
+
+function normalizeGeneralAgentConfig(
+  raw: PersistedAppSettings['generalAgentConfig'] | undefined,
+): PersistedAppSettings['generalAgentConfig'] | undefined {
+  if (!raw || typeof raw !== 'object') return raw;
+  const legacy = raw as unknown as Record<string, unknown>;
+  const rawMode = typeof legacy.authorityMode === 'string' ? legacy.authorityMode : undefined;
+  const authorityMode: GeneralAgentAuthorityMode | undefined =
+    rawMode === 'god-pro' || rawMode === 'profi'
+      ? 'profi'
+      : rawMode === 'god'
+        ? 'god'
+        : rawMode === 'standard'
+          ? 'standard'
+          : undefined;
+  const legacyActivation =
+    (legacy.godProActivation as ProfiActivationAudit | null | undefined) ?? undefined;
+  const profiActivation =
+    raw.profiActivation !== undefined ? raw.profiActivation : legacyActivation;
+  const rest = { ...legacy };
+  delete rest.godProActivation;
+  return {
+    ...(rest as unknown as NonNullable<PersistedAppSettings['generalAgentConfig']>),
+    ...(authorityMode !== undefined ? { authorityMode } : {}),
+    ...(profiActivation !== undefined ? { profiActivation } : {}),
+  };
 }
 
 function readSettingsManifest(): SettingsManifest | null {
@@ -68,6 +99,9 @@ function readSettingsManifest(): SettingsManifest | null {
       ...parsed.settings.appSettings,
       modelsDir: getDefaultModelsDir(),
     };
+  }
+  if (parsed.settings.generalAgentConfig) {
+    parsed.settings.generalAgentConfig = normalizeGeneralAgentConfig(parsed.settings.generalAgentConfig);
   }
   return parsed;
 }
@@ -425,6 +459,9 @@ export async function saveAppSettings(incomingSettings: PersistedAppSettings): P
   const savedAt = new Date().toISOString();
   const safeSettings: PersistedAppSettings = {
     ...settings,
+    ...(settings.generalAgentConfig
+      ? { generalAgentConfig: normalizeGeneralAgentConfig(settings.generalAgentConfig) }
+      : {}),
     systemConfig: normalizeSystemConfig(settings.systemConfig),
     ...(settings.tokenBudget ? { tokenBudget: normalizeTokenBudget(settings.tokenBudget) } : {}),
     ...(settings.voiceConfig ? {
@@ -586,32 +623,29 @@ function createDefaultPersistedSettings(): PersistedAppSettings {
 }
 
 export async function saveGeneralAgentAuthorityState(patch: {
-  authorityMode?: 'standard' | 'god' | 'god-pro';
-  godProActivation?: {
-    activatedAt: string;
-    controlPhraseVerified: boolean;
-    stage1Accepted: boolean;
-    stage3WaiverAccepted: boolean;
-  } | null;
+  authorityMode?: GeneralAgentAuthorityMode | 'god-pro';
+  profiActivation?: ProfiActivationAudit | null;
 }): Promise<SettingsManifest> {
   const existing = await readInternalAppSettings();
   const baseSettings: PersistedAppSettings = existing?.settings ?? createDefaultPersistedSettings();
 
-  const prevGeneral = baseSettings.generalAgentConfig ?? {
+  const normalizedPrev = normalizeGeneralAgentConfig(baseSettings.generalAgentConfig) ?? {
     instructions: '',
     behaviorSchema: '',
     systemPrompt: '',
     authorityMode: 'god' as const,
-    godProActivation: null,
+    profiActivation: null,
     customSubagents: [],
   };
+  const nextAuthorityMode: GeneralAgentAuthorityMode | undefined =
+    patch.authorityMode === 'god-pro' ? 'profi' : patch.authorityMode;
 
   const updated: PersistedAppSettings = {
     ...baseSettings,
     generalAgentConfig: {
-      ...prevGeneral,
-      ...(patch.authorityMode !== undefined ? { authorityMode: patch.authorityMode } : {}),
-      ...(patch.godProActivation !== undefined ? { godProActivation: patch.godProActivation } : {}),
+      ...normalizedPrev,
+      ...(nextAuthorityMode !== undefined ? { authorityMode: nextAuthorityMode } : {}),
+      ...(patch.profiActivation !== undefined ? { profiActivation: patch.profiActivation } : {}),
     },
   };
 

@@ -257,7 +257,7 @@ export class BuiltinModuleToolAdapter {
     if (
       definition.requiresConfirmation &&
       !options.bypassConfirmation &&
-      options.authorityMode !== 'god-pro' &&
+      options.authorityMode !== 'profi' &&
       options.pendingConfirmations
     ) {
       const targetSummary = scrubTraceString(

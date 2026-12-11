@@ -719,7 +719,7 @@ export async function executeThroughControlLayer(
   const risk = evaluateCriticalActionRisk({
     toolName: legacyToolName,
     args: input.args,
-    authorityMode: allowCritical ? 'god-pro' : 'standard',
+    authorityMode: allowCritical ? 'profi' : 'standard',
   });
 
   const rawPath = typeof input.args.path === 'string' ? input.args.path.trim() : '';

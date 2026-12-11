@@ -27,8 +27,8 @@ export const AgentTeamPage: React.FC<{ initialTab?: GeneralAgentTabId }> = ({ in
     directives,
     permissions,
     generalAgentConfig,
-    openGodProModal,
-    deactivateGodProMode,
+    openProfiModal,
+    deactivateProfiMode,
     settingsError,
   } = useOneCoreStore();
   const authorityMode = generalAgentConfig.authorityMode ?? 'god';
@@ -114,19 +114,19 @@ export const AgentTeamPage: React.FC<{ initialTab?: GeneralAgentTabId }> = ({ in
                     Режим прав:{' '}
                     <strong
                       className={
-                        authorityMode === 'god-pro'
+                        authorityMode === 'profi'
                           ? 'font-semibold text-rose-600 dark:text-rose-400'
                           : authorityMode === 'god'
                             ? 'font-semibold text-amber-600 dark:text-amber-400'
                             : 'font-medium text-zinc-700 dark:text-zinc-200'
                       }
                     >
-                      {authorityMode === 'god-pro' ? 'PROFI' : authorityMode === 'god' ? 'EXPERT' : 'LITE'}
+                      {authorityMode === 'profi' ? 'PROFI' : authorityMode === 'god' ? 'EXPERT' : 'LITE'}
                     </strong>
-                    {authorityMode === 'god-pro' ? (
+                    {authorityMode === 'profi' ? (
                       <button
                         type="button"
-                        onClick={() => void deactivateGodProMode('god')}
+                        onClick={() => void deactivateProfiMode('god')}
                         className="ml-1.5 text-[10px] font-medium text-rose-600 hover:underline dark:text-rose-400"
                       >
                         Отключить PROFI
@@ -134,7 +134,7 @@ export const AgentTeamPage: React.FC<{ initialTab?: GeneralAgentTabId }> = ({ in
                     ) : (
                       <button
                         type="button"
-                        onClick={openGodProModal}
+                        onClick={openProfiModal}
                         className="ml-1.5 text-[10px] font-medium text-amber-600 hover:underline dark:text-amber-400"
                       >
                         PROFI

@@ -342,7 +342,7 @@ export function getConnectedBuiltinModuleToolsInfo(): Array<{
 }> {
   if (!current) return [];
   return current.toolAdapter
-    .getActiveTools(current.registry, { mode: 'act', authorityMode: 'god-pro' })
+    .getActiveTools(current.registry, { mode: 'act', authorityMode: 'profi' })
     .map((entry) => ({
       moduleId: entry.moduleId,
       toolName: entry.spec.name,

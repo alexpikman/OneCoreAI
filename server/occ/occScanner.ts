@@ -385,8 +385,8 @@ export function analyzeOccFileImpact(
     contractsAtRisk.add('ROLE_CONTRACTS & Admission Control');
   }
   if (relPath.includes('godModeGuard')) {
-    affectedModules.add('Система безопасности GOD / GodPro');
-    contractsAtRisk.add('3-этапная верификация GodPro и критические подтверждения');
+    affectedModules.add('Система безопасности EXPERT / PROFI');
+    contractsAtRisk.add('3-этапная верификация PROFI и критические подтверждения');
   }
   if (relPath.includes('playbook')) {
     affectedModules.add('Playbook Engine & Validator');
