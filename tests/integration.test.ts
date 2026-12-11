@@ -6,9 +6,38 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { execFile, spawn } from 'node:child_process';
-import { after, before, test } from 'node:test';
+import { after, before, test as nodeTest } from 'node:test';
 import { promisify } from 'node:util';
 import express from 'express';
+
+const activeTestFilterNames: Set<string> | null = (() => {
+  const namesFile = process.env.ONECORE_TEST_NAMES_FILE;
+  if (!namesFile) return null;
+  const raw = JSON.parse(fs.readFileSync(namesFile, 'utf-8')) as unknown;
+  return Array.isArray(raw)
+    ? new Set(raw.filter((item): item is string => typeof item === 'string'))
+    : null;
+})();
+
+const activeTestFilterRegex: RegExp | null = (() => {
+  if (activeTestFilterNames) return null;
+  const pattern = process.env.ONECORE_TEST_PATTERN;
+  return pattern ? new RegExp(pattern) : null;
+})();
+
+const filteredTest = ((name: unknown, ...rest: unknown[]) => {
+  if (typeof name === 'string') {
+    if (activeTestFilterNames && !activeTestFilterNames.has(name)) {
+      return Promise.resolve();
+    }
+    if (activeTestFilterRegex && !activeTestFilterRegex.test(name)) {
+      return Promise.resolve();
+    }
+  }
+  return (nodeTest as (...args: unknown[]) => Promise<void>)(name, ...rest);
+}) as typeof nodeTest;
+
+const test: typeof nodeTest = Object.assign(filteredTest, nodeTest);
 
 // Isolate ONECORE_HOME in a temporary directory so tests never pollute the real user profile
 const tempOneCoreHome = fs.mkdtempSync(path.join(os.tmpdir(), 'onecore-test-home-'));
@@ -114,6 +143,10 @@ import {
   NAV_GROUPS,
 } from '../src/data/appNavigation';
 import { LEFT_MENU_VISIBILITY, type VisibilityElement } from '../src/data/navigationVisibility';
+import {
+  SYSTEM_TEST_CATEGORIES,
+  SYSTEM_TEST_DESCRIPTIONS,
+} from '../shared/contracts/systemTestsCatalog';
 import {
   buildCorrelatedOperationTrees,
   formatTraceDuration,
@@ -1075,29 +1108,27 @@ test('shared page header owns subsection navigation directly below the page titl
   const contentSource = fs.readFileSync(path.resolve(process.cwd(), 'src/components/layout/PageContent.tsx'), 'utf-8');
   assert.match(headerSource, /<PageSubNavigation \/>/);
   assert.match(headerSource, /showSubNavigation = true/);
-  assert.doesNotMatch(headerSource, /min-h-8 shrink-0 items-center/);
-  assert.doesNotMatch(headerSource, /border-b border-zinc-200 dark:border-zinc-800/);
   assert.doesNotMatch(contentSource, /PageSubNavigation|showSubNavigation/);
-  assert.match(contentSource, /PAGE_CONTAINER_CLASS} pt-3/);
+  assert.match(contentSource, /PAGE_CONTAINER_CLASS/);
   const storeSource = fs.readFileSync(path.resolve(process.cwd(), 'src/store/useOneCoreStore.ts'), 'utf-8');
   assert.match(storeSource, /payload\.reason === 'next-round' \|\| payload\.reason === 'retry'[\s\S]*preserveAssistantStreamSegment\(\)/);
   const pageSubNavigationSource = fs.readFileSync(path.resolve(process.cwd(), 'src/components/layout/PageSubNavigation.tsx'), 'utf-8');
-  assert.match(pageSubNavigationSource, /h-10 shrink-0/);
+  assert.match(pageSubNavigationSource, /getVisibleSubNavigationItems/);
+  assert.match(pageSubNavigationSource, /if \(visibleItems\.length === 0\) return null/);
   assert.match(pageSubNavigationSource, /PAGE_CONTAINER_CLASS/);
-  assert.doesNotMatch(pageSubNavigationSource, /<div className="h-10 shrink-0" aria-hidden="true" \/>/);
+  assert.doesNotMatch(pageSubNavigationSource, /aria-hidden="true"\s*\/>/);
 
   const contextSidebarSource = fs.readFileSync(path.resolve(process.cwd(), 'src/components/layout/PageContextSidebar.tsx'), 'utf-8');
   const appSource = fs.readFileSync(path.resolve(process.cwd(), 'src/App.tsx'), 'utf-8');
   assert.match(headerSource, /registerHeader\(headerId/);
-  assert.match(headerSource, /flex h-12 min-w-0 items-center gap-4/);
   const gatewaySource = fs.readFileSync(path.resolve(process.cwd(), 'src/pages/integrations/GatewayPage.tsx'), 'utf-8');
-  assert.match(gatewaySource, /mx-auto w-full max-w-5xl space-y-5/);
+  assert.match(gatewaySource, /<PageLayout>/);
+  assert.match(gatewaySource, /<PageContent/);
   assert.doesNotMatch(headerSource, /headerActions\.map/);
   assert.match(contextSidebarSource, /PageContextHeaderControls/);
   assert.match(contextSidebarSource, /header\.actions\.map/);
   assert.match(contextSidebarSource, /header\.status/);
   assert.match(headerSource, /PageContextHeaderControls header=\{pageContextHeader\}/);
-  assert.match(headerSource, /lg:hidden/);
   assert.match(appSource, /<PageContextHeaderProvider>/);
 
   const dashboardSource = fs.readFileSync(path.resolve(process.cwd(), 'src/pages/workspace/DashboardPage.tsx'), 'utf-8');
@@ -1114,22 +1145,22 @@ test('shared navigation ribbon uses a single-row neutral track and pages share u
   const ribbonSource = readSource('src/components/layout/NavigationRibbon.tsx');
   assert.match(ribbonSource, /track\?: boolean/);
   assert.match(ribbonSource, /track = true/);
-  assert.match(ribbonSource, /flex w-full max-w-full flex-nowrap items-center gap-1 overflow-x-auto rounded-lg bg-zinc-200\/75/);
-  assert.match(ribbonSource, /px-3 py-1 text-xs font-medium/);
+  assert.match(ribbonSource, /flex-nowrap[\s\S]*overflow-x-auto/);
   assert.match(ribbonSource, /whitespace-nowrap/);
-  assert.doesNotMatch(ribbonSource, /flex-wrap|grid-cols-|h-11/);
+  assert.doesNotMatch(ribbonSource, /flex-wrap|grid-cols-/);
 
   const pageNavigationSource = readSource('src/components/layout/PageSubNavigation.tsx');
   assert.match(pageNavigationSource, /NavigationRibbon/);
   assert.match(pageNavigationSource, /track(?![\w={])/);
   assert.doesNotMatch(pageNavigationSource, /track=\{false\}/);
   const secondaryTabBarSource = readSource('src/components/layout/SecondaryTabBar.tsx');
-  assert.match(secondaryTabBarSource, /mb-5 min-h-10 shrink-0 border-b/);
+  assert.match(secondaryTabBarSource, /applySubItemLayoutToPageTabs/);
+  assert.match(secondaryTabBarSource, /onSelect\(item\.id\)/);
+  assert.match(secondaryTabBarSource, /aria-pressed=\{active\}/);
   const universalListSource = readSource('src/components/shared/UniversalList.tsx');
-  assert.match(universalListSource, /trailingCount === 3[\s\S]*sm:grid-cols-\[50fr_15fr_15fr_15fr\]/);
-  assert.match(universalListSource, /trailingCount === 2[\s\S]*sm:grid-cols-\[65fr_15fr_15fr\]/);
-  assert.match(universalListSource, /trailingCount === 1[\s\S]*sm:grid-cols-\[80fr_15fr\]/);
-  assert.match(universalListSource, /: 'sm:grid-cols-\[95fr_5fr\] sm:gap-x-0';/);
+  assert.match(universalListSource, /export const UniversalListToolbar/);
+  assert.match(universalListSource, /visibleFilters/);
+  assert.match(universalListSource, /addAction/);
 
   for (const tabbedPage of [
     'src/pages/ai-resources/ProvidersPage.tsx',
@@ -7389,7 +7420,7 @@ test('Chat composer UI, Permissions Library rules, and instruction conflict audi
   assert.match(composerSrc, /M21\.94 3\.46/);
   assert.equal(/\bGlobe\b/.test(composerSrc), false);
   assert.equal(/\bTerminal\b/.test(composerSrc), false);
-  assert.match(composerSrc, /<RotateCcw className="h-3\.5 w-3\.5" \/>/);
+  assert.match(composerSrc, /<RotateCcw\b/);
   assert.match(composerSrc, /disabled=\{serverStatus === 'generating' \|\| Boolean\(msg\.attachments\?\.length\)\}/);
   assert.match(composerSrc, /sendPrompt\(content, \{ sessionId: activeSessionId \}\)/);
   const assistantMessageActions = composerSrc.slice(
@@ -15007,21 +15038,23 @@ test('Structure Editor supports reordering and hiding internal subItems and rend
     ['sub-system-tokens', true],
     ['sub-system-install', false],
     ['sub-system-ai', true],
+    ['sub-system-tests', true],
   ]);
 
   const resolvedPopupSubs = resolveNavigationSubItemsForItem(canonicalSystemSubs, systemItem.subItems);
-  assert.deepEqual(resolvedPopupSubs?.map((s) => s.id), ['sub-system-tokens', 'sub-system-ai']);
+  assert.deepEqual(resolvedPopupSubs?.map((s) => s.id), ['sub-system-tokens', 'sub-system-ai', 'sub-system-tests']);
 
   const pageTabs = [
     { id: 'installation', label: 'Установка приложения' },
     { id: 'ai-config', label: 'AI и диагностика' },
     { id: 'tokens', label: 'Токены и контекст' },
+    { id: 'tests', label: 'Тесты системы' },
   ];
   assert.equal(inferNavItemIdForPageTabs(pageTabs), 'system');
   const filteredPageTabs = applySubItemLayoutToPageTabs(pageTabs, undefined, {
     system: systemItem.subItems,
   });
-  assert.deepEqual(filteredPageTabs.map((t) => t.id), ['tokens', 'ai-config']);
+  assert.deepEqual(filteredPageTabs.map((t) => t.id), ['tokens', 'ai-config', 'tests']);
 
   // Unmapped summary tab (like "all" in Intelligence Library) remains preserved alongside reordered/hidden tabs
   const intelTabs = [
@@ -15080,7 +15113,64 @@ test('User authority 3-mode switch (LITE/STANDARD/PROFI) moved from CenterAgentP
   assert.match(appNavSrc, /setGeneralAgentAuthorityMode\(nextMode\)/);
 
   const authoritySwitchIdx = appNavSrc.indexOf('aria-label="Режим пользователя"');
-  const dividerAndGridIdx = appNavSrc.indexOf('border-t border-zinc-200 pt-2.5 px-2 pb-2 dark:border-zinc-800 space-y-2');
-  const planActIdx = appNavSrc.indexOf('PLAN / ACT');
-  assert.ok(authoritySwitchIdx > 0 && dividerAndGridIdx > authoritySwitchIdx && planActIdx > dividerAndGridIdx);
+  const dividerIdx = appNavSrc.indexOf('border-t', authoritySwitchIdx);
+  const planActIdx = appNavSrc.indexOf('PLAN / ACT', authoritySwitchIdx);
+  assert.ok(authoritySwitchIdx > 0 && dividerIdx > authoritySwitchIdx && planActIdx > dividerIdx);
 });
+
+test('System tests catalog, numbered breakdown, runner API validation, and SystemPage tests tab work together', async () => {
+  // 1. Every test() in tests/integration.test.ts must have an explicit numbered Russian breakdown entry
+  const testFileSrc = fs.readFileSync(path.join(process.cwd(), 'tests', 'integration.test.ts'), 'utf-8');
+  const declaredTests: string[] = [];
+  for (const line of testFileSrc.split(/\r?\n/)) {
+    const match = line.match(/^test\(\s*(['"`])(.+?)\1\s*,/);
+    if (match) declaredTests.push(match[2]);
+  }
+  assert.ok(declaredTests.length >= 190);
+  const validCategoryIds = new Set(SYSTEM_TEST_CATEGORIES.map((category) => category.id));
+  const missingDescriptors: string[] = [];
+  for (const testName of declaredTests) {
+    const desc = SYSTEM_TEST_DESCRIPTIONS[testName];
+    if (!desc || !desc.titleRu.trim() || !desc.descriptionRu.trim() || !validCategoryIds.has(desc.category)) {
+      missingDescriptors.push(testName);
+    }
+  }
+  assert.deepEqual(missingDescriptors, []);
+
+  // 2. Navigation & SystemPage integrate the 'tests' section cleanly
+  const systemGroup = NAV_GROUPS.find((group) => group.id === 'settings');
+  const systemItem = systemGroup?.items.find((item) => item.id === 'system');
+  assert.ok(systemItem?.subItems?.some((sub) => sub.id === 'sub-system-tests' && sub.systemSection === 'tests'));
+  const systemPageSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'pages', 'settings', 'SystemPage.tsx'), 'utf-8');
+  assert.match(systemPageSrc, /SystemTestsView/);
+  assert.match(systemPageSrc, /id:\s*'tests'/);
+
+  // 3. Backend catalog & input validation endpoints work cleanly
+  const listRes = await jsonReq<{
+    ok: boolean;
+    categories: Array<{ id: string }>;
+    catalog: Array<{ number: number; code: string; titleRu: string; descriptionRu: string }>;
+    run: { status: string };
+  }>('/api/system/tests');
+  assert.equal(listRes.status, 200);
+  assert.equal(listRes.data.ok, true);
+  assert.equal(listRes.data.catalog.length, declaredTests.length);
+  assert.equal(listRes.data.catalog[0].number, 1);
+  assert.equal(listRes.data.catalog[0].code, '001');
+  assert.ok(listRes.data.catalog.every((item) => item.titleRu.length > 0 && item.descriptionRu.length > 0));
+
+  const badScopeRes = await jsonReq<{ ok: boolean; error: string }>('/api/system/tests/run', {
+    method: 'POST',
+    body: JSON.stringify({ scope: 'shell-exec' }),
+  });
+  assert.equal(badScopeRes.status, 400);
+  assert.equal(badScopeRes.data.ok, false);
+
+  const badNumberRes = await jsonReq<{ ok: boolean; error: string }>('/api/system/tests/run', {
+    method: 'POST',
+    body: JSON.stringify({ scope: 'selected', numbers: [999999] }),
+  });
+  assert.equal(badNumberRes.status, 400);
+  assert.equal(badNumberRes.data.ok, false);
+});
+

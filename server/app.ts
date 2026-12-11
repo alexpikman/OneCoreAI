@@ -101,6 +101,13 @@ import { normalizeSystemConfig } from '../src/data/systemConfig';
 import { getModelMetrics, recordModelRequest } from './modelMetrics';
 import { listLlamaRequestHistory, recordLlamaRequest as appendLlamaRequestRecord } from './llamaRequestHistory';
 import { clearTokenUsageHistory, listTokenUsageHistory, recordTokenUsage } from './tokenHistory';
+import { SYSTEM_TEST_CATEGORIES } from '../shared/contracts/systemTestsCatalog';
+import {
+  cancelSystemTestsRun,
+  getSystemTestsCatalog,
+  getSystemTestsSnapshot,
+  startSystemTestsRun,
+} from './systemTestsRunner';
 import { estimateChatMessagesTokens, parseContextExceededError } from '../src/utils/tokenEstimator';
 import { warmOllamaModel } from './ollamaRuntime';
 import { downloadLocalAiAppInstaller, getLocalAiAppStatus } from './localAppInstaller';
@@ -2594,6 +2601,35 @@ export function createApiApp(
   app.delete('/api/system/token-history', (_req, res) => {
     clearTokenUsageHistory();
     res.json({ ok: true });
+  });
+
+  app.get('/api/system/tests', (_req, res) => {
+    const catalog = getSystemTestsCatalog(rootDir);
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({
+      ok: true,
+      categories: SYSTEM_TEST_CATEGORIES,
+      catalog,
+      run: getSystemTestsSnapshot(),
+    });
+  });
+
+  app.post('/api/system/tests/run', (req, res) => {
+    const result = startSystemTestsRun(rootDir, {
+      scope: req.body?.scope,
+      categoryId: req.body?.categoryId,
+      numbers: req.body?.numbers,
+    });
+    if (!result.ok) {
+      res.status(result.statusCode).json({ ok: false, error: result.error });
+      return;
+    }
+    res.status(202).json({ ok: true, run: result.run });
+  });
+
+  app.post('/api/system/tests/cancel', (_req, res) => {
+    const run = cancelSystemTestsRun();
+    res.json({ ok: true, run });
   });
 
   const parseDesignerScope = (scopeValue: unknown, projectIdValue: unknown): ConfigurationScope => {

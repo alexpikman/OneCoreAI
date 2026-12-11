@@ -11,7 +11,7 @@
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
-    "test": "tsx --test --test-reporter=./scripts/test-reporter.mjs tests/integration.test.ts",
+    "test": "tsx scripts/run-tests.ts",
     "check:encoding": "node scripts/check-encoding.mjs",
     "audit:dependencies": "npm audit --audit-level=moderate",
     "audit": "npm run check:encoding && npm run lint && npm test && npm run build && npm run audit:dependencies",
