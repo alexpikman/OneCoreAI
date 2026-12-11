@@ -80,7 +80,7 @@ export const PageSubNavigation: React.FC = () => {
   );
 
   return (
-    <div className={`${PAGE_CONTAINER_CLASS} flex h-10 shrink-0 items-center border-b border-zinc-200 dark:border-zinc-800`}>
+    <div className={`${PAGE_CONTAINER_CLASS} flex h-8 shrink-0 items-center  border-zinc-200 dark:border-zinc-800`}>
       <NavigationRibbon
         track
         ariaLabel={`Подразделы: ${group.label}`}

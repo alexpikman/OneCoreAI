@@ -27,7 +27,7 @@ export const SecondaryTabBar: React.FC<SecondaryTabBarProps> = ({
   className,
 }) => (
   <div className={cn('mb-5 min-h-10 shrink-0 border-b border-zinc-200/80 pt-0 dark:border-zinc-800', className)}>
-    <div className="flex items-center justify-between gap-3">
+    <div className="flex items-center border-b border-zinc-200/80 pt-0 dark:border-zinc-800 justify-between gap-3">
       <nav
         aria-label={ariaLabel}
         className="flex min-w-0 flex-1 flex-nowrap items-center justify-start gap-5 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
