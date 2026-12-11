@@ -1055,6 +1055,8 @@ test('remaining non-chat pages use the shared layout and explicit scroll ownersh
 
 test('assistant stream rounds stay in one message with stable operation links', () => {
   const storeSource = fs.readFileSync(path.resolve(process.cwd(), 'src/store/useOneCoreStore.ts'), 'utf-8');
+  const serverSource = fs.readFileSync(path.resolve(process.cwd(), 'server/app.ts'), 'utf-8');
+  assert.doesNotMatch(serverSource, /sendStreamEvent\('reset', \{\}\);\s*sendStreamEvent\('error', errorPayload\);/);
   assert.match(storeSource, /let assistantPreservedText = ''/);
   assert.match(storeSource, /assistantPreservedText = currentMessage\.content/);
   assert.match(storeSource, /content: assistantPreservedText[\s\S]*?\? `\$\{assistantPreservedText\}\\n\\n\$\{replyText\}`/);
