@@ -1053,6 +1053,15 @@ test('remaining non-chat pages use the shared layout and explicit scroll ownersh
   );
 });
 
+test('assistant stream rounds stay in one message with stable operation links', () => {
+  const storeSource = fs.readFileSync(path.resolve(process.cwd(), 'src/store/useOneCoreStore.ts'), 'utf-8');
+  assert.match(storeSource, /let assistantPreservedText = ''/);
+  assert.match(storeSource, /assistantPreservedText = currentMessage\.content/);
+  assert.match(storeSource, /content: assistantPreservedText[\s\S]*?\? `\$\{assistantPreservedText\}\\n\\n\$\{replyText\}`/);
+  assert.doesNotMatch(storeSource, /const nextMessageId = `msg-a-stream-/);
+  assert.match(storeSource, /message\.id === assistantStreamMessageId/);
+});
+
 test('shared page header owns subsection navigation directly below the page title', () => {
   const headerSource = fs.readFileSync(path.resolve(process.cwd(), 'src/components/layout/PageHeader.tsx'), 'utf-8');
   const contentSource = fs.readFileSync(path.resolve(process.cwd(), 'src/components/layout/PageContent.tsx'), 'utf-8');
