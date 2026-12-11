@@ -1060,6 +1060,8 @@ test('assistant stream rounds stay in one message with stable operation links', 
   assert.match(storeSource, /content: assistantPreservedText[\s\S]*?\? `\$\{assistantPreservedText\}\\n\\n\$\{replyText\}`/);
   assert.doesNotMatch(storeSource, /const nextMessageId = `msg-a-stream-/);
   assert.match(storeSource, /message\.id === assistantStreamMessageId/);
+  assert.match(storeSource, /if \(agentCancelled\) \{\s*preserveCurrentAssistantText\(\);/);
+  assert.match(storeSource, /agentFailed = true;\s*preserveCurrentAssistantText\(\);/);
 });
 
 test('shared page header owns subsection navigation directly below the page title', () => {
