@@ -1354,6 +1354,7 @@ async function runScopedSubagentTurn(input: {
   knowledgeRoot?: string;
   provider: AgentProvider;
   providerId?: string;
+  providerFallbacks?: Array<{ providerId: string; baseUrl: string; apiKey: string; model: string; temperature?: number }>;
   mode: 'plan' | 'act';
   authorityMode: GeneralAgentAuthorityMode;
   permissions: EffectivePermissionPolicies;
@@ -1382,6 +1383,7 @@ async function runScopedSubagentTurn(input: {
     knowledgeRoot,
     provider,
     providerId,
+    providerFallbacks = [],
     mode,
     authorityMode,
     permissions,
@@ -1572,19 +1574,39 @@ async function runScopedSubagentTurn(input: {
           subTools.length > 0 ? estimateTextTokens(JSON.stringify(subTools)) : 0,
         );
         const subMaxTokens = Math.max(1024, subCtxSize - subPromptTokens - 64);
-        const resp = await fetch(`${baseUrl}/chat/completions`, {
-          method: 'POST',
-          headers,
-          body: JSON.stringify({
-            model: provider.model,
-            temperature: provider.temperature ?? 0.2,
-            max_tokens: subMaxTokens,
-            messages: subMessages,
-            ...(!forceFinalOnly && round < maxToolRounds && toolCallsUsed < maxToolCalls && subTools.length > 0 ? { tools: subTools, tool_choice: 'auto' } : {}),
-            stream: false,
-          }),
-          signal: requestSignal,
-        });
+        const subProviderCandidates = [
+          { providerId: providerId ?? '', baseUrl, apiKey: provider.apiKey ?? '', model: activeSubProvider.model, temperature: provider.temperature },
+          ...providerFallbacks,
+        ];
+        let activeSubProvider = subProviderCandidates[0];
+        let resp: Response | null = null;
+        for (let candidateIndex = 0; candidateIndex < subProviderCandidates.length; candidateIndex += 1) {
+          const candidate = subProviderCandidates[candidateIndex];
+          const candidateHeaders: Record<string, string> = { 'Content-Type': 'application/json', Accept: 'application/json' };
+          if (candidate.apiKey.trim()) candidateHeaders.Authorization = `Bearer ${candidate.apiKey.trim()}`;
+          try {
+            resp = await fetch(`${candidate.baseUrl.replace(/\/+$/, '')}/chat/completions`, {
+              method: 'POST',
+              headers: candidateHeaders,
+              body: JSON.stringify({
+                model: candidate.model,
+                temperature: candidate.temperature ?? 0.2,
+                max_tokens: subMaxTokens,
+                messages: subMessages,
+                ...(!forceFinalOnly && round < maxToolRounds && toolCallsUsed < maxToolCalls && subTools.length > 0 ? { tools: subTools, tool_choice: 'auto' } : {}),
+                stream: false,
+              }),
+              signal: requestSignal,
+            });
+          } catch (error) {
+            const networkFailure = error instanceof TypeError || /fetch failed|ECONNRESET|ECONNREFUSED|ETIMEDOUT|EHOSTUNREACH|socket hang up|network/i.test(error instanceof Error ? error.message : String(error));
+            if (networkFailure && candidateIndex < subProviderCandidates.length - 1 && !requestSignal.aborted) continue;
+            throw error;
+          }
+          activeSubProvider = candidate;
+          if (resp.ok || (resp.status !== 429 && resp.status < 500) || candidateIndex === subProviderCandidates.length - 1) break;
+        }
+        if (!resp) throw new Error(`Не удалось получить ответ от провайдеров субагента ${blueprint.name}`);
         if (!resp.ok) {
           throw new Error(`HTTP ${resp.status} при запуске субагента ${blueprint.name}`);
         }
@@ -1609,12 +1631,12 @@ async function runScopedSubagentTurn(input: {
             stageId: roundStageId,
             stageLabel: `Раунд модели субагента № ${round + 1}`,
             actorType: 'model',
-            actorId: provider.model,
+            actorId: activeSubProvider.model,
             operationKind: 'subagent',
             stepKind: 'model-round',
             round: round + 1,
-            providerId,
-            modelId: provider.model,
+            activeSubProvider.providerId,
+            modelId: activeSubProvider.model,
             promptTokens: typeof payload.usage?.prompt_tokens === 'number' ? payload.usage.prompt_tokens : null,
             completionTokens: typeof payload.usage?.completion_tokens === 'number' ? payload.usage.completion_tokens : null,
             totalTokens: typeof payload.usage?.total_tokens === 'number' ? payload.usage.total_tokens : null,
@@ -3025,6 +3047,12 @@ async function executeTool(options: {
       knowledgeRoot,
       provider,
       providerId,
+      providerFallbacks: providerFallbacks.map((candidate) => ({
+        providerId: candidate.providerId,
+        baseUrl: candidate.baseUrl,
+        apiKey: candidate.apiKey,
+        model: candidate.model,
+      })),
       mode,
       authorityMode,
       permissions,
