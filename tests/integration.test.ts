@@ -4543,7 +4543,14 @@ test('7. Knowledge schemas, approved-only document isolation, and multi-agent te
         handoff: { schemaVersion: number; taskId: string };
         result: { schemaVersion: number; taskId: string; filesInspected: string[] };
         validationOk: boolean;
+        tokenUsage?: { contextPackageTokens: number; estimatedPromptTokens: number };
       }>;
+      contextIsolation?: {
+        workersCount: number;
+        workerContextPackageTokens: number;
+        estimatedTokensSavedInMainContext: number;
+        repeatedParentContextTokensAvoided: number;
+      };
       finalReport: string;
     }>('/api/agents/team-run', 'agent.team-run', projectId, {
       method: 'POST',
@@ -4558,7 +4565,12 @@ test('7. Knowledge schemas, approved-only document isolation, and multi-agent te
     assert.equal(runRes.data.ok, true);
     assert.ok(runRes.data.cyclesExecuted >= 1 && runRes.data.cyclesExecuted <= 2);
     assert.equal(runRes.data.tasks.length >= 1, true);
+    assert.ok(runRes.data.contextIsolation);
+    assert.equal(runRes.data.contextIsolation?.workersCount, runRes.data.tasks.length);
+    assert.ok((runRes.data.contextIsolation?.workerContextPackageTokens ?? -1) >= 0);
+    assert.ok((runRes.data.contextIsolation?.estimatedTokensSavedInMainContext ?? -1) >= 0);
     for (const task of runRes.data.tasks) {
+      assert.ok((task.tokenUsage?.contextPackageTokens ?? -1) >= 0);
       assert.equal(task.handoff.schemaVersion, 1);
       assert.equal(task.result.schemaVersion, 1);
       assert.equal(task.validationOk, true);
