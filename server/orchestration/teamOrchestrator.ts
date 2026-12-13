@@ -114,7 +114,7 @@ export interface TeamRoleCandidate {
 export function selectTeamRoleCandidate(candidates: readonly TeamRoleCandidate[], proposedRoleKey?: string): TeamRoleCandidate | null {
   if (candidates.length === 0) return null;
   const ordered = [...candidates].sort((a, b) => b.score - a.score || a.roleKey.localeCompare(b.roleKey));
-  if (ordered[0].score <= 0) return ordered.find((candidate) => candidate.roleKey === proposedRoleKey) ?? null;
+  if (ordered[0].score <= 0) return ordered.find((candidate) => candidate.roleKey === proposedRoleKey) ?? ordered[0];
   const best = ordered.filter((candidate) => candidate.score === ordered[0].score);
   return best.find((candidate) => candidate.roleKey === proposedRoleKey) ?? best[0];
 }
@@ -659,6 +659,9 @@ export async function runTeamExecution(input: {
         `Project tasks count: ${workspaceData.tasks.length}. Files found: ${projectFiles.length}.`,
         `Return strict JSON: {"riskLevel":"low|medium|high","acceptanceCriteria":["..."],"tasks":[{"taskId":"task-1","role":"${allowedRoleKeys.join('|')}","objective":"...","acceptanceCriteria":["..."],"files":["relative/path"],"dependsOn":["task-id"]}]}. Use only enabled specialist roles. Set dependsOn to task IDs that must finish first; use an empty array for independent tasks. Maximum 8 tasks.`,
       ].join('\n\n');
+      const dispatcherUserPrompt = `Cycle ${cycle}. Objective: ${objective}\\nAvailable top files: ${initialFilesManifest.map((f) => f.path).join(', ')}`;
+      dispatcherTokenUsage.requests += 1;
+      dispatcherTokenUsage.estimatedPromptTokens += estimateTextTokens(`${dispatcherSystemPrompt}\\n\\n${dispatcherUserPrompt}`);
 
       try {
         const res = await fetch(`${dispatcherProvider.baseUrl}/chat/completions`, {
@@ -675,7 +678,7 @@ export async function runTeamExecution(input: {
               { role: 'system', content: dispatcherSystemPrompt },
               {
                 role: 'user',
-                content: `Cycle ${cycle}. Objective: ${objective}\nAvailable top files: ${initialFilesManifest.map((f) => f.path).join(', ')}`,
+                content: dispatcherUserPrompt,
               },
             ],
             stream: false,
@@ -749,7 +752,6 @@ export async function runTeamExecution(input: {
                   const roleSkillMatches = skillMatch.selected.filter((skill) => skill.entry.compatible_roles.includes(candidateRoleKey));
                   const skillScore = Math.min(40, roleSkillMatches.reduce((total, skill) => total + Math.min(10, skill.score), 0));
                   const score = triggerMatch.score * 10 + skillScore;
-                  if (score <= 0) return [];
                   return [{ roleKey: candidateRoleKey, score, matchedTriggers: triggerMatch.matchedTriggers,
                     matchedSkillIds: roleSkillMatches.map((skill) => skill.entry.skill_id),
                     selectionReason: [
@@ -759,8 +761,7 @@ export async function runTeamExecution(input: {
                   }];
                 });
                 const selectedRole = selectTeamRoleCandidate(roleCandidates, proposedRoleKey);
-                const fallbackRoleKey = roleCandidates.length === 0 && allowedRoleSet.has(proposedRoleKey) ? proposedRoleKey : undefined;
-                const roleKey = selectedRole?.roleKey ?? fallbackRoleKey;
+                const roleKey = selectedRole?.roleKey;
                 if (!roleKey) {
                   globalLimitations.add(`Подзадача ${task.taskId ?? idx + 1} пропущена: нет включённого специалиста с подходящими триггерами, навыками и разрешёнными полномочиями.`);
                   return [];
