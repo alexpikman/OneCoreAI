@@ -126,6 +126,7 @@ export interface PlannedSubtask {
   objective: string;
   acceptanceCriteria: string[];
   files: string[];
+  dependsOn?: string[];
 }
 
 interface DispatcherPlanResponse {
@@ -137,6 +138,7 @@ interface DispatcherPlanResponse {
     objective?: string;
     acceptanceCriteria?: string[];
     files?: string[];
+    dependsOn?: string[];
   }>;
 }
 
@@ -152,6 +154,47 @@ function tryExtractJsonObject<T>(raw: string): T | null {
   } catch {
     return null;
   }
+}
+
+export function orderPlannedSubtasksByDependencies(
+  tasks: PlannedSubtask[],
+  cycle: number,
+  rootOperationId: string,
+): { tasks: PlannedSubtask[]; validation: ReturnType<typeof validateDelegationGraph>; usedSequentialFallback: boolean } {
+  const delegationIdByTaskId = new Map(
+    tasks.map((task) => [task.taskId, `del-${cycle}-${task.taskId}`]),
+  );
+  const nodes = tasks.map((task) => ({
+    delegation_id: delegationIdByTaskId.get(task.taskId)!,
+    parent_delegation_id: rootOperationId,
+    dependency_ids: (task.dependsOn ?? []).map((taskId) => delegationIdByTaskId.get(taskId) ?? `del-${cycle}-${taskId}`),
+    depth: 1,
+  }));
+  const validation = validateDelegationGraph(nodes, {
+    maxDepth: 1,
+    allowNested: false,
+    rootParentId: rootOperationId,
+  });
+
+  if (!validation.ok) {
+    const sequentialTasks = tasks.map((task, index) => ({
+      ...task,
+      dependsOn: index === 0 ? [] : [tasks[index - 1].taskId],
+    }));
+    return { tasks: sequentialTasks, validation, usedSequentialFallback: true };
+  }
+
+  const taskByDelegationId = new Map(
+    tasks.map((task) => [delegationIdByTaskId.get(task.taskId)!, task]),
+  );
+  return {
+    tasks: validation.topologicalOrder.flatMap((id) => {
+      const task = taskByDelegationId.get(id);
+      return task ? [task] : [];
+    }),
+    validation,
+    usedSequentialFallback: false,
+  };
 }
 
 function rankFilesForObjective(files: RealProjectFileInfo[], objective: string): RealProjectFileInfo[] {
@@ -533,7 +576,7 @@ export async function runTeamExecution(input: {
         dispatcherDoc?.content ?? 'You are Dispatcher. Produce a concise JSON task graph.',
         `Active project: ${project.name}. Allowed tools: ${project.allowedTools.join(', ') || 'none'}.`,
         `Project tasks count: ${workspaceData.tasks.length}. Files found: ${projectFiles.length}.`,
-        `Return strict JSON: {"riskLevel":"low|medium|high","acceptanceCriteria":["..."],"tasks":[{"taskId":"task-1","role":"${allowedRoleKeys.join('|')}","objective":"...","acceptanceCriteria":["..."],"files":["relative/path"]}]}. Use only these enabled specialist roles. Maximum 8 tasks.`,
+        `Return strict JSON: {"riskLevel":"low|medium|high","acceptanceCriteria":["..."],"tasks":[{"taskId":"task-1","role":"${allowedRoleKeys.join('|')}","objective":"...","acceptanceCriteria":["..."],"files":["relative/path"],"dependsOn":["task-id"]}]}. Use only enabled specialist roles. Set dependsOn to task IDs that must finish first; use an empty array for independent tasks. Maximum 8 tasks.`,
       ].join('\n\n');
 
       try {
@@ -621,6 +664,9 @@ export async function runTeamExecution(input: {
                     ? task.acceptanceCriteria.filter((item): item is string => typeof item === 'string' && item.trim().length > 0).slice(0, 6)
                     : acceptanceCriteria,
                   files: Array.isArray(task.files) ? task.files.filter((file): file is string => typeof file === 'string' && file.trim().length > 0).slice(0, 15) : [],
+                  dependsOn: Array.isArray(task.dependsOn)
+                    ? [...new Set(task.dependsOn.filter((id): id is string => typeof id === 'string' && id.trim().length > 0).map((id) => id.trim()))].slice(0, maxTasksPerCycleLimit)
+                    : [],
                 }];
               }),
               allowedRoleKeys,
@@ -717,17 +763,11 @@ export async function runTeamExecution(input: {
 
     plannedSubtasks = prioritizePendingContextRetries(plannedSubtasks, pendingContextRetries, maxTasksPerCycleLimit);
 
-    const cycleGraphCheck = validateDelegationGraph(
-      plannedSubtasks.map((t) => ({
-        delegation_id: `del-${cycle}-${t.taskId}`,
-        parent_delegation_id: rootOpId,
-        dependency_ids: [],
-        depth: 1,
-      })),
-      { maxDepth: 1, allowNested: false, rootParentId: rootOpId },
-    );
-    if (!cycleGraphCheck.ok) {
-      globalLimitations.add(`Предупреждение графа делегирования (цикл ${cycle}): ${cycleGraphCheck.errors.join('; ')}`);
+    const orderedPlan = orderPlannedSubtasksByDependencies(plannedSubtasks, cycle, rootOpId);
+    plannedSubtasks = orderedPlan.tasks;
+    const cycleGraphCheck = orderedPlan.validation;
+    if (orderedPlan.usedSequentialFallback) {
+      globalLimitations.add(`Граф зависимостей Dispatcher в цикле ${cycle} некорректен: ${cycleGraphCheck.errors.join('; ')}. Применён безопасный последовательный порядок.`);
     }
 
     recordAgentEvent({
@@ -736,7 +776,7 @@ export async function runTeamExecution(input: {
       level: 'info',
       status: 'running',
       title: `Dispatcher · цикл ${cycle}`,
-      summary: `Сформирован последовательный граф из ${plannedSubtasks.length} подзадач`,
+      summary: `Сформирован граф из ${plannedSubtasks.length} подзадач; независимых узлов: ${plannedSubtasks.filter((task) => !task.dependsOn?.length).length}`,
       source: 'team-orchestrator',
       projectId,
       trace: {
@@ -817,6 +857,7 @@ export async function runTeamExecution(input: {
         acceptanceCriteria: task.acceptanceCriteria,
         taskContextPackage: workerContextBuild.package,
         permissionScope: delegatedScope,
+        dependencyIds: (task.dependsOn ?? []).map((taskId) => `del-${cycle}-${taskId}`),
         budget: {
           maxTokens: workerContextBuild.package.token_budget.total_limit,
           maxToolCalls: sysCfg.unlimited.playbookMaxToolCalls
@@ -858,10 +899,18 @@ export async function runTeamExecution(input: {
           ],
         },
         files: taskFilesManifest,
-        // Independent workers receive no unrelated results from previously executed tasks.
-        findings: [],
-        completedSteps: [],
-        unresolvedQuestions: [],
+        // Only explicit prerequisites may contribute context to this worker.
+        findings: executedTasks
+          .filter((previous) => (task.dependsOn ?? []).includes(previous.taskId))
+          .flatMap((previous) => previous.result.findings.slice(0, 3).map((finding) => `[${previous.roleId}] ${finding.statement}`))
+          .slice(0, 20),
+        completedSteps: executedTasks
+          .filter((previous) => (task.dependsOn ?? []).includes(previous.taskId))
+          .map((previous) => `${previous.taskId} (${previous.roleId}): ${previous.result.status}`),
+        unresolvedQuestions: executedTasks
+          .filter((previous) => (task.dependsOn ?? []).includes(previous.taskId))
+          .flatMap((previous) => previous.result.unresolvedQuestions)
+          .slice(0, 15),
         allowedCapabilities,
         outputFormat: 'worker-result.v1.schema.json',
         status: 'ready',
