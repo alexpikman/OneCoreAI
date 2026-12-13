@@ -2866,7 +2866,7 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
       !options?.forceGeneralAgent &&
       /(?:только анализ|только отч[её]т|без изменений|ничего не менять|менять ничего не нужно|не меняй|не изменяй|не вноси прав|не трогай файлы|read[- ]only|analysis only)/i.test(trimmed);
     const selectedMode = options?.mode ?? state.agentMode;
-    const mode = selectedMode === 'chat' ? 'chat' : isReadOnlyProjectRequest ? 'plan' : selectedMode;
+    const mode: AgentMode = selectedMode === 'chat' ? 'chat' : isReadOnlyProjectRequest ? 'plan' : selectedMode;
     const detectedRoute = options?.forceGeneralAgent
       ? { kind: (targetProjectId ? 'project' : 'chat') as 'project' | 'chat' }
       : routeAgentPrompt(trimmed);
