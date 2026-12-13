@@ -117,6 +117,16 @@ interface PerformanceAnalytics {
     sha256Verified: boolean;
     totalBytes: number;
   }>;
+  retention: {
+    agentJournal: { maxRecords: number | null; persisted: boolean };
+    operations: { maxRecords: number; persisted: boolean };
+    tokenHistory: { maxRecords: number; persisted: boolean };
+    llamaRequests: { maxRecords: number; persisted: boolean };
+    decisionTrace: { maxRecords: number; persisted: boolean };
+    gatewayAudit: { maxRecords: number; persisted: boolean };
+    playbookRuns: { maxRecords: number; persisted: boolean };
+    modelMetrics: { maxRecords: number | null; persisted: boolean; resetOnRestart: boolean };
+  };
 }
 
 interface UnifiedErrorRecord {
@@ -1102,8 +1112,21 @@ export const OperationsLogPage: FC<{ initialView?: OperationsLogViewId }> = ({ i
                       </div>
                     </div>
 
-                    <div className="text-[10px] text-zinc-500 dark:text-zinc-400">
-                      Снимок: {formatTimestamp(analytics.generatedAt)} · Источники: журнал до {analytics.coverage.journalLimit} событий и Gateway audit до 500 записей. Рейтинги основаны только на доступных измерениях.
+                    <div className="border-t border-zinc-200 pt-3 dark:border-zinc-800">
+                      <h3 className="mb-2 text-xs font-semibold text-zinc-800 dark:text-zinc-200">Хранение истории</h3>
+                      <div className="grid grid-cols-2 gap-x-4 gap-y-1 text-[10px] text-zinc-500 dark:text-zinc-400 md:grid-cols-4">
+                        <div>Журнал: {analytics.retention.agentJournal.maxRecords === null ? 'без лимита' : analytics.retention.agentJournal.maxRecords} · файл</div>
+                        <div>Операции: {analytics.retention.operations.maxRecords} · файл</div>
+                        <div>Токены: {analytics.retention.tokenHistory.maxRecords} · файл</div>
+                        <div>llama.cpp: {analytics.retention.llamaRequests.maxRecords} · файл</div>
+                        <div>Decision Trace: {analytics.retention.decisionTrace.maxRecords} · файл</div>
+                        <div>Gateway audit: {analytics.retention.gatewayAudit.maxRecords} · файл</div>
+                        <div>Playbook runs: {analytics.retention.playbookRuns.maxRecords} · память</div>
+                        <div>Общие счётчики: сбрасываются при перезапуске</div>
+                      </div>
+                      <div className="mt-2 text-[10px] text-zinc-500 dark:text-zinc-400">
+                        Снимок: {formatTimestamp(analytics.generatedAt)} · Аналитика использует журнал до {analytics.coverage.journalLimit} событий и последние 500 Gateway-записей.
+                      </div>
                     </div>
                   </>
                 )}
