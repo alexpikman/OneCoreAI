@@ -92,6 +92,7 @@ function normalizeRoleTriggerToken(value: string): string {
     reviewer: 'review', reviewing: 'review', researcher: 'research', researching: 'research',
     decomposition: 'decompos', decompose: 'decompos', architecture: 'architect', architectural: 'architect',
     assessment: 'assess', assessing: 'assess', authoring: 'author',
+    discovery: 'discover', discovering: 'discover', preparation: 'prepare', preparing: 'prepare',
   };
   return aliases[token] ?? token.replace(/(?:ation|tion|ing|ed|es|s)$/, '');
 }
