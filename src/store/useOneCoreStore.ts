@@ -2414,13 +2414,15 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
     await get().saveChatHistory();
   },
 
-  setAgentMode: (mode) =>
+  setAgentMode: (mode) => {
     set((state) => ({
       agentMode: mode,
       sessions: state.sessions.map((s) =>
         s.id === state.activeSessionId ? { ...s, mode } : s,
       ),
-    })),
+    }));
+    void get().saveChatHistory();
+  },
 
   toggleDebugMode: () =>
     set((state) => ({
