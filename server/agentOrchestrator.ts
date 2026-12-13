@@ -1542,12 +1542,6 @@ async function runScopedSubagentTurn(input: {
         },
       });
 
-      const headers: Record<string, string> = {
-        'Content-Type': 'application/json',
-        Accept: 'application/json',
-      };
-      if (provider.apiKey?.trim()) headers.Authorization = `Bearer ${provider.apiKey.trim()}`;
-
       const providerController = new AbortController();
       const requestSignal = signal ? AbortSignal.any([signal, providerController.signal]) : providerController.signal;
       const providerTimeout = systemConfig.unlimited.providerRequestTimeoutMs
