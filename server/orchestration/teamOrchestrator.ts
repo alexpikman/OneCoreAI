@@ -1495,21 +1495,13 @@ export async function runTeamExecution(input: {
   const workerActualUsageComplete = workerLlmRequests === workerActualUsageRequests;
   const workerResultTokens = estimateTextTokens(JSON.stringify(executedTasks.map((task) => task.result)));
   const mainAgentResultTokens = estimateTextTokens(JSON.stringify({
-    tasks: executedTasks.map((task) => ({
-      taskId: task.taskId,
-      roleId: task.roleId,
-      roleTitle: task.roleTitle,
-      status: task.result.status,
-      summary: task.result.summary.slice(0, 1600),
-      validationOk: task.validationOk,
-      providerId: task.providerId,
-      modelName: task.modelName,
-      findings: task.result.findings.slice(0, 8),
-      limitations: task.result.limitations.slice(0, 10),
-    })),
-    verifiedFiles: [...verifiedReadPaths].slice(0, 80),
-    unresolvedQuestions: [...globalQuestions].slice(0, 20),
-    limitations: [...globalLimitations].slice(0, 20),
+    status: finalStatus,
+    riskLevel,
+    acceptanceCriteria,
+    tasks: executedTasks,
+    verifiedFiles: [...verifiedReadPaths],
+    unresolvedQuestions: [...globalQuestions],
+    limitations: [...globalLimitations],
   }));
   const managerReportEstimateTokens = estimateTextTokens([
     `## Отчёт Manager по командному запуску (${finalStatus.toUpperCase()})`,
