@@ -2630,11 +2630,11 @@ export function createApiApp(
       const cancelled = group.filter((event) => event.status === 'cancelled').length;
       const verificationEvents = events.filter((event) =>
         event.trace?.actorType === 'verification' &&
+        typeof event.trace.validationPassed === 'boolean' &&
         event.trace.modelId === first.trace?.modelId &&
-        event.trace.providerId === first.trace?.providerId &&
-        (event.status === 'completed' || event.status === 'failed'),
+        event.trace.providerId === first.trace?.providerId,
       );
-      const qualityPassed = verificationEvents.filter((event) => event.status === 'completed').length;
+      const qualityPassed = verificationEvents.filter((event) => event.trace?.validationPassed === true).length;
       const qualityChecks = verificationEvents.length;
       return {
         providerId: first.trace?.providerId ?? 'unknown',
@@ -2720,7 +2720,7 @@ export function createApiApp(
       coverage: {
         modelRequests: modelEvents.length,
         agentTasks: taskEvents.length,
-        objectiveVerifications: events.filter((event) => event.trace?.actorType === 'verification' && measurableStatuses.has(event.status)).length,
+        objectiveVerifications: events.filter((event) => event.trace?.actorType === 'verification' && typeof event.trace.validationPassed === 'boolean').length,
         gatewayRequests: gatewayEntries.length,
         journalLimit: 5000,
       },
