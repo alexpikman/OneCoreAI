@@ -1,5 +1,7 @@
 # OneCoreAI Project Working Instructions
 
+[Русская версия](AGENTS.md)
+
 ## Context and scope
 Repository: https://github.com/alexpikman/OneCoreAI
 
