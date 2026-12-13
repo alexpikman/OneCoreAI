@@ -5864,7 +5864,7 @@ export function createApiApp(
   });
 
   app.post('/api/providers/chat', async (req, res) => {
-    const providerId = typeof req.body?.providerId === 'string' ? req.body.providerId : '';
+    let providerId = typeof req.body?.providerId === 'string' ? req.body.providerId : '';
     const credentialScope = req.body?.credentialScope === 'subagent' ? 'subagent' : 'primary';
     const roleId = typeof req.body?.roleId === 'string' ? req.body.roleId : undefined;
     const chatProjectId =
@@ -5887,7 +5887,7 @@ export function createApiApp(
       ...roleProfileProviders,
     ];
     const matchedProvider = allKnownProviders.find((provider) => provider.id === providerId);
-    const isLlamaCppRequest =
+    let isLlamaCppRequest =
       matchedProvider?.kind === 'llama-cpp' ||
       providerId === 'prov-llama-cpp' ||
       providerId === 'sub-prov-llama-cpp';
@@ -6111,12 +6111,28 @@ export function createApiApp(
       const attemptedModels = new Set([model]);
       while (true) {
         armTimeout('Провайдер не ответил за установленное время', systemConfig.providerRequestTimeoutMs, systemConfig.unlimited.providerRequestTimeoutMs);
-        response = await fetch(`${activeBaseUrl}/chat/completions`, {
-          method: 'POST',
-          headers: activeHeaders,
-          body: JSON.stringify({ model: activeModel, messages, temperature, stream }),
-          signal: requestSignal,
-        });
+        try {
+          response = await fetch(`${activeBaseUrl}/chat/completions`, {
+            method: 'POST',
+            headers: activeHeaders,
+            body: JSON.stringify({ model: activeModel, messages, temperature, stream }),
+            signal: requestSignal,
+          });
+        } catch (error) {
+          const networkFailure = error instanceof TypeError || /fetch failed|ECONNRESET|ECONNREFUSED|ETIMEDOUT|EHOSTUNREACH|socket hang up|network/i.test(error instanceof Error ? error.message : String(error));
+          const nextRoute = fallbackRoutes[fallbackRouteIndex++];
+          if (networkFailure && nextRoute && !requestSignal.aborted) {
+            providerId = nextRoute.providerId;
+            activeProviderId = nextRoute.providerId;
+            activeBaseUrl = nextRoute.baseUrl;
+            activeApiKey = nextRoute.apiKey;
+            activeModel = nextRoute.model;
+            isLlamaCppRequest = nextRoute.providerKind === 'llama-cpp';
+            activeHeaders = buildProviderHeaders(activeApiKey);
+            continue;
+          }
+          throw error;
+        }
         if (response.ok || (response.status !== 429 && response.status < 500)) break;
 
         armTimeout('Провайдер не завершил тело ошибки за установленное время', systemConfig.providerRequestTimeoutMs, systemConfig.unlimited.providerRequestTimeoutMs);
@@ -6161,7 +6177,9 @@ export function createApiApp(
         if (!nextModel || (!systemConfig.unlimited.modelFallbackAttempts && attemptedModels.size >= systemConfig.modelFallbackAttempts)) {
           const nextRoute = fallbackRoutes[fallbackRouteIndex++];
           if (!nextRoute) break;
+          providerId = nextRoute.providerId;
           activeProviderId = nextRoute.providerId;
+          isLlamaCppRequest = nextRoute.providerKind === 'llama-cpp';
           activeBaseUrl = nextRoute.baseUrl;
           activeApiKey = nextRoute.apiKey;
           activeModel = nextRoute.model;
