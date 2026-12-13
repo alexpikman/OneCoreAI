@@ -6634,6 +6634,7 @@ export function createApiApp(
           diagnostic,
           details: { errorId: diagnostic.errorId, httpStatus: response.status, providerId, model: activeModel, role: chatAgentName },
           trace: {
+            providerId,
             modelId: activeModel,
             statusCode: response.status,
             stepKind: 'error',
@@ -6838,6 +6839,7 @@ export function createApiApp(
           durationMs,
           details: { providerId, model: activeModel, stream: true, ttftMs, promptTokens, completionTokens },
           trace: {
+            providerId,
             modelId: activeModel,
             ttftMs,
             promptTokens,
@@ -6936,6 +6938,7 @@ export function createApiApp(
         durationMs,
         details: { providerId, model: json.model ?? activeModel, stream: false, promptTokens: promptTok, completionTokens: completionTok },
         trace: {
+          providerId,
           modelId: json.model ?? activeModel,
           promptTokens: promptTok,
           completionTokens: completionTok,
@@ -6984,6 +6987,8 @@ export function createApiApp(
         ...(diagnostic ? { diagnostic } : {}),
         details: { ...(diagnostic ? { errorId: diagnostic.errorId } : {}), providerId, model, durationMs, role: chatAgentName },
         trace: {
+          providerId,
+          modelId: activeModel,
           stepKind: 'error',
           outputSummary: errorMessage.slice(0, 200),
         },
