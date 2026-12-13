@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import Ajv2020, { type ValidateFunction } from 'ajv/dist/2020.js';
 import { computeCanonicalHash, scrubTraceSecrets, scrubTraceString } from './decisionTrace';
-import { getSkillRegistryEntry, matchSkillsForTask, type SkillRegistryEntry } from './skillRegistry';
+import { matchSkillsForTask, type SkillRegistryEntry } from './skillRegistry';
 
 export interface ContextPackageInstructionRef {
   id: string;
