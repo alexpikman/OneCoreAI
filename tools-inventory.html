@@ -1,0 +1,119 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Инструменты OneCoreAI — инвентаризация по группам</title>
+<style>
+  :root{
+    --bg:#0f1115; --panel:#171a21; --panel2:#1c2029; --line:#2a2f3d;
+    --text:#e8eaf0; --muted:#9aa3b5; --accent:#7c9cff; --accent2:#4ade80;
+    --warn:#fbbf24; --danger:#f87171; --violet:#c084fc;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--text);font-family:Segoe UI,system-ui,-apple-system,Arial,sans-serif;line-height:1.55}
+  header{background:linear-gradient(135deg,#171a21,#1e2433);border-bottom:1px solid var(--line);padding:36px 24px 28px}
+  .wrap{max-width:1180px;margin:0 auto;padding:0 20px}
+  h1{margin:0 0 8px;font-size:30px;line-height:1.2}
+  .subtitle{color:var(--muted);max-width:860px;margin:0}
+  .meta{display:flex;flex-wrap:wrap;gap:8px;margin-top:16px}
+  .badge{display:inline-block;padding:4px 10px;border:1px solid var(--line);border-radius:999px;background:#12151c;color:var(--muted);font-size:12.5px}
+  .badge b{color:var(--text);font-weight:600}
+  nav.toc{position:sticky;top:0;z-index:10;background:rgba(15,17,21,.96);border-bottom:1px solid var(--line);backdrop-filter:blur(6px)}
+  nav.toc .wrap{display:flex;flex-wrap:wrap;gap:6px;padding-top:10px;padding-bottom:10px}
+  nav.toc a{color:var(--muted);text-decoration:none;font-size:13px;padding:6px 10px;border-radius:8px;border:1px solid transparent}
+  nav.toc a:hover{color:var(--text);border-color:var(--line);background:var(--panel)}
+  main{padding:28px 0 56px}
+  section{background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:22px;margin:0 0 22px}
+  h2{margin:0 0 6px;font-size:22px}
+  h2 .num{color:var(--accent);font-size:14px;vertical-align:middle;margin-right:8px}
+  .desc{color:var(--muted);margin:0 0 16px;max-width:920px}
+  .table-wrap{overflow-x:auto;border:1px solid var(--line);border-radius:12px}
+  table{border-collapse:collapse;width:100%;min-width:760px;background:var(--panel2)}
+  th,td{padding:10px 12px;text-align:left;vertical-align:top;border-bottom:1px solid var(--line);font-size:13.5px}
+  th{background:#12151c;color:#cbd5e1;font-weight:600;white-space:nowrap}
+  tr:last-child td{border-bottom:none}
+  code{font-family:Consolas,"Cascadia Mono",monospace;background:#0d1017;border:1px solid var(--line);border-radius:6px;padding:1px 6px;font-size:12.5px;color:#dbeafe;white-space:nowrap}
+  .tag{display:inline-block;font-size:11.5px;padding:2px 8px;border-radius:999px;border:1px solid var(--line);background:#12151c;color:var(--muted);white-space:nowrap}
+  .tag.ok{color:var(--accent2);border-color:#14532d}
+  .tag.warn{color:var(--warn);border-color:#713f12}
+  .tag.violet{color:var(--violet);border-color:#581c87}
+  .note{background:#12151c;border:1px solid var(--line);border-left:3px solid var(--accent);border-radius:10px;padding:12px 14px;color:var(--muted);font-size:13.5px;margin-top:14px}
+  .note.warn{border-left-color:var(--warn)}
+  .note b{color:var(--text)}
+  ul.tight{margin:8px 0 0;padding-left:20px;color:var(--muted)}
+  ul.tight li{margin:4px 0}
+  .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:12px}
+  .card{background:var(--panel2);border:1px solid var(--line);border-radius:12px;padding:14px}
+  .card h3{margin:0 0 8px;font-size:15px}
+  .card p{margin:0;color:var(--muted);font-size:13.5px}
+  .missing{counter-reset:item}
+  .missing li{margin:10px 0;color:var(--muted)}
+  .missing li b{color:var(--text)}
+  footer{color:var(--muted);font-size:13px;border-top:1px solid var(--line);padding:22px 0 34px}
+  @media(max-width:640px){h1{font-size:24px}section{padding:16px}}
+</style>
+</head>
+<body>
+<header>
+  <div class="wrap">
+    <h1>Инструменты OneCoreAI — инвентаризация по группам</h1>
+    <p class="subtitle">Все инструменты проекта, распределённые по группам на основе фактических определений в коде: реестр <code>toolsRegistry.ts</code>, оркестратор <code>agentOrchestrator.ts</code>, модульная система, Tauri-команды и HTTP-слой. Отдельным разделом указаны инструменты, которых системе может не хватать.</p>
+    <div class="meta">
+      <span class="badge">Проект: <b>OneCoreAI</b></span>
+      <span class="badge">Категорий реестра: <b>5</b></span>
+      <span class="badge">Базовых инструментов: <b>19</b> + динамические модульные</span>
+      <span class="badge">Tauri-команд: <b>4</b></span>
+      <span class="badge">PROFI-инструментов: <b>5</b></span>
+    </div>
+  </div>
+</header>
+
+<nav class="toc">
+  <div class="wrap">
+    <a href="#filesystem">Файловый доступ</a>
+    <a href="#mutation">Мутации</a>
+    <a href="#execution">Выполнение</a>
+    <a href="#knowledge">Знания и оркестрация</a>
+    <a href="#web">Веб и внешние</a>
+    <a href="#modules">Модульные</a>
+    <a href="#profi">PROFI</a>
+    <a href="#tauri">Tauri</a>
+    <a href="#http">HTTP-операции</a>
+    <a href="#permissions">Права</a>
+    <a href="#missing">Чего не хватает</a>
+  </div>
+</nav>
+
+<main>
+<div class="wrap">
+
+<section id="filesystem">
+  <h2><span class="num">01</span>Файловый доступ — <code>filesystem</code></h2>
+  <p class="desc">Чтение структуры проекта и содержимого файлов. Доступно в PLAN и ACT при наличии права <code>read_file</code>.</p>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Инструмент</th><th>Где определён</th><th>Где исполняется</th><th>Доступ</th></tr></thead>
+    <tbody>
+      <tr><td><code>list_project_files</code></td><td><code>toolsRegistry.ts</code>, <code>agentOrchestrator.ts: buildTools</code></td><td><code>server/projectAgent.ts: listProjectFiles()</code></td><td><span class="tag ok">PLAN / ACT</span> гейт <code>read_file</code></td></tr>
+      <tr><td><code>read_project_file</code></td><td>реестр + <code>buildTools</code></td><td><code>readProjectFile()</code>, фрагменты — <code>contextBuilder.ts</code></td><td><span class="tag ok">PLAN / ACT</span> гейт <code>read_file</code></td></tr>
+      <tr><td><code>open_project_file</code></td><td>реестр + <code>buildTools</code></td><td><code>executeTool("open_project_file")</code> → <code>openedFiles[]</code> → редактор UI</td><td><span class="tag">ACT / EXPERT / PROFI</span></td></tr>
+      <tr><td><code>search_project_code</code></td><td>реестр + <code>buildTools</code></td><td><code>searchProjectCode()</code></td><td>требует <code>search_code</code> + <code>read_file</code></td></tr>
+    </tbody>
+  </table></div>
+</section>
+
+<section id="mutation">
+  <h2><span class="num">02</span>Мутации файлов — <code>mutation</code></h2>
+  <p class="desc">Создание, точечная правка, откат и удаление файлов проекта. Запись — только в ACT, с Verification Gate и checkpoint для отката.</p>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Инструмент</th><th>Где определён</th><th>Где исполняется</th><th>Доступ</th></tr></thead>
+    <tbody>
+      <tr><td><code>write_project_file</code></td><td>реестр + <code>buildTools</code></td><td><code>writeProjectFile()</code> + Verification Gate + <code>/undo</code> checkpoint</td><td><span class="tag ok">только ACT</span> гейт <code>write_file</code></td></tr>
+      <tr><td><code>edit_project_file</code></td><td><b>только</b> <code>agentOrchestrator.ts</code> (<code>buildTools</code>, <code>executeTool</code>)</td><td>точечная замена <code>oldText → newText</code>, проверка SHA-256</td><td>ACT; <span class="tag warn">в реестре отдельной записи нет</span></td></tr>
+      <tr><td><code>undo_project_action</code></td><td>реестр</td><td><code>undoLastProjectAction()</code>, <code>POST /api/projects/:id/undo</code></td><td>подтверждение <code>project.undo</code></td></tr>
+      <tr><td><code>delete_project_file</code></td><td>реестр + <code>buildTools</code></td><td><code>godModeGuard.evaluateCriticalActionRisk()</code> → удаление</td><td>GOD / EXPERT — пауза подтверждения, PROFI — без паузы</td></tr>
+      <tr><td><code>project_memory</code></td><td>реестр</td><td><code>recordProjectMemory()</code>, <code>/api/projects/:id/models/memory</code></td><td>запись — при <code>write_file</code></td></tr>
+    </tbody>
+  </table></div>
+  <div class="note warn"><b>Расхождение каталога и рантайма:</b> <code>edit_project_file</code> реально вызывается через оркестратор, но в <code>toolsRegistry.ts</code> его нет — страница реестра инструментов его не покажет. Это пробел каталога, а не исполнения.</div>
+</section>
