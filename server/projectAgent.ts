@@ -1138,12 +1138,14 @@ export async function executeProjectTask(input: {
   toolExecutionTimeoutMs?: number;
   toolExecutionTimeoutUnlimited?: boolean;
   provider?: {
+    providerId?: string;
     baseUrl: string;
     apiKey?: string;
     model: string;
     temperature?: number;
     systemPrompt?: string;
   };
+  providerFallbacks?: Array<{ providerId: string; baseUrl: string; apiKey: string; model: string; temperature?: number }>;
 }): Promise<{
   replyText: string;
   readFiles: string[];
@@ -1315,33 +1317,70 @@ export async function executeProjectTask(input: {
         operationKind: 'model',
         stepKind: 'model-round',
         round: 1,
-        modelId: input.provider.model,
+        modelId: activeProvider.model,
       },
     });
     try {
-      const headers: Record<string, string> = {
-        'Content-Type': 'application/json',
-        Accept: 'application/json',
-      };
-      if (input.provider.apiKey?.trim()) {
-        headers.Authorization = `Bearer ${input.provider.apiKey.trim()}`;
+      const providerCandidates = [
+        {
+          providerId: input.provider.providerId ?? '',
+          baseUrl: base,
+          apiKey: input.provider.apiKey ?? '',
+          model: activeProvider.model,
+          temperature: input.provider.temperature,
+        },
+        ...(input.providerFallbacks ?? []),
+      ];
+      let activeProvider = providerCandidates[0];
+      let resp: Response | null = null;
+      for (let candidateIndex = 0; candidateIndex < providerCandidates.length; candidateIndex += 1) {
+        const candidate = providerCandidates[candidateIndex];
+        const headers: Record<string, string> = { 'Content-Type': 'application/json', Accept: 'application/json' };
+        if (candidate.apiKey.trim()) headers.Authorization = `Bearer ${candidate.apiKey.trim()}`;
+        try {
+          resp = await fetch(`${candidate.baseUrl.replace(/\/+$/, '')}/chat/completions`, {
+            method: 'POST',
+            headers,
+            body: JSON.stringify({
+              model: candidate.model,
+              temperature: candidate.temperature ?? 0.2,
+              messages: [
+                { role: 'system', content: sys },
+                { role: 'user', content: prompt },
+              ],
+              stream: false,
+            }),
+            signal: requestSignal,
+          });
+        } catch (error) {
+          const networkFailure = error instanceof TypeError || /fetch failed|ECONNRESET|ECONNREFUSED|ETIMEDOUT|EHOSTUNREACH|socket hang up|network/i.test(error instanceof Error ? error.message : String(error));
+          if (networkFailure && candidateIndex < providerCandidates.length - 1 && !requestSignal.aborted) {
+            recordAgentEvent({
+              category: 'model',
+              level: 'warning',
+              status: 'info',
+              title: `Сетевой сбой. Переключение на ${providerCandidates[candidateIndex + 1].providerId}`,
+              summary: `Не удалось подключиться к ${candidate.providerId || 'исходному провайдеру'}; запрос повторяется на резервном маршруте.`,
+              source: 'project-agent',
+              projectId: project.id,
+            });
+            continue;
+          }
+          throw error;
+        }
+        activeProvider = candidate;
+        if (resp.ok || (resp.status !== 429 && resp.status < 500) || candidateIndex === providerCandidates.length - 1) break;
+        recordAgentEvent({
+          category: 'model',
+          level: 'warning',
+          status: 'info',
+          title: `HTTP ${resp.status}. Переключение на ${providerCandidates[candidateIndex + 1].providerId}`,
+          summary: `Провайдер ${candidate.providerId || 'исходный'} вернул временную ошибку; выбран резервный маршрут.`,
+          source: 'project-agent',
+          projectId: project.id,
+        });
       }
-
-      const resp = await fetch(`${base}/chat/completions`, {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({
-          model: input.provider.model,
-          temperature: input.provider.temperature ?? 0.2,
-          messages: [
-            { role: 'system', content: sys },
-            { role: 'user', content: prompt },
-          ],
-          stream: false,
-        }),
-        signal: requestSignal,
-      });
-
+      if (!resp) throw new Error('Не удалось получить ответ ни от одного провайдера.');
       const llmDurationMs = Math.max(0, Date.now() - llmStartedAt);
       if (resp.ok) {
         const json = (await resp.json()) as {
@@ -1354,7 +1393,7 @@ export async function executeProjectTask(input: {
           category: 'model',
           level: 'info',
           status: 'completed',
-          title: `Запрос модели проекта (${input.provider.model})`,
+          title: `Запрос модели проекта (${activeProvider.model})`,
           summary: `HTTP ${resp.status} · ответ ${rawContent.length} симв.`,
           source: 'project-agent',
           projectId: project.id,
@@ -1363,11 +1402,11 @@ export async function executeProjectTask(input: {
             stageId: 'project-llm-request',
             stageLabel: 'Запрос модели проекта',
             actorType: 'model',
-            actorId: input.provider.model,
+            actorId: activeProvider.model,
             operationKind: 'model',
             stepKind: 'model-round',
             round: 1,
-            modelId: input.provider.model,
+            modelId: activeProvider.model,
             promptTokens: typeof json.usage?.prompt_tokens === 'number' ? json.usage.prompt_tokens : null,
             completionTokens: typeof json.usage?.completion_tokens === 'number' ? json.usage.completion_tokens : null,
             totalTokens: typeof json.usage?.total_tokens === 'number' ? json.usage.total_tokens : null,
@@ -1485,7 +1524,7 @@ export async function executeProjectTask(input: {
           category: 'model',
           level: 'warning',
           status: 'failed',
-          title: `Запрос модели проекта (${input.provider.model})`,
+          title: `Запрос модели проекта (${activeProvider.model})`,
           summary: `HTTP ${resp.status}`,
           source: 'project-agent',
           projectId: project.id,
