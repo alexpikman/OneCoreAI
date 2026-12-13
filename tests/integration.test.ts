@@ -56,7 +56,7 @@ import { createApiApp } from '../server/app';
 import { classifyDiagnosticError, createDiagnosticError } from '../server/errorDiagnostics';
 import { execSystemCommandDirect } from '../server/agentOrchestrator';
 import { restrictAgentRouteForMode } from '../src/utils/agentRouter';
-import { filterEnabledTeamTasks, getEnabledTeamSpecialistRoleKeys, normalizeTeamRoleKey, orderPlannedSubtasksByDependencies, runTeamExecution } from '../server/orchestration/teamOrchestrator';
+import { buildExplicitDependencyContext, filterEnabledTeamTasks, getEnabledTeamSpecialistRoleKeys, isCapabilityAvailableAtAuthority, matchRoleDocumentTriggers, normalizeTeamRoleKey, orderPlannedSubtasksByDependencies, runTeamExecution, selectTeamRoleCandidate } from '../server/orchestration/teamOrchestrator';
 import { getEffectiveRoleContracts } from '../server/orchestration/roleContracts';
 import { readAgentToolPolicy, resolveAgentToolPolicyPath, resolveToolAccessInMode } from '../server/agentToolPolicyManager';
 import { buildAgentToolsRegistry } from '../server/orchestration/toolsRegistry';
@@ -4374,6 +4374,106 @@ test('Plan mode cannot expose or execute subagent and team delegation tools', ()
   assert.ok(source.includes("if (mode !== 'act') {"));
   assert.ok(source.includes('Создание субагентов доступно только в режиме ACT.'));
   assert.ok(source.includes('Делегирование задач субагентам доступно только в режиме ACT.'));
+});
+
+test('Role document triggers resolve overlapping specialist assignments deterministically', () => {
+  const coderMatch = matchRoleDocumentTriggers('Implement a bounded code change', [
+    'implementation_task',
+    'bounded_code_change',
+  ]);
+  const developerMatch = matchRoleDocumentTriggers('Implement a bounded code change', [
+    'implementation_task',
+    'bug_fix',
+  ]);
+  assert.ok(coderMatch.score > developerMatch.score);
+  assert.deepEqual(coderMatch.matchedTriggers, ['implementation_task', 'bounded_code_change']);
+
+  const bugFixCoder = matchRoleDocumentTriggers('Fix a bug in the implementation', [
+    'implementation_task',
+    'bounded_code_change',
+  ]);
+  const bugFixDeveloper = matchRoleDocumentTriggers('Fix a bug in the implementation', [
+    'implementation_task',
+    'bug_fix',
+  ]);
+  assert.ok(bugFixDeveloper.score > bugFixCoder.score);
+
+  const tied = [
+    { roleKey: 'coder', score: 10, matchedTriggers: ['implementation_task'], matchedSkillIds: [], selectionReason: 'coder' },
+    { roleKey: 'developer', score: 10, matchedTriggers: ['implementation_task'], matchedSkillIds: [], selectionReason: 'developer' },
+  ];
+  assert.equal(selectTeamRoleCandidate(tied, 'developer')?.roleKey, 'developer');
+  assert.equal(selectTeamRoleCandidate(tied)?.roleKey, 'coder');
+});
+
+test('Team specialist capabilities obey authority-tier tool policy', () => {
+  const rootDir = fs.mkdtempSync(path.join(os.tmpdir(), 'onecore-team-authority-'));
+  const policyDir = path.join(rootDir, 'config');
+  fs.mkdirSync(policyDir, { recursive: true });
+  fs.writeFileSync(path.join(policyDir, 'agent-tool-policy.json'), JSON.stringify({
+    version: 1,
+    updatedAt: new Date().toISOString(),
+    toolOverrides: {
+      write_project_file: { lite: 'deny', standard: 'allow', profi: 'allow' },
+    },
+    roleOverrides: {},
+  }), 'utf-8');
+
+  try {
+    assert.equal(isCapabilityAvailableAtAuthority('write_file_proposal', 'standard', rootDir), false);
+    assert.equal(isCapabilityAvailableAtAuthority('write_file_proposal', 'god', rootDir), true);
+    assert.equal(isCapabilityAvailableAtAuthority('write_file_proposal', 'profi', rootDir), true);
+  } finally {
+    fs.rmSync(rootDir, { recursive: true, force: true });
+  }
+});
+
+test('Dependent Workers receive only explicit validated dependency findings', () => {
+  const makeTask = (taskId: string, status: string, validationOk: boolean, statement: string) => ({
+    cycle: 1,
+    taskId,
+    operationId: taskId,
+    roleId: 'analyst',
+    roleTitle: 'Аналитик',
+    knowledgeDocId: 'role.analyst',
+    knowledgeVersion: '1.0.0',
+    modelTier: 'standard',
+    providerId: 'test',
+    modelName: 'test',
+    usedLiveLlm: true,
+    handoff: {} as never,
+    result: {
+      schemaVersion: 1,
+      taskId,
+      operationId: taskId,
+      status,
+      summary: taskId,
+      findings: [{ severity: 'info', statement, evidence: [], impact: '', recommendation: '' }],
+      filesInspected: [],
+      checks: [],
+      unresolvedQuestions: ['question-' + taskId],
+      limitations: [],
+    },
+    validationOk,
+    validationErrors: [],
+    durationMs: 1,
+  } as unknown as Parameters<typeof buildExplicitDependencyContext>[0][number]);
+
+  const context = buildExplicitDependencyContext([
+    makeTask('verified-dependency', 'completed', true, 'verified finding'),
+    makeTask('failed-dependency', 'failed', true, 'failed finding'),
+    makeTask('unrelated-sibling', 'completed', true, 'sibling finding'),
+  ], {
+    taskId: 'consumer',
+    cycle: 1,
+    dependsOn: ['verified-dependency', 'failed-dependency'],
+  });
+
+  assert.deepEqual(context.findings, ['[analyst] verified finding']);
+  assert.ok(context.completedSteps.some((step) => step.includes('failed-dependency (analyst): failed')));
+  assert.ok(context.unresolvedQuestions.includes('[failed-dependency · failed] question-failed-dependency'));
+  assert.ok(!context.findings.some((finding) => finding.includes('sibling')));
+  assert.ok(!context.unresolvedQuestions.some((question) => question.includes('unrelated-sibling')));
 });
 
 test('Team workers receive isolated task packages without the shared parent starter context', () => {
