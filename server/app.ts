@@ -6048,6 +6048,7 @@ export function createApiApp(
     const messages = Array.isArray(req.body?.messages) ? req.body.messages : [];
     const temperature = typeof req.body?.temperature === 'number' ? req.body.temperature : 0.2;
     const stream = req.body?.stream === true;
+    const effectiveContextLimit = settingsManifest?.settings.inferenceSettings?.contextSize ?? 16384;
 
     if (!rawBaseUrl || !model || messages.length === 0) {
       res.status(400).json({ ok: false, error: 'Не заданы baseUrl, model или messages' });
@@ -6196,7 +6197,7 @@ export function createApiApp(
         effectiveConfig: {
           executionPath: 'provider-chat',
           temperature,
-          contextLimit: configuredCtx,
+          contextLimit: effectiveContextLimit,
           stream,
           requestTimeoutMs: systemConfig.unlimited.providerRequestTimeoutMs ? null : systemConfig.providerRequestTimeoutMs,
           streamIdleTimeoutMs: systemConfig.unlimited.providerStreamIdleTimeoutMs ? null : systemConfig.providerStreamIdleTimeoutMs,
