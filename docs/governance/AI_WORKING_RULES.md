@@ -1,5 +1,7 @@
 # AI Working Rules
 
+[Русский перевод](AI_WORKING_RULES.ru.md)
+
 ## Repository workflow
 - Work directly on the `main` branch.
 - Do not create feature/fix branches, pull requests, or alternate release branches unless the project owner explicitly requests them.
