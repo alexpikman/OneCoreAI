@@ -36,8 +36,18 @@ interface PageContextHeaderContextValue {
   clearHeader: (owner: string) => void;
 }
 
+interface PageContextHeaderRegistrationContextValue {
+  registerHeader: (owner: string, header: PageContextHeaderData) => void;
+  clearHeader: (owner: string) => void;
+}
+
 const PageContextHeaderContext = createContext<PageContextHeaderContextValue>({
   header: null,
+  registerHeader: () => undefined,
+  clearHeader: () => undefined,
+});
+
+const PageContextHeaderRegistrationContext = createContext<PageContextHeaderRegistrationContextValue>({
   registerHeader: () => undefined,
   clearHeader: () => undefined,
 });
@@ -49,12 +59,31 @@ export function PageContextHeaderProvider({ children }: { children: ReactNode })
   } | null>(null);
 
   const registerHeader = useCallback((owner: string, data: PageContextHeaderData) => {
-    setRegisteredHeader({ owner, data });
+    setRegisteredHeader((current) => {
+      if (
+        current &&
+        current.owner === owner &&
+        current.data.actions === data.actions &&
+        current.data.status === data.status &&
+        current.data.content === data.content
+      ) {
+        return current;
+      }
+      return { owner, data };
+    });
   }, []);
 
   const clearHeader = useCallback((owner: string) => {
     setRegisteredHeader((current) => current?.owner === owner ? null : current);
   }, []);
+
+  const registrationValue = useMemo(
+    () => ({
+      registerHeader,
+      clearHeader,
+    }),
+    [registerHeader, clearHeader],
+  );
 
   const value = useMemo(
     () => ({
@@ -66,14 +95,20 @@ export function PageContextHeaderProvider({ children }: { children: ReactNode })
   );
 
   return (
-    <PageContextHeaderContext.Provider value={value}>
-      {children}
-    </PageContextHeaderContext.Provider>
+    <PageContextHeaderRegistrationContext.Provider value={registrationValue}>
+      <PageContextHeaderContext.Provider value={value}>
+        {children}
+      </PageContextHeaderContext.Provider>
+    </PageContextHeaderRegistrationContext.Provider>
   );
 }
 
 export function usePageContextHeader() {
   return useContext(PageContextHeaderContext);
+}
+
+export function usePageContextHeaderRegistration() {
+  return useContext(PageContextHeaderRegistrationContext);
 }
 
 export const PageContextHeaderControls: React.FC<{ header: PageContextHeaderData | null }> = ({ header }) => {

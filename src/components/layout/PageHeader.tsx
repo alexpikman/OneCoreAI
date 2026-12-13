@@ -7,9 +7,21 @@ import { PAGE_CONTAINER_CLASS } from './pageLayout';
 import { useDesignerNavigationGroups } from './DesignerNavigationContext';
 import { PageSubNavigation } from './PageSubNavigation';
 import { NavTablerIcon } from './NavTablerIcon';
-import { PageContextHeaderControls, usePageContextHeader, type PageContextAction } from './PageContextSidebar';
+import {
+  PageContextHeaderControls,
+  usePageContextHeader,
+  usePageContextHeaderRegistration,
+  type PageContextAction,
+} from './PageContextSidebar';
 
 export type PageHeaderAction = PageContextAction;
+
+const EMPTY_ACTIONS: PageHeaderAction[] = [];
+
+const MobilePageContextControls: React.FC = () => {
+  const { header: pageContextHeader } = usePageContextHeader();
+  return <PageContextHeaderControls header={pageContextHeader} />;
+};
 
 interface PageHeaderProps {
   children: React.ReactNode;
@@ -56,7 +68,7 @@ function replaceHeaderHeading(
  */
 export const PageHeader: React.FC<PageHeaderProps> = ({
   children,
-  actions = [],
+  actions = EMPTY_ACTIONS,
   status,
   showSave = true,
   showSubNavigation = true,
@@ -111,7 +123,7 @@ export const PageHeader: React.FC<PageHeaderProps> = ({
     : children;
   const pageSurface = getUiTokens(uiStyle).pageSurface;
   const headerId = useId();
-  const { header: pageContextHeader, registerHeader, clearHeader } = usePageContextHeader();
+  const { registerHeader, clearHeader } = usePageContextHeaderRegistration();
   const headerActions = useMemo<PageHeaderAction[]>(() => [
     ...(showSave
       ? [{
@@ -146,7 +158,7 @@ export const PageHeader: React.FC<PageHeaderProps> = ({
         {showSubNavigation && <PageSubNavigation />}
       </header>
       <div className={`${PAGE_CONTAINER_CLASS} lg:hidden`}>
-        <PageContextHeaderControls header={pageContextHeader} />
+        <MobilePageContextControls />
       </div>
     </>
   );
