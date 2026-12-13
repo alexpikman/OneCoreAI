@@ -84,10 +84,15 @@ interface PerformanceAnalytics {
     cancelled: number;
     successRate: number | null;
     averageLatencyMs: number | null;
+    latencySamples: number;
     averageTtftMs: number | null;
+    ttftSamples: number;
     averageTokensPerSecond: number | null;
+    throughputSamples: number;
     promptTokens: number | null;
+    promptTokenSamples: number;
     completionTokens: number | null;
+    completionTokenSamples: number;
     qualityScore: number | null;
     qualityChecks: number;
   }>;
@@ -99,6 +104,7 @@ interface PerformanceAnalytics {
     cancelled: number;
     successRate: number | null;
     averageDurationMs: number | null;
+    durationSamples: number;
   }>;
   gateway: {
     requests: number;
@@ -112,8 +118,11 @@ interface PerformanceAnalytics {
       failed: number;
       successRate: number;
       averageLatencyMs: number | null;
+      latencySamples: number;
       promptTokens: number | null;
+      promptTokenSamples: number;
       completionTokens: number | null;
+      completionTokenSamples: number;
     }>;
   };
   hardware: {
@@ -1055,9 +1064,9 @@ export const OperationsLogPage: FC<{ initialView?: OperationsLogViewId }> = ({ i
                                 <tr key={`${item.providerId}:${item.modelId}`} className="border-t border-zinc-100 dark:border-zinc-800">
                                   <td className="p-2"><div className="font-medium text-zinc-800 dark:text-zinc-200">{item.modelId}</div><div className="text-[10px] text-zinc-500">{item.providerId}</div></td>
                                   <td className="p-2 tabular-nums">{item.requests}</td>
-                                  <td className="p-2 tabular-nums">{formatDuration(item.averageLatencyMs) ?? 'Нет данных'}</td>
-                                  <td className="p-2 tabular-nums">{formatDuration(item.averageTtftMs) ?? 'Нет данных'}</td>
-                                  <td className="p-2 tabular-nums">{item.averageTokensPerSecond ?? 'Нет данных'}</td>
+                                  <td className="p-2 tabular-nums">{formatDuration(item.averageLatencyMs) ?? 'Нет данных'} <span className="text-[10px] text-zinc-500">({item.latencySamples})</span></td>
+                                  <td className="p-2 tabular-nums">{formatDuration(item.averageTtftMs) ?? 'Нет данных'} <span className="text-[10px] text-zinc-500">({item.ttftSamples})</span></td>
+                                  <td className="p-2 tabular-nums">{item.averageTokensPerSecond ?? 'Нет данных'} <span className="text-[10px] text-zinc-500">({item.throughputSamples})</span></td>
                                 </tr>
                               ))}
                             </tbody>
@@ -1119,7 +1128,7 @@ export const OperationsLogPage: FC<{ initialView?: OperationsLogViewId }> = ({ i
                           <tbody>
                             {[...analytics.tasks].sort((a, b) => (a.averageDurationMs ?? Infinity) - (b.averageDurationMs ?? Infinity)).map((item) => (
                               <tr key={item.agentId} className="border-t border-zinc-100 dark:border-zinc-800">
-                                <td className="p-2 font-medium text-zinc-800 dark:text-zinc-200">{item.agentId}</td><td className="p-2 tabular-nums">{item.tasks}</td><td className="p-2 tabular-nums">{item.completed}</td><td className="p-2 tabular-nums">{item.failed}</td><td className="p-2 tabular-nums">{item.successRate === null ? 'Нет данных' : `${item.successRate}%`}</td><td className="p-2 tabular-nums">{formatDuration(item.averageDurationMs) ?? 'Нет данных'}</td>
+                                <td className="p-2 font-medium text-zinc-800 dark:text-zinc-200">{item.agentId}</td><td className="p-2 tabular-nums">{item.tasks}</td><td className="p-2 tabular-nums">{item.completed}</td><td className="p-2 tabular-nums">{item.failed}</td><td className="p-2 tabular-nums">{item.successRate === null ? 'Нет данных' : `${item.successRate}%`}</td><td className="p-2 tabular-nums">{formatDuration(item.averageDurationMs) ?? 'Нет данных'} <span className="text-[10px] text-zinc-500">({item.durationSamples})</span></td>
                               </tr>
                             ))}
                           </tbody>
@@ -1140,10 +1149,10 @@ export const OperationsLogPage: FC<{ initialView?: OperationsLogViewId }> = ({ i
                               <tr key={`${item.providerId}:${item.modelId}`} className="border-t border-zinc-100 dark:border-zinc-800">
                                 <td className="p-2"><div className="font-medium text-zinc-800 dark:text-zinc-200">{item.modelId}</div><div className="text-[10px] text-zinc-500">{item.providerId}</div></td>
                                 <td className="p-2 tabular-nums">{item.requests}</td>
-                                <td className="p-2 tabular-nums">{formatDuration(item.averageLatencyMs) ?? 'Нет данных'}</td>
+                                <td className="p-2 tabular-nums">{formatDuration(item.averageLatencyMs) ?? 'Нет данных'} <span className="text-[10px] text-zinc-500">({item.latencySamples})</span></td>
                                 <td className="p-2 tabular-nums">{item.successRate}%</td>
-                                <td className="p-2 tabular-nums">{item.promptTokens ?? 'Нет данных'}</td>
-                                <td className="p-2 tabular-nums">{item.completionTokens ?? 'Нет данных'}</td>
+                                <td className="p-2 tabular-nums">{item.promptTokens ?? 'Нет данных'} <span className="text-[10px] text-zinc-500">({item.promptTokenSamples})</span></td>
+                                <td className="p-2 tabular-nums">{item.completionTokens ?? 'Нет данных'} <span className="text-[10px] text-zinc-500">({item.completionTokenSamples})</span></td>
                               </tr>
                             ))}
                           </tbody>
