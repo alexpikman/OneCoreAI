@@ -60,7 +60,7 @@ export function buildLlamaCppArgs(options: LlamaCppLaunchOptions): string[] {
     '--model', options.modelPath,
     '--host', '127.0.0.1',
     '--port', String(options.port),
-    ...(options.gpuLayers === null ? [] : ['--n-gpu-layers', String(options.gpuLayers)]),
+    ...(options.gpuLayers === null ? ['--n-gpu-layers', 'auto'] : ['--n-gpu-layers', String(options.gpuLayers)]),
     '--ctx-size', String(options.contextSize),
   ];
 }
@@ -226,12 +226,8 @@ async function startInternal(signal: AbortSignal, autoStart = false): Promise<Ll
     const hardware = await detectHardware();
     const requiredRamGb = Math.max(selected.minRamGb, selected.sizeGb * 1.2 + 1.2);
     const reservedRamGb = 2;
-    if (launchGpuLayers === null && (!hardware.gpuDetected || hardware.freeVramGb < selected.minVramGb)) {
-      launchGpuLayers = 0;
-    } else if (launchGpuLayers !== null && launchGpuLayers > 0 &&
-      (!hardware.gpuDetected || hardware.freeVramGb < selected.minVramGb)) {
-      throw new Error(`Автозапуск llama.cpp отменён: свободной VRAM недостаточно для выбранной модели (нужно около ${selected.minVramGb} GB, доступно ${hardware.freeVramGb} GB).`);
-    }
+    // Let llama.cpp auto-fit layers to available VRAM. A model larger than VRAM
+    // can still run with partial GPU offload; forcing zero layers here disables CUDA.
     const availableContextRamGb = hardware.ram.freeGb - requiredRamGb - reservedRamGb;
     const maxContextSize = Math.floor(availableContextRamGb / 0.25) * 8192;
     if (maxContextSize < 2048) {

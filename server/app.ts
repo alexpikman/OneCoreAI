@@ -3860,8 +3860,16 @@ export function createApiApp(
       return;
     }
     try {
-      const hardware = await detectHardware();
-      const result = await downloadLlamaCppRuntime(hardware.gpus.some((gpu) => gpu.vendor === 'nvidia'));
+      const [hardware, manifest] = await Promise.all([detectHardware(), readAppSettings()]);
+      const gpuBackend = manifest?.settings.inferenceSettings?.gpuBackend ?? 'auto';
+      const hasNvidiaGpu = hardware.gpus.some((gpu) => gpu.vendor === 'nvidia');
+      if (gpuBackend === 'cuda' && !hasNvidiaGpu) {
+        throw new Error('Выбран backend CUDA, но NVIDIA GPU не обнаружена через nvidia-smi.');
+      }
+      if (gpuBackend === 'vulkan') {
+        throw new Error('Автоматический установщик OneCoreAI сейчас не поставляет Vulkan-сборку llama.cpp. CPU-сборка вместо неё не будет выбрана.');
+      }
+      const result = await downloadLlamaCppRuntime(gpuBackend === 'cuda' || (gpuBackend === 'auto' && hasNvidiaGpu));
       res.json({ ok: true, ...result });
     } catch (error) {
       res.status(400).json({ ok: false, error: error instanceof Error ? error.message : 'Не удалось скачать llama.cpp.' });

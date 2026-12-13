@@ -512,6 +512,21 @@ test('llama.cpp runtime builds an explicit loopback command and validates infere
       '--ctx-size', '8192',
     ],
   );
+  assert.deepEqual(
+    buildLlamaCppArgs({
+      modelPath: 'model.gguf',
+      port: 8080,
+      gpuLayers: null,
+      contextSize: 8192,
+    }),
+    [
+      '--model', 'model.gguf',
+      '--host', '127.0.0.1',
+      '--port', '8080',
+      '--n-gpu-layers', 'auto',
+      '--ctx-size', '8192',
+    ],
+  );
   assert.throws(
     () => buildLlamaCppArgs({ modelPath: 'model.gguf', port: 70000, gpuLayers: 0, contextSize: 4096 }),
     /порт/i,

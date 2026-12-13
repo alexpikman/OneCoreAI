@@ -164,6 +164,9 @@ async function selectRelease(preferCuda: boolean): Promise<SelectedRelease> {
     }
   }
 
+  if (preferCuda) {
+    throw new Error('Обнаружена NVIDIA GPU, но в доступных релизах не найден проверенный CUDA-архив llama.cpp. CPU-сборка вместо CUDA автоматически не выбирается.');
+  }
   if (cpuFallback) return cpuFallback;
   throw new Error('Не найден официальный Windows x64 архив llama.cpp с SHA256 digest. Автоматическая установка остановлена.');
 }
