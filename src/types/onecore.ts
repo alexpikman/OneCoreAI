@@ -1350,6 +1350,7 @@ export interface TeamTaskExecutionRecord {
     completionTokens: number | null;
     totalTokens: number | null;
     estimatedPromptTokens: number;
+    estimatedCompletionTokens?: number;
     contextPackageTokens: number;
   };
 }
@@ -1376,6 +1377,20 @@ export interface TeamExecutionResult {
     workerActualPromptTokens: number;
     workerEstimatedPromptTokens: number;
     workerCompletionTokens: number;
+    workerEstimatedCompletionTokens: number;
+    dispatcherPromptTokens: number;
+    dispatcherCompletionTokens: number;
+    dispatcherEstimatedPromptTokens: number;
+    dispatcherEstimatedCompletionTokens: number;
+    dispatcherRequests: number;
+    dispatcherActualUsageRequests: number;
+    teamActualPromptTokens: number;
+    teamActualCompletionTokens: number;
+    teamActualTotalTokens: number;
+    teamActualUsageComplete: boolean;
+    teamEstimatedPromptTokens: number;
+    teamEstimatedCompletionTokens: number;
+    teamEstimatedTotalTokens: number;
     singleAgentContextBaselineTokens: number;
     multiAgentMainContextTokens: number;
     estimatedTokensSavedInMainContext: number;
