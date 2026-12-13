@@ -157,17 +157,52 @@ export const ProvidersPage: React.FC = () => {
                   <span className="shrink-0 text-[10px] text-zinc-500 dark:text-zinc-400">{orderedFallbackProviders.length} пров.</span>
                 </div>
                 {orderedFallbackProviders.length ? (
-                  <div className="flex flex-wrap gap-1.5">
+                  <div className="flex flex-col gap-2">
                     {orderedFallbackProviders.map((provider, index) => (
-                      <div key={provider.id} className="inline-flex items-center gap-1 rounded-lg border border-zinc-200 bg-white px-2 py-1 dark:border-zinc-700 dark:bg-zinc-900">
-                        <span className="text-[10px] tabular-nums text-zinc-400">{index + 1}.</span>
-                        <span className="max-w-[150px] truncate text-[10px] font-medium text-zinc-700 dark:text-zinc-200">{provider.name}</span>
-                        <button type="button" aria-label={'Поднять ' + provider.name} disabled={index === 0} onClick={() => void moveFallbackProvider(provider.id, -1)} className="rounded p-0.5 text-zinc-500 hover:bg-zinc-100 disabled:opacity-30 dark:hover:bg-zinc-800">
-                          <ArrowUp className="h-3 w-3" />
-                        </button>
-                        <button type="button" aria-label={'Опустить ' + provider.name} disabled={index === orderedFallbackProviders.length - 1} onClick={() => void moveFallbackProvider(provider.id, 1)} className="rounded p-0.5 text-zinc-500 hover:bg-zinc-100 disabled:opacity-30 dark:hover:bg-zinc-800">
-                          <ArrowDown className="h-3 w-3" />
-                        </button>
+                      <div key={provider.id} className="flex w-full items-start justify-between gap-3 rounded-lg border border-zinc-200 bg-white px-3 py-2 dark:border-zinc-700 dark:bg-zinc-900">
+                        <div className="flex min-w-0 items-start gap-2">
+                          <span className="pt-0.5 text-[10px] tabular-nums text-zinc-400">{index + 1}.</span>
+                          <div className="min-w-0">
+                            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                              <span className="text-xs font-medium text-zinc-700 dark:text-zinc-200">{provider.name}</span>
+                              <span className="text-[10px] text-zinc-500 dark:text-zinc-400">{provider.badgeText || provider.kind}</span>
+                              <span className={cn(
+                                'text-[10px]',
+                                provider.enabled === false || provider.status === 'error'
+                                  ? 'text-rose-600 dark:text-rose-400'
+                                  : provider.status === 'connected'
+                                    ? 'text-emerald-600 dark:text-emerald-400'
+                                    : 'text-zinc-500 dark:text-zinc-400',
+                              )}>
+                                {provider.enabled === false
+                                  ? 'Выключен'
+                                  : provider.status === 'connected'
+                                    ? 'Подключён'
+                                    : provider.status === 'checking'
+                                      ? 'Проверка…'
+                                      : provider.status === 'error'
+                                        ? 'Ошибка подключения'
+                                        : 'Статус не проверен'}
+                              </span>
+                            </div>
+                            <p className="mt-0.5 truncate text-[10px] text-zinc-500 dark:text-zinc-400">
+                              Модель: {provider.selectedModel || 'Не выбрана'}
+                            </p>
+                            {provider.lastCheckMessage && (
+                              <p className="mt-1 break-words text-[10px] text-zinc-500 dark:text-zinc-400">
+                                {provider.lastCheckMessage}
+                              </p>
+                            )}
+                          </div>
+                        </div>
+                        <div className="flex shrink-0 items-center gap-1">
+                          <button type="button" aria-label={'Поднять ' + provider.name} disabled={index === 0} onClick={() => void moveFallbackProvider(provider.id, -1)} className="rounded p-1 text-zinc-500 hover:bg-zinc-100 disabled:opacity-30 dark:hover:bg-zinc-800">
+                            <ArrowUp className="h-3.5 w-3.5" />
+                          </button>
+                          <button type="button" aria-label={'Опустить ' + provider.name} disabled={index === orderedFallbackProviders.length - 1} onClick={() => void moveFallbackProvider(provider.id, 1)} className="rounded p-1 text-zinc-500 hover:bg-zinc-100 disabled:opacity-30 dark:hover:bg-zinc-800">
+                            <ArrowDown className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
                       </div>
                     ))}
                   </div>
