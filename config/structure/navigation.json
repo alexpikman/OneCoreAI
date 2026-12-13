@@ -43,6 +43,7 @@
       "id": "providers-group",
       "label": "Провайдеры",
       "icon": "plug",
+      "visible": true,
       "items": [
         {
           "id": "provider-local",
@@ -61,9 +62,14 @@
           "label": "Голосовой сервер",
           "icon": "mic",
           "visible": true
+        },
+        {
+          "id": "fallback-settings",
+          "label": "FALLBACKS",
+          "icon": "shield",
+          "visible": true
         }
-      ],
-      "visible": true
+      ]
     },
     {
       "id": "models-group",
@@ -129,6 +135,12 @@
           "id": "memory",
           "label": "Память",
           "icon": "brain",
+          "visible": true
+        },
+        {
+          "id": "agent-tool-access",
+          "label": "Доступ инструментов",
+          "icon": "shield",
           "visible": true
         }
       ]
@@ -347,6 +359,12 @@
           "visible": true
         },
         {
+          "id": "error-registry",
+          "label": "Реестр ошибок",
+          "icon": "alert",
+          "visible": true
+        },
+        {
           "id": "project-history",
           "label": "История проекта",
           "icon": "history",
@@ -356,12 +374,6 @@
           "id": "tasks-history",
           "label": "История задач",
           "icon": "clipboard",
-          "visible": true
-        },
-        {
-          "id": "error-registry",
-          "label": "Реестр ошибок",
-          "icon": "alert",
           "visible": true
         },
         {

@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "updatedAt": "2026-12-13T06:36:12.477Z",
+  "updatedAt": "2026-12-13T08:43:30.747Z",
   "updatedBy": "tool-access-module",
   "toolOverrides": {
     "exec_project_command": {
@@ -19,6 +19,40 @@
         "read_knowledge"
       ],
       "readOnly": true
+    },
+    "architect": {
+      "allowedCapabilities": [
+        "read_file",
+        "search_code",
+        "list_files",
+        "read_knowledge",
+        "write_file_proposal",
+        "project_memory",
+        "manage_tasks",
+        "web_read"
+      ],
+      "readOnly": false
+    },
+    "dispatcher": {
+      "allowedCapabilities": [
+        "read_file",
+        "search_code",
+        "list_files",
+        "read_knowledge",
+        "decompose_tasks",
+        "manage_tasks"
+      ]
+    },
+    "developer": {
+      "allowedCapabilities": [
+        "read_file",
+        "search_code",
+        "list_files",
+        "read_knowledge",
+        "write_file_proposal",
+        "run_command_proposal",
+        "delete_file"
+      ]
     }
   }
 }
