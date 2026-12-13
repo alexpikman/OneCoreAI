@@ -265,7 +265,7 @@ export function buildTaskContextPackage(input: BuildTaskContextPackageInput): {
   // Approved-only Skill matching & boundary checking
   const skillMatch = matchSkillsForTask({
     objective: objectiveClean,
-    roleId: input.roleRef.replace(/^role[.-]/, ''),
+    roleId: input.roleRef,
     requestedSkillIds: input.requestedSkillIds,
     allowedTools: input.allowedTools,
     maxSkills: 6,
