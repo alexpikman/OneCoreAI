@@ -6721,6 +6721,7 @@ test('General Agent GOD mode opens normalized ./ files, creates & delegates to c
     assert.ok(result.data.readFiles.includes('README.md'));
     assert.equal(result.data.createdSubagents.length, 1);
     assert.equal(result.data.createdSubagents[0].name, 'READMEInspector');
+    console.log('[test 123 pending confirmations]', result.data.pendingConfirmations.map((item) => item.toolName));
     assert.equal(result.data.pendingConfirmations.length, 3);
     assert.ok(result.data.pendingConfirmations.some((c) => c.toolName === 'delete_project_file'));
     assert.ok(result.data.pendingConfirmations.some((c) => c.toolName === 'write_project_file'));
@@ -10885,6 +10886,7 @@ test('Playbook Engine creates immutable Execution Snapshot and runs Dynamic Runt
     });
     assert.equal(sysRun.status, 'completed');
     assert.ok(sysRun.snapshot.snapshotId);
+    console.log('[test 152 resolver candidates]', sysRun.snapshot.candidatesByPhase.analyze_dynamic);
     assert.ok(
       sysRun.snapshot.candidatesByPhase.analyze_dynamic.length >= 2,
       `Candidates: ${JSON.stringify(sysRun.snapshot.candidatesByPhase.analyze_dynamic)}`,
