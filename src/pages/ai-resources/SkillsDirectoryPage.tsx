@@ -43,7 +43,6 @@ export const SkillsDirectoryPage: React.FC = () => {
   const {
     uiStyle,
     skills,
-    toggleSkill,
     addSkill,
     updateSkill,
     deleteSkill,
@@ -250,33 +249,6 @@ export const SkillsDirectoryPage: React.FC = () => {
                 }
                 onOpen={() => setActiveSkillId(sk.id)}
                 openAriaLabel={`Открыть навык ${sk.title}`}
-                actions={
-                  <div className="flex items-center gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() => toggleSkill(sk.id)}
-                      aria-pressed={sk.enabled}
-                      className={cn(
-                        'h-7 rounded-md px-2.5 text-[11px] font-medium transition-colors whitespace-nowrap',
-                        sk.enabled
-                          ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
-                          : 'bg-zinc-100 text-zinc-600 hover:bg-blue-100 hover:text-blue-700 dark:bg-zinc-800 dark:text-zinc-300',
-                      )}
-                    >
-                      {sk.enabled ? 'Вкл' : 'Выкл'}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setActiveSkillId(sk.id)}
-                      className="h-7 rounded-md bg-zinc-100 px-2.5 text-[11px] font-medium text-zinc-700 hover:bg-blue-50 hover:text-blue-700 dark:bg-zinc-800 dark:text-zinc-200 whitespace-nowrap"
-                    >
-                      Открыть
-                    </button>
-                  </div>
-                }
-                onDelete={sk.source !== 'builtin' ? () => void handleDeleteSkill(sk) : undefined}
-                deleteAriaLabel={`Удалить навык ${sk.title}`}
-                deleteTitle="Удалить навык"
               />
             );
           })}
@@ -383,18 +355,6 @@ export const SkillsDirectoryPage: React.FC = () => {
           activeSkill && (
             <div className="flex w-full flex-wrap items-center justify-between gap-2">
               <div className="flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => toggleSkill(activeSkill.id)}
-                  className={cn(
-                    'h-8 rounded-lg border px-3 text-xs font-medium whitespace-nowrap transition-colors',
-                    activeSkill.enabled
-                      ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
-                      : 'border-zinc-200 text-zinc-700 dark:border-zinc-700 dark:text-zinc-300',
-                  )}
-                >
-                  {activeSkill.enabled ? 'Подключён к контексту' : 'Подключить навык'}
-                </button>
                 <button
                   type="button"
                   onClick={() => incrementSkillUsage(activeSkill.id)}
