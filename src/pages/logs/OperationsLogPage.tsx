@@ -1063,7 +1063,7 @@ export const OperationsLogPage: FC<{ initialView?: OperationsLogViewId }> = ({ i
                             <tbody>
                               {[...analytics.models].filter((item) => item.averageLatencyMs !== null).sort((a, b) => (a.averageLatencyMs ?? Infinity) - (b.averageLatencyMs ?? Infinity)).map((item) => (
                                 <tr key={`${item.providerId}:${item.modelId}`} className="border-t border-zinc-100 dark:border-zinc-800">
-                                  <td className="p-2"><div className="font-medium text-zinc-800 dark:text-zinc-200">{item.modelId}</div><div className="text-[10px] text-zinc-500">{item.providerId}</div><div className="text-[10px] text-zinc-500">{item.executionPath}</div></td>
+                                  <td className="p-2"><div className="font-medium text-zinc-800 dark:text-zinc-200">{item.modelId}</div><div className="text-[10px] text-zinc-500">{item.providerId}</div></td>
                                   <td className="p-2 tabular-nums">{item.requests}</td>
                                   <td className="p-2 tabular-nums">{formatDuration(item.averageLatencyMs) ?? 'Нет данных'} <span className="text-[10px] text-zinc-500">({item.latencySamples})</span></td>
                                   <td className="p-2 tabular-nums">{formatDuration(item.averageTtftMs) ?? 'Нет данных'} <span className="text-[10px] text-zinc-500">({item.ttftSamples})</span></td>
