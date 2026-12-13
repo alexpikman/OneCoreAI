@@ -151,6 +151,7 @@ const CONTEXT_TITLES: Record<string, string> = {
   'error-registry': 'Реестр ошибок',
   'agent-journal': 'История диалогов',
   'one-core-construct': 'One Core Construct',
+  'agent-tool-access': 'Доступ инструментов',
   'debug-flow': 'Отладчик запросов (Debug Flow)',
 };
 

@@ -242,6 +242,12 @@ export const NAV_GROUPS: NavigationGroup[] = [
           { id: 'sub-occ-modules', label: 'Модульная карта ядра', icon: 'cpu', tab: 'one-core-construct', occSubPage: 'modules' },
         ],
       },
+      {
+        id: 'agent-tool-access',
+        label: 'Доступ инструментов',
+        icon: 'shield',
+        tab: 'agent-tool-access',
+      },
     ],
   },
   {
@@ -413,6 +419,7 @@ export const BUILTIN_MODULE_NAV_BINDINGS: ReadonlyArray<{ moduleId: string; navI
   { moduleId: 'agents', navId: 'agent-roles' },
   { moduleId: 'agents', navId: 'subagents-delegation' },
   { moduleId: 'agents', navId: 'one-core-construct' },
+  { moduleId: 'tool-access', navId: 'agent-tool-access' },
   { moduleId: 'logs', navId: 'operations-log' },
   { moduleId: 'logs', navId: 'tasks-history' },
   { moduleId: 'logs', navId: 'error-registry' },

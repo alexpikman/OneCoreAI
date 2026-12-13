@@ -1,4 +1,5 @@
 import { readOccConfig } from '../occ/occManager';
+import { readAgentToolPolicy } from '../agentToolPolicyManager';
 
 export type ModelTier = 'lightweight' | 'standard' | 'strong';
 
@@ -115,16 +116,31 @@ export const ROLE_CONTRACTS: Record<string, RoleCapabilityContract> = {
 };
 
 function mergeRoleOverride(base: RoleCapabilityContract): RoleCapabilityContract {
-  const override = readOccConfig().roleOverrides?.[base.roleKey];
-  if (!override) return base;
+  const occOverride = readOccConfig().roleOverrides?.[base.roleKey];
+  const policyOverride = readAgentToolPolicy().roleOverrides?.[base.roleKey];
+  if (!occOverride && !policyOverride) return base;
+
+  const allowedCapabilities = Array.isArray(policyOverride?.allowedCapabilities)
+    ? [...policyOverride.allowedCapabilities]
+    : Array.isArray(occOverride?.allowedCapabilities)
+      ? [...occOverride.allowedCapabilities]
+      : base.allowedCapabilities;
+
+  const readOnly =
+    typeof policyOverride?.readOnly === 'boolean'
+      ? policyOverride.readOnly
+      : Array.isArray(policyOverride?.allowedCapabilities)
+        ? !policyOverride.allowedCapabilities.includes('write_file_proposal')
+        : typeof occOverride?.readOnly === 'boolean'
+          ? occOverride.readOnly
+          : base.readOnly;
+
   return {
     ...base,
-    ...(override.title ? { title: override.title } : {}),
-    ...(typeof override.readOnly === 'boolean' ? { readOnly: override.readOnly } : {}),
-    ...(override.modelTier ? { modelTier: override.modelTier } : {}),
-    ...(Array.isArray(override.allowedCapabilities)
-      ? { allowedCapabilities: [...override.allowedCapabilities] }
-      : {}),
+    ...(occOverride?.title ? { title: occOverride.title } : {}),
+    readOnly,
+    ...(occOverride?.modelTier ? { modelTier: occOverride.modelTier } : {}),
+    allowedCapabilities,
   };
 }
 

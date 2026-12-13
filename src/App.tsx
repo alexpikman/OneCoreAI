@@ -12,6 +12,7 @@ import { ProfiWarningModal } from './components/agent/ProfiWarningModal';
 import { ContextBudgetModal } from './components/workstation/ContextBudgetModal';
 import { ModelSwitcherModal } from './components/workstation/ModelSwitcherModal';
 import { AgentTeamPage } from './pages/ai-resources/AgentTeamPage';
+import { AgentToolAccessPage } from './pages/ai-resources/AgentToolAccessPage';
 import { DirectoriesPage } from './pages/ai-resources/DirectoriesPage';
 import { InstructionsCatalogPage } from './pages/ai-resources/InstructionsCatalogPage';
 import { IntelligenceLibraryPage } from './pages/ai-resources/IntelligenceLibraryPage';
@@ -303,6 +304,8 @@ export default function App() {
         return renderModelsTab();
       case 'one-core-construct':
         return <OneCoreConstructPage />;
+      case 'agent-tool-access':
+        return <AgentToolAccessPage />;
       case 'directories':
         return <DirectoriesPage />;
       case 'skills':

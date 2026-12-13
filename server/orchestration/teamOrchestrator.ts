@@ -13,6 +13,7 @@ import { getEffectiveRoleContracts, resolveRoleContract } from './roleContracts'
 import { runLifecycleHooks } from './hookRunner';
 import { buildProvisionedWorkerContext } from './contextBuilder';
 import { buildTaskContextPackage, buildWorkerContextSubset } from './taskContextPackage';
+import { resolveToolAccessInMode } from '../agentToolPolicyManager';
 import {
   computeDelegatedPermissionScope,
   createDelegationHandoffV2,
@@ -26,6 +27,7 @@ import { readOccConfig } from '../occ/occManager';
 import type {
   AgentHandoffContract,
   AgentHandoffFileEntry,
+  GeneralAgentAuthorityMode,
   TeamExecutionResult,
   TeamTaskExecutionRecord,
   WorkerResultContract,
@@ -256,6 +258,7 @@ export async function runTeamExecution(input: {
   objective: string;
   requestedRoles?: string[];
   maxCycles?: number;
+  authorityMode?: GeneralAgentAuthorityMode;
   parentOperationId?: string;
   rootDir: string;
   signal?: AbortSignal;
@@ -268,6 +271,32 @@ export async function runTeamExecution(input: {
 
   const project = getProjectById(projectId);
   if (!project) throw new Error(`Проект ${projectId} не найден.`);
+
+  const authorityMode: GeneralAgentAuthorityMode = input.authorityMode ?? 'standard';
+  const approveGraphPolicy = resolveToolAccessInMode('approve_graph', authorityMode, { rootDir: input.rootDir });
+  const decomposeTasksPolicy = resolveToolAccessInMode('decompose_tasks', authorityMode, { rootDir: input.rootDir });
+  if (approveGraphPolicy.decision === 'deny') {
+    throw new Error(
+      `Системный инструмент approve_graph ((SYS)) запрещён политикой ядра для режима ${approveGraphPolicy.tier.toUpperCase()}.`,
+    );
+  }
+  if (decomposeTasksPolicy.decision === 'deny') {
+    throw new Error(
+      `Системный инструмент decompose_tasks ((SYS)) запрещён политикой ядра для режима ${decomposeTasksPolicy.tier.toUpperCase()}.`,
+    );
+  }
+
+  const effectiveContracts = getEffectiveRoleContracts();
+  const graphApprovers = Object.values(effectiveContracts).filter((c) => c.allowedCapabilities.includes('approve_graph'));
+  if (graphApprovers.length === 0) {
+    throw new Error('Системная возможность approve_graph отозвана у всех ролей в политике ядра (config/agent-tool-policy.json).');
+  }
+  const taskDecomposers = Object.values(effectiveContracts).filter((c) => c.allowedCapabilities.includes('decompose_tasks'));
+  if (taskDecomposers.length === 0) {
+    throw new Error('Системная возможность decompose_tasks отозвана у всех ролей в политике ядра (config/agent-tool-policy.json).');
+  }
+  const primaryApproverRole = graphApprovers.find((c) => c.roleKey === 'manager') ?? graphApprovers[0];
+  const primaryDecomposerRole = taskDecomposers.find((c) => c.roleKey === 'dispatcher') ?? taskDecomposers[0];
 
   const settingsManifest = await readAppSettings();
   if (settingsManifest?.settings.subagentConfig?.enabled === false) {
@@ -442,7 +471,7 @@ export async function runTeamExecution(input: {
     rootLabel: project.name,
     allowedTools: project.allowedTools,
     mode: 'mode.act',
-    roleRef: 'role.manager',
+    roleRef: primaryApproverRole.knowledgeDocId,
     allowedCapabilities: ['read_file', 'search_code', 'list_files', 'read_knowledge', 'approve_graph', 'decompose_tasks'],
     instructions: [
       ...(teamProcDoc ? [{ id: teamProcDoc.id, version: teamProcDoc.version, content: teamProcDoc.content.slice(0, 1200) }] : []),
@@ -463,7 +492,7 @@ export async function runTeamExecution(input: {
       execution_attempt_id: rootOpId,
       snapshot_id: null,
       event_type: 'intent_resolution',
-      actor: { type: 'general_agent', id: 'team-orchestrator.manager' },
+      actor: { type: 'general_agent', id: `team-orchestrator.${primaryApproverRole.roleKey}` },
       phase_id: 'team-intake',
       decision: `Командный запуск: ${objective.slice(0, 180)} (ctx_pkg=${rootContextBuild.package.context_package_id})`,
       output_refs: [`context_package:${rootContextBuild.package.context_package_id}`],
@@ -482,7 +511,7 @@ export async function runTeamExecution(input: {
     cyclesExecuted = cycle;
 
     // Dispatcher: decompose objective into bounded tasks (max 8 per cycle)
-    const dispatcherProvider = await resolveRoleProvider('dispatcher');
+    const dispatcherProvider = await resolveRoleProvider(primaryDecomposerRole.roleKey);
     let plannedSubtasks: PlannedSubtask[] = [];
 
     if (dispatcherProvider) {

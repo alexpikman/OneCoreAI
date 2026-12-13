@@ -5632,6 +5632,7 @@ export function createApiApp(
               return runTeamExecution({
                 projectId,
                 objective,
+                authorityMode,
                 parentOperationId: effectiveAgentOpId,
                 rootDir,
                 signal: requestSignal,
@@ -5835,11 +5836,17 @@ export function createApiApp(
     });
 
     try {
+      const settingsSnap = (await readAppSettings())?.settings;
+      const effectiveAuthorityMode = resolveVerifiedAuthorityMode(
+        req.body?.authorityMode ?? settingsSnap?.generalAgentConfig?.authorityMode,
+        settingsSnap ? { generalAgentConfig: settingsSnap.generalAgentConfig } as never : undefined,
+      );
       const result = await runTeamExecution({
         projectId,
         objective,
         requestedRoles,
         maxCycles,
+        authorityMode: effectiveAuthorityMode,
         parentOperationId: res.locals.operationId as string | undefined,
         rootDir,
         signal: requestSignal,

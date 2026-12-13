@@ -39,6 +39,14 @@ import { getProjectById } from './projectsManager';
 import { verifyFileRemoved } from './verificationGate';
 import { recordTokenUsage } from './tokenHistory';
 import {
+  readAgentToolPolicy,
+  resolveToolAccessInMode,
+} from './agentToolPolicyManager';
+import {
+  PROFI_HOST_SUBTOOL_IDS,
+  type AgentToolPolicyDocument,
+} from '../shared/contracts/agentToolPolicy';
+import {
   executeRegisteredBuiltinModuleTool,
   getActiveBuiltinAgentTools,
   getModuleSystemSnapshot,
@@ -240,56 +248,81 @@ function buildTools(options: {
   authorityMode: GeneralAgentAuthorityMode;
   permissions: EffectivePermissionPolicies;
   canRunTeamExecution?: boolean;
+  policy?: AgentToolPolicyDocument;
 }): AgentTool[] {
   const { projectId, knowledgeRoot, mode, authorityMode, permissions, canRunTeamExecution } = options;
+  const policy = options.policy ?? readAgentToolPolicy();
   const tools: AgentTool[] = [];
   const contextModuleActive = isBuiltinModuleActive('builtin.context');
   const knowledgeModuleActive = isBuiltinModuleActive('builtin.knowledge');
   const agentsModuleActive = isBuiltinModuleActive('builtin.agents');
   const hasProject = Boolean(projectId) && contextModuleActive;
   const isGodOrPro = authorityMode === 'god' || authorityMode === 'profi';
+
+  const canIncludeTool = (
+    toolId: string,
+    baselineCondition: boolean,
+    opts?: { requiresProject?: boolean },
+  ): boolean => {
+    if (opts?.requiresProject && !hasProject) return false;
+    const res = resolveToolAccessInMode(toolId, authorityMode, { policy });
+    if (res.decision === 'deny') return false;
+    if (res.overridden) {
+      if (mode === 'plan') {
+        if (res.allowInPlanOverridden) return Boolean(res.allowInPlan);
+        return Boolean(res.allowInPlan);
+      }
+      return true;
+    }
+    if (mode === 'plan' && res.allowInPlanOverridden) {
+      return Boolean(res.allowInPlan) && baselineCondition;
+    }
+    return baselineCondition;
+  };
+
   const canReadProject =
     hasProject &&
     (isGodOrPro || (isProjectToolAllowed(projectId, 'read_file') && permissions.fsRead !== 'deny'));
   const canSearchProject =
     hasProject && canReadProject && (isGodOrPro || isProjectToolAllowed(projectId, 'search_code'));
 
-  if (canReadProject) {
-    tools.push(
-      {
-        type: 'function',
-        function: {
-          name: 'list_project_files',
-          description: 'List files in the connected project. Use this to discover real project paths.',
-          parameters: {
-            type: 'object',
-            properties: {},
-            required: [],
-            additionalProperties: false,
-          },
+  if (canIncludeTool('list_project_files', canReadProject, { requiresProject: true })) {
+    tools.push({
+      type: 'function',
+      function: {
+        name: 'list_project_files',
+        description: 'List files in the connected project. Use this to discover real project paths.',
+        parameters: {
+          type: 'object',
+          properties: {},
+          required: [],
+          additionalProperties: false,
         },
       },
-      {
-        type: 'function',
-        function: {
-          name: 'read_project_file',
-          description: 'Read the actual contents of one file inside the connected project.',
-          parameters: {
-            type: 'object',
-            properties: {
-              path: { type: 'string', description: 'Project-relative file path' },
-              startLine: { type: 'integer', description: 'Optional 1-based first line of the fragment' },
-              endLine: { type: 'integer', description: 'Optional 1-based last line of the fragment' },
-            },
-            required: ['path'],
-            additionalProperties: false,
-          },
-        },
-      },
-    );
+    });
   }
 
-  if (canSearchProject) {
+  if (canIncludeTool('read_project_file', canReadProject, { requiresProject: true })) {
+    tools.push({
+      type: 'function',
+      function: {
+        name: 'read_project_file',
+        description: 'Read the actual contents of one file inside the connected project.',
+        parameters: {
+          type: 'object',
+          properties: {
+            path: { type: 'string', description: 'Project-relative file path' },
+            startLine: { type: 'integer', description: 'Optional 1-based first line of the fragment' },
+            endLine: { type: 'integer', description: 'Optional 1-based last line of the fragment' },
+          },
+          required: ['path'],
+          additionalProperties: false,
+        },
+      },
+    });
+  }
+
+  if (canIncludeTool('search_project_code', canSearchProject, { requiresProject: true })) {
     tools.push({
       type: 'function',
       function: {
@@ -308,8 +341,8 @@ function buildTools(options: {
   }
 
   if (knowledgeRoot && knowledgeModuleActive) {
-    tools.push(
-      {
+    if (canIncludeTool('list_knowledge_documents', true)) {
+      tools.push({
         type: 'function',
         function: {
           name: 'list_knowledge_documents',
@@ -321,8 +354,10 @@ function buildTools(options: {
             additionalProperties: false,
           },
         },
-      },
-      {
+      });
+    }
+    if (canIncludeTool('read_knowledge_document', true)) {
+      tools.push({
         type: 'function',
         function: {
           name: 'read_knowledge_document',
@@ -336,16 +371,17 @@ function buildTools(options: {
             additionalProperties: false,
           },
         },
-      },
-    );
+      });
+    }
   }
 
-  if (
+  const baselineTeamExec = Boolean(
     canRunTeamExecution &&
-    agentsModuleActive &&
-    canReadProject &&
-    (authorityMode === 'profi' || permissions.subagentExec !== 'deny')
-  ) {
+      agentsModuleActive &&
+      canReadProject &&
+      (authorityMode === 'profi' || permissions.subagentExec !== 'deny'),
+  );
+  if (canIncludeTool('run_approved_team_execution', baselineTeamExec, { requiresProject: true })) {
     tools.push({
       type: 'function',
       function: {
@@ -363,12 +399,10 @@ function buildTools(options: {
     });
   }
 
-  // Standard PLAN callers expect strictly the 5 base read/knowledge tools above.
-  if (!isGodOrPro && mode !== 'act') {
-    return tools;
-  }
+  // Standard PLAN callers expect strictly the 5 base read/knowledge tools unless policy explicitly allows others in PLAN.
+  const standardPlanBaselineGate = isGodOrPro || mode === 'act';
 
-  if (canReadProject) {
+  if (canIncludeTool('open_project_file', standardPlanBaselineGate && canReadProject, { requiresProject: true })) {
     tools.push({
       type: 'function',
       function: {
@@ -392,68 +426,67 @@ function buildTools(options: {
     (authorityMode === 'profi' ||
       (permissions.fsWrite !== 'deny' && (isGodOrPro || isProjectToolAllowed(projectId, 'write_file'))));
 
-  if (canWriteProject) {
-    tools.push(
-      {
-        type: 'function',
-        function: {
-          name: 'write_project_file',
-          description:
-            'Create a new file, overwrite an existing file, or append a chunk (append: true) inside the connected project on disk with automatic /undo checkpoint. Keep each single call compact (~8-12 KB / ~150-250 lines max) to avoid output truncation; for large files (like full HTML pages), write the first chunk with append: false and append subsequent parts with append: true. For targeted replacements, prefer edit_project_file.',
-          parameters: {
-            type: 'object',
-            properties: {
-              path: { type: 'string', description: 'Project-relative file path' },
-              content: { type: 'string', description: 'File content or chunk to append when append=true' },
-              append: { type: 'boolean', description: 'Optional: set true to append content to the end of an existing file instead of overwriting' },
-              summary: { type: 'string', description: 'Short change summary' },
-            },
-            required: ['path', 'content'],
-            additionalProperties: false,
+  if (canIncludeTool('write_project_file', standardPlanBaselineGate && canWriteProject, { requiresProject: true })) {
+    tools.push({
+      type: 'function',
+      function: {
+        name: 'write_project_file',
+        description:
+          'Create a new file, overwrite an existing file, or append a chunk (append: true) inside the connected project on disk with automatic /undo checkpoint. Keep each single call compact (~8-12 KB / ~150-250 lines max) to avoid output truncation; for large files (like full HTML pages), write the first chunk with append: false and append subsequent parts with append: true. For targeted replacements, prefer edit_project_file.',
+        parameters: {
+          type: 'object',
+          properties: {
+            path: { type: 'string', description: 'Project-relative file path' },
+            content: { type: 'string', description: 'File content or chunk to append when append=true' },
+            append: { type: 'boolean', description: 'Optional: set true to append content to the end of an existing file instead of overwriting' },
+            summary: { type: 'string', description: 'Short change summary' },
           },
+          required: ['path', 'content'],
+          additionalProperties: false,
         },
       },
-      {
-        type: 'function',
-        function: {
-          name: 'edit_project_file',
-          description:
-            'Apply a targeted exact text replacement (oldText -> newText) inside an existing project file without rewriting the whole file. Preserves SHA-256 verification and /undo checkpoint.',
-          parameters: {
-            type: 'object',
-            properties: {
-              path: { type: 'string', description: 'Project-relative file path' },
-              oldText: { type: 'string', description: 'Exact existing text fragment to replace' },
-              newText: { type: 'string', description: 'Replacement text' },
-              replaceAll: { type: 'boolean', description: 'Replace all occurrences instead of requiring a unique match' },
-              summary: { type: 'string', description: 'Short change summary' },
-            },
-            required: ['path', 'oldText', 'newText'],
-            additionalProperties: false,
-          },
-        },
-      },
-    );
+    });
   }
 
-  if (isGodOrPro && mode === 'act' && hasProject) {
-    tools.push(
-      {
-        type: 'function',
-        function: {
-          name: 'delete_project_file',
-          description: 'Delete a project file. In GOD mode, ALWAYS pauses for explicit user confirmation.',
-          parameters: {
-            type: 'object',
-            properties: {
-              path: { type: 'string', description: 'Project-relative file path to delete' },
-            },
-            required: ['path'],
-            additionalProperties: false,
+  if (canIncludeTool('edit_project_file', standardPlanBaselineGate && canWriteProject, { requiresProject: true })) {
+    tools.push({
+      type: 'function',
+      function: {
+        name: 'edit_project_file',
+        description:
+          'Apply a targeted exact text replacement (oldText -> newText) inside an existing project file without rewriting the whole file. Preserves SHA-256 verification and /undo checkpoint.',
+        parameters: {
+          type: 'object',
+          properties: {
+            path: { type: 'string', description: 'Project-relative file path' },
+            oldText: { type: 'string', description: 'Exact existing text fragment to replace' },
+            newText: { type: 'string', description: 'Replacement text' },
+            replaceAll: { type: 'boolean', description: 'Replace all occurrences instead of requiring a unique match' },
+            summary: { type: 'string', description: 'Short change summary' },
           },
+          required: ['path', 'oldText', 'newText'],
+          additionalProperties: false,
         },
       },
-    );
+    });
+  }
+
+  if (canIncludeTool('delete_project_file', standardPlanBaselineGate && isGodOrPro && mode === 'act' && hasProject, { requiresProject: true })) {
+    tools.push({
+      type: 'function',
+      function: {
+        name: 'delete_project_file',
+        description: 'Delete a project file. In GOD mode, ALWAYS pauses for explicit user confirmation.',
+        parameters: {
+          type: 'object',
+          properties: {
+            path: { type: 'string', description: 'Project-relative file path to delete' },
+          },
+          required: ['path'],
+          additionalProperties: false,
+        },
+      },
+    });
   }
 
   const canRunShellTool =
@@ -463,7 +496,7 @@ function buildTools(options: {
       authorityMode === 'god' ||
       (isProjectToolAllowed(projectId, 'run_command') && permissions.shellExec !== 'deny'));
 
-  if (canRunShellTool) {
+  if (canIncludeTool('run_project_command', standardPlanBaselineGate && canRunShellTool, { requiresProject: true })) {
     tools.push({
       type: 'function',
       function: {
@@ -482,7 +515,12 @@ function buildTools(options: {
     });
   }
 
-  if (hasProject && mode === 'act' && (isGodOrPro || isProjectToolAllowed(projectId, 'git'))) {
+  const baselineGitAllowed =
+    standardPlanBaselineGate &&
+    hasProject &&
+    mode === 'act' &&
+    (isGodOrPro || isProjectToolAllowed(projectId, 'git'));
+  if (canIncludeTool('run_project_git', baselineGitAllowed, { requiresProject: true })) {
     tools.push({
       type: 'function',
       function: {
@@ -506,138 +544,148 @@ function buildTools(options: {
     (authorityMode === 'profi' ||
       (permissions.subagentExec !== 'deny' && (isGodOrPro || mode === 'act')));
 
-  if (canUseSubagents) {
-    tools.push(
-      {
-        type: 'function',
-        function: {
-          name: 'create_custom_subagent',
-          description:
-            'Create a specialized subagent with exact purpose, instructions, and capabilities (including write_file with readOnly: false for creating and saving files).',
-          parameters: {
-            type: 'object',
-            properties: {
-              name: { type: 'string', description: 'Short descriptive name for the subagent' },
-              purpose: { type: 'string', description: 'Role purpose and responsibility' },
-              instructions: { type: 'string', description: 'Exact execution instructions for this subagent' },
-              allowedCapabilities: {
-                type: 'array',
-                items: { type: 'string' },
-                description: 'Capabilities: list_files, read_file, search_code, read_knowledge, write_file',
-              },
-              readOnly: { type: 'boolean', description: 'Set to false when granting write_file to create/save files; true for analysis only' },
+  if (canIncludeTool('create_custom_subagent', standardPlanBaselineGate && canUseSubagents)) {
+    tools.push({
+      type: 'function',
+      function: {
+        name: 'create_custom_subagent',
+        description:
+          'Create a specialized subagent with exact purpose, instructions, and capabilities (including write_file with readOnly: false for creating and saving files).',
+        parameters: {
+          type: 'object',
+          properties: {
+            name: { type: 'string', description: 'Short descriptive name for the subagent' },
+            purpose: { type: 'string', description: 'Role purpose and responsibility' },
+            instructions: { type: 'string', description: 'Exact execution instructions for this subagent' },
+            allowedCapabilities: {
+              type: 'array',
+              items: { type: 'string' },
+              description: 'Capabilities: list_files, read_file, search_code, read_knowledge, write_file',
             },
-            required: ['name', 'purpose', 'instructions'],
-            additionalProperties: false,
+            readOnly: { type: 'boolean', description: 'Set to false when granting write_file to create/save files; true for analysis only' },
           },
+          required: ['name', 'purpose', 'instructions'],
+          additionalProperties: false,
         },
       },
-      {
-        type: 'function',
-        function: {
-          name: 'delegate_subagent_task',
-          description: 'Assign an intermediate task (e.g., creating and saving a code file) to a subagent and wait in real time for its verified execution result.',
-          parameters: {
-            type: 'object',
-            properties: {
-              subagentIdOrName: { type: 'string', description: 'ID or exact name of the custom subagent' },
-              objective: { type: 'string', description: 'Exact task prompt and acceptance criteria for the subagent' },
-            },
-            required: ['subagentIdOrName', 'objective'],
-            additionalProperties: false,
-          },
-        },
-      },
-    );
+    });
   }
 
-  if (authorityMode === 'profi') {
-    tools.push(
-      {
-        type: 'function',
-        function: {
-          name: 'list_directory',
-          description: 'PROFI unrestricted: list entries in any absolute or relative filesystem directory.',
-          parameters: {
-            type: 'object',
-            properties: {
-              path: { type: 'string', description: 'Absolute or project-relative directory path' },
-            },
-            required: ['path'],
-            additionalProperties: false,
+  if (canIncludeTool('delegate_subagent_task', standardPlanBaselineGate && canUseSubagents)) {
+    tools.push({
+      type: 'function',
+      function: {
+        name: 'delegate_subagent_task',
+        description: 'Assign an intermediate task (e.g., creating and saving a code file) to a subagent and wait in real time for its verified execution result.',
+        parameters: {
+          type: 'object',
+          properties: {
+            subagentIdOrName: { type: 'string', description: 'ID or exact name of the custom subagent' },
+            objective: { type: 'string', description: 'Exact task prompt and acceptance criteria for the subagent' },
           },
+          required: ['subagentIdOrName', 'objective'],
+          additionalProperties: false,
         },
       },
-      {
-        type: 'function',
-        function: {
-          name: 'read_any_file',
-          description: 'PROFI unrestricted: read any readable file on the host filesystem.',
-          parameters: {
-            type: 'object',
-            properties: {
-              path: { type: 'string', description: 'Absolute or project-relative file path' },
-              startLine: { type: 'integer', description: 'Optional 1-based start line' },
-              endLine: { type: 'integer', description: 'Optional 1-based end line' },
-            },
-            required: ['path'],
-            additionalProperties: false,
+    });
+  }
+
+  const profiHostToolDefs: Record<(typeof PROFI_HOST_SUBTOOL_IDS)[number], AgentTool> = {
+    list_directory: {
+      type: 'function',
+      function: {
+        name: 'list_directory',
+        description: 'System host tool: list entries in any absolute or relative filesystem directory.',
+        parameters: {
+          type: 'object',
+          properties: {
+            path: { type: 'string', description: 'Absolute or project-relative directory path' },
           },
+          required: ['path'],
+          additionalProperties: false,
         },
       },
-      {
-        type: 'function',
-        function: {
-          name: 'write_any_file',
-          description: 'PROFI unrestricted: write or append (append: true) any file on the host filesystem without confirmation. For large files (>10 KB), split across calls using append: true.',
-          parameters: {
-            type: 'object',
-            properties: {
-              path: { type: 'string', description: 'Absolute or project-relative file path' },
-              content: { type: 'string', description: 'File content or chunk to append when append=true' },
-              append: { type: 'boolean', description: 'Optional: set true to append content instead of overwriting' },
-            },
-            required: ['path', 'content'],
-            additionalProperties: false,
+    },
+    read_any_file: {
+      type: 'function',
+      function: {
+        name: 'read_any_file',
+        description: 'System host tool: read any readable file on the host filesystem.',
+        parameters: {
+          type: 'object',
+          properties: {
+            path: { type: 'string', description: 'Absolute or project-relative file path' },
+            startLine: { type: 'integer', description: 'Optional 1-based start line' },
+            endLine: { type: 'integer', description: 'Optional 1-based end line' },
           },
+          required: ['path'],
+          additionalProperties: false,
         },
       },
-      {
-        type: 'function',
-        function: {
-          name: 'delete_any_file',
-          description: 'PROFI unrestricted: delete any file on the host filesystem without confirmation.',
-          parameters: {
-            type: 'object',
-            properties: {
-              path: { type: 'string', description: 'Absolute or project-relative file path' },
-            },
-            required: ['path'],
-            additionalProperties: false,
+    },
+    write_any_file: {
+      type: 'function',
+      function: {
+        name: 'write_any_file',
+        description: 'System host tool: write or append (append: true) any file on the host filesystem. For large files (>10 KB), split across calls using append: true.',
+        parameters: {
+          type: 'object',
+          properties: {
+            path: { type: 'string', description: 'Absolute or project-relative file path' },
+            content: { type: 'string', description: 'File content or chunk to append when append=true' },
+            append: { type: 'boolean', description: 'Optional: set true to append content instead of overwriting' },
           },
+          required: ['path', 'content'],
+          additionalProperties: false,
         },
       },
-      {
-        type: 'function',
-        function: {
-          name: 'exec_system_command',
-          description: 'PROFI unrestricted: run any OS shell command directly without confirmation.',
-          parameters: {
-            type: 'object',
-            properties: {
-              command: { type: 'string', description: 'OS shell command' },
-              cwd: { type: 'string', description: 'Optional working directory' },
-            },
-            required: ['command'],
-            additionalProperties: false,
+    },
+    delete_any_file: {
+      type: 'function',
+      function: {
+        name: 'delete_any_file',
+        description: 'System host tool: delete any file on the host filesystem.',
+        parameters: {
+          type: 'object',
+          properties: {
+            path: { type: 'string', description: 'Absolute or project-relative file path' },
           },
+          required: ['path'],
+          additionalProperties: false,
         },
       },
-    );
+    },
+    exec_system_command: {
+      type: 'function',
+      function: {
+        name: 'exec_system_command',
+        description: 'System host tool: run any OS shell command directly.',
+        parameters: {
+          type: 'object',
+          properties: {
+            command: { type: 'string', description: 'OS shell command' },
+            cwd: { type: 'string', description: 'Optional working directory' },
+          },
+          required: ['command'],
+          additionalProperties: false,
+        },
+      },
+    },
+  };
+
+  for (const hostToolId of PROFI_HOST_SUBTOOL_IDS) {
+    if (canIncludeTool(hostToolId, authorityMode === 'profi')) {
+      tools.push(profiHostToolDefs[hostToolId]);
+    }
   }
 
   const moduleTools = getActiveBuiltinAgentTools({ mode, authorityMode });
   for (const modTool of moduleTools) {
+    const modPolicy = resolveToolAccessInMode(modTool.function.name, authorityMode, { policy });
+    if (modPolicy.decision === 'deny') continue;
+    if (!standardPlanBaselineGate && !modPolicy.overridden && !modPolicy.allowInPlanOverridden) {
+      continue;
+    }
     if (!tools.some((t) => t.function.name === modTool.function.name)) {
       tools.push(modTool);
     }
@@ -1825,9 +1873,15 @@ async function runScopedSubagentTurn(input: {
         });
         try {
           const args = parseArguments(rawArgsText, { finishReason: subFinishReason, toolName });
+          const subToolPolicy = resolveToolAccessInMode(toolName, authorityMode);
+          if (subToolPolicy.decision === 'deny') {
+            throw new Error(
+              `Доступ субагента к инструменту «${toolName}» запрещён политикой ядра для режима ${subToolPolicy.tier.toUpperCase()}.`,
+            );
+          }
           let subToolOutSummary = 'Инструмент вернул результат';
           if (toolName === 'list_project_files' && projectId && (allowedSet.has('list_files') || allowedSet.has('read_file'))) {
-            if (authorityMode === 'standard') assertProjectToolAllowed(projectId, 'read_file');
+            if (authorityMode === 'standard' && !subToolPolicy.overridden) assertProjectToolAllowed(projectId, 'read_file');
             const files = listProjectFiles(projectId);
             subToolOutSummary = `Найдено файлов: ${files.length}`;
             subMessages.push({
@@ -2272,7 +2326,22 @@ async function executeTool(options: {
 
   if (signal?.aborted) throw new Error('Запрос отменён.');
   const args = parseArguments(rawArguments, { finishReason, toolName: name });
-  const bypassProjectGate = authorityMode === 'god' || authorityMode === 'profi';
+  const policyDoc = readAgentToolPolicy();
+  const toolPolicy = resolveToolAccessInMode(name, authorityMode, { policy: policyDoc });
+  if (toolPolicy.decision === 'deny') {
+    throw new Error(
+      `Доступ к инструменту «${name}» запрещён политикой ядра для режима ${toolPolicy.tier.toUpperCase()}.`,
+    );
+  }
+  if (mode === 'plan' && toolPolicy.allowInPlanOverridden && !toolPolicy.allowInPlan) {
+    throw new Error(
+      `Инструмент «${name}» запрещён политикой ядра в режиме PLAN для режима ${toolPolicy.tier.toUpperCase()}.`,
+    );
+  }
+  const bypassProjectGate =
+    authorityMode === 'god' ||
+    authorityMode === 'profi' ||
+    (toolPolicy.overridden && toolPolicy.decision === 'allow');
 
   if (name === 'run_approved_team_execution') {
     if (!runTeamExecution) throw new Error('Автоматический запуск команды недоступен в этом контексте.');
@@ -2494,15 +2563,16 @@ async function executeTool(options: {
     };
   }
 
-  if (name === 'write_project_file') {
+    if (name === 'write_project_file') {
     if (!projectId) throw new Error('Проект не подключён.');
-    if (mode !== 'act') {
+    const allowWriteInPlan = Boolean(toolPolicy.allowInPlanOverridden && toolPolicy.allowInPlan);
+    if (mode !== 'act' && !allowWriteInPlan) {
       throw new Error('Запись файлов доступна только в режиме ACT.');
     }
-    if (authorityMode !== 'profi' && permissions.fsWrite === 'deny') {
+    if (!toolPolicy.overridden && authorityMode !== 'profi' && permissions.fsWrite === 'deny') {
       throw new Error('Запись файлов запрещена Библиотекой разрешений (perm-fs-write = deny).');
     }
-    if (authorityMode === 'standard') {
+    if (!toolPolicy.overridden && authorityMode === 'standard') {
       assertProjectToolAllowed(projectId, 'write_file');
     }
     const rawPath = typeof args.path === 'string' ? args.path.trim() : '';
@@ -2523,7 +2593,40 @@ async function executeTool(options: {
       return currentFile.content + content;
     })();
 
-    if (authorityMode === 'god') {
+    if (toolPolicy.overridden && toolPolicy.decision === 'confirm') {
+      const req = createPendingCriticalConfirmation({
+        projectId,
+        toolName: 'write_project_file',
+        toolArgs: { path: normPath, content: effectiveContent, summary, expectedSha256: existingSha256 },
+        rule: {
+          id: 'core-policy-write-file',
+          actionType: 'file_write',
+          riskLevel: 'high',
+          titleRu: `Политика ядра (${toolPolicy.tier.toUpperCase()}): подтверждение записи файла`,
+          titleEn: 'Core Policy: confirm file write',
+          descriptionRu: `Для инструмента write_project_file в режиме ${toolPolicy.tier.toUpperCase()} задано правило «Подтверждение».`,
+          descriptionEn: `Core tool policy requires confirmation before writing ${normPath}.`,
+          examples: [normPath],
+        },
+        targetSummary: normPath,
+        operationId,
+      });
+      pendingConfirmations.push(req);
+      return {
+        content: JSON.stringify({
+          ok: false,
+          requiresConfirmation: true,
+          confirmationId: req.id,
+          ruleId: req.ruleId,
+          message: `Политика ядра (${toolPolicy.tier.toUpperCase()}): запись «${normPath}» ожидает подтверждения пользователя.`,
+        }),
+        readFiles: [],
+        openedFiles: [],
+        searchedFiles: [],
+      };
+    }
+
+    if (!toolPolicy.overridden && authorityMode === 'god') {
       const risk = evaluateCriticalActionRisk({
         toolName: 'write_project_file',
         args: { path: normPath, content: effectiveContent, summary },
@@ -2552,7 +2655,7 @@ async function executeTool(options: {
           searchedFiles: [],
         };
       }
-    } else if (authorityMode === 'standard') {
+    } else if (!toolPolicy.overridden && authorityMode === 'standard') {
       if (isOutsideProjectPath(normPath)) {
         throw new Error('Выход за пределы корня проекта запрещён Библиотекой разрешений (perm-sec-outside).');
       }
@@ -2809,16 +2912,20 @@ async function executeTool(options: {
     };
   }
 
-  if (name === 'delete_project_file' && bypassProjectGate && mode === 'act') {
+  if (name === 'delete_project_file' && (bypassProjectGate || toolPolicy.overridden) && (mode === 'act' || Boolean(toolPolicy.allowInPlanOverridden && toolPolicy.allowInPlan))) {
     if (!projectId) throw new Error('Проект не подключён.');
     const rawPath = typeof args.path === 'string' ? args.path.trim() : '';
     const normPath = normalizeProjectRelPathCandidate(projectId, rawPath);
 
-    if (authorityMode === 'god') {
+    const shouldConfirmDelete = toolPolicy.overridden
+      ? toolPolicy.decision === 'confirm'
+      : authorityMode === 'god';
+
+    if (shouldConfirmDelete) {
       const risk = evaluateCriticalActionRisk({
         toolName: 'delete_project_file',
         args: { path: normPath },
-        authorityMode,
+        authorityMode: 'god',
       });
       const req = createPendingCriticalConfirmation({
         projectId,
@@ -2835,7 +2942,7 @@ async function executeTool(options: {
           requiresConfirmation: true,
           confirmationId: req.id,
           ruleId: req.ruleId,
-          message: `Режим GOD: удаление файла «${normPath}» заблокировано до подтверждения пользователем.`,
+          message: `Удаление файла «${normPath}» ожидает подтверждения пользователем (${toolPolicy.tier.toUpperCase()}).`,
         }),
         readFiles: [],
         openedFiles: [],
@@ -2857,9 +2964,9 @@ async function executeTool(options: {
     };
   }
 
-  if (name === 'run_project_command' && mode === 'act') {
+  if (name === 'run_project_command' && (mode === 'act' || Boolean(toolPolicy.allowInPlanOverridden && toolPolicy.allowInPlan))) {
     if (!projectId) throw new Error('Проект не подключён.');
-    if (!bypassProjectGate) {
+    if (!bypassProjectGate && !toolPolicy.overridden) {
       assertProjectToolAllowed(projectId, 'run_command');
       if (permissions.shellExec === 'deny') {
         throw new Error('Запуск команд терминала запрещён Библиотекой разрешений (perm-shell-exec = deny).');
@@ -2868,7 +2975,11 @@ async function executeTool(options: {
     const command = typeof args.command === 'string' ? args.command.trim() : '';
     if (!command) throw new Error('Не указана команда терминала.');
 
-    if (authorityMode === 'god' || (authorityMode === 'standard' && permissions.shellExec === 'ask')) {
+    const shouldConfirmCmd = toolPolicy.overridden
+      ? toolPolicy.decision === 'confirm'
+      : authorityMode === 'god' || (authorityMode === 'standard' && permissions.shellExec === 'ask');
+
+    if (shouldConfirmCmd) {
       const risk = evaluateCriticalActionRisk({
         toolName: 'run_project_command',
         args: { command },
@@ -2919,12 +3030,15 @@ async function executeTool(options: {
     };
   }
 
-  if (name === 'run_project_git' && mode === 'act') {
+  if (name === 'run_project_git' && (mode === 'act' || Boolean(toolPolicy.allowInPlanOverridden && toolPolicy.allowInPlan))) {
     if (!projectId) throw new Error('Проект не подключён.');
-    if (!bypassProjectGate) assertProjectToolAllowed(projectId, 'git');
+    if (!bypassProjectGate && !toolPolicy.overridden) assertProjectToolAllowed(projectId, 'git');
     const action = typeof args.action === 'string' ? args.action.trim().toLowerCase() : 'status';
     const message = typeof args.message === 'string' ? args.message : undefined;
-    if (authorityMode !== 'profi') {
+    const shouldConfirmGit = toolPolicy.overridden
+      ? toolPolicy.decision === 'confirm'
+      : authorityMode !== 'profi';
+    if (shouldConfirmGit) {
       const risk = evaluateCriticalActionRisk({
         toolName: 'run_project_git',
         args: { action, message },
@@ -3098,8 +3212,52 @@ async function executeTool(options: {
     };
   }
 
-  // Unrestricted PROFI host tools
-  if (authorityMode === 'profi') {
+  // Host system tools (PROFI by default, or explicitly unlocked in LITE/STANDARD by core policy)
+  if (
+    (name === 'list_directory' ||
+      name === 'read_any_file' ||
+      name === 'write_any_file' ||
+      name === 'delete_any_file' ||
+      name === 'exec_system_command') &&
+    (authorityMode === 'profi' || toolPolicy.overridden)
+  ) {
+    if (toolPolicy.decision === 'confirm') {
+      const targetSummary =
+        name === 'exec_system_command'
+          ? String(args.command ?? '').trim().slice(0, 180)
+          : String(args.path ?? '').trim().slice(0, 180);
+      const req = createPendingCriticalConfirmation({
+        projectId: projectId || '__global__',
+        toolName: name,
+        toolArgs: args,
+        rule: {
+          id: `core-policy-${name}`,
+          actionType: name === 'exec_system_command' ? 'command' : name === 'delete_any_file' ? 'file_delete' : 'file_write',
+          riskLevel: 'critical',
+          titleRu: `Системный инструмент хоста (${toolPolicy.tier.toUpperCase()}): ${name}`,
+          titleEn: `System host tool (${toolPolicy.tier.toUpperCase()}): ${name}`,
+          descriptionRu: `Политика ядра требует явного подтверждения для выполнения системного инструмента ${name}.`,
+          descriptionEn: `Core tool policy requires confirmation before running host tool ${name}.`,
+          examples: [targetSummary || name],
+        },
+        targetSummary: targetSummary || name,
+        operationId,
+      });
+      pendingConfirmations.push(req);
+      return {
+        content: JSON.stringify({
+          ok: false,
+          requiresConfirmation: true,
+          confirmationId: req.id,
+          ruleId: req.ruleId,
+          message: `Системный инструмент «${name}» ожидает подтверждения пользователя (${toolPolicy.tier.toUpperCase()}).`,
+        }),
+        readFiles: [],
+        openedFiles: [],
+        searchedFiles: [],
+      };
+    }
+
     const resolveHostPath = (raw: string): string => {
       const p = raw.trim();
       if (!p) throw new Error('Не указан путь.');
@@ -3425,7 +3583,11 @@ export async function executeGeneralAgentTask(input: {
   const taskStartedAt = Date.now();
 
   if (input.signal?.aborted) throw new Error('Запрос отменён до подготовки контекста.');
-  if (!projectId && authorityMode !== 'profi') {
+  const policyDoc = readAgentToolPolicy();
+  const hasUnlockedHostTool = PROFI_HOST_SUBTOOL_IDS.some(
+    (id) => resolveToolAccessInMode(id, authorityMode, { policy: policyDoc }).decision !== 'deny',
+  );
+  if (!projectId && authorityMode !== 'profi' && !hasUnlockedHostTool) {
     throw new Error('Для анализа кода необходимо подключить проект.');
   }
   let baseUrl = input.provider.baseUrl.trim().replace(/\/+$/, '');

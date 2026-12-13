@@ -51,6 +51,7 @@ export const SIDE_EFFECT_PERMISSION_SCOPES = [
   'agent.god-confirm',
   'agent.profi',
   'agent.skill-manage',
+  'agent.tool-policy.write',
   'configuration.apply',
   'configuration.pair',
   'module.manage',

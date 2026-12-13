@@ -3,10 +3,30 @@ import {
   BookOpen,
   Boxes,
   GitBranch,
+  PowerOff,
+  RotateCcw,
   ShieldCheck,
+  SlidersHorizontal,
+  Terminal,
   Wrench,
 } from 'lucide-react';
+import {
+  canonicalizePolicyToolId,
+  POLICY_TIER_LABELS,
+  POLICY_TIERS,
+  TOOL_ACCESS_DECISION_LABELS,
+  type ToolAccessDecision,
+} from '../../../shared/contracts/agentToolPolicy';
+import {
+  CorePolicyToolbarBar,
+  DecisionSegment,
+  resolveDraftAllowInPlan,
+  resolveDraftDecision,
+  useCoreToolPolicyEditor,
+  type PolicyToolTierSnapshot,
+} from '../../components/agent/AgentToolAccessManager';
 import { UniversalListStateView, UniversalListToolbar } from '../../components/shared/UniversalList';
+import { useModuleSystemStatus } from '../../modules/moduleStatusClient';
 import { cn } from '../../utils/cn';
 import { apiFetch } from '../../utils/apiFetch';
 
@@ -67,6 +87,12 @@ type AgentToolEntry = {
   isSysSingleSubagent: boolean;
   sysDelegatedFrom: string | null;
   sysReason: string | null;
+  tierAccess?: PolicyToolTierSnapshot;
+  hostSubTools?: Array<{
+    toolId: string;
+    label: string;
+    tierAccess: PolicyToolTierSnapshot;
+  }>;
   interactionSchema: ToolInteractionSchema;
 };
 
@@ -113,6 +139,16 @@ const ACCESS_MODE_LABELS: Record<ToolSubagentAccess['accessMode'], string> = {
   orchestration: 'оркестрация',
 };
 
+function decisionBadgeClass(decision: ToolAccessDecision): string {
+  if (decision === 'allow') {
+    return 'border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300';
+  }
+  if (decision === 'confirm') {
+    return 'border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-300';
+  }
+  return 'border-rose-500/30 bg-rose-500/10 text-rose-700 dark:text-rose-300';
+}
+
 export const AgentToolsRegistryPage: React.FC = () => {
   const [tools, setTools] = useState<AgentToolEntry[]>([]);
   const [summary, setSummary] = useState<ToolsRegistryResponse['summary'] | null>(null);
@@ -120,6 +156,13 @@ export const AgentToolsRegistryPage: React.FC = () => {
   const [filterMode, setFilterMode] = useState<FilterMode>('all');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [editingRolesToolId, setEditingRolesToolId] = useState<string | null>(null);
+
+  const moduleSnapshot = useModuleSystemStatus();
+  const toolAccessModule = moduleSnapshot.modules.find((m) => m.id === 'tool-access');
+  const toolAccessEnabled = toolAccessModule
+    ? toolAccessModule.enabled && toolAccessModule.status === 'active'
+    : !moduleSnapshot.disabledBuiltinModuleIds.has('tool-access');
 
   const loadRegistry = useCallback(async (signal?: AbortSignal) => {
     try {
@@ -142,6 +185,10 @@ export const AgentToolsRegistryPage: React.FC = () => {
       if (!signal?.aborted) setLoading(false);
     }
   }, []);
+
+  const policyController = useCoreToolPolicyEditor(toolAccessEnabled, () => {
+    void loadRegistry();
+  });
 
   useEffect(() => {
     const controller = new AbortController();
@@ -226,6 +273,20 @@ export const AgentToolsRegistryPage: React.FC = () => {
         </div>
       </div>
 
+      {toolAccessEnabled ? (
+        <CorePolicyToolbarBar controller={policyController} compact />
+      ) : (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-zinc-200 bg-zinc-50 px-3.5 py-2.5 text-xs text-zinc-600 dark:border-zinc-800 dark:bg-zinc-900/50 dark:text-zinc-400">
+          <div className="flex items-center gap-2">
+            <PowerOff className="h-4 w-4 text-zinc-400 shrink-0" />
+            <span>
+              Модуль редактирования прав <code className="font-mono">tool-access</code> отключён в разделе «Система → Модули». Редактор скрыт, однако ранее сохранённые правила в{' '}
+              <code className="font-mono">config/agent-tool-policy.json</code> продолжают действовать в runtime.
+            </span>
+          </div>
+        </div>
+      )}
+
       <UniversalListToolbar
         searchValue={searchQuery}
         onSearchChange={setSearchQuery}
@@ -260,6 +321,10 @@ export const AgentToolsRegistryPage: React.FC = () => {
           {filteredTools.map((tool) => {
             const primaryDoc = tool.interactionSchema.documentBindings[0];
             const allDocsVerified = tool.interactionSchema.documentBindings.every((d) => d.verifiedOnDisk);
+            const canonicalToolId = canonicalizePolicyToolId(tool.toolId);
+            const planState = resolveDraftAllowInPlan(policyController.draftPolicy, tool.toolId);
+            const hasToolOverride = Boolean(policyController.draftPolicy.toolOverrides[canonicalToolId]);
+            const isEditingRoles = editingRolesToolId === tool.toolId;
 
             return (
               <article
@@ -328,6 +393,139 @@ export const AgentToolsRegistryPage: React.FC = () => {
                   ))}
                 </div>
 
+                {/* 3-mode core access strip */}
+                <div className="mt-3 rounded-lg border border-zinc-200 bg-zinc-50/70 p-3 dark:border-zinc-800 dark:bg-zinc-900/40">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 text-[11px] font-semibold text-zinc-800 dark:text-zinc-200">
+                      <SlidersHorizontal className="h-3.5 w-3.5 text-blue-500" />
+                      <span>Доступ по 3 режимам ядра (LITE / STANDARD / PROFI)</span>
+                    </div>
+
+                    {toolAccessEnabled && (
+                      <div className="flex items-center gap-2 text-[11px]">
+                        <label className="inline-flex cursor-pointer items-center gap-1.5 text-zinc-600 dark:text-zinc-300">
+                          <input
+                            type="checkbox"
+                            checked={planState.allowInPlan}
+                            disabled={policyController.saving}
+                            onChange={(e) => policyController.setToolAllowInPlan(tool.toolId, e.target.checked)}
+                            className="h-3.5 w-3.5 rounded border-zinc-300 text-blue-600 dark:border-zinc-700"
+                          />
+                          <span>В PLAN</span>
+                        </label>
+                        {hasToolOverride && (
+                          <button
+                            type="button"
+                            onClick={() => policyController.clearToolOverride(tool.toolId)}
+                            className="inline-flex items-center gap-1 rounded border border-zinc-200 bg-white px-2 py-0.5 text-[10px] text-zinc-600 hover:bg-zinc-100 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-300 dark:hover:bg-zinc-800"
+                          >
+                            <RotateCcw className="h-3 w-3" />
+                            Сбросить
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </div>
+
+                  {toolAccessEnabled ? (
+                    <div className="mt-2.5 grid grid-cols-1 gap-2 sm:grid-cols-3">
+                      {POLICY_TIERS.map((tier) => {
+                        const resolved = resolveDraftDecision(policyController.draftPolicy, tool.toolId, tier);
+                        return (
+                          <div
+                            key={tier}
+                            className="flex items-center justify-between gap-2 rounded-md border border-zinc-200/80 bg-white px-2.5 py-1.5 dark:border-zinc-800 dark:bg-zinc-950"
+                          >
+                            <span className="text-[11px] font-semibold text-zinc-700 dark:text-zinc-300">
+                              {POLICY_TIER_LABELS[tier].code}
+                            </span>
+                            <DecisionSegment
+                              value={resolved.decision}
+                              overridden={resolved.overridden}
+                              disabled={policyController.saving}
+                              compact
+                              onChange={(next) => policyController.setToolTierDecision(tool.toolId, tier, next)}
+                            />
+                          </div>
+                        );
+                      })}
+                    </div>
+                  ) : (
+                    tool.tierAccess && (
+                      <div className="mt-2 flex flex-wrap gap-2 text-[10px]">
+                        {POLICY_TIERS.map((tier) => (
+                          <span
+                            key={tier}
+                            className={cn(
+                              'rounded border px-2 py-0.5 font-medium',
+                              decisionBadgeClass(tool.tierAccess![tier]),
+                            )}
+                          >
+                            {POLICY_TIER_LABELS[tier].code}: {TOOL_ACCESS_DECISION_LABELS[tool.tierAccess![tier]]}
+                          </span>
+                        ))}
+                        <span className="rounded border border-zinc-200 px-2 py-0.5 text-zinc-600 dark:border-zinc-700 dark:text-zinc-300">
+                          PLAN: {tool.tierAccess.allowInPlan ? 'да' : 'нет'}
+                        </span>
+                      </div>
+                    )
+                  )}
+
+                  {tool.hostSubTools && tool.hostSubTools.length > 0 && (
+                    <div className="mt-2.5 space-y-1.5 border-t border-zinc-200/80 pt-2.5 dark:border-zinc-800">
+                      <div className="text-[10px] font-semibold uppercase tracking-wide text-zinc-500">
+                        Системные инструменты хоста ОС ({tool.hostSubTools.length})
+                      </div>
+                      {tool.hostSubTools.map((sub) => (
+                        <div
+                          key={sub.toolId}
+                          className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-zinc-200/70 bg-white px-2.5 py-1.5 text-[11px] dark:border-zinc-800 dark:bg-zinc-950/70"
+                        >
+                          <div className="flex items-center gap-1.5">
+                            <Terminal className="h-3 w-3 text-rose-500" />
+                            <code className="font-mono font-medium text-zinc-800 dark:text-zinc-200">{sub.toolId}</code>
+                          </div>
+                          {toolAccessEnabled ? (
+                            <div className="flex flex-wrap items-center gap-2">
+                              {POLICY_TIERS.map((tier) => {
+                                const resolved = resolveDraftDecision(policyController.draftPolicy, sub.toolId, tier);
+                                return (
+                                  <div key={tier} className="flex items-center gap-1">
+                                    <span className="text-[10px] font-medium text-zinc-500">
+                                      {POLICY_TIER_LABELS[tier].code}
+                                    </span>
+                                    <DecisionSegment
+                                      value={resolved.decision}
+                                      overridden={resolved.overridden}
+                                      disabled={policyController.saving}
+                                      compact
+                                      onChange={(next) => policyController.setToolTierDecision(sub.toolId, tier, next)}
+                                    />
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          ) : (
+                            <div className="flex flex-wrap gap-1.5 text-[10px]">
+                              {POLICY_TIERS.map((tier) => (
+                                <span
+                                  key={tier}
+                                  className={cn(
+                                    'rounded border px-1.5 py-0.5',
+                                    decisionBadgeClass(sub.tierAccess[tier]),
+                                  )}
+                                >
+                                  {POLICY_TIER_LABELS[tier].code}: {TOOL_ACCESS_DECISION_LABELS[sub.tierAccess[tier]]}
+                                </span>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
                 {/* Subagent access mapping */}
                 <div className="mt-3 rounded-lg border border-zinc-200/80 bg-zinc-50/70 p-3 dark:border-zinc-800 dark:bg-zinc-900/40">
                   <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
@@ -338,16 +536,56 @@ export const AgentToolsRegistryPage: React.FC = () => {
                         ({tool.subagentAccess.length})
                       </span>
                     </span>
-                    {tool.isSysSingleSubagent && tool.sysDelegatedFrom && (
-                      <span className="text-[10px] font-medium text-violet-700 dark:text-violet-300">
-                        (SYS) Принимает задачу от: {tool.sysDelegatedFrom}
-                      </span>
-                    )}
+                    <div className="flex flex-wrap items-center gap-2">
+                      {tool.isSysSingleSubagent && tool.sysDelegatedFrom && (
+                        <span className="text-[10px] font-medium text-violet-700 dark:text-violet-300">
+                          (SYS) Принимает задачу от: {tool.sysDelegatedFrom}
+                        </span>
+                      )}
+                      {toolAccessEnabled && tool.capabilityKey && policyController.effectiveRoles.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setEditingRolesToolId(isEditingRoles ? null : tool.toolId)
+                          }
+                          className="rounded border border-zinc-200 bg-white px-2 py-0.5 text-[10px] font-medium text-blue-600 hover:bg-zinc-100 dark:border-zinc-700 dark:bg-zinc-950 dark:text-blue-400 dark:hover:bg-zinc-800"
+                        >
+                          {isEditingRoles ? 'Скрыть роли' : `Изменить роли (${tool.capabilityKey})`}
+                        </button>
+                      )}
+                    </div>
                   </div>
 
                   <p className="mt-1 text-[11px] text-zinc-500 dark:text-zinc-400">{tool.subagentAccessNote}</p>
 
-                  {tool.subagentAccess.length > 0 ? (
+                  {isEditingRoles && toolAccessEnabled && tool.capabilityKey ? (
+                    <div className="mt-2.5 flex flex-wrap gap-1.5 rounded-lg border border-blue-500/30 bg-white p-2.5 dark:bg-zinc-950">
+                      {policyController.effectiveRoles.map((role) => {
+                        const override = policyController.draftPolicy.roleOverrides[role.roleKey];
+                        const effectiveCaps = override?.allowedCapabilities ?? role.allowedCapabilities;
+                        const active = effectiveCaps.includes(tool.capabilityKey!);
+                        return (
+                          <button
+                            key={role.roleKey}
+                            type="button"
+                            disabled={policyController.saving}
+                            onClick={() => policyController.toggleRoleCapability(role.roleKey, tool.capabilityKey!)}
+                            className={cn(
+                              'inline-flex items-center gap-1 rounded border px-2 py-1 text-[10px] transition-colors',
+                              active
+                                ? tool.isSysSingleSubagent
+                                  ? 'border-violet-500 bg-violet-600 font-semibold text-white'
+                                  : 'border-emerald-600/50 bg-emerald-500/15 font-semibold text-emerald-800 dark:text-emerald-200'
+                                : 'border-zinc-200 bg-zinc-50 text-zinc-500 hover:text-zinc-800 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-400',
+                            )}
+                          >
+                            <span>{role.title}</span>
+                            <code className="font-mono opacity-80">{role.roleKey}</code>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  ) : tool.subagentAccess.length > 0 ? (
                     <div className="mt-2 flex flex-wrap gap-1.5">
                       {tool.subagentAccess.map((role) => (
                         <span
@@ -431,7 +669,7 @@ export const AgentToolsRegistryPage: React.FC = () => {
                         </div>
                         <ol className="mt-1.5 space-y-1 text-[11px] text-zinc-600 dark:text-zinc-300">
                           {tool.interactionSchema.flowSteps.map((step) => (
-                            <li key={step} className="rounded bg-white px-2.5 py-1.5 border border-zinc-200/70 dark:border-zinc-800 dark:bg-zinc-950/60">
+                            <li key={step} className="rounded border border-zinc-200/70 bg-white px-2.5 py-1.5 dark:border-zinc-800 dark:bg-zinc-950/60">
                               {step}
                             </li>
                           ))}
@@ -469,7 +707,7 @@ export const AgentToolsRegistryPage: React.FC = () => {
                         <div className="text-[11px] font-semibold text-zinc-800 dark:text-zinc-200">
                           Авторизация и Guardrails
                         </div>
-                        <ul className="mt-1 space-y-1 text-[11px] text-zinc-600 dark:text-zinc-300 list-disc pl-4">
+                        <ul className="mt-1 list-disc space-y-1 pl-4 text-[11px] text-zinc-600 dark:text-zinc-300">
                           {tool.interactionSchema.authorizationAndGuardrails.map((rule) => (
                             <li key={rule}>{rule}</li>
                           ))}

@@ -754,6 +754,32 @@ export const BUILTIN_PAGE_STRUCTURE_CATALOG: readonly PageStructureMeta[] = [
     ],
   },
   {
+    pageId: 'page.agent-tool-access',
+    navItemId: 'agent-tool-access',
+    title: 'Доступ инструментов',
+    renderer: 'AgentToolAccessPage',
+    supportsModularBlocks: false,
+    protectedTarget: false,
+    systemLock: { locked: true, reason: 'Встроенная модульная страница (модуль tool-access) управления 3-режимной политикой инструментов ядра.' },
+    blocks: [
+      {
+        id: 'tool-access.matrix',
+        title: 'Матрица доступа LITE / STANDARD / PROFI и права ролей (SYS)',
+        kind: 'builtin-section',
+        systemLocked: true,
+        systemReason: 'Привязано к модулю tool-access и файлу ядра config/agent-tool-policy.json.',
+        allowedOperations: ['Настройка режимов', 'Запись в ядро', 'Сброс'],
+        elements: lockedControls(
+          [
+            { id: 'ta.tiers', label: 'Переключатели решений (Авто / Подтверждение / Запрет) для LITE, STANDARD, PROFI' },
+            { id: 'ta.roles', label: 'Матрица capability ролей субагентов и (SYS)' },
+          ],
+          'Разметка AgentToolAccessPage.',
+        ),
+      },
+    ],
+  },
+  {
     pageId: 'page.interface',
     navItemId: 'interface',
     title: 'Интерфейс',

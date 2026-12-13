@@ -52,7 +52,10 @@ process.env.ONECORE_TEST_DISABLE_OS_KEYCHAIN = '1';
 import { createApiApp } from '../server/app';
 import { classifyDiagnosticError, createDiagnosticError } from '../server/errorDiagnostics';
 import { execSystemCommandDirect } from '../server/agentOrchestrator';
-import { filterEnabledTeamTasks, getEnabledTeamSpecialistRoleKeys, normalizeTeamRoleKey } from '../server/orchestration/teamOrchestrator';
+import { filterEnabledTeamTasks, getEnabledTeamSpecialistRoleKeys, normalizeTeamRoleKey, runTeamExecution } from '../server/orchestration/teamOrchestrator';
+import { getEffectiveRoleContracts } from '../server/orchestration/roleContracts';
+import { readAgentToolPolicy, resolveAgentToolPolicyPath, resolveToolAccessInMode } from '../server/agentToolPolicyManager';
+import { buildAgentToolsRegistry } from '../server/orchestration/toolsRegistry';
 import { warmOllamaModel } from '../server/ollamaRuntime';
 import { buildLlamaCppArgs, stopLlamaCppServer } from '../server/llamaCppRuntime';
 import { stopVoiceServer } from '../server/voiceServerRuntime';
@@ -684,7 +687,7 @@ test('page-level navigation shares the primary catalog and resolves active desti
       'Журналы',
     ],
   );
-  assert.deepEqual(NAV_GROUPS.map((group) => group.items.length), [1, 6, 3, 3, 3, 6, 8, 4, 1, 4]);
+  assert.deepEqual(NAV_GROUPS.map((group) => group.items.length), [1, 6, 3, 3, 4, 6, 8, 4, 1, 4]);
   for (const group of NAV_GROUPS) {
     assert.ok(group.items.length <= 8, `Group ${group.id} exceeds 8 items`);
   }
@@ -734,11 +737,11 @@ test('page-level navigation shares the primary catalog and resolves active desti
   const aiAgentsGroup = NAV_GROUPS.find((group) => group.id === 'ai-agents');
   assert.deepEqual(
     aiAgentsGroup?.items.map((item) => item.id),
-    ['agent-roles', 'subagents-delegation', 'one-core-construct'],
+    ['agent-roles', 'subagents-delegation', 'one-core-construct', 'agent-tool-access'],
   );
   assert.deepEqual(
     aiAgentsGroup?.items.map((item) => item.label),
-    ['General Agent', 'SUB Agents', 'One Core Construct'],
+    ['General Agent', 'SUB Agents', 'One Core Construct', 'Доступ инструментов'],
   );
 
   const modelsGroup = NAV_GROUPS.find((group) => group.id === 'models-group');
@@ -15817,6 +15820,198 @@ test('Fallback availability checks, OpenRouter/DeepSeek/header quota probes, and
     mockOpenRouterServer.closeAllConnections?.();
     mockDeepSeekServer.closeAllConnections?.();
     mockHeaderLimitServer.closeAllConnections?.();
+  }
+});
+
+test('pluggable tool-access module persists 3-mode core policies in config/agent-tool-policy.json and enforces them even when module is disabled', async () => {
+  const corePolicyPath = resolveAgentToolPolicyPath(process.cwd());
+  const originalPolicyContent = fs.existsSync(corePolicyPath)
+    ? fs.readFileSync(corePolicyPath, 'utf-8')
+    : null;
+  const tempProjectDir = fs.mkdtempSync(path.join(os.tmpdir(), 'onecore-tool-policy-proj-'));
+  let createdProjectId: string | null = null;
+
+  try {
+    const projCreateRes = await jsonReq<{ ok: boolean; project?: { id: string } }>('/api/projects', {
+      method: 'POST',
+      body: JSON.stringify({
+        name: 'Tool Policy Test Project',
+        folderSource: 'local',
+        folderPath: tempProjectDir,
+      }),
+    });
+    assert.equal(projCreateRes.status, 201);
+    createdProjectId = projCreateRes.data.project?.id ?? null;
+    assert.ok(createdProjectId, 'test project must be created');
+
+    // 1. Module is registered and enabled, exposing its API
+    const modListRes = await jsonReq<{
+      ok: boolean;
+      modules: Array<{ id: string; status: string; enabled: boolean; source: string }>;
+    }>('/api/modules');
+    assert.equal(modListRes.status, 200);
+    const toolAccessMod = modListRes.data.modules.find((m) => m.id === 'tool-access');
+    assert.ok(toolAccessMod, 'tool-access builtin module must be registered');
+    assert.equal(toolAccessMod?.status, 'active');
+    assert.equal(toolAccessMod?.enabled, true);
+
+    const policyGet = await jsonReq<{
+      ok: boolean;
+      coreFilePath: string;
+      resolvedCorePath: string;
+      policy: { version: number; toolOverrides: Record<string, unknown>; roleOverrides: Record<string, unknown> };
+    }>('/api/modules/tool-access/policy');
+    assert.equal(policyGet.status, 200);
+    assert.equal(policyGet.data.ok, true);
+    assert.equal(policyGet.data.coreFilePath, 'config/agent-tool-policy.json');
+    assert.equal(policyGet.data.resolvedCorePath, corePolicyPath);
+
+    // 2. Writing core policy requires explicit agent.tool-policy.write side-effect approval
+    const unapprovedPut = await jsonReq<{ ok: boolean; code?: string }>('/api/modules/tool-access/policy', {
+      method: 'PUT',
+      body: JSON.stringify({ toolOverrides: {}, roleOverrides: {} }),
+    });
+    assert.equal(unapprovedPut.status, 403);
+    assert.equal(unapprovedPut.data.code, 'approval_required');
+
+    // 3. Persist real 3-mode overrides & (SYS) capability override directly into project core file
+    const customPolicyPayload = {
+      toolOverrides: {
+        write_project_file: { lite: 'deny', standard: 'confirm', profi: 'allow', allowInPlan: false },
+        list_directory: { lite: 'allow', standard: 'confirm', profi: 'allow', allowInPlan: true },
+        write_any_file: { profi: 'deny' },
+        notes_list: { standard: 'deny' },
+        approve_graph: { standard: 'deny' },
+      },
+      roleOverrides: {
+        manager: {
+          allowedCapabilities: ['list_files', 'read_file', 'search_code', 'manage_tasks', 'knowledge_read'],
+          readOnly: true,
+        },
+        reviewer: {
+          allowedCapabilities: ['list_files', 'read_file', 'search_code', 'knowledge_read', 'approve_graph'],
+          readOnly: true,
+        },
+      },
+    };
+
+    const approvedPut = await jsonReqApproved<{
+      ok: boolean;
+      coreFilePath: string;
+      policy: {
+        toolOverrides: Record<string, { lite?: string; standard?: string; profi?: string; allowInPlan?: boolean }>;
+        roleOverrides: Record<string, { allowedCapabilities?: string[]; readOnly?: boolean }>;
+      };
+    }>(
+      '/api/modules/tool-access/policy',
+      'agent.tool-policy.write',
+      'config/agent-tool-policy.json',
+      {
+        method: 'PUT',
+        body: JSON.stringify(customPolicyPayload),
+      },
+    );
+    assert.equal(approvedPut.status, 200);
+    assert.equal(approvedPut.data.ok, true);
+    assert.equal(approvedPut.data.coreFilePath, 'config/agent-tool-policy.json');
+
+    // Verify stored directly in project core config, NOT tempOneCoreHome
+    assert.equal(fs.existsSync(corePolicyPath), true);
+    assert.equal(fs.existsSync(path.join(tempOneCoreHome, 'config', 'agent-tool-policy.json')), false);
+    const diskPolicy = readAgentToolPolicy(process.cwd());
+    assert.equal(diskPolicy.toolOverrides.write_project_file?.lite, 'deny');
+    assert.equal(diskPolicy.toolOverrides.list_directory?.lite, 'allow');
+    assert.equal(diskPolicy.toolOverrides.write_any_file?.profi, 'deny');
+
+    // Verify tier resolution and runtime role overrides
+    assert.equal(resolveToolAccessInMode('write_project_file', 'standard', { rootDir: process.cwd() }).decision, 'deny');
+    assert.equal(resolveToolAccessInMode('list_directory', 'standard', { rootDir: process.cwd() }).decision, 'allow');
+    assert.equal(resolveToolAccessInMode('write_any_file', 'profi', { rootDir: process.cwd() }).decision, 'deny');
+    assert.equal(resolveToolAccessInMode('notes_list', 'god', { rootDir: process.cwd() }).decision, 'deny');
+
+    const effectiveRoles = getEffectiveRoleContracts();
+    assert.equal(effectiveRoles.manager.allowedCapabilities.includes('approve_graph'), false);
+    assert.equal(effectiveRoles.reviewer.allowedCapabilities.includes('approve_graph'), true);
+
+    const registry = buildAgentToolsRegistry(process.cwd());
+    const approveGraphTool = registry.tools.find((t) => t.toolId === 'approve_graph');
+    assert.ok(approveGraphTool);
+    assert.equal(approveGraphTool.tierAccess.standard, 'deny');
+    assert.deepEqual(approveGraphTool.subagentAccess.map((s) => s.roleKey), ['reviewer']);
+
+    // Module tool notes_list blocked in STANDARD mode
+    const activeGodModuleTools = getActiveBuiltinAgentTools({ mode: 'act', authorityMode: 'god' });
+    assert.equal(activeGodModuleTools.some((t) => t.function.name === 'notes_list'), false);
+    await assert.rejects(
+      () =>
+        executeRegisteredBuiltinModuleTool({
+          toolName: 'notes_list',
+          rawArgs: {},
+          projectId: createdProjectId!,
+          mode: 'act',
+          authorityMode: 'god',
+          timeoutMs: 5000,
+          rootDir: process.cwd(),
+        }),
+      /запрещён политикой ядра/i,
+    );
+
+    // (SYS) approve_graph enforcement blocks team execution in STANDARD mode
+    await assert.rejects(
+      () =>
+        runTeamExecution({
+          projectId: createdProjectId!,
+          objective: 'Test SYS policy enforcement',
+          authorityMode: 'god',
+          rootDir: process.cwd(),
+        }),
+      /approve_graph.*запрещён политикой ядра/i,
+    );
+
+    // 4. Disable tool-access module: UI/API routes must stop (503 module_disabled),
+    //    AND core policy rules must CONTINUE to enforce!
+    const disableRes = await jsonReqApproved<{ ok: boolean }>('/api/modules/tool-access/disable', 'module.manage', 'module:tool-access:disable', {
+      method: 'POST',
+      body: JSON.stringify({}),
+    });
+    assert.equal(disableRes.status, 200);
+
+    const disabledRouteRes = await jsonReq<{ ok: boolean; code?: string }>('/api/modules/tool-access/policy');
+    assert.equal(disabledRouteRes.status, 503);
+    assert.equal(disabledRouteRes.data.code, 'module_disabled');
+
+    // Core rules remain enforced while editor module is disabled!
+    assert.equal(resolveToolAccessInMode('write_project_file', 'standard', { rootDir: process.cwd() }).decision, 'deny');
+    assert.equal(resolveToolAccessInMode('write_any_file', 'profi', { rootDir: process.cwd() }).decision, 'deny');
+    assert.equal(getActiveBuiltinAgentTools({ mode: 'act', authorityMode: 'god' }).some((t) => t.function.name === 'notes_list'), false);
+    await assert.rejects(
+      () =>
+        runTeamExecution({
+          projectId: createdProjectId!,
+          objective: 'Test SYS policy while editor module disabled',
+          authorityMode: 'god',
+          rootDir: process.cwd(),
+        }),
+      /approve_graph.*запрещён политикой ядра/i,
+    );
+  } finally {
+    await jsonReqApproved('/api/modules/tool-access/enable', 'module.manage', 'module:tool-access:enable', {
+      method: 'POST',
+      body: JSON.stringify({}),
+    }).catch(() => undefined);
+
+    if (createdProjectId) {
+      await jsonReqApproved(`/api/projects/${encodeURIComponent(createdProjectId)}`, 'project.delete', createdProjectId, {
+        method: 'DELETE',
+      }).catch(() => undefined);
+    }
+    fs.rmSync(tempProjectDir, { recursive: true, force: true });
+
+    if (originalPolicyContent !== null) {
+      fs.writeFileSync(corePolicyPath, originalPolicyContent, 'utf-8');
+    } else if (fs.existsSync(corePolicyPath)) {
+      fs.unlinkSync(corePolicyPath);
+    }
   }
 });
 

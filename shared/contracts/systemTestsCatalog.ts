@@ -1083,6 +1083,11 @@ export const SYSTEM_TEST_DESCRIPTIONS: Record<string, SystemTestDescriptor> = {
     descriptionRu: 'Проверяет маршруты статуса и проверки доступности провайдеров, опрос квот OpenRouter/DeepSeek и rate-limit заголовков, а также настройки каналов оповещения.',
     category: 'models-voice',
   },
+  'pluggable tool-access module persists 3-mode core policies in config/agent-tool-policy.json and enforces them even when module is disabled': {
+    titleRu: 'Модуль 3-режимного доступа инструментов записывает правила в ядро и работает даже после отключения модуля',
+    descriptionRu: 'Проверяет запись матрицы LITE/STANDARD/PROFI и прав ролей (SYS) в config/agent-tool-policy.json, изоляцию от localStorage/ONECORE_HOME и сохранение runtime-блокировок при отключённом модуле.',
+    category: 'modules-config',
+  },
 };
 
 export function inferSystemTestCategory(rawName: string): SystemTestCategoryId {

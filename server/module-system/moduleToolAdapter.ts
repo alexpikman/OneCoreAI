@@ -15,6 +15,7 @@ import {
   scrubTraceString,
 } from '../orchestration/decisionTrace';
 import { createPendingCriticalConfirmation } from '../orchestration/godModeGuard';
+import { resolveToolAccessInMode } from '../agentToolPolicyManager';
 import type { BuiltinServerModule } from './moduleRouteAdapter';
 import type { ModuleRegistry } from './moduleRegistry';
 
@@ -163,7 +164,15 @@ export class BuiltinModuleToolAdapter {
         const registered = this.handlersByName.get(spec.name);
         if (!registered || registered.moduleId !== record.manifest.id) continue;
         const isReadOnly = registered.definition.readOnly === true;
-        if (options.mode !== 'act' && !isReadOnly) continue;
+        const policyResolution = resolveToolAccessInMode(spec.name, options.authorityMode, {
+          moduleToolReadOnly: isReadOnly,
+          moduleToolRequiresConfirmation: registered.definition.requiresConfirmation,
+        });
+        if (policyResolution.decision === 'deny') continue;
+        const allowInPlan = policyResolution.allowInPlanOverridden
+          ? Boolean(policyResolution.allowInPlan)
+          : isReadOnly;
+        if (options.mode !== 'act' && !allowInPlan) continue;
         result.push({
           moduleId: record.manifest.id,
           spec,
@@ -245,7 +254,20 @@ export class BuiltinModuleToolAdapter {
     if (spec.permissionKey && !grants.has(spec.permissionKey)) {
       throw new Error(`Модулю "${moduleId}" не выдано разрешение ${spec.permissionKey}.`);
     }
-    if (definition.readOnly !== true && options.mode !== 'act') {
+    const policyResolution = resolveToolAccessInMode(options.toolName, options.authorityMode, {
+      rootDir: options.rootDir,
+      moduleToolReadOnly: definition.readOnly === true,
+      moduleToolRequiresConfirmation: definition.requiresConfirmation,
+    });
+    if (policyResolution.decision === 'deny') {
+      throw new Error(
+        `Доступ к инструменту модуля «${options.toolName}» запрещён политикой ядра для режима ${policyResolution.tier.toUpperCase()}.`,
+      );
+    }
+    const allowInPlan = policyResolution.allowInPlanOverridden
+      ? Boolean(policyResolution.allowInPlan)
+      : definition.readOnly === true;
+    if (options.mode !== 'act' && !allowInPlan) {
       throw new Error(`Инструмент "${options.toolName}" доступен только в режиме ACT.`);
     }
 
@@ -254,10 +276,13 @@ export class BuiltinModuleToolAdapter {
       throw new Error('Выполнение инструмента модуля отменено.');
     }
 
+    const mustConfirm = policyResolution.overridden
+      ? policyResolution.decision === 'confirm'
+      : Boolean(definition.requiresConfirmation && options.authorityMode !== 'profi');
+
     if (
-      definition.requiresConfirmation &&
+      mustConfirm &&
       !options.bypassConfirmation &&
-      options.authorityMode !== 'profi' &&
       options.pendingConfirmations
     ) {
       const targetSummary = scrubTraceString(

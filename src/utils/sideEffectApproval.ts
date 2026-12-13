@@ -34,6 +34,7 @@ const SCOPE_LABELS_RU: Record<string, string> = {
   'agent.god-confirm': 'Выполнение подтверждённой операции режима EXPERT',
   'agent.profi': 'Выполнение операции режима PROFI',
   'agent.skill-manage': 'Импорт, утверждение или отзыв навыка в Skill Registry',
+  'agent.tool-policy.write': 'Запись 3-режимной политики инструментов и ролей агента в ядро проекта',
   'configuration.apply': 'Применение или восстановление конфигурации Designer',
   'configuration.pair': 'Выпуск одноразового кода сопряжения Designer',
   'voice.model-download': 'Загрузка голосовой модели STT/TTS',

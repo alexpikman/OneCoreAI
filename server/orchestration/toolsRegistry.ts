@@ -2,7 +2,16 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { listKnowledgeDocuments, type KnowledgeDocumentSummary } from '../knowledgeManager';
 import { getConnectedBuiltinModuleToolsInfo } from '../module-system';
-import { ROLE_CONTRACTS, type ModelTier } from './roleContracts';
+import {
+  readAgentToolPolicy,
+  resolveToolAllTiersSnapshot,
+  type EffectiveToolPolicySnapshot,
+} from '../agentToolPolicyManager';
+import {
+  AGENT_TOOL_POLICY_BASELINE,
+  PROFI_HOST_SUBTOOL_IDS,
+} from '../../shared/contracts/agentToolPolicy';
+import { getEffectiveRoleContracts, type ModelTier } from './roleContracts';
 
 export type AgentToolCategory =
   | 'filesystem'
@@ -73,11 +82,26 @@ export interface AgentToolRegistryEntry {
   isSysSingleSubagent: boolean;
   sysDelegatedFrom: string | null;
   sysReason: string | null;
+  tierAccess: EffectiveToolPolicySnapshot;
+  hostSubTools?: Array<{
+    toolId: string;
+    label: string;
+    tierAccess: EffectiveToolPolicySnapshot;
+  }>;
   interactionSchema: ToolInteractionSchema;
 }
 
 export interface AgentToolsRegistryPayload {
   tools: AgentToolRegistryEntry[];
+  effectiveRoles: Array<{
+    roleKey: string;
+    title: string;
+    knowledgeDocId: string;
+    readOnly: boolean;
+    modelTier: ModelTier;
+    allowedCapabilities: string[];
+  }>;
+  policyUpdatedAt: string;
   summary: {
     totalTools: number;
     sysSingleSubagentCount: number;
@@ -97,9 +121,10 @@ interface DocumentSpecInput {
 
 function buildRoleAccessForCapability(
   capability: string,
+  effectiveContracts: Record<string, ReturnType<typeof getEffectiveRoleContracts>[string]>,
   accessModeOverride?: ToolSubagentAccess['accessMode'],
 ): ToolSubagentAccess[] {
-  return Object.values(ROLE_CONTRACTS)
+  return Object.values(effectiveContracts)
     .filter((contract) => contract.allowedCapabilities.includes(capability))
     .map((contract) => ({
       roleKey: contract.roleKey,
@@ -119,6 +144,8 @@ function buildRoleAccessForCapability(
 }
 
 export function buildAgentToolsRegistry(rootDir: string): AgentToolsRegistryPayload {
+  const effectiveContracts = getEffectiveRoleContracts();
+  const activePolicy = readAgentToolPolicy(rootDir);
   const knowledgeRoot = path.join(rootDir, 'docs', 'knowledge');
   const knowledgeDocs: KnowledgeDocumentSummary[] = listKnowledgeDocuments(knowledgeRoot);
   const docsById = new Map(knowledgeDocs.map((doc) => [doc.id, doc]));
@@ -162,10 +189,19 @@ export function buildAgentToolsRegistry(rootDir: string): AgentToolsRegistryPayl
     };
   }): AgentToolRegistryEntry => {
     const subagentAccess = config.subagentCapability
-      ? buildRoleAccessForCapability(config.subagentCapability, config.subagentAccessMode)
+      ? buildRoleAccessForCapability(config.subagentCapability, effectiveContracts, config.subagentAccessMode)
       : [];
     const isSysSingleSubagent = subagentAccess.length === 1;
     const { documentSpecs, ...schemaRest } = config.interactionSchema;
+    const tierAccess = resolveToolAllTiersSnapshot(config.toolId, { policy: activePolicy, rootDir });
+    const hostSubTools =
+      config.toolId === 'god_pro_system_access'
+        ? PROFI_HOST_SUBTOOL_IDS.map((subId) => ({
+            toolId: subId,
+            label: AGENT_TOOL_POLICY_BASELINE[subId]?.labelRu ?? subId,
+            tierAccess: resolveToolAllTiersSnapshot(subId, { policy: activePolicy, rootDir }),
+          }))
+        : undefined;
 
     return {
       toolId: config.toolId,
@@ -181,6 +217,8 @@ export function buildAgentToolsRegistry(rootDir: string): AgentToolsRegistryPayl
       isSysSingleSubagent,
       sysDelegatedFrom: isSysSingleSubagent ? (config.sysDelegatedFrom ?? 'General Agent / Координатор') : null,
       sysReason: isSysSingleSubagent ? (config.sysReason ?? null) : null,
+      tierAccess,
+      ...(hostSubTools ? { hostSubTools } : {}),
       interactionSchema: {
         ...schemaRest,
         documentBindings: resolveDocs(documentSpecs),
@@ -1702,6 +1740,15 @@ export function buildAgentToolsRegistry(rootDir: string): AgentToolsRegistryPayl
 
   return {
     tools,
+    effectiveRoles: Object.values(effectiveContracts).map((c) => ({
+      roleKey: c.roleKey,
+      title: c.title,
+      knowledgeDocId: c.knowledgeDocId,
+      readOnly: c.readOnly,
+      modelTier: c.modelTier,
+      allowedCapabilities: [...c.allowedCapabilities],
+    })),
+    policyUpdatedAt: activePolicy.updatedAt,
     summary: {
       totalTools: tools.length,
       sysSingleSubagentCount: tools.filter((t) => t.isSysSingleSubagent).length,

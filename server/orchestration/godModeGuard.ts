@@ -1,4 +1,6 @@
+import { execFile } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import {
   CRITICAL_GOD_MODE_RULES,
@@ -303,6 +305,100 @@ export async function executeConfirmedCriticalAction(input: {
       ok: true,
       output: res.content,
     };
+  }
+
+  if (
+    toolName === 'list_directory' ||
+    toolName === 'read_any_file' ||
+    toolName === 'write_any_file' ||
+    toolName === 'delete_any_file' ||
+    toolName === 'exec_system_command'
+  ) {
+    const project = projectId !== '__global__' ? getProjectById(projectId) : null;
+    const baseDir = project?.folderPath || process.cwd();
+    const resolveHostTarget = (raw: unknown): string => {
+      const p = typeof raw === 'string' ? raw.trim() : '';
+      if (!p) throw new Error('Не указан путь для подтверждённой операции.');
+      if (path.isAbsolute(p) || /^[a-zA-Z]:/.test(p)) return path.resolve(p);
+      return path.resolve(baseDir, p);
+    };
+
+    if (toolName === 'list_directory') {
+      const target = resolveHostTarget(toolArgs.path);
+      const entries = fs.readdirSync(target, { withFileTypes: true }).map((e) => ({
+        name: e.name,
+        isDirectory: e.isDirectory(),
+      }));
+      return {
+        ok: true,
+        filePath: target,
+        output: JSON.stringify({ path: target, entries }),
+      };
+    }
+
+    if (toolName === 'read_any_file') {
+      const target = resolveHostTarget(toolArgs.path);
+      const content = fs.readFileSync(target, 'utf-8').slice(0, 24000);
+      return {
+        ok: true,
+        filePath: target,
+        output: `Содержимое файла ${target} (после подтверждения):\n\`\`\`\n${content}\n\`\`\``,
+      };
+    }
+
+    if (toolName === 'write_any_file') {
+      const target = resolveHostTarget(toolArgs.path);
+      const content = typeof toolArgs.content === 'string' ? toolArgs.content : '';
+      const appendMode = toolArgs.append === true;
+      fs.mkdirSync(path.dirname(target), { recursive: true });
+      if (appendMode && fs.existsSync(target)) {
+        fs.appendFileSync(target, content, 'utf-8');
+      } else {
+        fs.writeFileSync(target, content, 'utf-8');
+      }
+      return {
+        ok: true,
+        filePath: target,
+        output: `Файл ${target} записан после подтверждения (${Buffer.byteLength(content, 'utf-8')} байт).`,
+      };
+    }
+
+    if (toolName === 'delete_any_file') {
+      const target = resolveHostTarget(toolArgs.path);
+      if (fs.existsSync(target)) fs.unlinkSync(target);
+      return {
+        ok: true,
+        filePath: target,
+        output: `Файл ${target} удалён после подтверждения.`,
+      };
+    }
+
+    if (toolName === 'exec_system_command') {
+      const command = typeof toolArgs.command === 'string' ? toolArgs.command.trim() : '';
+      if (!command) throw new Error('Не указана системная команда.');
+      const cwd =
+        typeof toolArgs.cwd === 'string' && toolArgs.cwd.trim()
+          ? toolArgs.cwd.trim()
+          : project?.folderPath || os.homedir();
+      const shell = process.platform === 'win32' ? 'powershell.exe' : '/bin/sh';
+      const shellArgs =
+        process.platform === 'win32' ? ['-NoProfile', '-Command', command] : ['-lc', command];
+      const execResult = await new Promise<{ exitCode: number; stdout: string; stderr: string }>((resolve) => {
+        execFile(shell, shellArgs, { cwd, timeout: 30000, maxBuffer: 512 * 1024 }, (error, stdout, stderr) => {
+          const code =
+            error && typeof (error as { code?: unknown }).code === 'number'
+              ? ((error as { code: number }).code)
+              : error
+                ? 1
+                : 0;
+          resolve({ exitCode: code, stdout: String(stdout ?? ''), stderr: String(stderr ?? '') });
+        });
+      });
+      return {
+        ok: execResult.exitCode === 0,
+        output: `Системная команда \`${command}\` (после подтверждения) завершена с кодом ${execResult.exitCode}.\n${execResult.stdout || execResult.stderr || ''}`.trim(),
+      };
+    }
   }
 
   const project = getProjectById(projectId);

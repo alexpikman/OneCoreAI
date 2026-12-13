@@ -542,6 +542,7 @@ export function migrateNavigationLayout(value: unknown): unknown {
     !itemIds.has('voice-providers') ||
     !itemIds.has('voice-models') ||
     !itemIds.has('one-core-construct') ||
+    !itemIds.has('agent-tool-access') ||
     !itemIds.has('error-registry') ||
     !itemIds.has('modules') ||
     !groupIds.has('modules-group') ||
