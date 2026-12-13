@@ -807,6 +807,36 @@ export const BUILTIN_PAGE_STRUCTURE_CATALOG: readonly PageStructureMeta[] = [
     ],
   },
   {
+    pageId: 'page.starter-context',
+    navItemId: 'starter-context',
+    title: 'Стартовый контекст',
+    renderer: 'StarterContextPage',
+    supportsModularBlocks: false,
+    protectedTarget: false,
+    systemLock: { locked: true, reason: 'Встроенная страница управления существующими источниками стартового контекста.' },
+    blocks: [
+      {
+        id: 'starter-context.sources',
+        title: 'Источники стартового контекста',
+        kind: 'builtin-section',
+        systemLocked: true,
+        systemReason: 'Связано с общей функцией buildAgentSystemContext и существующими настройками приложения.',
+        allowedOperations: ['Просмотр', 'Настройка источников'],
+        elements: lockedControls(
+          [
+            { id: 'starter-context.instructions', label: 'Системный промпт, инструкции и схема поведения' },
+            { id: 'starter-context.roles', label: 'Выбор роли запуска' },
+            { id: 'starter-context.directives', label: 'Активные системные указания' },
+            { id: 'starter-context.memory', label: 'Глобальная память' },
+            { id: 'starter-context.skills', label: 'Активные навыки' },
+            { id: 'starter-context.preview', label: 'Предпросмотр контекста и токенов' },
+          ],
+          'Управление источниками и предпросмотр на странице StarterContextPage.',
+        ),
+      },
+    ],
+  },
+  {
     pageId: 'page.interface',
     navItemId: 'interface',
     title: 'Интерфейс',

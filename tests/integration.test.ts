@@ -702,7 +702,7 @@ test('page-level navigation shares the primary catalog and resolves active desti
       'Журналы',
     ],
   );
-  assert.deepEqual(NAV_GROUPS.map((group) => group.items.length), [1, 6, 4, 3, 4, 6, 8, 4, 1, 4]);
+  assert.deepEqual(NAV_GROUPS.map((group) => group.items.length), [1, 6, 4, 3, 5, 6, 8, 4, 1, 4]);
   for (const group of NAV_GROUPS) {
     assert.ok(group.items.length <= 8, `Group ${group.id} exceeds 8 items`);
   }
@@ -933,11 +933,16 @@ test('remaining non-chat pages use the shared layout and explicit scroll ownersh
     'Создание роли должно открываться отдельным модальным окном поверх списка',
   );
 
+  const starterContextSource = readSource('src/pages/ai-resources/StarterContextPage.tsx');
+  assert.match(starterContextSource, /AIResourcePageLayout/);
+  assert.match(starterContextSource, /Системный промпт/);
+  assert.match(starterContextSource, /Схема поведения/);
+  assert.match(starterContextSource, /buildAgentSystemContext/);
+  assert.match(starterContextSource, /Предпросмотр клиентского system context/);
+
   const generalInstructionsSource = readSource('src/pages/ai-resources/GeneralAgentInstructionsPage.tsx');
-  assert.match(generalInstructionsSource, /Инструкции/);
-  assert.match(generalInstructionsSource, /Схема поведения/);
-  assert.match(generalInstructionsSource, /Системный промпт/);
-  assert.match(generalInstructionsSource, /flex-nowrap/);
+  assert.match(generalInstructionsSource, /setGeneralAgentAuthorityMode/);
+  assert.match(generalInstructionsSource, /createCustomSubagent/);
 
   for (const unifiedTabbedPage of [
     'src/pages/ai-resources/ProvidersPage.tsx',
@@ -7470,7 +7475,8 @@ test('Chat composer UI, Permissions Library rules, and instruction conflict audi
 
   // Store skips conflicting legacy proposal rules when General Tool Runtime is active and supports attachments
   assert.match(storeSrc, /attachments\?: ChatAttachment\[\]/);
-  assert.match(storeSrc, /useGeneralToolRuntime\s*\?\s*\[\]\s*:\s*\[PROJECT_AGENT_INSTRUCTIONS\]/);
+  const contextBuilderSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'utils', 'agentSystemContext.ts'), 'utf-8');
+  assert.match(contextBuilderSrc, /!input\.useGeneralToolRuntime && input\.projectAgentInstructions/);
   assert.match(storeSrc, /selectProject: async[\s\S]*?selectChatForProject/);
   assert.match(storeSrc, /connectProject: async[\s\S]*?selectChatForProject/);
   assert.match(storeSrc, /createChatSession\(state\.agentMode, state\.activeProjectId \|\| undefined\)/);
@@ -15460,7 +15466,9 @@ test('Learned skills build complete SKILL.md frontmatter, persist to settings, a
     'utf-8',
   );
   assert.match(storeSrc, /learnSkillFromMessage:[\s\S]*buildLearnedSkillPayload[\s\S]*saveSettings\(\)/);
-  assert.match(storeSrc, /### Активные навыки\\n\$\{activeSkills\.map/);
+  const contextBuilderSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'utils', 'agentSystemContext.ts'), 'utf-8');
+  assert.match(storeSrc, /buildAgentSystemContext/);
+  assert.match(contextBuilderSrc, /### Активные навыки\\n\$\{input\.activeSkills\.map/);
 
   // Verify /api/settings persists learned skill cleanly across GET
   const currentRes = await jsonReq<{ ok: boolean; settings?: Record<string, unknown> }>('/api/settings');
