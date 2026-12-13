@@ -1334,6 +1334,15 @@ export async function executeProjectTask(input: {
         stepKind: 'model-round',
         round: 1,
         modelId: input.provider.model,
+        effectiveConfig: {
+          executionPath: 'project-agent',
+          temperature: typeof input.provider.temperature === 'number' ? input.provider.temperature : null,
+          contextLimit: null,
+          stream: false,
+          requestTimeoutMs: input.providerRequestTimeoutUnlimited ? null : input.providerRequestTimeoutMs ?? 25000,
+          fallbackEnabled: (input.providerFallbacks?.length ?? 0) > 0,
+          fallbackAttempts: input.providerFallbacks?.length ?? 0,
+        },
       },
     });
     try {
