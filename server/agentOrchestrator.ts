@@ -4479,6 +4479,8 @@ export async function executeGeneralAgentTask(input: {
       }
     } catch (error) {
       if (providerTimeout) clearTimeout(providerTimeout);
+      const roundDurationMs = Math.max(0, Date.now() - roundStartedAt);
+      totalModelDurationMs += roundDurationMs;
       const requestTimedOut = providerController.signal.aborted && !input.signal?.aborted;
       const networkFailure = requestTimedOut || error instanceof TypeError || /fetch failed|ECONNRESET|ECONNREFUSED|ETIMEDOUT|EHOSTUNREACH|socket hang up|network/i.test(error instanceof Error ? error.message : String(error));
       const nextProvider = providerFallbacks.shift();
@@ -4498,7 +4500,6 @@ export async function executeGeneralAgentTask(input: {
         round -= 1;
         continue;
       }
-      const roundDurationMs = Math.max(0, Date.now() - roundStartedAt);
       const effectiveError = requestTimedOut && providerController.signal.reason instanceof Error
         ? providerController.signal.reason
         : error;
@@ -4528,6 +4529,7 @@ export async function executeGeneralAgentTask(input: {
     if (providerTimeout) clearTimeout(providerTimeout);
 
     const roundDurationMs = Math.max(1, Date.now() - roundStartedAt);
+    totalModelDurationMs += roundDurationMs;
     if (input.signal?.aborted) {
       failedStage = providerTrace.stageId;
       emitTrace(
@@ -4701,7 +4703,6 @@ export async function executeGeneralAgentTask(input: {
       throw new Error(errorText || `Провайдер вернул HTTP ${effectiveStatus}`);
     }
 
-    totalModelDurationMs += roundDurationMs;
     if (!parsedPayload) throw new Error('Провайдер вернул пустой ответ.');
     const payload = parsedPayload;
     let roundPromptTokens: number | null = null;
