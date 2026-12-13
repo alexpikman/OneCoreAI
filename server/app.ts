@@ -2676,6 +2676,7 @@ export function createApiApp(
       averageDurationMs: average(group.map((event) => event.durationMs).filter((value): value is number => typeof value === 'number' && Number.isFinite(value) && value >= 0)),
     }));
     const gatewayEntries = listGatewayAuditEntries(500);
+    const analyticsSystemConfig = readCurrentSystemConfig();
     let hardware: {
       cpu: { model: string; cores: number };
       ram: { totalGb: number; freeGb: number };
@@ -2730,6 +2731,16 @@ export function createApiApp(
         requests: gatewayEntries.length,
         completed: gatewayEntries.filter((entry) => entry.statusCode >= 200 && entry.statusCode < 400).length,
         failed: gatewayEntries.filter((entry) => entry.statusCode >= 400).length,
+      },
+      retention: {
+        agentJournal: { maxRecords: analyticsSystemConfig.unlimited.maxJournalEvents ? null : analyticsSystemConfig.maxJournalEvents, persisted: true },
+        operations: { maxRecords: 5000, persisted: true },
+        tokenHistory: { maxRecords: 500, persisted: true },
+        llamaRequests: { maxRecords: 1000, persisted: true },
+        decisionTrace: { maxRecords: 2500, persisted: true },
+        gatewayAudit: { maxRecords: 5000, persisted: true },
+        playbookRuns: { maxRecords: 100, persisted: false },
+        modelMetrics: { maxRecords: null, persisted: false, resetOnRestart: true },
       },
     });
   });
