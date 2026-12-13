@@ -1,5 +1,5 @@
 import React from 'react';
-import { Cloud, Cpu, Plug, Sparkles } from 'lucide-react';
+import { ArrowDown, ArrowUp, Cloud, Cpu, Plug, Sparkles } from 'lucide-react';
 import { AIResourcePageLayout as PageLayout } from '../../components/layout/AIResourcePageLayout';
 import { PageContent } from '../../components/layout/PageContent';
 import { PageHeader } from '../../components/layout/PageHeader';
@@ -32,12 +32,32 @@ export const ProvidersPage: React.FC = () => {
     aiSettingsCategory,
     setAiSettingsCategory,
     freeProviders,
+    providerFallbackOrder,
+    setProviderFallbackOrder,
+    saveSettings,
     activeProviderId,
     serverStatus,
   } = useOneCoreStore();
 
   const selectedCategory: ProviderTabCategory =
     aiSettingsCategory === 'llama-server' ? 'local' : aiSettingsCategory;
+
+  const orderedFallbackProviders = [
+    ...providerFallbackOrder.flatMap((id) => {
+      const provider = freeProviders.find((item) => item.id === id);
+      return provider ? [provider] : [];
+    }),
+    ...freeProviders.filter((provider) => !providerFallbackOrder.includes(provider.id)),
+  ];
+  const moveFallbackProvider = async (providerId: string, direction: -1 | 1) => {
+    const currentIndex = orderedFallbackProviders.findIndex((provider) => provider.id === providerId);
+    const nextIndex = currentIndex + direction;
+    if (currentIndex < 0 || nextIndex < 0 || nextIndex >= orderedFallbackProviders.length) return;
+    const nextOrder = orderedFallbackProviders.map((provider) => provider.id);
+    [nextOrder[currentIndex], nextOrder[nextIndex]] = [nextOrder[nextIndex], nextOrder[currentIndex]];
+    setProviderFallbackOrder(nextOrder);
+    await saveSettings();
+  };
 
   const activeProvider = freeProviders.find((provider) => provider.id === activeProviderId) ?? null;
   const activeProviderCategory = activeProvider ? getProviderCategory(activeProvider.kind) : null;
@@ -71,6 +91,33 @@ export const ProvidersPage: React.FC = () => {
       </PageHeader>
       <PageContent scrollable={false} contentClassName="flex min-h-0 flex-1 flex-col">
         <div className="flex h-full min-h-0 flex-col overflow-hidden">
+            <section className="shrink-0 border-b border-zinc-200 px-1 pb-3 dark:border-zinc-800">
+              <div className="mb-2 flex items-center justify-between gap-3">
+                <div>
+                  <h2 className="text-xs font-semibold text-zinc-800 dark:text-zinc-100">Порядок резервных провайдеров</h2>
+                  <p className="mt-0.5 text-[10px] text-zinc-500 dark:text-zinc-400">После выбранного провайдера маршрутизатор проверяет доступные профили в этом порядке.</p>
+                </div>
+                <span className="shrink-0 text-[10px] text-zinc-500 dark:text-zinc-400">{orderedFallbackProviders.length} пров.</span>
+              </div>
+              {orderedFallbackProviders.length ? (
+                <div className="flex flex-wrap gap-1.5">
+                  {orderedFallbackProviders.map((provider, index) => (
+                    <div key={provider.id} className="inline-flex items-center gap-1 rounded-lg border border-zinc-200 bg-white px-2 py-1 dark:border-zinc-700 dark:bg-zinc-900">
+                      <span className="text-[10px] tabular-nums text-zinc-400">{index + 1}.</span>
+                      <span className="max-w-[150px] truncate text-[10px] font-medium text-zinc-700 dark:text-zinc-200">{provider.name}</span>
+                      <button type="button" aria-label={'Поднять ' + provider.name} disabled={index === 0} onClick={() => void moveFallbackProvider(provider.id, -1)} className="rounded p-0.5 text-zinc-500 hover:bg-zinc-100 disabled:opacity-30 dark:hover:bg-zinc-800">
+                        <ArrowUp className="h-3 w-3" />
+                      </button>
+                      <button type="button" aria-label={'Опустить ' + provider.name} disabled={index === orderedFallbackProviders.length - 1} onClick={() => void moveFallbackProvider(provider.id, 1)} className="rounded p-0.5 text-zinc-500 hover:bg-zinc-100 disabled:opacity-30 dark:hover:bg-zinc-800">
+                        <ArrowDown className="h-3 w-3" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <p className="text-[10px] text-zinc-500 dark:text-zinc-400">Добавьте провайдеры, чтобы настроить резервный порядок.</p>
+              )}
+            </section>
             <SecondaryTabBar
               ariaLabel="Категории провайдеров ИИ"
               items={CATEGORY_ORDER.map((category) => ({
