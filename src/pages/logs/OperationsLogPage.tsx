@@ -1154,13 +1154,16 @@ export const OperationsLogPage: FC<{ initialView?: OperationsLogViewId }> = ({ i
 
                     <div>
                       <h3 className="mb-2 text-xs font-semibold text-zinc-800 dark:text-zinc-200">Выполнение задач проектов</h3>
-                      <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6">
+                      <div className="grid grid-cols-2 gap-3 md:grid-cols-4 xl:grid-cols-7">
                         {[
                           ['Попытки', analytics.projectTaskExecutions.attempts],
                           ['Завершено', analytics.projectTaskExecutions.completed],
                           ['Ошибки', analytics.projectTaskExecutions.failed],
                           ['Отменено', analytics.projectTaskExecutions.cancelled],
                           ['Ожидают подтверждения', analytics.projectTaskExecutions.awaitingApproval],
+                          ['Успешность', analytics.projectTaskExecutions.completed + analytics.projectTaskExecutions.failed + analytics.projectTaskExecutions.cancelled > 0
+                            ? `${Math.round(analytics.projectTaskExecutions.completed / (analytics.projectTaskExecutions.completed + analytics.projectTaskExecutions.failed + analytics.projectTaskExecutions.cancelled) * 100)}%`
+                            : 'Нет данных'],
                           ['Среднее время', formatDuration(analytics.projectTaskExecutions.averageDurationMs) ?? 'Нет данных'],
                         ].map(([label, value]) => (
                           <div key={String(label)} className={cn('border p-3', tokens.cardRadius, tokens.cardBorder)}>
