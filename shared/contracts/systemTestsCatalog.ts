@@ -1143,6 +1143,11 @@ export const SYSTEM_TEST_DESCRIPTIONS: Record<string, SystemTestDescriptor> = {
     descriptionRu: 'Проверяет топологический порядок подзадач и последовательный fallback при некорректном графе зависимостей.',
     category: 'playbook-occ',
   },
+  'Worker context resolves role-compatible skills directly from Skill Registry': {
+    titleRu: 'Worker получает навыки из Skill Registry с учётом собственной роли',
+    descriptionRu: 'Проверяет, что Worker подбирает утверждённые навыки непосредственно по своей роли и задаче, даже если эти навыки отсутствовали в пакете Manager.',
+    category: 'playbook-occ',
+  },
 };
 
 export function inferSystemTestCategory(rawName: string): SystemTestCategoryId {
