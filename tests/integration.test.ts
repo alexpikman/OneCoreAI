@@ -220,6 +220,7 @@ import {
   listConfigurationHistory,
   readConfigurationDocument,
   restoreConfigurationRevision,
+  syncGlobalStructureFromPortableFiles,
 } from '../server/configurationManager';
 import {
   BUILTIN_COMPONENT_REGISTRY,
@@ -5701,6 +5702,75 @@ test('navigation layout schema rejects missing, duplicate, unknown and remapped 
   assert.equal(validateNavigationLayout(invalidIcon).valid, false);
 });
 
+
+test('global configuration sync migrates newly required navigation items and persists the migrated revision', () => {
+  const designerRoot = path.join(tempOneCoreHome, 'SETTINGS', 'designer-configurations');
+  const currentPath = path.join(designerRoot, 'current', 'global.json');
+  const historyPath = path.join(designerRoot, 'history', 'global');
+  const navigationPath = path.join(tempStructureConfigDir, 'navigation.json');
+  const dashboardPath = path.join(tempStructureConfigDir, 'dashboard.json');
+  const metaPath = path.join(designerRoot, 'structure-sync-meta.json');
+  const filesToRestore = [currentPath, navigationPath, dashboardPath, metaPath];
+  const snapshots = new Map(filesToRestore.map((filePath) => [
+    filePath,
+    fs.existsSync(filePath) ? fs.readFileSync(filePath, 'utf-8') : null,
+  ]));
+  const historyBackupRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'onecore-config-history-'));
+  const historyBackupPath = path.join(historyBackupRoot, 'history');
+  const hadHistory = fs.existsSync(historyPath);
+  if (hadHistory) fs.cpSync(historyPath, historyBackupPath, { recursive: true });
+
+  try {
+    const staleLayout = sharedCreateDefaultNavigationLayout();
+    const agentsGroup = staleLayout.groups.find((group) => group.id === 'ai-agents');
+    assert.ok(agentsGroup);
+    const starterContext = agentsGroup.items.find((item) => item.id === 'starter-context');
+    assert.ok(starterContext);
+    agentsGroup.items = agentsGroup.items.filter((item) => item.id !== 'starter-context');
+    const hiddenItem = agentsGroup.items.find((item) => item.id === 'agent-tool-access');
+    assert.ok(hiddenItem);
+    hiddenItem.visible = false;
+
+    const staleDocument = createConfigurationDocument(
+      { type: 'global' },
+      { navigation: staleLayout as unknown as ConfigurationObject['navigation'] },
+      40,
+    );
+    fs.mkdirSync(path.dirname(currentPath), { recursive: true });
+    fs.writeFileSync(currentPath, JSON.stringify(staleDocument, null, 2), 'utf-8');
+
+    fs.mkdirSync(tempStructureConfigDir, { recursive: true });
+    fs.writeFileSync(navigationPath, JSON.stringify(sharedCreateDefaultNavigationLayout(), null, 2), 'utf-8');
+    fs.writeFileSync(dashboardPath, JSON.stringify(createDefaultDashboardCards()), 'utf-8');
+    fs.rmSync(metaPath, { force: true });
+
+    const migrated = syncGlobalStructureFromPortableFiles();
+    assert.ok(migrated);
+    assert.equal(migrated.revision, 41);
+    const migratedAgents = migrated.config.navigation?.groups.find((group) => group.id === 'ai-agents');
+    assert.ok(migratedAgents?.items.some((item) => item.id === 'starter-context'));
+    assert.equal(migratedAgents?.items.find((item) => item.id === 'agent-tool-access')?.visible, false);
+
+    const persisted = JSON.parse(fs.readFileSync(currentPath, 'utf-8')) as typeof migrated;
+    assert.equal(persisted.revision, 41);
+    assert.ok(persisted.config.navigation?.groups.some((group) =>
+      group.items.some((item) => item.id === 'starter-context'),
+    ));
+    assert.equal(readConfigurationDocument({ type: 'global' })?.revision, 41);
+  } finally {
+    for (const [filePath, content] of snapshots) {
+      if (content === null) {
+        fs.rmSync(filePath, { force: true });
+      } else {
+        fs.mkdirSync(path.dirname(filePath), { recursive: true });
+        fs.writeFileSync(filePath, content, 'utf-8');
+      }
+    }
+    fs.rmSync(historyPath, { recursive: true, force: true });
+    if (hadHistory) fs.cpSync(historyBackupPath, historyPath, { recursive: true });
+    fs.rmSync(historyBackupRoot, { recursive: true, force: true });
+  }
+});
 
 test('configuration manager refuses to persist invalid appearance tokens', async () => {
   const scope = { type: 'project' as const, projectId: `designer-invalid-appearance-${crypto.randomUUID()}` };
