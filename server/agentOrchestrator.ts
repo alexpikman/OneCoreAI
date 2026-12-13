@@ -1542,9 +1542,9 @@ async function runScopedSubagentTurn(input: {
         },
       });
 
-      const providerController = new AbortController();
-      const requestSignal = signal ? AbortSignal.any([signal, providerController.signal]) : providerController.signal;
-      const providerTimeout = systemConfig.unlimited.providerRequestTimeoutMs
+      let providerController = new AbortController();
+      let requestSignal = signal ? AbortSignal.any([signal, providerController.signal]) : providerController.signal;
+      let providerTimeout: ReturnType<typeof setTimeout> | undefined = systemConfig.unlimited.providerRequestTimeoutMs
         ? undefined
         : setTimeout(
             () => providerController.abort(new Error('Тайм-аут ожидания ответа провайдера субагента.')),
@@ -1593,8 +1593,22 @@ async function runScopedSubagentTurn(input: {
               signal: requestSignal,
             });
           } catch (error) {
-            const networkFailure = error instanceof TypeError || /fetch failed|ECONNRESET|ECONNREFUSED|ETIMEDOUT|EHOSTUNREACH|socket hang up|network/i.test(error instanceof Error ? error.message : String(error));
-            if (networkFailure && candidateIndex < subProviderCandidates.length - 1 && !requestSignal.aborted) continue;
+            const requestTimedOut = providerController.signal.aborted && !signal?.aborted;
+            const networkFailure = requestTimedOut || error instanceof TypeError || /fetch failed|ECONNRESET|ECONNREFUSED|ETIMEDOUT|EHOSTUNREACH|socket hang up|network/i.test(error instanceof Error ? error.message : String(error));
+            if (networkFailure && candidateIndex < subProviderCandidates.length - 1 && !signal?.aborted) {
+              if (requestTimedOut) {
+                if (providerTimeout) clearTimeout(providerTimeout);
+                providerController = new AbortController();
+                requestSignal = signal ? AbortSignal.any([signal, providerController.signal]) : providerController.signal;
+                providerTimeout = systemConfig.unlimited.providerRequestTimeoutMs
+                  ? undefined
+                  : setTimeout(
+                      () => providerController.abort(new Error('Тайм-аут ожидания ответа провайдера субагента.')),
+                      systemConfig.providerRequestTimeoutMs,
+                    );
+              }
+              continue;
+            }
             throw error;
           }
           activeSubProvider = candidate;
