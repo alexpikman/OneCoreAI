@@ -1292,9 +1292,9 @@ export async function executeProjectTask(input: {
       .filter(Boolean)
       .join('\n\n');
 
-    const ctrl = new AbortController();
-    const requestSignal = input.signal ? AbortSignal.any([ctrl.signal, input.signal]) : ctrl.signal;
-    const timer = input.providerRequestTimeoutUnlimited
+    let ctrl = new AbortController();
+    let requestSignal = input.signal ? AbortSignal.any([ctrl.signal, input.signal]) : ctrl.signal;
+    let timer: ReturnType<typeof setTimeout> | undefined = input.providerRequestTimeoutUnlimited
       ? undefined
       : setTimeout(
           () => ctrl.abort(new Error('Тайм-аут ожидания ответа провайдера.')),
@@ -1353,8 +1353,20 @@ export async function executeProjectTask(input: {
             signal: requestSignal,
           });
         } catch (error) {
-          const networkFailure = error instanceof TypeError || /fetch failed|ECONNRESET|ECONNREFUSED|ETIMEDOUT|EHOSTUNREACH|socket hang up|network/i.test(error instanceof Error ? error.message : String(error));
-          if (networkFailure && candidateIndex < providerCandidates.length - 1 && !requestSignal.aborted) {
+          const requestTimedOut = requestSignal.aborted && !input.signal?.aborted;
+          const networkFailure = requestTimedOut || error instanceof TypeError || /fetch failed|ECONNRESET|ECONNREFUSED|ETIMEDOUT|EHOSTUNREACH|socket hang up|network/i.test(error instanceof Error ? error.message : String(error));
+          if (networkFailure && candidateIndex < providerCandidates.length - 1 && !input.signal?.aborted) {
+            if (requestTimedOut) {
+              if (timer) clearTimeout(timer);
+              ctrl = new AbortController();
+              requestSignal = input.signal ? AbortSignal.any([ctrl.signal, input.signal]) : ctrl.signal;
+              timer = input.providerRequestTimeoutUnlimited
+                ? undefined
+                : setTimeout(
+                    () => ctrl.abort(new Error('Тайм-аут ожидания ответа провайдера.')),
+                    input.providerRequestTimeoutMs ?? 25000,
+                  );
+            }
             recordAgentEvent({
               category: 'model',
               level: 'warning',
