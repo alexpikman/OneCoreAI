@@ -6123,6 +6123,7 @@ export function createApiApp(
           const networkFailure = error instanceof TypeError || /fetch failed|ECONNRESET|ECONNREFUSED|ETIMEDOUT|EHOSTUNREACH|socket hang up|network/i.test(error instanceof Error ? error.message : String(error));
           const nextRoute = fallbackRoutes[fallbackRouteIndex++];
           if (networkFailure && nextRoute && !requestSignal.aborted) {
+            const previousProviderId = activeProviderId;
             providerId = nextRoute.providerId;
             activeProviderId = nextRoute.providerId;
             activeBaseUrl = nextRoute.baseUrl;
@@ -6130,6 +6131,21 @@ export function createApiApp(
             activeModel = nextRoute.model;
             isLlamaCppRequest = nextRoute.providerKind === 'llama-cpp';
             activeHeaders = buildProviderHeaders(activeApiKey);
+            fallbackReason = `Сетевой сбой провайдера ${previousProviderId}; переключение на ${activeProviderId}.`;
+            recordAgentEvent({
+              category: 'model',
+              level: 'warning',
+              status: 'info',
+              title: `Переключение на резервного провайдера: ${activeProviderId}`,
+              summary: fallbackReason,
+              source: 'provider-chat',
+              projectId: chatProjectId || undefined,
+              operationId: providerChatOpId,
+              parentOperationId: providerHttpOpId,
+              correlationId: providerCorrelationId,
+              sessionId: providerSessionId,
+              messageId: providerMessageId,
+            });
             continue;
           }
           throw error;
@@ -6178,6 +6194,7 @@ export function createApiApp(
         if (!nextModel || (!systemConfig.unlimited.modelFallbackAttempts && attemptedModels.size >= systemConfig.modelFallbackAttempts)) {
           const nextRoute = fallbackRoutes[fallbackRouteIndex++];
           if (!nextRoute) break;
+          const previousProviderId = activeProviderId;
           providerId = nextRoute.providerId;
           activeProviderId = nextRoute.providerId;
           isLlamaCppRequest = nextRoute.providerKind === 'llama-cpp';
@@ -6186,7 +6203,7 @@ export function createApiApp(
           activeModel = nextRoute.model;
           activeHeaders = buildProviderHeaders(activeApiKey);
           attemptedModels.add(activeModel);
-          fallbackReason = `Провайдер ${providerId} вернул HTTP ${response.status}; переключение на ${activeProviderId}.`;
+          fallbackReason = `Провайдер ${previousProviderId} вернул HTTP ${response.status}; переключение на ${activeProviderId}.`;
           recordAgentEvent({
             category: 'model',
             level: 'warning',
@@ -6210,7 +6227,7 @@ export function createApiApp(
               operationKind: 'model',
               stepKind: 'retry',
               retryCount: fallbackRouteIndex,
-              inputSummary: `Предыдущий провайдер: ${providerId}`,
+              inputSummary: `Предыдущий провайдер: ${previousProviderId}`,
               outputSummary: `Выбран провайдер: ${activeProviderId}`,
             },
           });
