@@ -15,6 +15,7 @@ import { grantScopedSideEffectClickApproval } from '../utils/sideEffectApproval'
 import { getProviderCategory } from '../utils/providerCategories';
 import { inferAgentMode, isClearlyGeneralChatPrompt, isPureConversationalGreeting, routeAgentPrompt } from '../utils/agentRouter';
 import { buildLearnedSkillPayload } from '../utils/skillMarkdown';
+import { buildAgentSystemContext } from '../utils/agentSystemContext';
 import { notifyError, notifyInfo, playQuotaAlertSound } from '../utils/notifications';
 import {
   DEFAULT_PROVIDER_QUOTA_ALERTS,
@@ -3354,50 +3355,21 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
         (authorityMode === 'profi' && (!activeProj || route.kind !== 'terminal'))
       );
 
-    const systemContext = [
-      options?.agentOverride
-        ? [
-            GENERAL_AGENT_SYSTEM_PROMPT,
-            `## Назначенный агент-исполнитель: ${options.agentOverride.roleName}`,
-            options.agentOverride.systemPrompt ?? '',
-          ]
-            .filter(Boolean)
-            .join('\n\n')
-        : enabledRoles.length > 0
-          ? [GENERAL_AGENT_SYSTEM_PROMPT, `## Активные инженерные роли\n${enabledRoles.map((role) => `### ${role.name}\n${role.systemPrompt}`).join('\n\n')}`].join('\n\n')
-          : [
-              '## Режим основного агента',
-              state.generalAgentConfig.systemPrompt,
-              '## Инструкции основного агента',
-              state.generalAgentConfig.instructions,
-              '## Схема поведения основного агента',
-              state.generalAgentConfig.behaviorSchema,
-            ].join('\n\n'),
-      state.directives.filter((directive) => directive.enabled).map((directive) => `## Правило: ${directive.title}\n${directive.instruction}`).join('\n\n'),
-      activeProj && !useDirectGeneralChat
-        ? [
-            ...(useGeneralToolRuntime ? [] : [PROJECT_AGENT_INSTRUCTIONS]),
-            `## Активный проект: ${activeProj.name}`,
-            `Описание: ${activeProj.description || 'не задано'}`,
-            `Рабочая папка: ${activeProj.folderPath}`,
-            ...(activeProj.folderPathinfo?.length ? [`Информационные папки (только чтение): ${activeProj.folderPathinfo.map((folder, index) => `@info-${index + 1}:: ${folder}`).join('; ')}`] : []),
-            ...(activeProj.folderPathinfo?.length ? ['Чтение информационных папок: используй префиксы @info-1::, @info-2:: и далее в указанном выше порядке. Эти папки доступны только для чтения; любые изменения выполняй только в рабочей папке.'] : []),
-            `Источник проекта: ${activeProj.folderSource}`,
-            `Разрешённые инструменты проекта: ${activeProj.allowedTools?.join(', ') || 'read_file, write_file, run_command, git, search_code (наследуемые разрешения)'}`,
-            `План: ${state.projectWorkspace.plan?.content ?? 'не создан'}`,
-            `Прогресс плана: ${state.projectWorkspace.plan?.progress ?? 0}%`,
-            `Задачи: ${state.projectWorkspace.tasks.slice(0, 30).map((task) => `- [${task.status}] ${task.id}: ${task.title} — ${task.description}`).join('\n') || 'нет задач'}`,
-            `Файлы проекта: ${state.files.map((file) => file.path).slice(0, 100).join(', ') || 'список файлов ещё не загружен'}`,
-            'Опирайся на реальные инструменты чтения/записи и делегирования субагентам. Не утверждай о действии без результата инструмента.',
-          ].join('\n')
-        : '',
-      state.memoryDocs.map((m) => `### ${m.filename}\n${m.content}`).join('\n\n'),
-      activeSkills.length > 0
-        ? `### Активные навыки\n${activeSkills.map((s) => `#### ${s.title}\nТриггер: ${s.triggerHint}\n${s.contentMarkdown}`).join('\n\n')}`
-        : '',
-    ]
-      .filter(Boolean)
-      .join('\n\n');
+    const systemContext = buildAgentSystemContext({
+      baseSystemPrompt: GENERAL_AGENT_SYSTEM_PROMPT,
+      generalAgentConfig: state.generalAgentConfig,
+      enabledRoles,
+      directives: state.directives,
+      project: activeProj,
+      projectAgentInstructions: PROJECT_AGENT_INSTRUCTIONS,
+      projectWorkspace: state.projectWorkspace,
+      projectFiles: state.files,
+      memoryDocs: state.memoryDocs,
+      activeSkills,
+      agentOverride: options?.agentOverride,
+      useDirectGeneralChat,
+      useGeneralToolRuntime,
+    });
 
     const unlimitedHistory =
       options?.historyLimitOverride === undefined && state.systemConfig.unlimited.maxHistoryMessages;
