@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { BookOpen, Brain, FileText, Layers3, Save, ShieldCheck, Sparkles, X } from 'lucide-react';
+import { FileText, Layers3, Save, ShieldCheck, Sparkles, X } from 'lucide-react';
 import { AIResourcePageLayout } from '../../components/layout/AIResourcePageLayout';
 import { PageContent } from '../../components/layout/PageContent';
 import { PageHeader } from '../../components/layout/PageHeader';
