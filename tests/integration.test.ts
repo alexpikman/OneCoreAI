@@ -6558,7 +6558,7 @@ test('General Agent GOD mode opens normalized ./ files, creates & delegates to c
       name: 'GOD Mode Integration Test',
       folderSource: 'local',
       folderPath: projectDir,
-      allowedTools: ['read_file', 'list_files', 'run_command'],
+      allowedTools: ['read_file', 'write_file', 'list_files', 'run_command'],
     }),
   });
   assert.equal(projectResponse.status, 201);
@@ -6569,7 +6569,7 @@ test('General Agent GOD mode opens normalized ./ files, creates & delegates to c
       name: 'GOD Mode Integration Test',
       folderSource: 'local',
       folderPath: projectDir,
-      allowedTools: ['read_file', 'list_files', 'run_command'],
+      allowedTools: ['read_file', 'write_file', 'list_files', 'run_command'],
     }),
   });
   assert.equal(projectToolsRes.status, 200);
@@ -10973,11 +10973,11 @@ test('Playbook Engine creates immutable Execution Snapshot and runs Dynamic Runt
           name: 'Шаг чтения',
           activity_type: 'analysis',
           required_competencies: ['analysis'],
-          role: 'role.architect',
+          role: 'role.reviewer',
           mode: 'mode.read',
           skills: ['skill.reasoning'],
           selection: 'fixed',
-          fixed_specialization: 'specialist.architecture',
+          fixed_specialization: 'specialist.review',
           read_only: true,
           required_tools: ['read_file'],
           required_capabilities: ['read_file'],
