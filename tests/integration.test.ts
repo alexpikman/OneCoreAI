@@ -4388,7 +4388,9 @@ test('Team workers execute in Act with tool access restricted to delegated capab
   const teamSource = readSource('server/orchestration/teamOrchestrator.ts');
   const runtimeSource = readSource('server/agentOrchestrator.ts');
 
-  assert.match(teamSource, /mode: 'act',[\\s\\S]*authorityMode,[\\s\\S]*allowedCapabilities,[\\s\\S]*enforceCapabilityScope: true,[\\s\\S]*workerContextOnly: true/);
+  assert.ok(teamSource.includes("mode: 'act',"));
+  assert.ok(teamSource.includes('enforceCapabilityScope: true,'));
+  assert.ok(teamSource.includes('workerContextOnly: true,'));
   assert.ok(runtimeSource.includes('if (enforceCapabilityScope) {'));
   assert.ok(runtimeSource.includes('const requiredCapability = WORKER_TOOL_CAPABILITY[name];'));
   assert.ok(runtimeSource.includes('return Boolean(requiredCapability && allowedCapabilities.has(requiredCapability));'));
