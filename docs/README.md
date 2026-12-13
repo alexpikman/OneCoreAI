@@ -4,6 +4,12 @@
 
 This directory is the documentation home for OneCoreAI. Use this index to find the authoritative document for each concern; do not duplicate rules or status across documents.
 
+## Language versions
+
+- [English documentation index](README.md)
+- [Russian documentation index](README.ru.md)
+- [Translation index for agent knowledge](translations/README.md)
+
 ## Authority model
 
 Documentation has two independent authority axes.
