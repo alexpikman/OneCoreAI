@@ -248,6 +248,8 @@ interface OneCoreStore {
   modelSource: AiProviderCategory;
   setModelSource: (source: AiProviderCategory) => void;
   providerSelectionByCategory: Record<AiProviderCategory, string>;
+  providerFallbackOrder: string[];
+  setProviderFallbackOrder: (order: string[]) => void;
   setProviderSelectionForCategory: (category: AiProviderCategory, providerId: string) => void;
   aiSettingsCategory: AiProviderCategory;
   setAiSettingsCategory: (category: AiProviderCategory) => void;
@@ -1082,6 +1084,7 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
   githubAccess: INITIAL_GITHUB_SETTINGS,
 
   freeProviders: INITIAL_FREE_PROVIDERS,
+  providerFallbackOrder: INITIAL_FREE_PROVIDERS.map((provider) => provider.id),
   activeProviderId: 'prov-deepseek-api',
   modelCapabilityReport: null,
   modelCapabilityStatus: 'idle',
@@ -1963,6 +1966,9 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
         sshSettings: saved.sshSettings,
         githubAccess: saved.githubAccess,
         freeProviders: saved.freeProviders,
+        providerFallbackOrder: Array.isArray(saved.providerFallbackOrder)
+          ? [...saved.providerFallbackOrder.filter((id) => saved.freeProviders.some((provider) => provider.id === id)), ...saved.freeProviders.map((provider) => provider.id).filter((id) => !saved.providerFallbackOrder!.includes(id))]
+          : saved.freeProviders.map((provider) => provider.id),
         activeProviderId: saved.activeProviderId ?? 'prov-deepseek-api',
         modelCategory: getProviderCategory(
           saved.freeProviders.find((provider) => provider.id === (saved.activeProviderId ?? 'prov-deepseek-api'))?.kind ?? 'deepseek-api',
@@ -2083,6 +2089,7 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
       sshSettings: state.sshSettings,
       githubAccess: state.githubAccess,
       freeProviders: state.freeProviders,
+      providerFallbackOrder: state.providerFallbackOrder,
       activeProviderId: state.activeProviderId,
       modelCategory: state.modelCategory,
       modelSource: state.modelSource,
@@ -5544,6 +5551,7 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
       },
     })),
   setAiSettingsCategory: (category) => set({ aiSettingsCategory: category }),
+  setProviderFallbackOrder: (order) => set({ providerFallbackOrder: [...new Set(order)] }),
   setModelCategory: (category: AiProviderCategory) =>
     set((state) => {
       const providerId =
