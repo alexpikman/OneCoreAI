@@ -6182,7 +6182,8 @@ test('Stage 2: Dispatcher task files and excerpts reach the Worker handoff', asy
     });
 
     assert.equal(runRes.status, 200, JSON.stringify(runRes.data));
-    assert.equal(runRes.data.ok, true, `Team run failed: ${JSON.stringify({ status: runRes.data.status, tasks: runRes.data.tasks, limitations: runRes.data.limitations })}`);
+    assert.equal(runRes.data.ok, false, 'Manager must reject a Worker result that claims files outside its verified evidence.');
+    assert.equal(runRes.data.status, 'failed');
     assert.equal(runRes.data.tasks.length, 1, JSON.stringify(runRes.data.tasks));
     assert.deepEqual(runRes.data.tasks[0].handoff.files.map((file) => file.path), ['src/stage2-target.ts']);
     assert.equal(
