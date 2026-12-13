@@ -2711,7 +2711,7 @@ export function createApiApp(
     const gatewayModelGroups = new Map<string, typeof gatewayEntries>();
     for (const entry of gatewayEntries) {
       if (!entry.resolvedProviderId || !entry.resolvedModel) continue;
-      const key = `${entry.resolvedProviderId}:${entry.resolvedModel}`;
+      const key = `${entry.resolvedProviderId}:${entry.resolvedModel}:${entry.effectiveConfig?.taskType ?? 'unknown'}`;
       const group = gatewayModelGroups.get(key) ?? [];
       group.push(entry);
       gatewayModelGroups.set(key, group);
@@ -2725,6 +2725,7 @@ export function createApiApp(
       return {
         providerId: first.resolvedProviderId ?? 'unknown',
         modelId: first.resolvedModel ?? 'unknown',
+        taskType: first.effectiveConfig?.taskType ?? 'unknown',
         requests: group.length,
         completed,
         failed: group.length - completed,
