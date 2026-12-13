@@ -5741,7 +5741,7 @@ test('global configuration sync migrates newly required navigation items and per
 
     fs.mkdirSync(tempStructureConfigDir, { recursive: true });
     fs.writeFileSync(navigationPath, JSON.stringify(sharedCreateDefaultNavigationLayout(), null, 2), 'utf-8');
-    fs.writeFileSync(dashboardPath, JSON.stringify(createDefaultDashboardCards()), 'utf-8');
+    fs.rmSync(dashboardPath, { force: true });
     fs.rmSync(metaPath, { force: true });
 
     const migrated = syncGlobalStructureFromPortableFiles();
