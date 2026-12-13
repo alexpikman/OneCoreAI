@@ -682,9 +682,9 @@ export async function runTeamExecution(input: {
         `Project tasks count: ${workspaceData.tasks.length}. Files found: ${projectFiles.length}.`,
         `Return strict JSON: {"riskLevel":"low|medium|high","acceptanceCriteria":["..."],"tasks":[{"taskId":"task-1","role":"${allowedRoleKeys.join('|')}","objective":"...","acceptanceCriteria":["..."],"files":["relative/path"],"dependsOn":["task-id"]}]}. Use only enabled specialist roles. Set dependsOn to task IDs that must finish first; use an empty array for independent tasks. Maximum 8 tasks.`,
       ].join('\n\n');
-      const dispatcherUserPrompt = `Cycle ${cycle}. Objective: ${objective}\\nAvailable top files: ${initialFilesManifest.map((f) => f.path).join(', ')}`;
+      const dispatcherUserPrompt = `Cycle ${cycle}. Objective: ${objective}\nAvailable top files: ${initialFilesManifest.map((f) => f.path).join(', ')}`;
       dispatcherTokenUsage.requests += 1;
-      dispatcherTokenUsage.estimatedPromptTokens += estimateTextTokens(`${dispatcherSystemPrompt}\\n\\n${dispatcherUserPrompt}`);
+      dispatcherTokenUsage.estimatedPromptTokens += estimateTextTokens(`${dispatcherSystemPrompt}\n\n${dispatcherUserPrompt}`);
 
       try {
         const res = await fetch(`${dispatcherProvider.baseUrl}/chat/completions`, {
