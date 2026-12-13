@@ -1052,11 +1052,16 @@ export async function runTeamExecution(input: {
 
           const agentOutcome = await executeGeneralAgentTask({
             projectId,
-            knowledgeRoot,
             provider,
             providerId: provider.providerId,
             credentialScope: provider.credentialScope,
             roleId: provider.roleId,
+            mode: 'act',
+            authorityMode,
+            contextSize: workerContextBuild.package.token_budget.total_limit,
+            allowedCapabilities,
+            enforceCapabilityScope: true,
+            workerContextOnly: true,
             messages: [
               {
                 role: 'system',
