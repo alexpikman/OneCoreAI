@@ -166,6 +166,8 @@ function rankFilesForObjective(files: RealProjectFileInfo[], objective: string):
 
 async function resolveRoleProvider(roleKey: string): Promise<{
   providerId: string;
+  credentialScope: 'primary' | 'subagent';
+  roleId?: string;
   baseUrl: string;
   apiKey?: string;
   model: string;
@@ -186,6 +188,7 @@ async function resolveRoleProvider(roleKey: string): Promise<{
     if (!connection?.baseUrl || !selectedModel || (teamProvider.requiresKey && !connection.apiKey)) return null;
     return {
       providerId: teamProvider.id,
+      credentialScope: 'primary',
       baseUrl: connection.baseUrl,
       apiKey: connection.apiKey ?? undefined,
       model: selectedModel,
@@ -210,6 +213,8 @@ async function resolveRoleProvider(roleKey: string): Promise<{
     if (baseUrl && (!roleProvider.requiresKey || apiKey)) {
       return {
         providerId: roleProvider.id,
+        credentialScope: primaryConn?.baseUrl ? 'primary' : 'subagent',
+        ...(primaryConn?.baseUrl ? {} : { roleId: contract.uiRoleId }),
         baseUrl,
         apiKey,
         model: roleProvider.selectedModel.trim(),
@@ -226,6 +231,7 @@ async function resolveRoleProvider(roleKey: string): Promise<{
     if (conn?.baseUrl && (!primaryProvider.requiresKey || conn.apiKey)) {
       return {
         providerId: primaryProvider.id,
+        credentialScope: 'primary',
         baseUrl: conn.baseUrl,
         apiKey: conn.apiKey ?? undefined,
         model: primaryProvider.selectedModel.trim(),
@@ -861,6 +867,9 @@ export async function runTeamExecution(input: {
             projectId,
             knowledgeRoot,
             provider,
+            providerId: provider.providerId,
+            credentialScope: provider.credentialScope,
+            roleId: provider.roleId,
             messages: [
               { role: 'system', content: `Strict contract worker (${contract.knowledgeDocId}). Allowed capabilities: ${allowedCapabilities.join(', ')}.` },
               { role: 'user', content: workerPrompt },
