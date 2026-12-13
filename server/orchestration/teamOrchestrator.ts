@@ -675,11 +675,16 @@ export async function runTeamExecution(input: {
 
     if (dispatcherProvider) {
       const dispatcherStartedAt = Date.now();
+      const dispatcherRoleTriggerSummary = roleTriggerDocuments
+        .filter((document) => allowedRoleKeys.some((roleKey) => document.id === `role.${roleKey}`))
+        .map((document) => `${document.id.replace('role.', '')}: ${document.triggers.join(', ')}`)
+        .join('; ');
       const dispatcherSystemPrompt = [
         sharedStarterContext,
         dispatcherDoc?.content ?? 'You are Dispatcher. Produce a concise JSON task graph.',
         `Active project: ${project.name}. Allowed tools: ${project.allowedTools.join(', ') || 'none'}.`,
         `Project tasks count: ${workspaceData.tasks.length}. Files found: ${projectFiles.length}.`,
+        `Approved role triggers from role documents: ${dispatcherRoleTriggerSummary || 'not available'}. Choose the best matching enabled specialist; runtime revalidates triggers, Skill Registry compatibility and access policy.`,
         `Return strict JSON: {"riskLevel":"low|medium|high","acceptanceCriteria":["..."],"tasks":[{"taskId":"task-1","role":"${allowedRoleKeys.join('|')}","objective":"...","acceptanceCriteria":["..."],"files":["relative/path"],"dependsOn":["task-id"]}]}. Use only enabled specialist roles. Set dependsOn to task IDs that must finish first; use an empty array for independent tasks. Maximum 8 tasks.`,
       ].join('\n\n');
       const dispatcherUserPrompt = `Cycle ${cycle}. Objective: ${objective}\nAvailable top files: ${initialFilesManifest.map((f) => f.path).join(', ')}`;
