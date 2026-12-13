@@ -384,7 +384,10 @@ export const SystemTokensView: React.FC = () => {
                             {entry.unit === 'model-request' ? 'Отдельный запрос модели' : 'Полная задача агента'}
                           </div>
                         )}
-                        <div className="truncate max-w-[240px] font-mono text-[10.5px] text-zinc-500">
+                        <div
+                          title={entry.operationId ? `Операция: ${entry.operationId}\nКорреляция: ${entry.correlationId ?? 'нет'}` : undefined}
+                          className="truncate max-w-[240px] font-mono text-[10.5px] text-zinc-500"
+                        >
                           {entry.model}
                         </div>
                       </td>
