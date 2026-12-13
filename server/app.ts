@@ -1877,9 +1877,9 @@ export function createApiApp(
       return;
     }
 
-    let controller = new AbortController();
+    const controller = new AbortController();
     const operationSignal = res.locals.operationSignal as AbortSignal | undefined;
-    let requestSignal = operationSignal ? AbortSignal.any([controller.signal, operationSignal]) : controller.signal;
+    const requestSignal = operationSignal ? AbortSignal.any([controller.signal, operationSignal]) : controller.signal;
     let respondedWaiting = false;
     res.on('close', () => {
       if (!res.writableEnded && !respondedWaiting) {
@@ -5987,9 +5987,9 @@ export function createApiApp(
     };
     let activeHeaders = buildProviderHeaders(activeApiKey);
 
-    const controller = new AbortController();
+    let controller = new AbortController();
     const operationSignal = res.locals.operationSignal as AbortSignal | undefined;
-    const requestSignal = operationSignal ? AbortSignal.any([controller.signal, operationSignal]) : controller.signal;
+    let requestSignal = operationSignal ? AbortSignal.any([controller.signal, operationSignal]) : controller.signal;
     let timeout: ReturnType<typeof setTimeout> | undefined;
     let timeoutMessage = 'Тайм-аут ожидания ответа провайдера';
 
@@ -6136,8 +6136,6 @@ export function createApiApp(
             activeApiKey = nextRoute.apiKey;
             activeModel = nextRoute.model;
             isLlamaCppRequest = nextRoute.providerKind === 'llama-cpp';
-          const fallbackProfile = allKnownProviders.find((item) => item.id === activeProviderId);
-          ollamaProvider = fallbackProfile?.kind === 'ollama' ? fallbackProfile : undefined;
             const fallbackProfile = allKnownProviders.find((item) => item.id === activeProviderId);
             ollamaProvider = fallbackProfile?.kind === 'ollama' ? fallbackProfile : undefined;
             activeHeaders = buildProviderHeaders(activeApiKey);
@@ -6208,6 +6206,8 @@ export function createApiApp(
           providerId = nextRoute.providerId;
           activeProviderId = nextRoute.providerId;
           isLlamaCppRequest = nextRoute.providerKind === 'llama-cpp';
+          const fallbackProfile = allKnownProviders.find((item) => item.id === activeProviderId);
+          ollamaProvider = fallbackProfile?.kind === 'ollama' ? fallbackProfile : undefined;
           activeBaseUrl = nextRoute.baseUrl;
           activeApiKey = nextRoute.apiKey;
           activeModel = nextRoute.model;
