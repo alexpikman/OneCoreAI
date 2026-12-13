@@ -120,3 +120,10 @@ export function routeAgentPrompt(prompt: string): AgentRoute {
 
   return { kind: 'chat' };
 }
+
+export function restrictAgentRouteForMode(
+  route: AgentRoute,
+  mode: 'chat' | 'plan' | 'act',
+): AgentRoute {
+  return mode === 'chat' && route.kind !== 'browser' ? { kind: 'chat' } : route;
+}
