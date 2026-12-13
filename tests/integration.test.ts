@@ -52,7 +52,7 @@ process.env.ONECORE_TEST_DISABLE_OS_KEYCHAIN = '1';
 import { createApiApp } from '../server/app';
 import { classifyDiagnosticError, createDiagnosticError } from '../server/errorDiagnostics';
 import { execSystemCommandDirect } from '../server/agentOrchestrator';
-import { filterEnabledTeamTasks, getEnabledTeamSpecialistRoleKeys, normalizeTeamRoleKey, runTeamExecution } from '../server/orchestration/teamOrchestrator';
+import { filterEnabledTeamTasks, getEnabledTeamSpecialistRoleKeys, normalizeTeamRoleKey, orderPlannedSubtasksByDependencies, runTeamExecution } from '../server/orchestration/teamOrchestrator';
 import { getEffectiveRoleContracts } from '../server/orchestration/roleContracts';
 import { readAgentToolPolicy, resolveAgentToolPolicyPath, resolveToolAccessInMode } from '../server/agentToolPolicyManager';
 import { buildAgentToolsRegistry } from '../server/orchestration/toolsRegistry';
@@ -4347,6 +4347,28 @@ test('file mutation verification permits recovery after a failed write when requ
     }),
     true,
   );
+});
+
+test('Dispatcher dependency graph orders prerequisites and safely falls back on cycles', () => {
+  const validPlan = orderPlannedSubtasksByDependencies([
+    { taskId: 'ui', roleKey: 'developer', objective: 'Implement UI', acceptanceCriteria: [], files: [], dependsOn: ['analysis'] },
+    { taskId: 'qa', roleKey: 'qa', objective: 'Verify UI', acceptanceCriteria: [], files: [], dependsOn: ['ui'] },
+    { taskId: 'analysis', roleKey: 'analyst', objective: 'Inspect UI', acceptanceCriteria: [], files: [], dependsOn: [] },
+    { taskId: 'docs', roleKey: 'researcher', objective: 'Review docs', acceptanceCriteria: [], files: [], dependsOn: [] },
+  ], 1, 'root-op');
+
+  assert.equal(validPlan.usedSequentialFallback, false);
+  assert.equal(validPlan.validation.ok, true);
+  assert.deepEqual(validPlan.tasks.map((task) => task.taskId), ['analysis', 'docs', 'ui', 'qa']);
+
+  const cyclicPlan = orderPlannedSubtasksByDependencies([
+    { taskId: 'first', roleKey: 'analyst', objective: 'First', acceptanceCriteria: [], files: [], dependsOn: ['second'] },
+    { taskId: 'second', roleKey: 'qa', objective: 'Second', acceptanceCriteria: [], files: [], dependsOn: ['first'] },
+  ], 2, 'root-op');
+
+  assert.equal(cyclicPlan.usedSequentialFallback, true);
+  assert.equal(cyclicPlan.validation.ok, false);
+  assert.deepEqual(cyclicPlan.tasks.map((task) => task.dependsOn), [[], ['first']]);
 });
 
 test('team execution status follows Manager reconciliation when worker evidence is rejected', async () => {
