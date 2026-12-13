@@ -212,7 +212,7 @@ function formatTimestamp(value: string): string {
       });
 }
 
-function formatDuration(value?: number): string | null {
+function formatDuration(value?: number | null): string | null {
   if (typeof value !== 'number') return null;
   return value < 1000 ? `${value} мс` : `${(value / 1000).toFixed(2)} с`;
 }
