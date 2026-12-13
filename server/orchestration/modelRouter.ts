@@ -387,9 +387,10 @@ async function resolveModelRouteCore(request: ModelRouteRequest = {}): Promise<{
     ? manifest.settings.providerFallbackOrder.filter((id): id is string => typeof id === 'string')
     : [];
   const fallbackPriority = new Map(fallbackOrder.map((id, index) => [id, index]));
+  const primaryProviderId = request.preferredProviderId || activeProviderId;
   const eligibleCandidates = candidates.filter((c) => c.eligible).sort((a, b) => {
-    const aPreferred = request.preferredProviderId === a.providerId ? 0 : 1;
-    const bPreferred = request.preferredProviderId === b.providerId ? 0 : 1;
+    const aPreferred = primaryProviderId === a.providerId ? 0 : 1;
+    const bPreferred = primaryProviderId === b.providerId ? 0 : 1;
     if (aPreferred !== bPreferred) return aPreferred - bPreferred;
     const aOrder = fallbackPriority.get(a.providerId) ?? Number.MAX_SAFE_INTEGER;
     const bOrder = fallbackPriority.get(b.providerId) ?? Number.MAX_SAFE_INTEGER;
