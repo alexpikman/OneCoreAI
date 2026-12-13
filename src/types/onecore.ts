@@ -1345,6 +1345,13 @@ export interface TeamTaskExecutionRecord {
   validationOk: boolean;
   validationErrors: string[];
   durationMs: number;
+  tokenUsage?: {
+    promptTokens: number | null;
+    completionTokens: number | null;
+    totalTokens: number | null;
+    estimatedPromptTokens: number;
+    contextPackageTokens: number;
+  };
 }
 
 export interface TeamExecutionResult {
@@ -1363,6 +1370,17 @@ export interface TeamExecutionResult {
   unresolvedQuestions: string[];
   limitations: string[];
   finalReport: string;
+  contextIsolation?: {
+    workersCount: number;
+    workerContextPackageTokens: number;
+    workerActualPromptTokens: number;
+    workerEstimatedPromptTokens: number;
+    workerCompletionTokens: number;
+    singleAgentContextBaselineTokens: number;
+    multiAgentMainContextTokens: number;
+    estimatedTokensSavedInMainContext: number;
+    repeatedParentContextTokensAvoided: number;
+  };
   startedAt: string;
   finishedAt: string;
 }
