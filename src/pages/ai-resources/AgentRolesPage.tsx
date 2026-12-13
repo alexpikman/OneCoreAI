@@ -14,8 +14,6 @@ export const AgentRolesPage: React.FC = () => {
   const {
     roles,
     enabledRoleIds,
-    toggleAgentRole,
-    setActiveRole,
     addCustomRole,
     deleteCustomRole,
     localModels,
@@ -169,28 +167,6 @@ export const AgentRolesPage: React.FC = () => {
                 }
                 onOpen={() => setViewingRole(r)}
                 openAriaLabel={`Открыть роль «${r.name}»`}
-                actions={
-                  <div className="flex flex-wrap items-center gap-2">
-                    <label className="inline-flex cursor-pointer items-center gap-1.5 text-[11px] font-medium text-zinc-600 dark:text-zinc-300">
-                      <input
-                        type="checkbox"
-                        checked={active}
-                        onChange={() => toggleAgentRole(r.id)}
-                        className="accent-blue-600"
-                      />
-                      <span className={active ? 'text-blue-600 dark:text-blue-400' : ''}>
-                        {active ? 'Активна' : 'Выкл.'}
-                      </span>
-                    </label>
-                    <button
-                      type="button"
-                      onClick={() => setActiveRole(r.id)}
-                      className="h-7 rounded-lg border border-zinc-200 px-2.5 text-[11px] font-medium text-blue-600 hover:bg-blue-50 dark:border-zinc-700 dark:text-blue-400 dark:hover:bg-blue-950/30 whitespace-nowrap"
-                    >
-                      Сделать основной в чате
-                    </button>
-                  </div>
-                }
                 onDelete={
                   r.isCustom
                     ? async () => {
@@ -312,16 +288,6 @@ export const AgentRolesPage: React.FC = () => {
         footer={
           viewingRole ? (
             <>
-              <button
-                type="button"
-                onClick={() => {
-                  setActiveRole(viewingRole.id);
-                  setViewingRole(null);
-                }}
-                className="h-8 rounded-lg bg-blue-600 px-3 text-xs font-medium text-white hover:bg-blue-500"
-              >
-                Сделать основной в чате
-              </button>
               <button
                 type="button"
                 onClick={() => setViewingRole(null)}
