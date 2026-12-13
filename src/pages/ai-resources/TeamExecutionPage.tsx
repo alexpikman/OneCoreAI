@@ -226,13 +226,15 @@ export const TeamExecutionPage: React.FC = () => {
             {teamExecutionResult.contextIsolation && (
               <div className="space-y-2 rounded-xl border border-zinc-200 bg-zinc-50/70 p-3 dark:border-zinc-800 dark:bg-zinc-900/50">
                 <div className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">
-                  Экономия контекста основного агента
+                  Контекст и затраты командного запуска
                 </div>
                 <div className="grid grid-cols-2 gap-2 lg:grid-cols-4">
                   {[
-                    ['Baseline одного агента', teamExecutionResult.contextIsolation.singleAgentContextBaselineTokens],
-                    ['Контекст основного агента', teamExecutionResult.contextIsolation.multiAgentMainContextTokens],
-                    ['Оценочная экономия', teamExecutionResult.contextIsolation.estimatedTokensSavedInMainContext],
+                    ['Оценка одного агента', teamExecutionResult.contextIsolation.singleAgentContextBaselineTokens],
+                    ['Контекст, возвращённый Coordinator', teamExecutionResult.contextIsolation.multiAgentMainContextTokens],
+                    ['Разница с baseline', teamExecutionResult.contextIsolation.estimatedTokensSavedInMainContext],
+                    ['Затраты команды (оценка)', teamExecutionResult.contextIsolation.teamEstimatedTotalTokens],
+                    [teamExecutionResult.contextIsolation.teamActualUsageComplete ? 'Затраты команды (факт)' : 'Фактически учтено (неполно)', teamExecutionResult.contextIsolation.teamActualTotalTokens],
                     ['Не дублировали стартовый контекст', teamExecutionResult.contextIsolation.repeatedParentContextTokensAvoided],
                   ].map(([label, value]) => (
                     <div key={label} className="rounded-lg border border-zinc-200 bg-white px-2.5 py-2 dark:border-zinc-800 dark:bg-zinc-950">
@@ -245,11 +247,11 @@ export const TeamExecutionPage: React.FC = () => {
                 </div>
                 <div className="text-[10px] text-zinc-500">
                   Worker-пакеты: {teamExecutionResult.contextIsolation.workerContextPackageTokens.toLocaleString('ru-RU')} ток. ·
-                  оценка входных запросов Worker: {teamExecutionResult.contextIsolation.workerEstimatedPromptTokens.toLocaleString('ru-RU')} ток. ·
-                  фактические prompt-токены: {teamExecutionResult.contextIsolation.workerActualPromptTokens.toLocaleString('ru-RU')} ток.
+                  prompt Worker: оценка {teamExecutionResult.contextIsolation.workerEstimatedPromptTokens.toLocaleString('ru-RU')}, факт {teamExecutionResult.contextIsolation.workerActualPromptTokens.toLocaleString('ru-RU')} ток. ·
+                  Dispatcher: оценка {teamExecutionResult.contextIsolation.dispatcherEstimatedPromptTokens.toLocaleString('ru-RU')} / {teamExecutionResult.contextIsolation.dispatcherEstimatedCompletionTokens.toLocaleString('ru-RU')} ток.
                 </div>
                 <div className="text-[10px] text-zinc-400">
-                  Расчёт контекстной экономии является оценочным; фактическое потребление моделей показывается отдельно.
+                  Baseline и командная оценка являются приближёнными расчётами. Фактическая сумма включает Dispatcher и Workers; {teamExecutionResult.contextIsolation.teamActualUsageComplete ? 'провайдер вернул usage для всех запросов.' : 'часть запросов не вернула полный usage, поэтому фактическая сумма неполная.'} Внешний запрос Coordinator не включён.
                 </div>
               </div>
             )}
