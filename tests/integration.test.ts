@@ -5900,6 +5900,7 @@ test('Stage 2: Dispatcher task files and excerpts reach the Worker handoff', asy
   try {
     await configureTestProvider('stage2-context-provider', `http://127.0.0.1:${address.port}/v1`, 'stage2-test-key', ['stage2-test-model']);
 
+    stage = 'create-project';
     const createRes = await jsonReq<{ ok: boolean; project: { id: string }; error?: string }>('/api/projects', {
       method: 'POST',
       body: JSON.stringify({
@@ -6262,6 +6263,7 @@ test('Project folders: information roots are readable and remain read-only', asy
 test('Project file listing and search scan beyond the former 2000-file ceiling', async () => {
   const projectDir = fs.mkdtempSync(path.join(os.tmpdir(), 'onecore-large-project-'));
   let projectId = '';
+  let stage = 'create-project';
   try {
     const totalFiles = 2005;
     for (let index = 0; index < totalFiles; index += 1) {
@@ -6277,6 +6279,7 @@ test('Project file listing and search scan beyond the former 2000-file ceiling',
     assert.equal(createRes.status, 201, createRes.data.error);
     projectId = createRes.data.project.id;
 
+    stage = 'list-files';
     const listed = await jsonReq<{ ok: boolean; files: Array<{ path: string }> }>(
       `/api/projects/${encodeURIComponent(projectId)}/files`,
     );
@@ -6284,8 +6287,11 @@ test('Project file listing and search scan beyond the former 2000-file ceiling',
     assert.equal(listed.data.files.length, totalFiles);
     assert.ok(listed.data.files.some((file) => file.path === 'file-2004.txt'));
 
+    stage = 'search-files';
     const matches = searchProjectCode(projectId, 'unique-search-marker-beyond-old-limit');
     assert.ok(matches.some((match) => match.path === 'file-2004.txt'));
+  } catch (error) {
+    throw new Error(`Large project scan failed during ${stage}: ${error instanceof Error ? error.message : String(error)}`);
   } finally {
     if (projectId) {
       await jsonReqApproved(`/api/projects/${encodeURIComponent(projectId)}`, 'project.delete', projectId, {
