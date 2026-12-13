@@ -2957,6 +2957,7 @@ test('general agent executes real read-only project tools and returns their resu
           providerId: 'agent-tools-test',
           model: 'mock-tool-model',
         },
+        mode: 'act',
         messages: [
           { role: 'system', content: 'Use the available tools.' },
           { role: 'user', content: 'Read README.md and summarize it.' },
@@ -6178,15 +6179,16 @@ test('Stage 2: Dispatcher task files and excerpts reach the Worker handoff', asy
       }),
     });
 
-    assert.equal(runRes.status, 200);
-    assert.equal(runRes.data.ok, true);
-    assert.equal(runRes.data.tasks.length, 1);
+    assert.equal(runRes.status, 200, JSON.stringify(runRes.data));
+    assert.equal(runRes.data.ok, true, `Team run failed: ${JSON.stringify({ status: runRes.data.status, tasks: runRes.data.tasks, limitations: runRes.data.limitations })}`);
+    assert.equal(runRes.data.tasks.length, 1, JSON.stringify(runRes.data.tasks));
     assert.deepEqual(runRes.data.tasks[0].handoff.files.map((file) => file.path), ['src/stage2-target.ts']);
     assert.equal(
       runRes.data.tasks[0].handoff.files[0].excerpts?.[0]?.content.includes('stage2 excerpt content'),
       true,
+      `Handoff excerpt missing: ${JSON.stringify(runRes.data.tasks[0].handoff.files[0])}`,
     );
-    assert.match(workerPrompt, /stage2 excerpt content/);
+    assert.match(workerPrompt, /stage2 excerpt content/, `Worker prompt omitted excerpt: ${workerPrompt.slice(0, 2500)}`);
     assert.equal(runRes.data.tasks[0].validationOk, false);
     assert.equal(runRes.data.tasks[0].result.filesInspected.includes('src/e.ts'), false);
   } finally {
