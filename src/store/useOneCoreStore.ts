@@ -2451,7 +2451,6 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
         ? {}
         : {
             activeRoleId: roleId,
-            agentMode: role.defaultMode,
             inferenceSettings: { ...state.inferenceSettings, temperature: role.recommendedTemp },
           }),
     }));
@@ -2472,7 +2471,6 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
     set((state) => ({
       activeRoleId: roleId,
       enabledRoleIds: [roleId],
-      agentMode: role.defaultMode,
       inferenceSettings: syncTemp
         ? { ...state.inferenceSettings, temperature: role.recommendedTemp }
         : state.inferenceSettings,
@@ -2487,7 +2485,6 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
       roles: [...state.roles, created],
       activeRoleId: id,
       enabledRoleIds: [id],
-      agentMode: created.defaultMode,
       inferenceSettings: {
         ...state.inferenceSettings,
         temperature: created.recommendedTemp,
@@ -4466,7 +4463,7 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
       activeTab: 'workstation',
       activeNavSubItemId: null,
       centerPaneMode: 'chat',
-      agentMode: 'act',
+      agentMode: 'chat',
       ...(matchedProject
         ? {
             activeProjectId: matchedProject.id,
@@ -6073,7 +6070,6 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
           ? {
               activeRoleId: role.id,
               enabledRoleIds: [role.id],
-              agentMode: role.defaultMode,
             }
           : {}),
         subagentConfig: {
