@@ -58,6 +58,7 @@ import { execSystemCommandDirect } from '../server/agentOrchestrator';
 import { restrictAgentRouteForMode } from '../src/utils/agentRouter';
 import { buildExplicitDependencyContext, filterEnabledTeamTasks, getEnabledTeamSpecialistRoleKeys, isCapabilityAvailableAtAuthority, matchRoleDocumentTriggers, normalizeTeamRoleKey, orderPlannedSubtasksByDependencies, runTeamExecution, selectTeamRoleCandidate } from '../server/orchestration/teamOrchestrator';
 import { getEffectiveRoleContracts } from '../server/orchestration/roleContracts';
+import { buildTaskContextPackage, buildWorkerContextSubset } from '../server/orchestration/taskContextPackage';
 import { readAgentToolPolicy, resolveAgentToolPolicyPath, resolveToolAccessInMode } from '../server/agentToolPolicyManager';
 import { buildAgentToolsRegistry } from '../server/orchestration/toolsRegistry';
 import { warmOllamaModel } from '../server/ollamaRuntime';
@@ -4404,6 +4405,34 @@ test('Role document triggers resolve overlapping specialist assignments determin
   ];
   assert.equal(selectTeamRoleCandidate(tied, 'developer')?.roleKey, 'developer');
   assert.equal(selectTeamRoleCandidate(tied)?.roleKey, 'coder');
+});
+
+test('Worker context cannot regain capabilities omitted from the parent package', () => {
+  const parent = buildTaskContextPackage({
+    executionAttemptId: 'test-team-context',
+    taskId: 'root',
+    objective: 'Prepare isolated worker context',
+    projectId: 'test-project',
+    rootLabel: 'Test project',
+    allowedTools: ['read_file'],
+    mode: 'mode.act',
+    roleRef: 'role.manager',
+    allowedCapabilities: [],
+    tokenLimit: 2000,
+    rootDir: process.cwd(),
+  }).package;
+
+  const worker = buildWorkerContextSubset({
+    parentPackage: parent,
+    workerTaskId: 'worker',
+    workerRoleRef: 'role.coder',
+    workerObjective: 'Make a bounded code change',
+    workerAllowedCapabilities: ['read_file', 'write_file_proposal'],
+    workerMode: 'mode.act',
+    rootDir: process.cwd(),
+  });
+
+  assert.deepEqual(worker.package.tool_capability_refs.filter((capability) => capability.allowed), []);
 });
 
 test('Team specialist capabilities obey authority-tier tool policy', () => {
