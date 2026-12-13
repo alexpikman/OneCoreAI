@@ -43,8 +43,7 @@ Use this source map before making assumptions. Read the relevant sources for the
 - `docs/knowledge/procedures/*.md` — approved task workflows and their triggers.
 - `docs/knowledge/protocols/*.md` — handoff and procedure lifecycle contracts.
 - `docs/knowledge/schemas/*.json` — machine-readable contract definitions.
-- `docs/knowledge/proposals/` — unapproved candidates; never use as active instructions.
-- `docs/knowledge/lessons/` — reviewed reusable lessons, not raw transcripts.
+- `docs/knowledge/proposals/` and `docs/knowledge/lessons/` are referenced by the knowledge lifecycle, but these directories are absent from the current `main` tree. Do not treat them as existing files or runtime sources.
 - Runtime knowledge catalog/index is derived from version-controlled documents. Only documents with `status: approved` may be selected automatically; always retrieve the exact document version before applying it.
 
 ### Runtime implementation entry points
