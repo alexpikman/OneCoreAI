@@ -2875,7 +2875,9 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
     const commandPrompt =
       route.kind === 'browser' && !trimmed.startsWith('/')
         ? `/${route.browserAction === 'read' ? 'browse' : 'web'} ${route.query || trimmed}`
-        : trimmed;
+        : mode === 'chat' && /^\\/+/.test(trimmed) && !/^\\/(?:web|browse)\\b/i.test(trimmed)
+          ? trimmed.replace(/^\\/+/, '')
+          : trimmed;
 
     let assistantStreamMessageId: string | null = null;
     let assistantPreservedText = '';
