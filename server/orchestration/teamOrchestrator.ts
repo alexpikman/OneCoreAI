@@ -16,6 +16,7 @@ import { getEffectiveRoleContracts, resolveRoleContract } from './roleContracts'
 import { runLifecycleHooks } from './hookRunner';
 import { buildProvisionedWorkerContext } from './contextBuilder';
 import { buildTaskContextPackage, buildWorkerContextSubset } from './taskContextPackage';
+import { getSkillRegistryEntry } from './skillRegistry';
 import { resolveToolAccessInMode } from '../agentToolPolicyManager';
 import {
   computeDelegatedPermissionScope,
@@ -1044,9 +1045,25 @@ export async function runTeamExecution(input: {
         };
       } else {
         try {
+          const matchedSkillInstructions = workerContextBuild.package.skill_refs.flatMap((skillRef) => {
+            const skill = getSkillRegistryEntry(skillRef.skill_id, skillRef.content_hash);
+            if (!skill || skill.status !== 'approved') return [];
+            const includeContent = skillRef.inclusion_mode !== 'metadata_only';
+            return [{
+              skillId: skill.skill_id,
+              name: skill.name,
+              version: skill.version,
+              selectionReason: skillRef.selection_reason,
+              supportedTasks: skill.supported_tasks,
+              declaredTools: skill.declared_tools,
+              requiredToolOperations: skill.required_tool_operations,
+              instructions: includeContent ? (skill.content_markdown ?? '').slice(0, Math.min(1200, Math.max(300, skillRef.tokens * 4))) : '',
+            }];
+          });
           const workerPrompt = [
             `Изолированное поручение ${handoff.taskId}. Выполняй только указанную задачу, не предполагай наличие истории родительского диалога.`,
             `TaskContextPackage (JSON):\n${JSON.stringify(workerContextBuild.package)}`,
+            `Активированные навыки (подобраны по триггерам, совместимости роли и доступным инструментам):\n${JSON.stringify(matchedSkillInstructions)}`,
             `Handoff (JSON):\n${JSON.stringify({
               taskId: handoff.taskId,
               operationId: handoff.operationId,
