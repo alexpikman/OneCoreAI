@@ -6193,7 +6193,7 @@ export function createApiApp(
         const isProviderSpecificLimit = response.headers.get('x-openrouter-error-origin') === 'provider' ||
           rateLimitMetadata?.limit_source === 'upstream_provider_shared_pool' ||
           Boolean(rateLimitMetadata?.provider_code);
-        const skipSameProviderFallback = isOpenRouterFree && (isSharedFreeQuota || !isProviderSpecificLimit);
+        const skipSameProviderFallback = response.status >= 500 || (isOpenRouterFree && (isSharedFreeQuota || !isProviderSpecificLimit));
         const configuredModels = Array.isArray(providerProfile?.availableModels)
           ? providerProfile.availableModels.filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
           : [];
