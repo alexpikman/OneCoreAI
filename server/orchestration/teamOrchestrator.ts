@@ -1360,7 +1360,7 @@ export async function runTeamExecution(input: {
     ...executedTasks.map((task) => `- [${task.roleTitle}] (${task.taskId}, ${task.result.status}): ${task.result.summary}`),
     ...[...globalQuestions],
     ...[...globalLimitations],
-  ].join('\\n'));
+  ].join('\n'));
   const multiAgentMainContextTokens = mainAgentResultTokens + managerReportEstimateTokens;
   const singleAgentContextBaselineTokens = workerContextPackageTokens + workerResultTokens;
   const estimatedTokensSavedInMainContext = Math.max(0, singleAgentContextBaselineTokens - multiAgentMainContextTokens);
