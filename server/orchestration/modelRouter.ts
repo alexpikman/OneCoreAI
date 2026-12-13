@@ -399,13 +399,23 @@ async function resolveModelRouteCore(request: ModelRouteRequest = {}): Promise<{
   });
   const selected = eligibleCandidates[0] ?? null;
   const allowFallback = request.allowFallback !== false;
+  const sameProviderFallbacks = selected
+    ? eligibleCandidates.filter((candidate) => candidate.providerId === selected.providerId && candidate.model !== selected.model)
+    : [];
   const fallbackProviderIds = new Set<string>();
-  const fallbacks = allowFallback && selected
+  const crossProviderFallbacks = selected
     ? eligibleCandidates.filter((candidate) => {
         if (candidate.providerId === selected.providerId || fallbackProviderIds.has(candidate.providerId)) return false;
         fallbackProviderIds.add(candidate.providerId);
         return true;
-      }).slice(0, 4)
+      })
+    : [];
+  const fallbacks = allowFallback
+    ? [
+        ...sameProviderFallbacks.slice(0, crossProviderFallbacks.length > 0 ? 1 : 4),
+        ...crossProviderFallbacks.slice(0, 4),
+        ...sameProviderFallbacks.slice(crossProviderFallbacks.length > 0 ? 1 : 4),
+      ].slice(0, 4)
     : [];
 
   const policyNotes: string[] = [];
