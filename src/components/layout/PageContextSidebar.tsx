@@ -239,7 +239,6 @@ export const PageContextSidebar: React.FC<PageContextSidebarProps> = ({
     enabledRoleIds,
     directives,
     memoryDocs,
-    skills,
     inferenceSettings,
     tokenBudget,
     projectWorkspace,
@@ -248,8 +247,6 @@ export const PageContextSidebar: React.FC<PageContextSidebarProps> = ({
 
   const [isQuantGuideOpen, setIsQuantGuideOpen] = useState(false);
   const { header: pageHeader } = usePageContextHeader();
-
-  if (activeTab === 'workstation') return null;
 
   const tokens = getUiTokens(uiStyle);
   const activeProject = projects.find((project) => project.id === activeProjectId) ?? null;
@@ -290,6 +287,8 @@ export const PageContextSidebar: React.FC<PageContextSidebarProps> = ({
   const remainingAfterReserve = observedPromptTokens === null
     ? null
     : Math.max(0, inferenceSettings.contextSize - observedPromptTokens - tokenBudget.responseReserveTokens);
+
+  if (activeTab === 'workstation') return null;
 
   return (
     <>
