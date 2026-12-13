@@ -2675,6 +2675,7 @@ export function createApiApp(
       completed: group.filter((event) => event.status === 'completed').length,
       failed: group.filter((event) => event.status === 'failed' || event.status === 'interrupted').length,
       cancelled: group.filter((event) => event.status === 'cancelled').length,
+      successRate: group.length > 0 ? Math.round((group.filter((event) => event.status === 'completed').length / group.length) * 100) : null,
       averageDurationMs: average(group.map((event) => event.durationMs).filter((value): value is number => typeof value === 'number' && Number.isFinite(value) && value >= 0)),
     }));
     const gatewayEntries = listGatewayAuditEntries(500);
