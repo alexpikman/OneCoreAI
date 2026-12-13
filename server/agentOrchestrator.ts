@@ -2975,9 +2975,10 @@ async function executeTool(options: {
     const command = typeof args.command === 'string' ? args.command.trim() : '';
     if (!command) throw new Error('Не указана команда терминала.');
 
-    const shouldConfirmCmd = toolPolicy.overridden
-      ? toolPolicy.decision === 'confirm'
-      : authorityMode === 'god' || (authorityMode === 'standard' && permissions.shellExec === 'ask');
+    const shouldConfirmCmd = authorityMode === 'god'
+      || (toolPolicy.overridden
+        ? toolPolicy.decision === 'confirm'
+        : authorityMode === 'standard' && permissions.shellExec === 'ask');
 
     if (shouldConfirmCmd) {
       const risk = evaluateCriticalActionRisk({
