@@ -282,6 +282,7 @@ These rules govern all screens and shared UI, not just the dashboard. The visual
 
 ## Change and verification discipline
 - Keep each implementation step narrowly scoped and reviewable.
+- When changing a document with a maintained language companion, update and verify the companion in the same documentation change. Keep technical identifiers and contracts aligned.
 - Before editing, inspect the target files and their callers; do not infer behavior from filenames alone.
 - Do not use a screenshot-driven patch that changes structure without understanding the page and responsive layout.
 - After a change, inspect the diff for unrelated edits, duplicated styles, dead code, and accidental contract changes.
