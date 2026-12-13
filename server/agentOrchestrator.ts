@@ -4259,6 +4259,7 @@ export async function executeGeneralAgentTask(input: {
         executionPath: 'general-agent',
         temperature: typeof input.provider.temperature === 'number' ? input.provider.temperature : null,
         contextLimit: configuredContextSize,
+        maxTokens: roundMaxTokens,
         stream: Boolean(input.onContentDelta),
         requestTimeoutMs: systemConfig.unlimited.providerRequestTimeoutMs ? null : systemConfig.providerRequestTimeoutMs,
         streamIdleTimeoutMs: systemConfig.unlimited.providerStreamIdleTimeoutMs ? null : systemConfig.providerStreamIdleTimeoutMs,
