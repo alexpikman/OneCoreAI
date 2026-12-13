@@ -1083,6 +1083,11 @@ export const SYSTEM_TEST_DESCRIPTIONS: Record<string, SystemTestDescriptor> = {
     descriptionRu: 'Проверяет отдельную диагностику доступности API-провайдера и исчерпанной дневной квоты бесплатной модели OpenRouter.',
     category: 'models-voice',
   },
+  'Per-provider model order, auto-fallback toggle, and per-model quota split govern probes, chat retries, and modelRouter': {
+    titleRu: 'Порядок моделей, автопереключение и квоты учитываются при проверках и запросах',
+    descriptionRu: 'Проверяет независимый порядок моделей провайдеров, переключатель автоматического fallback и раздельный учёт квот при проверках доступности и повторных запросах.',
+    category: 'models-voice',
+  },
   'Fallback availability checks, OpenRouter/DeepSeek/header quota probes, and alert channels persist and evaluate accurately': {
     titleRu: 'FALLBACKS проверяет доступность провайдеров, квоты и оповещения при приближении к лимиту',
     descriptionRu: 'Проверяет маршруты статуса и проверки доступности провайдеров, опрос квот OpenRouter/DeepSeek и rate-limit заголовков, а также настройки каналов оповещения.',
