@@ -4494,9 +4494,8 @@ test('Dependent Workers receive only explicit validated dependency findings', ()
     makeTask('unrelated-sibling', 'completed', true, 'sibling finding'),
   ], {
     taskId: 'consumer',
-    cycle: 1,
     dependsOn: ['verified-dependency', 'failed-dependency'],
-  });
+  }, 1);
 
   assert.deepEqual(context.findings, ['[analyst] verified finding']);
   assert.ok(context.completedSteps.some((step) => step.includes('failed-dependency (analyst): failed')));
