@@ -39,6 +39,9 @@ const filteredTest = ((name: unknown, ...rest: unknown[]) => {
 
 const test: typeof nodeTest = Object.assign(filteredTest, nodeTest);
 
+const readRepoSource = (relativePath: string) =>
+  fs.readFileSync(path.join(process.cwd(), relativePath), 'utf-8');
+
 // Isolate ONECORE_HOME in a temporary directory so tests never pollute the real user profile
 const tempOneCoreHome = fs.mkdtempSync(path.join(os.tmpdir(), 'onecore-test-home-'));
 const tempStructureConfigDir = fs.mkdtempSync(path.join(os.tmpdir(), 'onecore-test-structure-'));
@@ -4362,7 +4365,7 @@ test('Chat mode routes only to conversation or browser, while Plan and Act retai
 });
 
 test('Plan mode cannot expose or execute subagent and team delegation tools', () => {
-  const source = readSource('server/agentOrchestrator.ts');
+  const source = readRepoSource('server/agentOrchestrator.ts');
   assert.ok(source.includes('const PLAN_READ_ONLY_TOOL_IDS = new Set(['));
   assert.ok(source.includes("if (mode === 'plan' && !PLAN_READ_ONLY_TOOL_IDS.has(name))"));
   assert.ok(source.includes('const canUseSubagents ='));
@@ -4374,7 +4377,7 @@ test('Plan mode cannot expose or execute subagent and team delegation tools', ()
 });
 
 test('Team workers receive isolated task packages without the shared parent starter context', () => {
-  const source = readSource('server/orchestration/teamOrchestrator.ts');
+  const source = readRepoSource('server/orchestration/teamOrchestrator.ts');
   const promptStart = source.indexOf('const workerPrompt = [');
   const workerCallStart = source.indexOf('const agentOutcome = await executeGeneralAgentTask', promptStart);
   assert.ok(promptStart >= 0);
@@ -4387,8 +4390,8 @@ test('Team workers receive isolated task packages without the shared parent star
 });
 
 test('Team workers execute in Act with tool access restricted to delegated capabilities', () => {
-  const teamSource = readSource('server/orchestration/teamOrchestrator.ts');
-  const runtimeSource = readSource('server/agentOrchestrator.ts');
+  const teamSource = readRepoSource('server/orchestration/teamOrchestrator.ts');
+  const runtimeSource = readRepoSource('server/agentOrchestrator.ts');
 
   assert.ok(teamSource.includes("mode: 'act',"));
   assert.ok(teamSource.includes('enforceCapabilityScope: true,'));
