@@ -1,59 +1,43 @@
-import React from 'react';
-import { BookOpen, Brain, FileText, Layers3, ShieldCheck, Sparkles } from 'lucide-react';
+import React, { useState } from 'react';
+import { BookOpen, Brain, FileText, Layers3, Save, ShieldCheck, Sparkles } from 'lucide-react';
 import { AIResourcePageLayout } from '../../components/layout/AIResourcePageLayout';
 import { PageContent } from '../../components/layout/PageContent';
 import { PageHeader } from '../../components/layout/PageHeader';
 import { useOneCoreStore } from '../../store/useOneCoreStore';
 
-interface ContextSourceCardProps {
-  icon: React.ReactNode;
-  title: string;
-  description: string;
-  value: string;
-  detail: string;
-}
-
-const ContextSourceCard: React.FC<ContextSourceCardProps> = ({
-  icon,
-  title,
-  description,
-  value,
-  detail,
-}) => (
-  <article className="min-w-0 rounded-xl border border-zinc-200 bg-white p-4 dark:border-zinc-800 dark:bg-[#111114]">
-    <div className="flex items-start gap-3">
-      <span className="mt-0.5 text-blue-600 dark:text-blue-400">{icon}</span>
-      <div className="min-w-0 flex-1">
-        <div className="flex flex-wrap items-baseline justify-between gap-2">
-          <h2 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">{title}</h2>
-          <span className="font-mono text-xs tabular-nums text-zinc-500 dark:text-zinc-400">{value}</span>
-        </div>
-        <p className="mt-1 text-xs text-zinc-600 dark:text-zinc-400">{description}</p>
-        <p className="mt-2 text-[11px] text-zinc-500 dark:text-zinc-500">{detail}</p>
-      </div>
-    </div>
-  </article>
-);
-
 export const StarterContextPage: React.FC = () => {
   const generalAgentConfig = useOneCoreStore((state) => state.generalAgentConfig);
+  const updateGeneralAgentConfig = useOneCoreStore((state) => state.updateGeneralAgentConfig);
   const roles = useOneCoreStore((state) => state.roles);
   const enabledRoleIds = useOneCoreStore((state) => state.enabledRoleIds);
+  const toggleAgentRole = useOneCoreStore((state) => state.toggleAgentRole);
   const directives = useOneCoreStore((state) => state.directives);
+  const toggleDirective = useOneCoreStore((state) => state.toggleDirective);
   const memoryDocs = useOneCoreStore((state) => state.memoryDocs);
+  const updateMemoryDoc = useOneCoreStore((state) => state.updateMemoryDoc);
   const skills = useOneCoreStore((state) => state.skills);
+  const toggleSkill = useOneCoreStore((state) => state.toggleSkill);
   const projects = useOneCoreStore((state) => state.projects);
   const activeProjectId = useOneCoreStore((state) => state.activeProjectId);
   const files = useOneCoreStore((state) => state.files);
+  const saveSettings = useOneCoreStore((state) => state.saveSettings);
 
+  const [saveStatus, setSaveStatus] = useState<string | null>(null);
   const activeProject = projects.find((project) => project.id === activeProjectId);
   const activeDirectives = directives.filter((directive) => directive.enabled).length;
   const activeSkills = skills.filter((skill) => skill.enabled).length;
-  const configuredInstructionParts = [
-    generalAgentConfig.systemPrompt,
-    generalAgentConfig.instructions,
-    generalAgentConfig.behaviorSchema,
-  ].filter((value) => value.trim().length > 0).length;
+  const activeRole = roles.find((role) => enabledRoleIds.includes(role.id));
+
+  const handleSave = async () => {
+    const result = await saveSettings();
+    setSaveStatus(result.ok ? 'Изменения стартового контекста сохранены.' : result.error || 'Не удалось сохранить изменения.');
+  };
+
+  const handleToggleDirective = (directiveId: string) => {
+    toggleDirective(directiveId);
+    setSaveStatus(null);
+    void saveSettings();
+  };
 
   return (
     <AIResourcePageLayout>
@@ -67,69 +51,210 @@ export const StarterContextPage: React.FC = () => {
       <PageContent>
         <div className="space-y-4 pb-6">
           <section className="rounded-xl border border-zinc-200 bg-white p-5 dark:border-zinc-800 dark:bg-[#111114]">
-            <div className="flex items-start gap-3">
-              <Sparkles className="mt-0.5 h-5 w-5 shrink-0 text-blue-600 dark:text-blue-400" />
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div className="flex items-start gap-3">
+                <BookOpen className="mt-0.5 h-5 w-5 shrink-0 text-blue-600 dark:text-blue-400" />
+                <div>
+                  <h2 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">Базовые инструкции General Agent</h2>
+                  <p className="mt-1 text-xs leading-relaxed text-zinc-600 dark:text-zinc-400">
+                    Редактируются существующие настройки General Agent. Новое хранилище для инструкций не создаётся.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => void handleSave()}
+                className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-blue-600 px-3 text-xs font-medium text-white hover:bg-blue-500"
+              >
+                <Save className="h-3.5 w-3.5" />
+                Сохранить
+              </button>
+            </div>
+
+            <div className="mt-4 grid grid-cols-1 gap-3 xl:grid-cols-3">
+              <label className="block min-w-0">
+                <span className="mb-1.5 block text-xs font-medium text-zinc-700 dark:text-zinc-300">Системный промпт</span>
+                <textarea
+                  rows={12}
+                  value={generalAgentConfig.systemPrompt}
+                  onChange={(event) => {
+                    updateGeneralAgentConfig({ systemPrompt: event.target.value });
+                    setSaveStatus(null);
+                  }}
+                  className="w-full resize-y rounded-lg border border-zinc-200 bg-zinc-50 p-3 text-xs leading-relaxed text-zinc-900 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-100"
+                />
+              </label>
+              <label className="block min-w-0">
+                <span className="mb-1.5 block text-xs font-medium text-zinc-700 dark:text-zinc-300">Инструкции</span>
+                <textarea
+                  rows={12}
+                  value={generalAgentConfig.instructions}
+                  onChange={(event) => {
+                    updateGeneralAgentConfig({ instructions: event.target.value });
+                    setSaveStatus(null);
+                  }}
+                  className="w-full resize-y rounded-lg border border-zinc-200 bg-zinc-50 p-3 text-xs leading-relaxed text-zinc-900 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-100"
+                />
+              </label>
+              <label className="block min-w-0">
+                <span className="mb-1.5 block text-xs font-medium text-zinc-700 dark:text-zinc-300">Схема поведения</span>
+                <textarea
+                  rows={12}
+                  value={generalAgentConfig.behaviorSchema}
+                  onChange={(event) => {
+                    updateGeneralAgentConfig({ behaviorSchema: event.target.value });
+                    setSaveStatus(null);
+                  }}
+                  className="w-full resize-y rounded-lg border border-zinc-200 bg-zinc-50 p-3 text-xs leading-relaxed text-zinc-900 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-100"
+                />
+              </label>
+            </div>
+            {saveStatus && <p role="status" className="mt-3 text-xs text-zinc-500 dark:text-zinc-400">{saveStatus}</p>}
+          </section>
+
+          <section className="rounded-xl border border-zinc-200 bg-white p-5 dark:border-zinc-800 dark:bg-[#111114]">
+            <div className="flex flex-wrap items-start justify-between gap-2">
               <div>
-                <h2 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">Источники стартового контекста</h2>
-                <p className="mt-1 max-w-3xl text-xs leading-relaxed text-zinc-600 dark:text-zinc-400">
-                  Здесь собраны существующие источники, из которых OneCoreAI формирует инструкции агента.
-                  Страница пока показывает их фактическое состояние, не создавая отдельного хранилища или копий настроек.
+                <h2 className="flex items-center gap-2 text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+                  <Layers3 className="h-4 w-4 text-blue-600 dark:text-blue-400" />
+                  Роль запуска
+                </h2>
+                <p className="mt-1 text-xs text-zinc-600 dark:text-zinc-400">
+                  Выбор использует существующий механизм переключения роли. Одновременно активна одна роль либо основной агент.
                 </p>
               </div>
+              <span className="font-mono text-xs text-zinc-500 dark:text-zinc-400">{activeRole?.name ?? 'Основной агент'}</span>
+            </div>
+            <div className="mt-3 grid grid-cols-1 gap-2 md:grid-cols-2 xl:grid-cols-3">
+              <label className="flex cursor-pointer items-start gap-2 rounded-lg border border-zinc-200 p-3 text-xs dark:border-zinc-800">
+                <input
+                  type="radio"
+                  name="starter-context-role"
+                  checked={enabledRoleIds.length === 0}
+                  onChange={() => {
+                    if (enabledRoleIds.length > 0) toggleAgentRole(enabledRoleIds[0]);
+                  }}
+                  className="mt-0.5 accent-blue-600"
+                />
+                <span><strong className="block text-zinc-900 dark:text-zinc-100">Основной агент</strong><span className="text-zinc-500 dark:text-zinc-400">Без узкой роли</span></span>
+              </label>
+              {roles.map((role) => (
+                <label key={role.id} className="flex cursor-pointer items-start gap-2 rounded-lg border border-zinc-200 p-3 text-xs dark:border-zinc-800">
+                  <input
+                    type="radio"
+                    name="starter-context-role"
+                    checked={enabledRoleIds.includes(role.id)}
+                    onChange={() => toggleAgentRole(role.id)}
+                    className="mt-0.5 accent-blue-600"
+                  />
+                  <span className="min-w-0">
+                    <strong className="block text-zinc-900 dark:text-zinc-100">{role.name}</strong>
+                    <span className="block text-zinc-500 dark:text-zinc-400">{role.tagline}</span>
+                  </span>
+                </label>
+              ))}
             </div>
           </section>
 
-          <div className="grid grid-cols-1 gap-3 xl:grid-cols-2">
-            <ContextSourceCard
-              icon={<BookOpen className="h-4 w-4" />}
-              title="Инструкции General Agent"
-              description="Системный промпт, инструкции и схема поведения основного агента."
-              value={`${configuredInstructionParts} / 3`}
-              detail="Источник: generalAgentConfig. Настройки сохраняются в общих параметрах приложения."
-            />
-            <ContextSourceCard
-              icon={<Layers3 className="h-4 w-4" />}
-              title="Роли"
-              description="Системные промпты ролей, включённых для текущего запуска."
-              value={`${enabledRoleIds.length} / ${roles.length}`}
-              detail="Источник: roles и enabledRoleIds."
-            />
-            <ContextSourceCard
-              icon={<ShieldCheck className="h-4 w-4" />}
-              title="Системные указания"
-              description="Дополнительные правила, включаемые в системный контекст."
-              value={`${activeDirectives} / ${directives.length}`}
-              detail="Источник: directives. Учитываются только включённые правила."
-            />
-            <ContextSourceCard
-              icon={<Brain className="h-4 w-4" />}
-              title="Память"
-              description="Документы памяти, доступные текущей сборке контекста."
-              value={String(memoryDocs.length)}
-              detail="Источник: memoryDocs."
-            />
-            <ContextSourceCard
-              icon={<Sparkles className="h-4 w-4" />}
-              title="Навыки"
-              description="Содержимое активных навыков, добавляемое в системный контекст."
-              value={`${activeSkills} / ${skills.length}`}
-              detail="Источник: существующий каталог навыков."
-            />
-            <ContextSourceCard
-              icon={<FileText className="h-4 w-4" />}
-              title="Контекст проекта"
-              description={activeProject ? `Активный проект: ${activeProject.name}.` : 'Проект сейчас не выбран.'}
-              value={activeProject ? String(files.filter((file) => file.inContext).length) : '—'}
-              detail={activeProject ? 'Число файлов, отмеченных для включения в контекст. Автоматическая загрузка файлов зависит от маршрута выполнения.' : 'Проектные сведения и файлы подключаются только при соответствующем сценарии.'}
-            />
-          </div>
+          <section className="rounded-xl border border-zinc-200 bg-white p-5 dark:border-zinc-800 dark:bg-[#111114]">
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <h2 className="flex items-center gap-2 text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+                  <ShieldCheck className="h-4 w-4 text-blue-600 dark:text-blue-400" />
+                  Системные указания
+                </h2>
+                <p className="mt-1 text-xs text-zinc-600 dark:text-zinc-400">Включённые правила добавляются к системному контексту.</p>
+              </div>
+              <span className="font-mono text-xs text-zinc-500 dark:text-zinc-400">{activeDirectives} / {directives.length}</span>
+            </div>
+            <div className="mt-3 space-y-2">
+              {directives.map((directive) => (
+                <label key={directive.id} className="flex cursor-pointer items-start gap-2 rounded-lg border border-zinc-200 p-3 text-xs dark:border-zinc-800">
+                  <input
+                    type="checkbox"
+                    checked={directive.enabled}
+                    onChange={() => handleToggleDirective(directive.id)}
+                    className="mt-0.5 accent-blue-600"
+                  />
+                  <span className="min-w-0 flex-1">
+                    <strong className="block text-zinc-900 dark:text-zinc-100">{directive.title}</strong>
+                    <span className="mt-0.5 block text-zinc-500 dark:text-zinc-400">{directive.instruction}</span>
+                  </span>
+                  <span className="shrink-0 text-[10px] text-zinc-500">{directive.category}</span>
+                </label>
+              ))}
+            </div>
+          </section>
 
-          <section className="rounded-xl border border-dashed border-zinc-300 bg-zinc-50/70 p-4 dark:border-zinc-700 dark:bg-zinc-900/30">
-            <h2 className="text-xs font-semibold text-zinc-800 dark:text-zinc-200">Следующий шаг: единый предпросмотр</h2>
-            <p className="mt-1 text-xs leading-relaxed text-zinc-600 dark:text-zinc-400">
-              Предпросмотр будет подключён к той же функции сборки, которую использует реальный запуск агента.
-              Пока здесь отображается инвентаризация источников, а не имитация итогового системного промпта.
-            </p>
+          <section className="rounded-xl border border-zinc-200 bg-white p-5 dark:border-zinc-800 dark:bg-[#111114]">
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <h2 className="flex items-center gap-2 text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+                  <Brain className="h-4 w-4 text-blue-600 dark:text-blue-400" />
+                  Глобальная память
+                </h2>
+                <p className="mt-1 text-xs text-zinc-600 dark:text-zinc-400">Редактирование существующих документов памяти, передаваемых в системный контекст.</p>
+              </div>
+              <button type="button" onClick={() => void handleSave()} className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-blue-600 px-3 text-xs font-medium text-white hover:bg-blue-500">
+                <Save className="h-3.5 w-3.5" />
+                Сохранить память
+              </button>
+            </div>
+            <div className="mt-3 grid grid-cols-1 gap-3 xl:grid-cols-3">
+              {memoryDocs.map((doc) => (
+                <label key={doc.key} className="block min-w-0">
+                  <span className="mb-1.5 block text-xs font-medium text-zinc-700 dark:text-zinc-300">{doc.filename} · {doc.title}</span>
+                  <textarea
+                    rows={9}
+                    value={doc.content}
+                    onChange={(event) => {
+                      updateMemoryDoc(doc.key, event.target.value);
+                      setSaveStatus(null);
+                    }}
+                    className="w-full resize-y rounded-lg border border-zinc-200 bg-zinc-50 p-3 text-xs leading-relaxed text-zinc-900 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-100"
+                  />
+                </label>
+              ))}
+            </div>
+          </section>
+
+          <section className="rounded-xl border border-zinc-200 bg-white p-5 dark:border-zinc-800 dark:bg-[#111114]">
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <h2 className="flex items-center gap-2 text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+                  <Sparkles className="h-4 w-4 text-blue-600 dark:text-blue-400" />
+                  Активные навыки
+                </h2>
+                <p className="mt-1 text-xs text-zinc-600 dark:text-zinc-400">Переключатели используют существующий Skill Registry.</p>
+              </div>
+              <span className="font-mono text-xs text-zinc-500 dark:text-zinc-400">{activeSkills} / {skills.length}</span>
+            </div>
+            <div className="mt-3 grid grid-cols-1 gap-2 md:grid-cols-2 xl:grid-cols-3">
+              {skills.map((skill) => (
+                <label key={skill.id} className="flex cursor-pointer items-start gap-2 rounded-lg border border-zinc-200 p-3 text-xs dark:border-zinc-800">
+                  <input type="checkbox" checked={skill.enabled} onChange={() => toggleSkill(skill.id)} className="mt-0.5 accent-blue-600" />
+                  <span className="min-w-0">
+                    <strong className="block text-zinc-900 dark:text-zinc-100">{skill.title}</strong>
+                    <span className="block text-zinc-500 dark:text-zinc-400">{skill.triggerHint}</span>
+                  </span>
+                </label>
+              ))}
+            </div>
+          </section>
+
+          <section className="rounded-xl border border-zinc-200 bg-white p-5 dark:border-zinc-800 dark:bg-[#111114]">
+            <div className="flex items-start gap-3">
+              <FileText className="mt-0.5 h-4 w-4 text-blue-600 dark:text-blue-400" />
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-baseline justify-between gap-2">
+                  <h2 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">Контекст проекта</h2>
+                  <span className="font-mono text-xs text-zinc-500 dark:text-zinc-400">{activeProject ? `${files.filter((file) => file.inContext).length} файлов отмечено` : 'Проект не выбран'}</span>
+                </div>
+                <p className="mt-1 text-xs text-zinc-600 dark:text-zinc-400">
+                  {activeProject ? `Активный проект: ${activeProject.name}. Проектные сведения и файлы добавляются существующим runtime в зависимости от маршрута выполнения.` : 'Проектные сведения и файлы подключаются только при соответствующем сценарии.'}
+                </p>
+              </div>
+            </div>
           </section>
         </div>
       </PageContent>
