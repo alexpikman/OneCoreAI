@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { BookOpen, Brain, FileText, Layers3, Save, ShieldCheck, Sparkles } from 'lucide-react';
+import { BookOpen, Brain, FileText, Layers3, Save, ShieldCheck, Sparkles, X } from 'lucide-react';
 import { AIResourcePageLayout } from '../../components/layout/AIResourcePageLayout';
 import { PageContent } from '../../components/layout/PageContent';
 import { PageHeader } from '../../components/layout/PageHeader';
@@ -8,6 +8,10 @@ import { GENERAL_AGENT_SYSTEM_PROMPT } from '../../data/rolesAndRules';
 import { PROJECT_AGENT_INSTRUCTIONS } from '../../data/projectAgentInstructions';
 import { buildAgentSystemContext } from '../../utils/agentSystemContext';
 import { estimateTextTokens } from '../../utils/tokenEstimator';
+
+type EditorState =
+  | { kind: 'general'; field: 'systemPrompt' | 'instructions' | 'behaviorSchema'; title: string }
+  | { kind: 'memory'; key: string; title: string };
 
 export const StarterContextPage: React.FC = () => {
   const generalAgentConfig = useOneCoreStore((state) => state.generalAgentConfig);
@@ -32,6 +36,9 @@ export const StarterContextPage: React.FC = () => {
   const saveSettings = useOneCoreStore((state) => state.saveSettings);
 
   const [saveStatus, setSaveStatus] = useState<string | null>(null);
+  const [editor, setEditor] = useState<EditorState | null>(null);
+  const [editorDraft, setEditorDraft] = useState('');
+  const [isSavingEditor, setIsSavingEditor] = useState(false);
   const activeProject = projects.find((project) => project.id === activeProjectId);
   const activeDirectives = directives.filter((directive) => directive.enabled).length;
   const activeSkills = skills.filter((skill) => skill.enabled).length;
@@ -79,6 +86,31 @@ export const StarterContextPage: React.FC = () => {
   const handleSave = async () => {
     const result = await saveSettings();
     setSaveStatus(result.ok ? 'Изменения стартового контекста сохранены.' : result.error || 'Не удалось сохранить изменения.');
+    return result.ok;
+  };
+
+  const openGeneralEditor = (field: 'systemPrompt' | 'instructions' | 'behaviorSchema', title: string) => {
+    setEditor({ kind: 'general', field, title });
+    setEditorDraft(generalAgentConfig[field]);
+  };
+
+  const openMemoryEditor = (doc: (typeof memoryDocs)[number]) => {
+    setEditor({ kind: 'memory', key: doc.key, title: doc.title });
+    setEditorDraft(doc.content);
+  };
+
+  const handleSaveEditor = async () => {
+    if (!editor) return;
+    setIsSavingEditor(true);
+    if (editor.kind === 'general') {
+      updateGeneralAgentConfig({ [editor.field]: editorDraft });
+    } else {
+      updateMemoryDoc(editor.key as (typeof memoryDocs)[number]['key'], editorDraft);
+    }
+    const result = await saveSettings();
+    setIsSavingEditor(false);
+    setSaveStatus(result.ok ? 'Изменения сохранены.' : result.error || 'Не удалось сохранить изменения.');
+    if (result.ok) setEditor(null);
   };
 
   const handleToggleDirective = (directiveId: string) => {
@@ -86,6 +118,8 @@ export const StarterContextPage: React.FC = () => {
     setSaveStatus(null);
     void saveSettings();
   };
+
+  const editorTokens = estimateTextTokens(editorDraft);
 
   return (
     <AIResourcePageLayout>
@@ -98,68 +132,6 @@ export const StarterContextPage: React.FC = () => {
 
       <PageContent>
         <div className="space-y-4 pb-6">
-          <section className="rounded-xl border border-zinc-200 bg-white p-5 dark:border-zinc-800 dark:bg-[#111114]">
-            <div className="flex flex-wrap items-start justify-between gap-3">
-              <div className="flex items-start gap-3">
-                <BookOpen className="mt-0.5 h-5 w-5 shrink-0 text-blue-600 dark:text-blue-400" />
-                <div>
-                  <h2 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">Базовые инструкции General Agent</h2>
-                  <p className="mt-1 text-xs leading-relaxed text-zinc-600 dark:text-zinc-400">
-                    Редактируются существующие настройки General Agent. Новое хранилище для инструкций не создаётся.
-                  </p>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => void handleSave()}
-                className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-blue-600 px-3 text-xs font-medium text-white hover:bg-blue-500"
-              >
-                <Save className="h-3.5 w-3.5" />
-                Сохранить
-              </button>
-            </div>
-
-            <div className="mt-4 grid grid-cols-1 gap-3 xl:grid-cols-3">
-              <label className="block min-w-0">
-                <span className="mb-1.5 block text-xs font-medium text-zinc-700 dark:text-zinc-300">Системный промпт</span>
-                <textarea
-                  rows={12}
-                  value={generalAgentConfig.systemPrompt}
-                  onChange={(event) => {
-                    updateGeneralAgentConfig({ systemPrompt: event.target.value });
-                    setSaveStatus(null);
-                  }}
-                  className="w-full resize-y rounded-lg border border-zinc-200 bg-zinc-50 p-3 text-xs leading-relaxed text-zinc-900 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-100"
-                />
-              </label>
-              <label className="block min-w-0">
-                <span className="mb-1.5 block text-xs font-medium text-zinc-700 dark:text-zinc-300">Инструкции</span>
-                <textarea
-                  rows={12}
-                  value={generalAgentConfig.instructions}
-                  onChange={(event) => {
-                    updateGeneralAgentConfig({ instructions: event.target.value });
-                    setSaveStatus(null);
-                  }}
-                  className="w-full resize-y rounded-lg border border-zinc-200 bg-zinc-50 p-3 text-xs leading-relaxed text-zinc-900 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-100"
-                />
-              </label>
-              <label className="block min-w-0">
-                <span className="mb-1.5 block text-xs font-medium text-zinc-700 dark:text-zinc-300">Схема поведения</span>
-                <textarea
-                  rows={12}
-                  value={generalAgentConfig.behaviorSchema}
-                  onChange={(event) => {
-                    updateGeneralAgentConfig({ behaviorSchema: event.target.value });
-                    setSaveStatus(null);
-                  }}
-                  className="w-full resize-y rounded-lg border border-zinc-200 bg-zinc-50 p-3 text-xs leading-relaxed text-zinc-900 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-100"
-                />
-              </label>
-            </div>
-            {saveStatus && <p role="status" className="mt-3 text-xs text-zinc-500 dark:text-zinc-400">{saveStatus}</p>}
-          </section>
-
           <section className="rounded-xl border border-zinc-200 bg-white p-5 dark:border-zinc-800 dark:bg-[#111114]">
             <div className="flex flex-wrap items-start justify-between gap-2">
               <div>
@@ -205,6 +177,68 @@ export const StarterContextPage: React.FC = () => {
           </section>
 
           <section className="rounded-xl border border-zinc-200 bg-white p-5 dark:border-zinc-800 dark:bg-[#111114]">
+            <div className="flex items-start gap-3">
+              <BookOpen className="mt-0.5 h-5 w-5 shrink-0 text-blue-600 dark:text-blue-400" />
+              <div>
+                <h2 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">Базовые инструкции General Agent</h2>
+                <p className="mt-1 text-xs leading-relaxed text-zinc-600 dark:text-zinc-400">
+                  Существующие настройки General Agent. Нажмите карточку, чтобы открыть редактор.
+                </p>
+              </div>
+            </div>
+            <div className="mt-4 flex gap-3 overflow-x-auto pb-2">
+              {([
+                { field: 'systemPrompt', title: 'Системный промпт', description: 'Базовая установка агента.' },
+                { field: 'instructions', title: 'Инструкции', description: 'Правила выполнения задач.' },
+                { field: 'behaviorSchema', title: 'Схема поведения', description: 'Структура и ограничения поведения.' },
+              ] as const).map((item) => (
+                <button
+                  key={item.field}
+                  type="button"
+                  onClick={() => openGeneralEditor(item.field, item.title)}
+                  className="flex min-w-[220px] max-w-[280px] flex-1 flex-col rounded-lg border border-zinc-200 p-3 text-left transition hover:border-blue-400 hover:bg-blue-50/50 dark:border-zinc-800 dark:hover:border-blue-700 dark:hover:bg-blue-950/20"
+                >
+                  <span className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">{item.title}</span>
+                  <span className="mt-1 min-h-8 text-[11px] leading-relaxed text-zinc-500 dark:text-zinc-400">{item.description}</span>
+                  <span className="mt-3 font-mono text-xs tabular-nums text-zinc-700 dark:text-zinc-300">
+                    {estimateTextTokens(generalAgentConfig[item.field]).toLocaleString('ru-RU')} токенов
+                  </span>
+                  <span className="mt-1 text-[10px] text-blue-600 dark:text-blue-400">Открыть редактор</span>
+                </button>
+              ))}
+            </div>
+          </section>
+
+          <section className="rounded-xl border border-zinc-200 bg-white p-5 dark:border-zinc-800 dark:bg-[#111114]">
+            <div className="flex items-start gap-3">
+              <Brain className="mt-0.5 h-5 w-5 shrink-0 text-blue-600 dark:text-blue-400" />
+              <div>
+                <h2 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">Глобальная память</h2>
+                <p className="mt-1 text-xs text-zinc-600 dark:text-zinc-400">Существующие документы памяти, передаваемые в системный контекст.</p>
+              </div>
+            </div>
+            <div className="mt-4 flex gap-3 overflow-x-auto pb-2">
+              {memoryDocs.length > 0 ? memoryDocs.map((doc) => (
+                <button
+                  key={doc.key}
+                  type="button"
+                  onClick={() => openMemoryEditor(doc)}
+                  className="flex min-w-[220px] max-w-[280px] flex-1 flex-col rounded-lg border border-zinc-200 p-3 text-left transition hover:border-blue-400 hover:bg-blue-50/50 dark:border-zinc-800 dark:hover:border-blue-700 dark:hover:bg-blue-950/20"
+                >
+                  <span className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">{doc.filename}</span>
+                  <span className="mt-1 min-h-8 text-[11px] leading-relaxed text-zinc-500 dark:text-zinc-400">{doc.title}</span>
+                  <span className="mt-3 font-mono text-xs tabular-nums text-zinc-700 dark:text-zinc-300">
+                    {estimateTextTokens(doc.content).toLocaleString('ru-RU')} токенов
+                  </span>
+                  <span className="mt-1 text-[10px] text-blue-600 dark:text-blue-400">Открыть редактор</span>
+                </button>
+              )) : (
+                <p className="text-xs text-zinc-500 dark:text-zinc-400">Документы глобальной памяти пока не добавлены.</p>
+              )}
+            </div>
+          </section>
+
+          <section className="rounded-xl border border-zinc-200 bg-white p-5 dark:border-zinc-800 dark:bg-[#111114]">
             <div className="flex items-center justify-between gap-2">
               <div>
                 <h2 className="flex items-center gap-2 text-sm font-semibold text-zinc-900 dark:text-zinc-100">
@@ -238,38 +272,6 @@ export const StarterContextPage: React.FC = () => {
             <div className="flex items-center justify-between gap-2">
               <div>
                 <h2 className="flex items-center gap-2 text-sm font-semibold text-zinc-900 dark:text-zinc-100">
-                  <Brain className="h-4 w-4 text-blue-600 dark:text-blue-400" />
-                  Глобальная память
-                </h2>
-                <p className="mt-1 text-xs text-zinc-600 dark:text-zinc-400">Редактирование существующих документов памяти, передаваемых в системный контекст.</p>
-              </div>
-              <button type="button" onClick={() => void handleSave()} className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-blue-600 px-3 text-xs font-medium text-white hover:bg-blue-500">
-                <Save className="h-3.5 w-3.5" />
-                Сохранить память
-              </button>
-            </div>
-            <div className="mt-3 grid grid-cols-1 gap-3 xl:grid-cols-3">
-              {memoryDocs.map((doc) => (
-                <label key={doc.key} className="block min-w-0">
-                  <span className="mb-1.5 block text-xs font-medium text-zinc-700 dark:text-zinc-300">{doc.filename} · {doc.title}</span>
-                  <textarea
-                    rows={9}
-                    value={doc.content}
-                    onChange={(event) => {
-                      updateMemoryDoc(doc.key, event.target.value);
-                      setSaveStatus(null);
-                    }}
-                    className="w-full resize-y rounded-lg border border-zinc-200 bg-zinc-50 p-3 text-xs leading-relaxed text-zinc-900 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-100"
-                  />
-                </label>
-              ))}
-            </div>
-          </section>
-
-          <section className="rounded-xl border border-zinc-200 bg-white p-5 dark:border-zinc-800 dark:bg-[#111114]">
-            <div className="flex items-center justify-between gap-2">
-              <div>
-                <h2 className="flex items-center gap-2 text-sm font-semibold text-zinc-900 dark:text-zinc-100">
                   <Sparkles className="h-4 w-4 text-blue-600 dark:text-blue-400" />
                   Активные навыки
                 </h2>
@@ -277,13 +279,13 @@ export const StarterContextPage: React.FC = () => {
               </div>
               <span className="font-mono text-xs text-zinc-500 dark:text-zinc-400">{activeSkills} / {skills.length}</span>
             </div>
-            <div className="mt-3 grid grid-cols-1 gap-2 md:grid-cols-2 xl:grid-cols-3">
+            <div className="mt-3 flex gap-2 overflow-x-auto pb-2">
               {skills.map((skill) => (
-                <label key={skill.id} className="flex cursor-pointer items-start gap-2 rounded-lg border border-zinc-200 p-3 text-xs dark:border-zinc-800">
+                <label key={skill.id} className="flex min-w-[220px] max-w-[280px] flex-1 cursor-pointer items-start gap-2 rounded-lg border border-zinc-200 p-3 text-xs dark:border-zinc-800">
                   <input type="checkbox" checked={skill.enabled} onChange={() => toggleSkill(skill.id)} className="mt-0.5 accent-blue-600" />
                   <span className="min-w-0">
                     <strong className="block text-zinc-900 dark:text-zinc-100">{skill.title}</strong>
-                    <span className="block text-zinc-500 dark:text-zinc-400">{skill.triggerHint}</span>
+                    <span className="mt-1 block text-zinc-500 dark:text-zinc-400">{skill.triggerHint}</span>
                   </span>
                 </label>
               ))}
@@ -363,6 +365,43 @@ export const StarterContextPage: React.FC = () => {
           </section>
         </div>
       </PageContent>
+
+      {editor && (
+        <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/50 p-4" role="presentation" onMouseDown={(event) => {
+          if (event.target === event.currentTarget && !isSavingEditor) setEditor(null);
+        }}>
+          <section
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="starter-context-editor-title"
+            className="flex max-h-[85vh] w-full max-w-3xl flex-col rounded-xl border border-zinc-200 bg-white p-5 shadow-2xl dark:border-zinc-700 dark:bg-[#111114]"
+          >
+            <div className="flex items-center justify-between gap-3">
+              <h2 id="starter-context-editor-title" className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">{editor.title}</h2>
+              <button type="button" onClick={() => setEditor(null)} disabled={isSavingEditor} aria-label="Закрыть редактор" className="rounded-lg p-1.5 text-zinc-500 hover:bg-zinc-100 disabled:opacity-50 dark:hover:bg-zinc-800">
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <textarea
+              autoFocus
+              value={editorDraft}
+              onChange={(event) => setEditorDraft(event.target.value)}
+              className="mt-4 min-h-[280px] flex-1 resize-y rounded-lg border border-zinc-200 bg-zinc-50 p-3 text-xs leading-relaxed text-zinc-900 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-100"
+            />
+            <div className="mt-3 flex flex-wrap items-center justify-between gap-3">
+              <span className="font-mono text-xs tabular-nums text-zinc-500 dark:text-zinc-400">{editorTokens.toLocaleString('ru-RU')} токенов · оценка</span>
+              <div className="flex items-center gap-2">
+                <button type="button" onClick={() => setEditor(null)} disabled={isSavingEditor} className="h-8 rounded-lg border border-zinc-200 px-3 text-xs font-medium text-zinc-700 hover:bg-zinc-50 disabled:opacity-50 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-900">Отмена</button>
+                <button type="button" onClick={() => void handleSaveEditor()} disabled={isSavingEditor} className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-blue-600 px-3 text-xs font-medium text-white hover:bg-blue-500 disabled:opacity-60">
+                  <Save className="h-3.5 w-3.5" />
+                  {isSavingEditor ? 'Сохранение…' : 'Сохранить'}
+                </button>
+              </div>
+            </div>
+          </section>
+        </div>
+      )}
+      {saveStatus && <div role="status" className="sr-only">{saveStatus}</div>}
     </AIResourcePageLayout>
   );
 };
