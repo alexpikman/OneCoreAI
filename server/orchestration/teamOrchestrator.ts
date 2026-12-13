@@ -858,9 +858,10 @@ export async function runTeamExecution(input: {
           ],
         },
         files: taskFilesManifest,
-        findings: executedTasks.flatMap((prev) => prev.result.findings.slice(0, 3).map((f) => `[${prev.roleId}] ${f.statement}`)).slice(0, 20),
-        completedSteps: executedTasks.map((prev) => `${prev.taskId} (${prev.roleId}): ${prev.result.status}`),
-        unresolvedQuestions: [...globalQuestions].slice(0, 15),
+        // Independent workers receive no unrelated results from previously executed tasks.
+        findings: [],
+        completedSteps: [],
+        unresolvedQuestions: [],
         allowedCapabilities,
         outputFormat: 'worker-result.v1.schema.json',
         status: 'ready',
@@ -985,20 +986,16 @@ export async function runTeamExecution(input: {
       } else {
         try {
           const workerPrompt = [
-            `Ты выполняешь роль ${contract.title} (${contract.knowledgeDocId} v${roleKnowledge?.version ?? '1.0.0'}).`,
-            roleKnowledge?.content ?? '',
+            `Изолированное поручение ${handoff.taskId}. Выполняй только указанную задачу, не предполагай наличие истории родительского диалога.`,
+            `TaskContextPackage (JSON):\n${JSON.stringify(workerContextBuild.package)}`,
             `Handoff (JSON):\n${JSON.stringify({
               taskId: handoff.taskId,
               operationId: handoff.operationId,
               objective: handoff.objective,
               acceptanceCriteria: handoff.acceptanceCriteria,
               allowedCapabilities: handoff.allowedCapabilities,
-              files: handoff.files.map((f) => ({
-                path: f.path,
-                evidence: f.evidence,
-                ...(f.excerpts ? { excerpts: f.excerpts } : {}),
-              })),
-              findingsFromPreviousRoles: handoff.findings,
+              dependencyFindings: handoff.findings,
+              unresolvedQuestions: handoff.unresolvedQuestions,
             })}`,
             `ВЕРНИ СТРОГО ОДИН JSON-ОБЪЕКТ по схеме worker-result.v1.schema.json:\n` +
             `{"schemaVersion":1,"taskId":"${handoff.taskId}","operationId":"${handoff.operationId}","status":"completed|blocked|needs_more_context|failed","summary":"...","findings":[{"severity":"info|low|medium|high|critical","statement":"...","evidence":["path"],"impact":"...","recommendation":"..."}],"filesInspected":["только реально прочитанные пути"],"checks":[],"unresolvedQuestions":[],"limitations":[]}`,
@@ -1014,9 +1011,11 @@ export async function runTeamExecution(input: {
             messages: [
               {
                 role: 'system',
-                content: [sharedStarterContext, `Strict contract worker (${contract.knowledgeDocId}). Allowed capabilities: ${allowedCapabilities.join(', ')}.`]
-                  .filter(Boolean)
-                  .join('\n\n'),
+                content: [
+                  `Ты — изолированный Worker роли ${contract.title} (${contract.knowledgeDocId} v${roleKnowledge?.version ?? '1.0.0'}).`,
+                  roleKnowledge?.content ?? '',
+                  `Контекст ограничен TaskContextPackage и назначенной задачей. Не используй и не запрашивай историю основного агента. Доступные capabilities: ${allowedCapabilities.join(', ')}. Не делегируй задачу другим агентам.`,
+                ].filter(Boolean).join('\n\n'),
               },
               { role: 'user', content: workerPrompt },
             ],
