@@ -4158,6 +4158,8 @@ export async function executeGeneralAgentTask(input: {
         : null;
     recordTokenUsage({
       source: 'general-agent',
+
+      unit: 'agent-task',
       operationId: input.operationId,
       parentOperationId: input.parentOperationId,
       correlationId: input.correlationId ?? input.operationId,
@@ -4610,6 +4612,8 @@ export async function executeGeneralAgentTask(input: {
         }
         recordTokenUsage({
           source: 'general-agent',
+
+          unit: 'agent-task',
           operationId: input.operationId,
           parentOperationId: input.parentOperationId,
           correlationId: input.correlationId ?? input.operationId,
@@ -5330,6 +5334,8 @@ export async function executeGeneralAgentTask(input: {
       const estimatedPromptTokens = estimateChatMessagesTokens(messages);
       recordTokenUsage({
         source: 'general-agent',
+
+        unit: 'agent-task',
         operationId: input.operationId,
         parentOperationId: input.parentOperationId,
         correlationId: input.correlationId ?? input.operationId,
