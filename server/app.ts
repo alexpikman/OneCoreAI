@@ -2600,7 +2600,7 @@ export function createApiApp(
     res.json({ ok: true, metrics: getModelMetrics() });
   });
 
-  app.get('/api/system/analytics', (_req, res) => {
+  app.get('/api/system/analytics', async (_req, res) => {
     const events = readAgentJournal(5000);
     const measurableStatuses = new Set(['completed', 'failed', 'cancelled', 'interrupted']);
     const modelEvents = events.filter((event) =>
@@ -2676,10 +2676,47 @@ export function createApiApp(
       averageDurationMs: average(group.map((event) => event.durationMs).filter((value): value is number => typeof value === 'number' && Number.isFinite(value) && value >= 0)),
     }));
     const gatewayEntries = listGatewayAuditEntries(500);
+    let hardware: {
+      cpu: { model: string; cores: number };
+      ram: { totalGb: number; freeGb: number };
+      gpus: Array<{ vendor: string; name: string; vramTotalGb: number; vramFreeGb: number }>;
+      totalVramGb: number;
+      freeVramGb: number;
+      recommendedBackend: string;
+    } | null = null;
+    try {
+      const detected = await detectHardware();
+      hardware = {
+        cpu: detected.cpu,
+        ram: detected.ram,
+        gpus: detected.gpus.map((gpu) => ({
+          vendor: gpu.vendor,
+          name: gpu.name,
+          vramTotalGb: gpu.vramTotalGb,
+          vramFreeGb: gpu.vramFreeGb,
+        })),
+        totalVramGb: detected.totalVramGb,
+        freeVramGb: detected.freeVramGb,
+        recommendedBackend: detected.recommendedBackend,
+      };
+    } catch {
+      // Hardware detection is optional; missing measurements remain unavailable.
+    }
+    const localModels = listLocalModels().models.map((model) => ({
+      id: model.id,
+      name: model.name,
+      quant: model.quant,
+      sizeGb: model.sizeGb,
+      status: model.status,
+      sha256Verified: model.sha256Verified,
+      totalBytes: model.totalBytes,
+    }));
     res.setHeader('Cache-Control', 'no-store');
     res.json({
       ok: true,
       generatedAt: new Date().toISOString(),
+      hardware,
+      localModels,
       coverage: {
         modelRequests: modelEvents.length,
         agentTasks: taskEvents.length,
