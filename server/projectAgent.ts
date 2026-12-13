@@ -1507,12 +1507,12 @@ export async function executeProjectTask(input: {
         });
       }
       if (!resp) throw new Error('Не удалось получить ответ ни от одного провайдера.');
-      const llmDurationMs = Math.max(0, Date.now() - lastAttemptStartedAt);
       if (resp.ok) {
         const json = (await resp.json()) as {
           choices?: Array<{ message?: { content?: string } }>;
           usage?: { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number };
         };
+        const llmDurationMs = Math.max(0, Date.now() - lastAttemptStartedAt);
         if (timer) clearTimeout(timer);
         const rawContent = json.choices?.[0]?.message?.content?.trim() || '';
         recordAgentEvent({
@@ -1661,6 +1661,7 @@ export async function executeProjectTask(input: {
           };
         }
       } else {
+        const llmDurationMs = Math.max(0, Date.now() - lastAttemptStartedAt);
         recordAgentEvent({
           category: 'model',
           level: 'warning',
