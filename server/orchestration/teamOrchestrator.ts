@@ -904,6 +904,9 @@ export async function runTeamExecution(input: {
               { role: 'user', content: workerPrompt },
             ],
             provisionedContext,
+            operationId: childOpId,
+            parentOperationId: rootOpId,
+            correlationId: rootOpId,
             signal: input.signal ? AbortSignal.any([childSignal, input.signal]) : childSignal,
           });
           if (childSignal.aborted || input.signal?.aborted) throw new Error('Дочерняя операция отменена после выполнения Worker.');
