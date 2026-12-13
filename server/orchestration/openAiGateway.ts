@@ -49,7 +49,7 @@ export interface GatewayAuditEntry {
 }
 
 const VALID_SCOPES = new Set<GatewayKeyScope>(['models:read', 'chat:completions']);
-const MAX_GATEWAY_AUDIT_RECORDS = 5000;
+export const MAX_GATEWAY_AUDIT_RECORDS = 5000;
 
 function getGatewayKeysFilePath(): string {
   return path.join(ensureOneCoreDirs().settingsDir, 'gateway-keys.json');
