@@ -79,8 +79,7 @@ export function filterEnabledTeamTasks<T extends { roleKey: string }>(
 }
 
 const ROLE_TRIGGER_STOPWORDS = new Set([
-  'task', 'workflow', 'stage', 'multi', 'specialist', 'assignment', 'role', 'user',
-  'general', 'context', 'preparation', 'procedure',
+  'task', 'workflow', 'stage', 'multi', 'specialist', 'assignment', 'role', 'user', 'general',
 ]);
 
 function normalizeRoleTriggerToken(value: string): string {
