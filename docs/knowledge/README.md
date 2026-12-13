@@ -19,6 +19,7 @@ Russian reading translations of the runtime knowledge documents are maintained o
 ```text
 docs/knowledge/
 ├── README.md
+├── README.ru.md
 ├── architecture/
 │   └── multi-agent-runtime.md
 ├── roles/
@@ -46,10 +47,6 @@ docs/knowledge/
 ├── schemas/
 │   ├── agent-handoff.v1.schema.json
 │   └── worker-result.v1.schema.json
-├── proposals/
-│   └── README.md
-└── lessons/
-    └── README.md
 ```
 
 ## Role boundaries
@@ -87,7 +84,7 @@ The current `server/knowledgeManager.ts` implementation scans only direct `.md` 
 
 Each loaded document must start at byte zero with YAML frontmatter containing `id`, semantic `version`, `status`, and `owner_role`. The loader extracts `triggers` when present, enforces a 64 KiB size limit, and rejects paths that escape the knowledge root. Only approved documents can be read through the approved-document retrieval function.
 
-The `schemas/`, `proposals/`, and `lessons/` directories are repository-managed knowledge assets, but they are not currently loaded by this runtime catalog. Do not describe them as runtime-available or move them into a scanned category without a separately tested loader change.
+The `schemas/` directory contains repository-managed JSON contracts and is not loaded by this runtime catalog. The `proposals/` and `lessons/` areas are referenced as knowledge lifecycle concepts but are absent from the current repository tree; do not describe them as existing runtime assets. Do not move non-runtime assets into a scanned category without a separately tested loader change.
 
 Run `npm run diagnose:agent-docs` to check runtime-loaded documents for invalid UTF-8, frontmatter problems, duplicate IDs, unsafe symbolic links, oversized documents, and minor formatting issues. Use `npm run diagnose:agent-docs -- --fix` to repair only a leading UTF-8 BOM, mixed line endings, or a missing final newline. Metadata and content errors are reported but never guessed or rewritten automatically.
 
