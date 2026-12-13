@@ -2732,15 +2732,28 @@ export function createApiApp(
     } catch {
       // Hardware detection is optional; missing measurements remain unavailable.
     }
-    const localModels = listLocalModels().models.map((model) => ({
-      id: model.id,
-      name: model.name,
-      quant: model.quant,
-      sizeGb: model.sizeGb,
-      status: model.status,
-      sha256Verified: model.sha256Verified,
-      totalBytes: model.totalBytes,
-    }));
+    let localModels: Array<{
+      id: string;
+      name: string;
+      quant: string;
+      sizeGb: number;
+      status: string;
+      sha256Verified: boolean;
+      totalBytes: number;
+    }> = [];
+    try {
+      localModels = listLocalModels().models.map((model) => ({
+        id: model.id,
+        name: model.name,
+        quant: model.quant,
+        sizeGb: model.sizeGb,
+        status: model.status,
+        sha256Verified: model.sha256Verified,
+        totalBytes: model.totalBytes,
+      }));
+    } catch {
+      // Local model inventory is optional for analytics.
+    }
     res.setHeader('Cache-Control', 'no-store');
     res.json({
       ok: true,
