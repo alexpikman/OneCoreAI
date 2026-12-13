@@ -1352,8 +1352,18 @@ export async function runTeamExecution(input: {
     unresolvedQuestions: [...globalQuestions].slice(0, 20),
     limitations: [...globalLimitations].slice(0, 20),
   }));
+  const managerReportEstimateTokens = estimateTextTokens([
+    `## Отчёт Manager по командному запуску (${finalStatus.toUpperCase()})`,
+    `- Проект: ${project.name} (${project.id})`,
+    `- Уровень риска: ${riskLevel}; циклов: ${cyclesExecuted}/${maxCycles}; задач: ${executedTasks.length}`,
+    `- Проверенных файлов: ${verifiedReadPaths.size}`,
+    ...executedTasks.map((task) => `- [${task.roleTitle}] (${task.taskId}, ${task.result.status}): ${task.result.summary}`),
+    ...[...globalQuestions],
+    ...[...globalLimitations],
+  ].join('\\n'));
+  const multiAgentMainContextTokens = mainAgentResultTokens + managerReportEstimateTokens;
   const singleAgentContextBaselineTokens = workerContextPackageTokens + workerResultTokens;
-  const estimatedTokensSavedInMainContext = Math.max(0, singleAgentContextBaselineTokens - mainAgentResultTokens);
+  const estimatedTokensSavedInMainContext = Math.max(0, singleAgentContextBaselineTokens - multiAgentMainContextTokens);
   const repeatedParentContextTokensAvoided = sharedStarterContextTokens * executedTasks.filter((task) => task.usedLiveLlm).length;
   const contextIsolation = {
     workersCount: executedTasks.length,
@@ -1362,7 +1372,7 @@ export async function runTeamExecution(input: {
     workerEstimatedPromptTokens,
     workerCompletionTokens,
     singleAgentContextBaselineTokens,
-    multiAgentMainContextTokens: mainAgentResultTokens,
+    multiAgentMainContextTokens,
     estimatedTokensSavedInMainContext,
     repeatedParentContextTokensAvoided,
   };
@@ -1372,7 +1382,7 @@ export async function runTeamExecution(input: {
     `- Проект: **${project.name}** (\`${project.id}\`)`,
     `- Уровень риска: **${riskLevel}** · Циклов: **${cyclesExecuted}/${maxCycles}** · Задач выполнено: **${executedTasks.length}**`,
     `- Проверенных файлов (application-confirmed): **${verifiedReadPaths.size}**`,
-    `- Изоляция контекста (оценка): Worker-пакеты **${workerContextPackageTokens}** токенов; основной контекст **${mainAgentResultTokens}**; экономия **${estimatedTokensSavedInMainContext}**; устранено повторение стартового контекста **${repeatedParentContextTokensAvoided}** токенов.`,
+    `- Изоляция контекста (оценка): Worker-пакеты **${workerContextPackageTokens}** токенов; основной контекст **${multiAgentMainContextTokens}**; экономия **${estimatedTokensSavedInMainContext}**; устранено повторение стартового контекста **${repeatedParentContextTokensAvoided}** токенов.`,
     ...(managerReconciliation
       ? [
           `- Приёмка Manager (Delegation v2): принято **${managerReconciliation.acceptedIds.length}**, отклонено **${managerReconciliation.rejectedIds.length}**, требует уточнения **${managerReconciliation.needsRevisionIds.length}**`,
