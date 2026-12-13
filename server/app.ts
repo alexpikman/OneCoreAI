@@ -7217,6 +7217,14 @@ export function createApiApp(
       ...(routeRes.selected ? [routeRes.selected] : []),
       ...routeRes.fallbacks,
     ].filter((c) => isModelAllowedForGatewayKey(auth.key, c.model));
+    const gatewayEffectiveConfig = {
+      taskType,
+      temperature: typeof req.body?.temperature === 'number' ? req.body.temperature : null,
+      maxTokens: typeof req.body?.max_tokens === 'number' ? req.body.max_tokens : null,
+      topP: typeof req.body?.top_p === 'number' ? req.body.top_p : null,
+      fallbackEnabled: routeCandidates.length > 1,
+      fallbackAttempts: Math.max(0, routeCandidates.length - 1),
+    };
 
     if (routeCandidates.length === 0) {
       const msg = 'No eligible model provider is available for this gateway request.';
@@ -7230,6 +7238,7 @@ export function createApiApp(
         requestedModel: requestedModel || null,
         resolvedProviderId: null,
         resolvedModel: null,
+        effectiveConfig: gatewayEffectiveConfig,
         stream,
         statusCode: 503,
         durationMs: Math.max(0, Date.now() - startedMs),
@@ -7326,6 +7335,7 @@ export function createApiApp(
             requestedModel: requestedModel || null,
             resolvedProviderId: candidate.providerId,
             resolvedModel: candidate.model,
+            effectiveConfig: gatewayEffectiveConfig,
             stream,
             statusCode: upstreamResp.status,
             durationMs,
@@ -7418,6 +7428,7 @@ export function createApiApp(
             requestedModel: requestedModel || null,
             resolvedProviderId: candidate.providerId,
             resolvedModel: candidate.model,
+            effectiveConfig: gatewayEffectiveConfig,
             stream: true,
             statusCode: 200,
             durationMs,
@@ -7465,6 +7476,7 @@ export function createApiApp(
           requestedModel: requestedModel || null,
           resolvedProviderId: candidate.providerId,
           resolvedModel: usedModel,
+          effectiveConfig: gatewayEffectiveConfig,
           stream: false,
           statusCode: 200,
           durationMs,
@@ -7516,6 +7528,7 @@ export function createApiApp(
       requestedModel: requestedModel || null,
       resolvedProviderId: routeCandidates[0]?.providerId ?? null,
       resolvedModel: routeCandidates[0]?.model ?? null,
+      effectiveConfig: gatewayEffectiveConfig,
       stream,
       statusCode: lastStatus,
       durationMs,
