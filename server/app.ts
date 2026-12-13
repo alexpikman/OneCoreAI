@@ -4739,11 +4739,42 @@ export function createApiApp(
         if (!res.writableEnded) controller.abort(new Error('Клиент отменил агентскую операцию.'));
       });
       try {
+        const routeScope = provider?.credentialScope === 'subagent'
+          ? (typeof provider.roleId === 'string' && provider.roleId ? 'role_profile' : 'subagent')
+          : 'primary';
+        const projectRouteResolution = providerConnection && typeof provider?.providerId === 'string'
+          ? await resolveModelRouteWithSecrets({
+              taskType: mode === 'plan' ? 'analysis' : 'coding',
+              credentialScope: routeScope,
+              roleId: typeof provider.roleId === 'string' ? provider.roleId : undefined,
+              preferredProviderId: provider.providerId,
+              preferredModel: typeof provider.model === 'string' ? provider.model : undefined,
+              allowFallback: true,
+            }).catch(() => null)
+          : null;
+        const projectProviderFallbacks = [...(projectRouteResolution?.selected ? [projectRouteResolution.selected] : []), ...(projectRouteResolution?.fallbacks ?? [])]
+          .filter((candidate, index, candidates) => candidate.providerId !== provider?.providerId && candidate.scope === routeScope && candidates.findIndex((item) => item.providerId === candidate.providerId) === index)
+          .map((candidate) => ({
+            providerId: candidate.providerId,
+            baseUrl: candidate.baseUrl,
+            apiKey: candidate.apiKey,
+            model: candidate.model,
+          }));
         const result = await executeProjectTask({
           projectId: req.params.id,
           prompt,
           mode,
-          provider,
+          provider: providerConnection && provider
+            ? {
+                providerId: provider.providerId,
+                baseUrl: providerConnection.baseUrl,
+                apiKey: providerConnection.apiKey ?? undefined,
+                model: provider.model,
+                temperature: typeof provider.temperature === 'number' ? provider.temperature : 0.2,
+                systemPrompt: typeof provider.systemPrompt === 'string' ? provider.systemPrompt : undefined,
+              }
+            : provider,
+          providerFallbacks: projectProviderFallbacks,
           signal: requestSignal,
           providerRequestTimeoutMs: systemConfig.providerRequestTimeoutMs,
           providerRequestTimeoutUnlimited: systemConfig.unlimited.providerRequestTimeoutMs,
