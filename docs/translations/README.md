@@ -10,6 +10,16 @@ This directory contains human-readable Russian translations of selected English 
 - When a canonical source changes, review its translation in the same documentation change. При изменении канонического оригинала соответствующий перевод необходимо сверить в рамках того же изменения документации.
 - Technical identifiers, schema names, status values, API routes, and code symbols are intentionally preserved. Технические идентификаторы, имена схем, значения статусов, API-маршруты и символы кода намеренно сохраняются.
 
+## Core project documents / Основные документы проекта
+
+| English source | Russian version |
+|---|---|
+| [README.md](../../README.md) | [README.en.md](../../README.en.md) |
+| [AGENTS.md](../../AGENTS.md) | [AGENTS.en.md](../../AGENTS.en.md) |
+| [Documentation index](../README.md) | [Индекс документации](../README.ru.md) |
+| [AI Working Rules](../governance/AI_WORKING_RULES.md) | [Правила работы AI-агентов](../governance/AI_WORKING_RULES.ru.md) |
+| [Knowledge base index](../knowledge/README.md) | [Индекс базы знаний](../knowledge/README.ru.md) |
+
 ## Agent knowledge / База знаний агентов
 
 ### Architecture / Архитектура
