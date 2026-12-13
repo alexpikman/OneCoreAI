@@ -333,6 +333,15 @@ export const StarterContextPage: React.FC = () => {
             </p>
           </section>
 
+          <section className="rounded-xl border border-dashed border-zinc-300 bg-zinc-50/70 p-4 dark:border-zinc-700 dark:bg-zinc-900/30">
+            <h2 className="text-xs font-semibold text-zinc-800 dark:text-zinc-200">Командная оркестрация</h2>
+            <p className="mt-1 text-xs leading-relaxed text-zinc-600 dark:text-zinc-400">
+              Командный runtime получает базовые инструкции General Agent и включённые системные указания.
+              Специалисты дополнительно получают собственные ролевые контракты и изолированный контекст задачи.
+              Глобальная память и список включённых здесь UI-навыков автоматически всем Worker не копируются.
+            </p>
+          </section>
+
           <section className="rounded-xl border border-zinc-200 bg-white p-5 dark:border-zinc-800 dark:bg-[#111114]">
             <div className="flex items-start gap-3">
               <FileText className="mt-0.5 h-4 w-4 text-blue-600 dark:text-blue-400" />
