@@ -12,6 +12,7 @@ import type { Checkpoint, ProjectTaskProposal } from '../src/types/onecore';
 import { assertProjectToolAllowed, isProjectToolAllowed } from './permissionManager';
 import { recordAgentEvent } from './agentJournal';
 import { readCurrentSystemConfig } from './settingsManager';
+import { captureProviderResponseQuota } from './providerQuota';
 import { verifyCommandResult, verifyFileContent, verifyFileRemoved, type VerificationReport } from './verificationGate';
 
 const execFileAsync = promisify(execFile);
@@ -1381,6 +1382,11 @@ export async function executeProjectTask(input: {
           throw error;
         }
         activeProvider = candidate;
+        void captureProviderResponseQuota({
+          providerId: candidate.providerId || '',
+          headers: resp.headers,
+          status: resp.status,
+        });
         if (resp.ok || (resp.status !== 429 && resp.status < 500) || candidateIndex === providerCandidates.length - 1) break;
         recordAgentEvent({
           category: 'model',

@@ -1,9 +1,10 @@
 import React from 'react';
-import { ArrowDown, ArrowUp, Cloud, Cpu, Plug, Sparkles } from 'lucide-react';
+import { Cloud, Cpu, Plug, Sparkles } from 'lucide-react';
 import { AIResourcePageLayout as PageLayout } from '../../components/layout/AIResourcePageLayout';
 import { PageContent } from '../../components/layout/PageContent';
 import { PageHeader } from '../../components/layout/PageHeader';
 import { SecondaryTabBar } from '../../components/layout/SecondaryTabBar';
+import { FallbacksWorkspace } from '../../components/settings/FallbacksWorkspace';
 import { ProviderCategoryWorkspace } from '../../components/settings/ProviderCategoryWorkspace';
 import { useOneCoreStore } from '../../store/useOneCoreStore';
 import type { AiProviderCategory } from '../../types/onecore';
@@ -32,10 +33,6 @@ export const ProvidersPage: React.FC = () => {
     aiSettingsCategory,
     setAiSettingsCategory,
     freeProviders,
-    subagentConfig,
-    providerFallbackOrder,
-    setProviderFallbackOrder,
-    saveSettings,
     activeProviderId,
     serverStatus,
   } = useOneCoreStore();
@@ -44,27 +41,9 @@ export const ProvidersPage: React.FC = () => {
     aiSettingsCategory === 'llama-server' ? 'local' : aiSettingsCategory;
   const [selectedTab, setSelectedTab] = React.useState<ProviderTabCategory | 'fallbacks'>(selectedCategory);
 
-  const allFallbackProviders = [...new Map([
-    ...freeProviders,
-    ...(subagentConfig.providers ?? []),
-    ...Object.values(subagentConfig.providerProfilesByRole ?? {}).flatMap((profile) => profile.providers ?? []),
-  ].map((provider) => [provider.id, provider])).values()];
-  const orderedFallbackProviders = [
-    ...providerFallbackOrder.flatMap((id) => {
-      const provider = allFallbackProviders.find((item) => item.id === id);
-      return provider ? [provider] : [];
-    }),
-    ...allFallbackProviders.filter((provider) => !providerFallbackOrder.includes(provider.id)),
-  ];
-  const moveFallbackProvider = async (providerId: string, direction: -1 | 1) => {
-    const currentIndex = orderedFallbackProviders.findIndex((provider) => provider.id === providerId);
-    const nextIndex = currentIndex + direction;
-    if (currentIndex < 0 || nextIndex < 0 || nextIndex >= orderedFallbackProviders.length) return;
-    const nextOrder = orderedFallbackProviders.map((provider) => provider.id);
-    [nextOrder[currentIndex], nextOrder[nextIndex]] = [nextOrder[nextIndex], nextOrder[currentIndex]];
-    setProviderFallbackOrder(nextOrder);
-    await saveSettings();
-  };
+  React.useEffect(() => {
+    setSelectedTab(selectedCategory);
+  }, [selectedCategory]);
 
   const activeProvider = freeProviders.find((provider) => provider.id === activeProviderId) ?? null;
   const activeProviderCategory = activeProvider ? getProviderCategory(activeProvider.kind) : null;
@@ -146,72 +125,16 @@ export const ProvidersPage: React.FC = () => {
               }
             />
 
-          <div className="flex min-h-0 flex-1 flex-col overflow-y-auto pb-5 lg:overflow-hidden">
+          <div
+            className={cn(
+              'flex min-h-0 flex-1 flex-col overflow-y-auto pb-5',
+              selectedTab !== 'fallbacks' && 'lg:overflow-hidden',
+            )}
+          >
             {selectedTab === 'fallbacks' ? (
-              <section className="shrink-0 border-b border-zinc-200 px-1 pb-3 dark:border-zinc-800">
-                <div className="mb-2 flex items-center justify-between gap-3">
-                  <div>
-                    <h2 className="text-xs font-semibold text-zinc-800 dark:text-zinc-100">Порядок резервных провайдеров</h2>
-                    <p className="mt-0.5 text-[10px] text-zinc-500 dark:text-zinc-400">После выбранного провайдера маршрутизатор проверяет доступные профили в этом порядке.</p>
-                  </div>
-                  <span className="shrink-0 text-[10px] text-zinc-500 dark:text-zinc-400">{orderedFallbackProviders.length} пров.</span>
-                </div>
-                {orderedFallbackProviders.length ? (
-                  <div className="flex flex-col gap-2">
-                    {orderedFallbackProviders.map((provider, index) => (
-                      <div key={provider.id} className="flex w-full items-start justify-between gap-3 rounded-lg border border-zinc-200 bg-white px-3 py-2 dark:border-zinc-700 dark:bg-zinc-900">
-                        <div className="flex min-w-0 items-start gap-2">
-                          <span className="pt-0.5 text-[10px] tabular-nums text-zinc-400">{index + 1}.</span>
-                          <div className="min-w-0">
-                            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
-                              <span className="text-xs font-medium text-zinc-700 dark:text-zinc-200">{provider.name}</span>
-                              <span className="text-[10px] text-zinc-500 dark:text-zinc-400">{provider.badgeText || provider.kind}</span>
-                              <span className={cn(
-                                'text-[10px]',
-                                provider.enabled === false || provider.status === 'error'
-                                  ? 'text-rose-600 dark:text-rose-400'
-                                  : provider.status === 'connected'
-                                    ? 'text-emerald-600 dark:text-emerald-400'
-                                    : 'text-zinc-500 dark:text-zinc-400',
-                              )}>
-                                {provider.enabled === false
-                                  ? 'Выключен'
-                                  : provider.status === 'connected'
-                                    ? 'Подключён'
-                                    : provider.status === 'checking'
-                                      ? 'Проверка…'
-                                      : provider.status === 'error'
-                                        ? 'Ошибка подключения'
-                                        : 'Статус не проверен'}
-                              </span>
-                            </div>
-                            <p className="mt-0.5 truncate text-[10px] text-zinc-500 dark:text-zinc-400">
-                              Модель: {provider.selectedModel || 'Не выбрана'}
-                            </p>
-                            {provider.lastCheckMessage && (
-                              <p className="mt-1 break-words text-[10px] text-zinc-500 dark:text-zinc-400">
-                                {provider.lastCheckMessage}
-                              </p>
-                            )}
-                          </div>
-                        </div>
-                        <div className="flex shrink-0 items-center gap-1">
-                          <button type="button" aria-label={'Поднять ' + provider.name} disabled={index === 0} onClick={() => void moveFallbackProvider(provider.id, -1)} className="rounded p-1 text-zinc-500 hover:bg-zinc-100 disabled:opacity-30 dark:hover:bg-zinc-800">
-                            <ArrowUp className="h-3.5 w-3.5" />
-                          </button>
-                          <button type="button" aria-label={'Опустить ' + provider.name} disabled={index === orderedFallbackProviders.length - 1} onClick={() => void moveFallbackProvider(provider.id, 1)} className="rounded p-1 text-zinc-500 hover:bg-zinc-100 disabled:opacity-30 dark:hover:bg-zinc-800">
-                            <ArrowDown className="h-3.5 w-3.5" />
-                          </button>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                ) : (
-                  <p className="text-[10px] text-zinc-500 dark:text-zinc-400">Добавьте провайдеры, чтобы настроить резервный порядок.</p>
-                )}
-              </section>
+              <FallbacksWorkspace />
             ) : (
-              <ProviderCategoryWorkspace category={selectedTab} />
+              <ProviderCategoryWorkspace category={selectedCategory} />
             )}
           </div>
         </div>

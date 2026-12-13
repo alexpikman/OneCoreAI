@@ -15,6 +15,12 @@ import { grantScopedSideEffectClickApproval } from '../utils/sideEffectApproval'
 import { getProviderCategory } from '../utils/providerCategories';
 import { inferAgentMode, isClearlyGeneralChatPrompt, isPureConversationalGreeting, routeAgentPrompt } from '../utils/agentRouter';
 import { buildLearnedSkillPayload } from '../utils/skillMarkdown';
+import { notifyError, notifyInfo, playQuotaAlertSound } from '../utils/notifications';
+import {
+  DEFAULT_PROVIDER_QUOTA_ALERTS,
+  evaluateQuotaAlertState,
+  normalizeProviderQuotaAlerts,
+} from '../data/providerQuotaAlerts';
 import {
   INITIAL_GITHUB_SETTINGS,
   INITIAL_SSH_HOSTS,
@@ -94,6 +100,8 @@ import type {
   ProjectTask,
   ProjectWorkspaceData,
   PersistedAppSettings,
+  ProviderFallbackCheckResult,
+  ProviderQuotaAlertSettings,
   ServerStatus,
   SettingsSectionId,
   SkillsSectionId,
@@ -250,6 +258,12 @@ interface OneCoreStore {
   providerSelectionByCategory: Record<AiProviderCategory, string>;
   providerFallbackOrder: string[];
   setProviderFallbackOrder: (order: string[]) => void;
+  providerQuotaAlerts: ProviderQuotaAlertSettings;
+  updateProviderQuotaAlerts: (patch: Partial<Omit<ProviderQuotaAlertSettings, 'channels'>> & { channels?: Partial<ProviderQuotaAlertSettings['channels']> }) => void;
+  fallbackChecksByProviderId: Record<string, ProviderFallbackCheckResult>;
+  fallbackCheckLoadingIds: string[];
+  fallbackCheckingAll: boolean;
+  fallbackBannerDismissed: boolean;
   setProviderSelectionForCategory: (category: AiProviderCategory, providerId: string) => void;
   aiSettingsCategory: AiProviderCategory;
   setAiSettingsCategory: (category: AiProviderCategory) => void;
@@ -589,6 +603,12 @@ interface OneCoreStore {
   deleteFreeProvider: (providerId: string) => void;
   assignProviderModelToRole: (providerId: string, modelName: string, roleId: string) => void;
   fetchProviderModels: (providerId: string) => Promise<boolean>;
+  refreshFallbackStatus: () => Promise<void>;
+  checkFallbackProviderAvailability: (providerId: string, scope?: 'primary' | 'subagent' | 'role_profile') => Promise<ProviderFallbackCheckResult | null>;
+  checkAllFallbackProvidersAvailability: (providerIds?: string[]) => Promise<ProviderFallbackCheckResult[]>;
+  triggerQuotaAlertNotification: (input: { providerId: string; providerName?: string; severity: 'warning' | 'exhausted'; message: string; force?: boolean }) => void;
+  dismissFallbackQuotaBanner: () => void;
+  testQuotaAlertChannels: () => void;
 
   toggleSkill: (skillId: string) => void;
   addSkill: (payload: {
@@ -1089,6 +1109,11 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
     ...INITIAL_SUBAGENT_CONFIG.providers,
     ...Object.values(INITIAL_SUBAGENT_CONFIG.providerProfilesByRole).flatMap((profile) => profile.providers),
   ].map((provider) => provider.id))],
+  providerQuotaAlerts: { ...DEFAULT_PROVIDER_QUOTA_ALERTS, channels: { ...DEFAULT_PROVIDER_QUOTA_ALERTS.channels } },
+  fallbackChecksByProviderId: {},
+  fallbackCheckLoadingIds: [],
+  fallbackCheckingAll: false,
+  fallbackBannerDismissed: false,
   activeProviderId: 'prov-deepseek-api',
   modelCapabilityReport: null,
   modelCapabilityStatus: 'idle',
@@ -1138,6 +1163,7 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
         get().refreshVoiceRuntimeProbe(),
         get().refreshVoiceServerStatus(),
         get().refreshOccState(),
+        get().refreshFallbackStatus(),
       ]);
       set({ hydrated: true });
     })();
@@ -1982,6 +2008,7 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
             ...allProviderIds.filter((id) => !configuredOrder.includes(id)),
           ];
         })(),
+        providerQuotaAlerts: normalizeProviderQuotaAlerts(saved.providerQuotaAlerts),
         activeProviderId: saved.activeProviderId ?? 'prov-deepseek-api',
         modelCategory: getProviderCategory(
           saved.freeProviders.find((provider) => provider.id === (saved.activeProviderId ?? 'prov-deepseek-api'))?.kind ?? 'deepseek-api',
@@ -2103,6 +2130,7 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
       githubAccess: state.githubAccess,
       freeProviders: state.freeProviders,
       providerFallbackOrder: state.providerFallbackOrder,
+      providerQuotaAlerts: state.providerQuotaAlerts,
       activeProviderId: state.activeProviderId,
       modelCategory: state.modelCategory,
       modelSource: state.modelSource,
@@ -4024,7 +4052,12 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
                     model?: string;
                     usage?: { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number };
                     timings?: { predicted_per_second?: number };
-                    oneCore?: { requestedModel: string; usedModel: string; reason: string };
+                    oneCore?: {
+                      requestedModel?: string;
+                      usedModel?: string;
+                      reason?: string;
+                      quotaWarning?: { providerId: string; severity: 'warning' | 'exhausted'; message: string };
+                    };
                   };
                   if (chunk.error?.message) streamError = chunk.error.message;
                   if (chunk.usage) streamUsage = chunk.usage;
@@ -4036,6 +4069,14 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
                     const notice = `Внимание: модель ${chunk.oneCore.requestedModel} исчерпала лимит. Автоматически переключено на ${chunk.oneCore.usedModel} в том же провайдере.\n\n`;
                     assistantText += notice;
                     appendAssistantDelta(notice);
+                  }
+                  if (chunk.oneCore?.quotaWarning?.message) {
+                    get().triggerQuotaAlertNotification({
+                      providerId: chunk.oneCore.quotaWarning.providerId,
+                      severity: chunk.oneCore.quotaWarning.severity,
+                      message: chunk.oneCore.quotaWarning.message,
+                    });
+                    void get().refreshFallbackStatus();
                   }
                   if (chunk.model) responseModel = chunk.model;
                   const delta = chunk.choices?.[0]?.delta?.content;
@@ -5565,6 +5606,34 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
     })),
   setAiSettingsCategory: (category) => set({ aiSettingsCategory: category }),
   setProviderFallbackOrder: (order) => set({ providerFallbackOrder: [...new Set(order)] }),
+  updateProviderQuotaAlerts: (patch) =>
+    set((s) => {
+      const nextSettings = normalizeProviderQuotaAlerts({
+        ...s.providerQuotaAlerts,
+        ...patch,
+        channels: {
+          ...s.providerQuotaAlerts.channels,
+          ...(patch.channels ?? {}),
+        },
+      });
+      const nextResults: Record<string, ProviderFallbackCheckResult> = {};
+      for (const [id, result] of Object.entries(s.fallbackChecksByProviderId)) {
+        const evaluated = evaluateQuotaAlertState(result.providerName, result.quota, nextSettings);
+        nextResults[id] = {
+          ...result,
+          quota: { ...result.quota, status: evaluated.status },
+          alertTriggered: evaluated.alertTriggered,
+          alertSeverity: evaluated.alertSeverity,
+          alertMessage: evaluated.alertMessage,
+        };
+      }
+      return {
+        providerQuotaAlerts: nextSettings,
+        fallbackChecksByProviderId: nextResults,
+        fallbackBannerDismissed: false,
+      };
+    }),
+  dismissFallbackQuotaBanner: () => set({ fallbackBannerDismissed: true }),
   setModelCategory: (category: AiProviderCategory) =>
     set((state) => {
       const providerId =
@@ -5780,6 +5849,226 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
         ),
       }));
       return false;
+    }
+  },
+
+  triggerQuotaAlertNotification: ({ providerId, providerName, severity, message, force = false }) => {
+    const state = get();
+    const settings = state.providerQuotaAlerts;
+    if (!settings.enabled && !force) return;
+
+    const notifKey = `quota-alert-${providerId}-${severity}`;
+    const alreadyInRecentTray = state.notifications.some((n) => n.id === notifKey && !n.read);
+    if (!force && alreadyInRecentTray) return;
+
+    const title =
+      severity === 'exhausted'
+        ? `Квота исчерпана${providerName ? `: ${providerName}` : ''}`
+        : `Приближение к концу квоты${providerName ? `: ${providerName}` : ''}`;
+
+    if (settings.channels.toast) {
+      if (severity === 'exhausted') {
+        notifyError(title, message);
+      } else {
+        notifyInfo(title, message);
+      }
+    }
+
+    if (settings.channels.tray) {
+      set((s) => ({
+        notifications: [
+          {
+            id: force ? `${notifKey}-${Date.now()}` : notifKey,
+            title,
+            detail: message,
+            timestamp: nowTime(),
+            read: false,
+          },
+          ...s.notifications.filter((n) => force || n.id !== notifKey),
+        ].slice(0, 40),
+      }));
+    }
+
+    if (settings.channels.banner) {
+      set({ fallbackBannerDismissed: false });
+    }
+
+    if (settings.channels.sound) {
+      playQuotaAlertSound(severity);
+    }
+  },
+
+  testQuotaAlertChannels: () => {
+    const settings = get().providerQuotaAlerts;
+    const enabledNames = [
+      settings.channels.toast ? 'Тост' : null,
+      settings.channels.tray ? 'Монитор' : null,
+      settings.channels.banner ? 'Баннер' : null,
+      settings.channels.sound ? 'Звук' : null,
+      settings.channels.journal ? 'Журнал' : null,
+    ].filter(Boolean);
+    const detail = enabledNames.length
+      ? `Тестовое оповещение (порог ≤ ${settings.thresholdPercent}%). Активные каналы: ${enabledNames.join(', ')}.`
+      : 'Все каналы оповещения сейчас выключены.';
+    get().triggerQuotaAlertNotification({
+      providerId: 'quota-test',
+      providerName: 'Тест квоты',
+      severity: 'warning',
+      message: detail,
+      force: true,
+    });
+  },
+
+  refreshFallbackStatus: async () => {
+    try {
+      const resp = await fetch('/api/providers/fallbacks/status');
+      if (!resp.ok) return;
+      const data = (await resp.json()) as {
+        ok?: boolean;
+        results?: Record<string, ProviderFallbackCheckResult>;
+        alertSettings?: ProviderQuotaAlertSettings;
+      };
+      if (!data.ok) return;
+      set((s) => ({
+        ...(data.results ? { fallbackChecksByProviderId: { ...s.fallbackChecksByProviderId, ...data.results } } : {}),
+        ...(data.alertSettings ? { providerQuotaAlerts: normalizeProviderQuotaAlerts(data.alertSettings) } : {}),
+      }));
+    } catch {
+      // Ignore background telemetry fetch failure
+    }
+  },
+
+  checkFallbackProviderAvailability: async (providerId, scope) => {
+    set((s) => ({
+      fallbackCheckLoadingIds: [...new Set([...s.fallbackCheckLoadingIds, providerId])],
+      freeProviders: s.freeProviders.map((p) =>
+        p.id === providerId
+          ? { ...p, status: 'checking', lastCheckMessage: 'Проверка доступности и квоты...' }
+          : p,
+      ),
+    }));
+    try {
+      const resp = await fetch('/api/providers/fallbacks/check', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ providerId, ...(scope ? { scope } : {}) }),
+      });
+      const data = (await resp.json()) as {
+        ok?: boolean;
+        result?: ProviderFallbackCheckResult;
+        error?: string;
+      };
+      if (!resp.ok || !data.ok || !data.result) {
+        set((s) => ({
+          freeProviders: s.freeProviders.map((p) =>
+            p.id === providerId
+              ? { ...p, status: 'error', lastCheckMessage: data.error || `HTTP ${resp.status}` }
+              : p,
+          ),
+        }));
+        return null;
+      }
+      const checked = data.result;
+      set((s) => ({
+        fallbackChecksByProviderId: {
+          ...s.fallbackChecksByProviderId,
+          [providerId]: checked,
+        },
+        freeProviders: s.freeProviders.map((p) =>
+          p.id === providerId
+            ? {
+                ...p,
+                status: checked.status === 'connected' ? 'connected' : checked.status === 'error' || checked.status === 'unconfigured' ? 'error' : 'idle',
+                lastCheckMessage: checked.message,
+                ...(Array.isArray(checked.models) && checked.models.length > 0
+                  ? {
+                      availableModels: checked.models,
+                      selectedModel: checked.models.includes(p.selectedModel) ? p.selectedModel : checked.models[0],
+                    }
+                  : {}),
+              }
+            : p,
+        ),
+      }));
+      if (checked.alertTriggered && checked.alertSeverity !== 'none' && checked.alertMessage) {
+        get().triggerQuotaAlertNotification({
+          providerId: checked.providerId,
+          providerName: checked.providerName,
+          severity: checked.alertSeverity,
+          message: checked.alertMessage,
+        });
+      }
+      return checked;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Сетевая ошибка проверки';
+      set((s) => ({
+        freeProviders: s.freeProviders.map((p) =>
+          p.id === providerId ? { ...p, status: 'error', lastCheckMessage: msg } : p,
+        ),
+      }));
+      return null;
+    } finally {
+      set((s) => ({
+        fallbackCheckLoadingIds: s.fallbackCheckLoadingIds.filter((id) => id !== providerId),
+      }));
+    }
+  },
+
+  checkAllFallbackProvidersAvailability: async (providerIds) => {
+    set({ fallbackCheckingAll: true });
+    try {
+      const resp = await fetch('/api/providers/fallbacks/check', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          all: !providerIds || providerIds.length === 0,
+          ...(providerIds && providerIds.length > 0 ? { providerIds } : {}),
+        }),
+      });
+      const data = (await resp.json()) as {
+        ok?: boolean;
+        results?: ProviderFallbackCheckResult[];
+      };
+      if (!resp.ok || !data.ok || !Array.isArray(data.results)) {
+        return [];
+      }
+      const resultMap = new Map(data.results.map((item) => [item.providerId, item]));
+      set((s) => ({
+        fallbackChecksByProviderId: {
+          ...s.fallbackChecksByProviderId,
+          ...Object.fromEntries(data.results!.map((item) => [item.providerId, item])),
+        },
+        freeProviders: s.freeProviders.map((p) => {
+          const checked = resultMap.get(p.id);
+          if (!checked) return p;
+          return {
+            ...p,
+            status: checked.status === 'connected' ? 'connected' : checked.status === 'error' || checked.status === 'unconfigured' ? 'error' : 'idle',
+            lastCheckMessage: checked.message,
+            ...(Array.isArray(checked.models) && checked.models.length > 0
+              ? {
+                  availableModels: checked.models,
+                  selectedModel: checked.models.includes(p.selectedModel) ? p.selectedModel : checked.models[0],
+                }
+              : {}),
+          };
+        }),
+      }));
+      for (const checked of data.results) {
+        if (checked.alertTriggered && checked.alertSeverity !== 'none' && checked.alertMessage) {
+          get().triggerQuotaAlertNotification({
+            providerId: checked.providerId,
+            providerName: checked.providerName,
+            severity: checked.alertSeverity,
+            message: checked.alertMessage,
+          });
+        }
+      }
+      return data.results;
+    } catch {
+      return [];
+    } finally {
+      set({ fallbackCheckingAll: false });
     }
   },
 

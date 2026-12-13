@@ -18,6 +18,7 @@ import { assertProjectToolAllowed, isProjectToolAllowed } from './permissionMana
 import { listKnowledgeDocuments, readApprovedKnowledgeDocument } from './knowledgeManager';
 import { readAppSettings, readCurrentSystemConfig } from './settingsManager';
 import { resolveModelRouteWithSecrets } from './orchestration/modelRouter';
+import { captureProviderResponseQuota } from './providerQuota';
 import { normalizeSystemConfig, type SystemConfig } from '../src/data/systemConfig';
 import { recordAgentEvent, type AgentTraceMetadata } from './agentJournal';
 import { createDiagnosticError } from './errorDiagnostics';
@@ -4127,7 +4128,14 @@ export async function executeGeneralAgentTask(input: {
       });
       if (!response.ok) {
         responseErrorText = (await response.text()).slice(0, 800);
-      } else if ((response.headers.get('content-type') ?? '').includes('text/event-stream')) {
+      }
+      void captureProviderResponseQuota({
+        providerId: activeProviderId ?? input.providerId ?? '',
+        headers: response.headers,
+        status: response.status,
+        errorText: responseErrorText,
+      });
+      if (response.ok && (response.headers.get('content-type') ?? '').includes('text/event-stream')) {
         const reader = response.body?.getReader();
         if (!reader) throw new Error('Провайдер вернул потоковый ответ без тела.');
         const decoder = new TextDecoder();
@@ -4296,7 +4304,7 @@ export async function executeGeneralAgentTask(input: {
             ...(streamTimings ? { timings: streamTimings } : {}),
           };
         }
-      } else {
+      } else if (response.ok) {
         parsedPayload = await response.json() as AgentCompletionPayload;
       }
     } catch (error) {

@@ -13,6 +13,10 @@ import { normalizeSystemConfig, type SystemConfig } from '../src/data/systemConf
 import { INITIAL_SKILLS } from '../src/data/oneCoreSeed';
 import { normalizeTokenBudget } from '../src/utils/tokenEstimator';
 import { DEFAULT_VOICE_CONFIG, normalizeVoiceConfig } from '../src/data/voiceModelsCatalog';
+import {
+  DEFAULT_PROVIDER_QUOTA_ALERTS,
+  normalizeProviderQuotaAlerts,
+} from '../src/data/providerQuotaAlerts';
 
 interface SettingsManifest {
   settings: PersistedAppSettings;
@@ -296,6 +300,15 @@ export function readCurrentSystemConfig(): SystemConfig {
   }
 }
 
+export function readProviderQuotaAlertSettings() {
+  try {
+    const manifest = readSettingsManifest();
+    return normalizeProviderQuotaAlerts(manifest?.settings.providerQuotaAlerts);
+  } catch {
+    return { ...DEFAULT_PROVIDER_QUOTA_ALERTS, channels: { ...DEFAULT_PROVIDER_QUOTA_ALERTS.channels } };
+  }
+}
+
 export async function getVoiceRuntimeSecrets(): Promise<{ sttApiKey: string | null; ttsApiKey: string | null }> {
   const [sttApiKey, ttsApiKey] = await Promise.all([
     getSecret(VOICE_STT_KEY),
@@ -485,6 +498,7 @@ export async function saveAppSettings(incomingSettings: PersistedAppSettings): P
       ? { generalAgentConfig: normalizeGeneralAgentConfig(settings.generalAgentConfig) }
       : {}),
     systemConfig: normalizeSystemConfig(settings.systemConfig),
+    ...(settings.providerQuotaAlerts ? { providerQuotaAlerts: normalizeProviderQuotaAlerts(settings.providerQuotaAlerts) } : {}),
     ...(settings.tokenBudget ? { tokenBudget: normalizeTokenBudget(settings.tokenBudget) } : {}),
     ...(settings.voiceConfig ? {
       voiceConfig: normalizeStoredVoiceConfig({
@@ -527,6 +541,7 @@ function createDefaultPersistedSettings(): PersistedAppSettings {
   return {
     theme: 'light',
     uiStyle: 'mica-windows',
+    providerQuotaAlerts: { ...DEFAULT_PROVIDER_QUOTA_ALERTS, channels: { ...DEFAULT_PROVIDER_QUOTA_ALERTS.channels } },
     settingsSection: 'ui-chat',
     appNavigationWidth: 260,
     chatVisibility: {

@@ -1078,6 +1078,11 @@ export const SYSTEM_TEST_DESCRIPTIONS: Record<string, SystemTestDescriptor> = {
     descriptionRu: 'Проверяет отсутствие обрезки SKILL.md, сохранение навыка на диск через настройки и подстановку активных навыков в системный контекст.',
     category: 'agent-streaming',
   },
+  'Fallback availability checks, OpenRouter/DeepSeek/header quota probes, and alert channels persist and evaluate accurately': {
+    titleRu: 'FALLBACKS проверяет доступность провайдеров, квоты и оповещения при приближении к лимиту',
+    descriptionRu: 'Проверяет маршруты статуса и проверки доступности провайдеров, опрос квот OpenRouter/DeepSeek и rate-limit заголовков, а также настройки каналов оповещения.',
+    category: 'models-voice',
+  },
 };
 
 export function inferSystemTestCategory(rawName: string): SystemTestCategoryId {

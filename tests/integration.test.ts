@@ -15535,4 +15535,290 @@ test('Learned skills build complete SKILL.md frontmatter, persist to settings, a
   assert.match(foundSkill!.contentMarkdown, /Итог: сборка проходит\./);
 });
 
+test('Fallback availability checks, OpenRouter/DeepSeek/header quota probes, and alert channels persist and evaluate accurately', async () => {
+  const savedSettingsRes = await jsonReq<{ ok: boolean; settings?: Record<string, unknown> }>('/api/settings');
+  assert.equal(savedSettingsRes.status, 200);
+  const originalSettings = savedSettingsRes.data.settings;
+  const baseSettings = originalSettings ?? {
+    appNavigationWidth: 260,
+    appSettings: { cloudFallbackKey: '' },
+    githubAccess: { tokenInput: '' },
+    gateways: [],
+    freeProviders: [],
+  };
+
+  const mockOpenRouterServer = http.createServer((req, res) => {
+    if (req.url === '/v1/models') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({
+        data: [
+          { id: 'qwen/qwen-2.5-coder-32b-instruct:free', pricing: { prompt: '0', completion: '0' } },
+          { id: 'paid/model-not-free', pricing: { prompt: '0.5', completion: '1.0' } },
+        ],
+      }));
+      return;
+    }
+    if (req.url === '/v1/key') {
+      assert.equal(req.headers.authorization, 'Bearer sk-or-quota-secret');
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({
+        data: {
+          limit: 10,
+          limit_remaining: 1.5,
+          usage: 8.5,
+          usage_daily: 0.75,
+          is_free_tier: true,
+          rate_limit: { requests: 20, interval: '10s' },
+        },
+      }));
+      return;
+    }
+    res.writeHead(404).end();
+  });
+
+  const mockDeepSeekServer = http.createServer((req, res) => {
+    if (req.url === '/v1/models') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ data: [{ id: 'deepseek-chat' }] }));
+      return;
+    }
+    if (req.url === '/user/balance') {
+      assert.equal(req.headers.authorization, 'Bearer sk-ds-balance-secret');
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({
+        is_available: true,
+        balance_infos: [
+          { currency: 'USD', total_balance: '0.45', granted_balance: '0.10', topped_up_balance: '0.35' },
+        ],
+      }));
+      return;
+    }
+    res.writeHead(404).end();
+  });
+
+  const mockHeaderLimitServer = http.createServer(async (req, res) => {
+    if (req.url === '/v1/models') {
+      res.writeHead(200, {
+        'Content-Type': 'application/json',
+        'x-ratelimit-limit-requests': '100',
+        'x-ratelimit-remaining-requests': '15',
+        'x-ratelimit-reset-requests': '30s',
+      });
+      res.end(JSON.stringify({ data: [{ id: 'llama-3.3-70b-versatile' }] }));
+      return;
+    }
+    if (req.url === '/v1/chat/completions') {
+      res.writeHead(200, {
+        'Content-Type': 'application/json',
+        'x-ratelimit-limit-requests': '100',
+        'x-ratelimit-remaining-requests': '5',
+        'x-ratelimit-reset-requests': '12s',
+      });
+      res.end(JSON.stringify({
+        id: 'chatcmpl-quota-header-1',
+        object: 'chat.completion',
+        model: 'llama-3.3-70b-versatile',
+        choices: [{ index: 0, message: { role: 'assistant', content: 'Quota header OK' }, finish_reason: 'stop' }],
+        usage: { prompt_tokens: 10, completion_tokens: 4, total_tokens: 14 },
+      }));
+      return;
+    }
+    res.writeHead(404).end();
+  });
+
+  try {
+    await new Promise<void>((resolve) => mockOpenRouterServer.listen(0, '127.0.0.1', () => resolve()));
+    await new Promise<void>((resolve) => mockDeepSeekServer.listen(0, '127.0.0.1', () => resolve()));
+    await new Promise<void>((resolve) => mockHeaderLimitServer.listen(0, '127.0.0.1', () => resolve()));
+
+    const orAddr = mockOpenRouterServer.address();
+    const dsAddr = mockDeepSeekServer.address();
+    const hlAddr = mockHeaderLimitServer.address();
+    assert.ok(orAddr && typeof orAddr === 'object');
+    assert.ok(dsAddr && typeof dsAddr === 'object');
+    assert.ok(hlAddr && typeof hlAddr === 'object');
+
+    const putRes = await jsonReq<{ ok: boolean }>('/api/settings', {
+      method: 'PUT',
+      body: JSON.stringify({
+        settings: {
+          ...baseSettings,
+          providerFallbackOrder: ['test-or-quota', 'test-ds-quota', 'test-hl-quota'],
+          providerQuotaAlerts: {
+            enabled: true,
+            thresholdPercent: 20,
+            lowBalanceThresholdUsd: 1,
+            channels: {
+              toast: true,
+              tray: true,
+              banner: true,
+              sound: true,
+              journal: true,
+            },
+          },
+          freeProviders: [
+            {
+              id: 'test-or-quota',
+              kind: 'openrouter-free',
+              name: 'OpenRouter Test',
+              badgeText: '$0.00',
+              baseUrl: `http://127.0.0.1:${orAddr.port}/v1`,
+              apiKey: 'sk-or-quota-secret',
+              requiresKey: true,
+              isLocal: false,
+              enabled: true,
+              selectedModel: 'qwen/qwen-2.5-coder-32b-instruct:free',
+              availableModels: ['qwen/qwen-2.5-coder-32b-instruct:free'],
+              description: 'Mock OpenRouter',
+              status: 'idle',
+            },
+            {
+              id: 'test-ds-quota',
+              kind: 'deepseek-api',
+              name: 'DeepSeek Test',
+              badgeText: 'Cloud',
+              baseUrl: `http://127.0.0.1:${dsAddr.port}/v1`,
+              apiKey: 'sk-ds-balance-secret',
+              requiresKey: true,
+              isLocal: false,
+              enabled: true,
+              selectedModel: 'deepseek-chat',
+              availableModels: ['deepseek-chat'],
+              description: 'Mock DeepSeek',
+              status: 'idle',
+            },
+            {
+              id: 'test-hl-quota',
+              kind: 'groq-free',
+              name: 'Groq Header Test',
+              badgeText: 'Free',
+              baseUrl: `http://127.0.0.1:${hlAddr.port}/v1`,
+              apiKey: 'gsk-header-secret',
+              requiresKey: true,
+              isLocal: false,
+              enabled: true,
+              selectedModel: 'llama-3.3-70b-versatile',
+              availableModels: ['llama-3.3-70b-versatile'],
+              description: 'Mock Groq Headers',
+              status: 'idle',
+            },
+          ],
+        },
+      }),
+    });
+    assert.equal(putRes.status, 200);
+
+    // 1. Persisted alert settings round-trip
+    const statusRes = await jsonReq<{
+      ok: boolean;
+      orderedProviderIds: string[];
+      alertSettings: { enabled: boolean; thresholdPercent: number; lowBalanceThresholdUsd: number; channels: { sound: boolean; banner: boolean } };
+    }>('/api/providers/fallbacks/status');
+    assert.equal(statusRes.status, 200);
+    assert.equal(statusRes.data.ok, true);
+    assert.equal(statusRes.data.alertSettings.thresholdPercent, 20);
+    assert.equal(statusRes.data.alertSettings.lowBalanceThresholdUsd, 1);
+    assert.equal(statusRes.data.alertSettings.channels.sound, true);
+    assert.equal(statusRes.data.orderedProviderIds[0], 'test-or-quota');
+
+    // 2. Single provider check (OpenRouter key quota 15% < 20% threshold)
+    const orCheck = await jsonReq<{
+      ok: boolean;
+      result: {
+        available: boolean;
+        status: string;
+        modelCount: number;
+        quota: { source: string; status: string; remainingPercent: number; remainingValue: number; limitValue: number };
+        alertTriggered: boolean;
+        alertSeverity: string;
+        alertMessage: string | null;
+      };
+    }>('/api/providers/fallbacks/check', {
+      method: 'POST',
+      body: JSON.stringify({ providerId: 'test-or-quota' }),
+    });
+    assert.equal(orCheck.status, 200);
+    assert.equal(orCheck.data.ok, true);
+    assert.equal(orCheck.data.result.available, true);
+    assert.equal(orCheck.data.result.modelCount, 1);
+    assert.equal(orCheck.data.result.quota.source, 'openrouter-api');
+    assert.equal(orCheck.data.result.quota.remainingPercent, 15);
+    assert.equal(orCheck.data.result.quota.remainingValue, 1.5);
+    assert.equal(orCheck.data.result.alertTriggered, true);
+    assert.equal(orCheck.data.result.alertSeverity, 'warning');
+    assert.equal(JSON.stringify(orCheck.data).includes('sk-or-quota-secret'), false);
+
+    // 3. Bulk check verifies DeepSeek low balance + rate-limit headers without leaking keys
+    const bulkCheck = await jsonReq<{
+      ok: boolean;
+      results: Array<{
+        providerId: string;
+        available: boolean;
+        quota: { source: string; status: string; remainingValue: number | null; remainingPercent: number | null };
+        alertTriggered: boolean;
+        alertSeverity: string;
+      }>;
+    }>('/api/providers/fallbacks/check', {
+      method: 'POST',
+      body: JSON.stringify({ all: true }),
+    });
+    assert.equal(bulkCheck.status, 200);
+    assert.equal(bulkCheck.data.ok, true);
+    assert.equal(JSON.stringify(bulkCheck.data).includes('sk-ds-balance-secret'), false);
+
+    const dsRes = bulkCheck.data.results.find((item) => item.providerId === 'test-ds-quota');
+    assert.ok(dsRes);
+    assert.equal(dsRes!.available, true);
+    assert.equal(dsRes!.quota.source, 'deepseek-api');
+    assert.equal(dsRes!.quota.remainingValue, 0.45);
+    assert.equal(dsRes!.alertTriggered, true);
+    assert.equal(dsRes!.alertSeverity, 'warning');
+
+    const hlRes = bulkCheck.data.results.find((item) => item.providerId === 'test-hl-quota');
+    assert.ok(hlRes);
+    assert.equal(hlRes!.available, true);
+    assert.equal(hlRes!.quota.source, 'rate-limit-headers');
+    assert.equal(hlRes!.quota.remainingPercent, 15);
+    assert.equal(hlRes!.alertTriggered, true);
+
+    // 4. Live chat response headers update quota snapshot and emit quotaWarning when below threshold
+    const chatRes = await jsonReq<{
+      ok: boolean;
+      content: string;
+      quotaWarning?: { providerId: string; severity: string; message: string };
+    }>('/api/providers/chat', {
+      method: 'POST',
+      body: JSON.stringify({
+        providerId: 'test-hl-quota',
+        model: 'llama-3.3-70b-versatile',
+        stream: false,
+        messages: [{ role: 'user', content: 'Ping quota headers' }],
+      }),
+    });
+    assert.equal(chatRes.status, 200);
+    assert.equal(chatRes.data.ok, true);
+    assert.equal(chatRes.data.quotaWarning?.providerId, 'test-hl-quota');
+    assert.equal(chatRes.data.quotaWarning?.severity, 'warning');
+
+    const afterChatStatus = await jsonReq<{
+      ok: boolean;
+      results: Record<string, { quota: { remainingPercent: number | null } }>;
+    }>('/api/providers/fallbacks/status');
+    assert.equal(afterChatStatus.status, 200);
+    assert.equal(afterChatStatus.data.results['test-hl-quota']?.quota.remainingPercent, 5);
+  } finally {
+    await jsonReq('/api/settings', {
+      method: 'PUT',
+      body: JSON.stringify({ settings: originalSettings ?? baseSettings }),
+    }).catch(() => undefined);
+    mockOpenRouterServer.close();
+    mockDeepSeekServer.close();
+    mockHeaderLimitServer.close();
+    mockOpenRouterServer.closeAllConnections?.();
+    mockDeepSeekServer.closeAllConnections?.();
+    mockHeaderLimitServer.closeAllConnections?.();
+  }
+});
+
+
 

@@ -65,6 +65,12 @@ import {
   setSubagentProviderSecret,
 } from './settingsManager';
 import {
+  captureProviderResponseQuota,
+  checkAllFallbackProviders,
+  checkSingleFallbackProvider,
+  getFallbackStatusOverview,
+} from './providerQuota';
+import {
   assertProjectToolAllowed,
   createApprovalTicketRegistry,
   evaluateSideEffectApproval,
@@ -5272,6 +5278,13 @@ export function createApiApp(
         data?: Array<{ id?: string; pricing?: { prompt?: string; completion?: string } }>;
       };
       if (timeout) clearTimeout(timeout);
+      if (typeof req.body?.providerId === 'string' && req.body.providerId) {
+        void captureProviderResponseQuota({
+          providerId: req.body.providerId,
+          headers: response.headers,
+          status: response.status,
+        });
+      }
       let list = (data.data ?? []).filter((m) => Boolean(m.id));
       if (kind === 'openrouter-free') {
         list = list.filter(
@@ -5291,6 +5304,51 @@ export function createApiApp(
             ? `Локальный сервер ${cleanBase} сейчас не запущен на этом хосте`
             : msg,
         models: [],
+      });
+    }
+  });
+
+  app.get('/api/providers/fallbacks/status', async (_req, res) => {
+    try {
+      const overview = await getFallbackStatusOverview();
+      res.json({ ok: true, ...overview });
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Не удалось получить статус и квоты провайдеров',
+      });
+    }
+  });
+
+  app.post('/api/providers/fallbacks/check', async (req, res) => {
+    try {
+      const providerId = typeof req.body?.providerId === 'string' ? req.body.providerId.trim() : '';
+      const checkAll = req.body?.all === true || !providerId;
+      const scope =
+        req.body?.scope === 'primary' || req.body?.scope === 'subagent' || req.body?.scope === 'role_profile'
+          ? req.body.scope
+          : undefined;
+      const roleId = typeof req.body?.roleId === 'string' ? req.body.roleId.trim() : undefined;
+
+      if (!checkAll && providerId) {
+        const result = await checkSingleFallbackProvider(providerId, { scope, roleId });
+        if (!result) {
+          res.status(404).json({ ok: false, error: 'Провайдер не найден в настройках' });
+          return;
+        }
+        res.json({ ok: true, result, results: [result] });
+        return;
+      }
+
+      const providerIds = Array.isArray(req.body?.providerIds)
+        ? req.body.providerIds.filter((id: unknown): id is string => typeof id === 'string' && id.trim().length > 0)
+        : undefined;
+      const results = await checkAllFallbackProviders(providerIds);
+      res.json({ ok: true, results });
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Не удалось проверить доступность провайдеров',
       });
     }
   });
@@ -6163,6 +6221,12 @@ export function createApiApp(
         armTimeout('Провайдер не завершил тело ошибки за установленное время', systemConfig.providerRequestTimeoutMs, systemConfig.unlimited.providerRequestTimeoutMs);
         responseErrorText = await response.text();
         clearRequestTimeout();
+        void captureProviderResponseQuota({
+          providerId: activeProviderId,
+          headers: response.headers,
+          status: response.status,
+          errorText: responseErrorText,
+        });
 
         const settingsManifest = await readAppSettings();
         const providerProfiles = credentialScope === 'subagent'
@@ -6280,6 +6344,12 @@ export function createApiApp(
         armTimeout('Провайдер не завершил тело ошибки за установленное время', systemConfig.providerRequestTimeoutMs, systemConfig.unlimited.providerRequestTimeoutMs);
         const text = responseErrorText || await response.text();
         clearRequestTimeout();
+        await captureProviderResponseQuota({
+          providerId: activeProviderId,
+          headers: response.headers,
+          status: response.status,
+          errorText: text,
+        });
         let upstreamMessage = '';
         try {
           const payload = JSON.parse(text) as { error?: string | { message?: string }; message?: string };
@@ -6398,10 +6468,35 @@ export function createApiApp(
         }),
       );
 
+      const liveQuotaResult = await captureProviderResponseQuota({
+        providerId: activeProviderId,
+        headers: response.headers,
+        status: response.status,
+      });
+
       if (stream) {
         res.status(200).set({ 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-cache, no-transform', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' });
-        if ((providerId !== requestedProviderId || activeModel !== model)) {
-          res.write(`data: ${JSON.stringify({ oneCore: { requestedModel: model, usedModel: activeModel, reason: fallbackReason } })}\n\n`);
+        if (
+          providerId !== requestedProviderId ||
+          activeModel !== model ||
+          (liveQuotaResult?.alertTriggered && liveQuotaResult.alertMessage)
+        ) {
+          res.write(`data: ${JSON.stringify({
+            oneCore: {
+              ...(providerId !== requestedProviderId || activeModel !== model
+                ? { requestedModel: model, usedModel: activeModel, reason: fallbackReason }
+                : {}),
+              ...(liveQuotaResult?.alertTriggered && liveQuotaResult.alertMessage
+                ? {
+                    quotaWarning: {
+                      providerId: liveQuotaResult.providerId,
+                      severity: liveQuotaResult.alertSeverity,
+                      message: liveQuotaResult.alertMessage,
+                    },
+                  }
+                : {}),
+            },
+          })}\n\n`);
         }
         const reader = response.body?.getReader();
         if (!reader) {
@@ -6577,6 +6672,15 @@ export function createApiApp(
         model: json.model ?? activeModel,
         requestedModel: model,
         ...((providerId !== requestedProviderId || activeModel !== model) ? { fallback: { requestedModel: model, usedModel: json.model ?? activeModel, reason: fallbackReason } } : {}),
+        ...(liveQuotaResult?.alertTriggered && liveQuotaResult.alertMessage
+          ? {
+              quotaWarning: {
+                providerId: liveQuotaResult.providerId,
+                severity: liveQuotaResult.alertSeverity,
+                message: liveQuotaResult.alertMessage,
+              },
+            }
+          : {}),
         promptTokens: promptTok,
         completionTokens: completionTok,
         totalTokens: totalTok,

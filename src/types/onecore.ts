@@ -489,6 +489,77 @@ export interface FreeProviderProfile {
   lastCheckMessage?: string;
 }
 
+export type ProviderQuotaSource =
+  | 'openrouter-api'
+  | 'deepseek-api'
+  | 'rate-limit-headers'
+  | 'unlimited-local'
+  | 'unsupported';
+
+export type ProviderQuotaHealthStatus =
+  | 'ok'
+  | 'warning'
+  | 'exhausted'
+  | 'unlimited'
+  | 'unknown'
+  | 'unavailable';
+
+export interface ProviderQuotaSnapshot {
+  supported: boolean;
+  source: ProviderQuotaSource;
+  status: ProviderQuotaHealthStatus;
+  label: string;
+  detail: string;
+  remainingPercent: number | null;
+  remainingValue: number | null;
+  limitValue: number | null;
+  unit: 'usd' | 'cny' | 'credits' | 'requests' | 'tokens' | 'none';
+  currency?: string | null;
+  isFreeTier?: boolean | null;
+  rateLimit?: {
+    requestsLimit: number | null;
+    requestsRemaining: number | null;
+    requestsReset: string | null;
+    tokensLimit: number | null;
+    tokensRemaining: number | null;
+    tokensReset: string | null;
+  };
+  updatedAt: string;
+}
+
+export interface ProviderFallbackCheckResult {
+  providerId: string;
+  providerName: string;
+  kind: FreeProviderKind;
+  scope: 'primary' | 'subagent' | 'role_profile';
+  available: boolean;
+  status: 'connected' | 'error' | 'disabled' | 'unconfigured' | 'idle';
+  latencyMs: number | null;
+  modelCount: number | null;
+  models?: string[];
+  message: string;
+  checkedAt: string;
+  quota: ProviderQuotaSnapshot;
+  alertTriggered: boolean;
+  alertSeverity: 'none' | 'warning' | 'exhausted';
+  alertMessage: string | null;
+}
+
+export type ProviderQuotaAlertChannel = 'toast' | 'tray' | 'banner' | 'sound' | 'journal';
+
+export interface ProviderQuotaAlertSettings {
+  enabled: boolean;
+  thresholdPercent: number;
+  lowBalanceThresholdUsd: number;
+  channels: {
+    toast: boolean;
+    tray: boolean;
+    banner: boolean;
+    sound: boolean;
+    journal: boolean;
+  };
+}
+
 export interface AgentSkill {
   id: string;
   slug: string;
@@ -913,6 +984,7 @@ export interface AppSettings {
 
 export interface PersistedAppSettings {
   providerFallbackOrder?: string[];
+  providerQuotaAlerts?: ProviderQuotaAlertSettings;
   systemConfig?: import('../data/systemConfig').SystemConfig;
   tokenBudget?: TokenBudgetSettings;
   theme: 'dark' | 'light';
