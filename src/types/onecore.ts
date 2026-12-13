@@ -384,6 +384,14 @@ export interface ProjectActionLogEntry {
   stdout?: string;
   stderr?: string;
   undone?: boolean;
+  taskId?: string;
+  taskExecution?: boolean;
+  executionStatus?: 'completed' | 'failed' | 'cancelled' | 'awaiting_approval';
+  startedAt?: string;
+  finishedAt?: string;
+  durationMs?: number;
+  contextPackageId?: string;
+  contextHash?: string;
 }
 
 export type ProjectTaskStatus = 'todo' | 'in-progress' | 'done';

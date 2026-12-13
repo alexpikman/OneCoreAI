@@ -32,6 +32,20 @@ interface ProjectHistoryEntry {
   kind: string;
   summary: string;
   exitCode?: number;
+  taskId?: string;
+  taskExecution?: boolean;
+  executionStatus?: 'completed' | 'failed' | 'cancelled' | 'awaiting_approval';
+  startedAt?: string;
+  finishedAt?: string;
+  durationMs?: number;
+}
+
+function formatDuration(durationMs: number): string {
+  const totalSeconds = Math.max(0, Math.round(durationMs / 1000));
+  if (totalSeconds < 60) return `${totalSeconds} сек.`;
+  const minutes = Math.floor(totalSeconds / 60);
+  const seconds = totalSeconds % 60;
+  return seconds ? `${minutes} мин. ${seconds} сек.` : `${minutes} мин.`;
 }
 
 export const TasksHistoryPage: React.FC = () => {
@@ -214,6 +228,9 @@ export const TasksHistoryPage: React.FC = () => {
                       <span>{entry.projectName}</span>
                       <span>{new Date(entry.timestamp).toLocaleString('ru-RU')}</span>
                       {typeof entry.exitCode === 'number' && <span>exit {entry.exitCode}</span>}
+                      {entry.taskExecution && typeof entry.durationMs === 'number' && (
+                        <span>Время выполнения: {formatDuration(entry.durationMs)}</span>
+                      )}
                     </>
                   }
                 />

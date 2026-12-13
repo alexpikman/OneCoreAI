@@ -42,6 +42,14 @@ export interface ProjectActionLogEntry {
   stdout?: string;
   stderr?: string;
   undone?: boolean;
+  taskId?: string;
+  taskExecution?: boolean;
+  executionStatus?: 'completed' | 'failed' | 'cancelled' | 'awaiting_approval';
+  startedAt?: string;
+  finishedAt?: string;
+  durationMs?: number;
+  contextPackageId?: string;
+  contextHash?: string;
 }
 
 export interface ExecCommandResult {
@@ -264,36 +272,62 @@ function appendActionLog(
     };
     list.unshift(full);
     writeProjectActionLog(entry.projectId, list);
+    const isTaskExecution = entry.taskExecution === true;
+    const executionStatus = entry.executionStatus;
     recordAgentEvent({
-      category: entry.kind === 'command' ? 'terminal' : entry.kind === 'git' ? 'git' : 'project',
-      level: typeof entry.exitCode === 'number' && entry.exitCode !== 0 ? 'error' : 'info',
-      status: typeof entry.exitCode === 'number' && entry.exitCode !== 0 ? 'failed' : 'completed',
-      title: entry.kind === 'file_write'
-        ? 'Изменение файла проекта'
-        : entry.kind === 'command'
-          ? 'Команда проекта'
-          : entry.kind === 'git'
-            ? 'Операция Git'
-            : entry.kind === 'undo'
-              ? 'Откат изменения'
-              : 'Событие проекта',
-      summary: entry.kind === 'command'
-        ? `Команда завершена с кодом ${entry.exitCode ?? '—'}`
-        : entry.kind === 'git'
-          ? `Операция Git завершена с кодом ${entry.exitCode ?? '—'}`
-          : entry.kind === 'file_write'
-            ? 'Файл проекта записан'
-            : entry.kind === 'undo'
-              ? 'Изменение проекта отменено'
-              : 'Обновлено состояние проекта',
-      source: 'project-agent',
+      category: isTaskExecution ? 'agent' : entry.kind === 'command' ? 'terminal' : entry.kind === 'git' ? 'git' : 'project',
+      level: isTaskExecution
+        ? executionStatus === 'failed' ? 'error' : executionStatus === 'completed' ? 'info' : 'warning'
+        : typeof entry.exitCode === 'number' && entry.exitCode !== 0 ? 'error' : 'info',
+      status: isTaskExecution
+        ? executionStatus === 'completed' ? 'completed' : executionStatus === 'failed' ? 'failed' : executionStatus === 'cancelled' ? 'cancelled' : 'info'
+        : typeof entry.exitCode === 'number' && entry.exitCode !== 0 ? 'failed' : 'completed',
+      title: isTaskExecution
+        ? 'Выполнение задачи проекта'
+        : entry.kind === 'file_write'
+          ? 'Изменение файла проекта'
+          : entry.kind === 'command'
+            ? 'Команда проекта'
+            : entry.kind === 'git'
+              ? 'Операция Git'
+              : entry.kind === 'undo'
+                ? 'Откат изменения'
+                : 'Событие проекта',
+      summary: entry.summary,
+      source: isTaskExecution ? 'project-task-runner' : 'project-agent',
       projectId: entry.projectId,
+      ...(typeof entry.durationMs === 'number' ? { durationMs: entry.durationMs } : {}),
       details: {
         projectLogId: full.id,
         kind: entry.kind,
         ...(entry.filePath ? { filePath: entry.filePath } : {}),
         ...(typeof entry.exitCode === 'number' ? { exitCode: entry.exitCode } : {}),
+        ...(isTaskExecution ? {
+          taskExecution: true,
+          taskId: entry.taskId ?? null,
+          executionStatus: executionStatus ?? 'failed',
+          startedAt: entry.startedAt ?? null,
+          finishedAt: entry.finishedAt ?? null,
+          durationMs: entry.durationMs ?? null,
+          contextPackageId: entry.contextPackageId ?? null,
+          contextHash: entry.contextHash ?? null,
+        } : {}),
       },
+      ...(isTaskExecution ? {
+        trace: {
+          stageId: 'project-task-execution',
+          stageLabel: 'Выполнение задачи проекта',
+          actorType: 'agent' as const,
+          actorId: 'project-task-runner',
+          operationKind: 'agent' as const,
+          stepKind: executionStatus === 'completed'
+            ? 'completed'
+            : executionStatus === 'awaiting_approval'
+              ? 'request-received'
+              : 'error',
+          outputSummary: entry.summary,
+        },
+      } : {}),
     });
     return full;
   };
@@ -302,6 +336,39 @@ function appendActionLog(
 
 export function recordProjectMemory(projectId: string, summary: string): void {
   appendActionLog({ projectId, kind: 'task', summary });
+}
+
+export function recordProjectTaskExecution(input: {
+  projectId: string;
+  taskId: string;
+  taskTitle: string;
+  executionStatus: 'completed' | 'failed' | 'cancelled' | 'awaiting_approval';
+  startedAt: string;
+  finishedAt: string;
+  durationMs: number;
+  contextPackageId: string;
+  contextHash: string;
+}): ProjectActionLogEntry {
+  const statusLabel = input.executionStatus === 'completed'
+    ? 'выполнена'
+    : input.executionStatus === 'awaiting_approval'
+      ? 'ожидает подтверждения'
+      : input.executionStatus === 'cancelled'
+        ? 'отменена'
+        : 'завершилась с ошибкой';
+  return appendActionLog({
+    projectId: input.projectId,
+    kind: 'task',
+    summary: `Задача «${input.taskTitle}» ${statusLabel}`,
+    taskId: input.taskId,
+    taskExecution: true,
+    executionStatus: input.executionStatus,
+    startedAt: input.startedAt,
+    finishedAt: input.finishedAt,
+    durationMs: input.durationMs,
+    contextPackageId: input.contextPackageId,
+    contextHash: input.contextHash,
+  });
 }
 
 export function recordProjectPlanMemory(projectId: string, summary: string): void {

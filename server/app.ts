@@ -29,6 +29,7 @@ import {
   ProjectFileLockError,
   recordProjectMemory,
   recordProjectPlanMemory,
+  recordProjectTaskExecution,
   runProjectGit,
   safeResolveInside,
   searchProjectCode,
@@ -2707,6 +2708,20 @@ export function createApiApp(
       averageDurationMs: average(group.map((event) => event.durationMs).filter((value): value is number => typeof value === 'number' && Number.isFinite(value) && value >= 0)),
       durationSamples: group.filter((event) => typeof event.durationMs === 'number' && Number.isFinite(event.durationMs) && event.durationMs >= 0).length,
     }));
+    const projectTaskExecutionEvents = events.filter((event) => event.details?.taskExecution === true && typeof event.details.executionStatus === 'string');
+    const measurableProjectTaskExecutionEvents = projectTaskExecutionEvents.filter((event) => measurableStatuses.has(event.status));
+    const projectTaskExecutionDurations = measurableProjectTaskExecutionEvents
+      .map((event) => event.durationMs)
+      .filter((value): value is number => typeof value === 'number' && Number.isFinite(value) && value >= 0);
+    const projectTaskExecutions = {
+      attempts: projectTaskExecutionEvents.length,
+      completed: measurableProjectTaskExecutionEvents.filter((event) => event.status === 'completed').length,
+      failed: measurableProjectTaskExecutionEvents.filter((event) => event.status === 'failed' || event.status === 'interrupted').length,
+      cancelled: measurableProjectTaskExecutionEvents.filter((event) => event.status === 'cancelled').length,
+      awaitingApproval: projectTaskExecutionEvents.filter((event) => event.details?.executionStatus === 'awaiting_approval').length,
+      averageDurationMs: average(projectTaskExecutionDurations),
+      durationSamples: projectTaskExecutionDurations.length,
+    };
     const gatewayEntries = listGatewayAuditEntries(500);
     const gatewayModelGroups = new Map<string, typeof gatewayEntries>();
     for (const entry of gatewayEntries) {
@@ -2796,12 +2811,14 @@ export function createApiApp(
       coverage: {
         modelRequests: modelEvents.length,
         agentTasks: taskEvents.length,
+        projectTaskExecutions: projectTaskExecutions.attempts,
         objectiveVerifications: events.filter((event) => event.trace?.actorType === 'verification' && typeof event.trace.validationPassed === 'boolean').length,
         gatewayRequests: gatewayEntries.length,
         journalLimit: 5000,
       },
       models: modelStats,
       tasks: taskStats,
+      projectTaskExecutions,
       gateway: {
         requests: gatewayEntries.length,
         completed: gatewayEntries.filter((entry) => entry.statusCode >= 200 && entry.statusCode < 400).length,
@@ -4393,6 +4410,251 @@ export function createApiApp(
       res.json({ ok: true, task, workspace: getProjectWorkspaceData(req.params.id) });
     } catch (err) {
       res.status(400).json({ ok: false, error: err instanceof Error ? err.message : 'Ошибка обновления задачи' });
+    }
+  });
+
+  app.post('/api/projects/:id/tasks/:taskId/execute', async (req, res) => {
+    const projectId = req.params.id;
+    const taskId = req.params.taskId;
+    const operationId = String(res.locals.operationId ?? '') || `task-run-${crypto.randomBytes(8).toString('hex')}`;
+    const operationSignal = res.locals.operationSignal as AbortSignal | undefined;
+    const startedAt = getOperation(operationId)?.startedAt ?? new Date().toISOString();
+    let task: ReturnType<typeof getProjectWorkspaceData>['tasks'][number] | null = null;
+    let executionStarted = false;
+    let contextPackageId = '';
+    let contextHash = '';
+
+    try {
+      const project = getProjectById(projectId);
+      if (!project) throw new Error('Проект не найден.');
+      if (project.folderSource !== 'local') {
+        throw new Error('Автоматическое выполнение задач пока поддерживается только для локальных проектов.');
+      }
+
+      const currentTask = getProjectWorkspaceData(projectId).tasks.find((item) => item.id === taskId);
+      if (!currentTask) throw new Error('Задача проекта не найдена.');
+      task = currentTask;
+      if (currentTask.status === 'done') {
+        res.status(409).json({ ok: false, error: 'Задача уже отмечена как выполненная.' });
+        return;
+      }
+      const duplicateRun = listOperations(5000).some((operation) =>
+        operation.id !== operationId && operation.status === 'running' && operation.path === req.path,
+      );
+      if (duplicateRun) {
+        res.status(409).json({ ok: false, error: 'Эта задача уже выполняется.' });
+        return;
+      }
+
+      const settingsManifest = await readAppSettings();
+      const systemConfig = normalizeSystemConfig(settingsManifest?.settings.systemConfig);
+      const authorityMode = resolveVerifiedAuthorityMode(undefined, settingsManifest?.settings);
+      const routeResolution = await resolveModelRouteWithSecrets({
+        taskType: 'coding',
+        credentialScope: 'primary',
+        allowFallback: true,
+      });
+      const selectedProvider = routeResolution.selected;
+      if (!selectedProvider) {
+        throw new Error(routeResolution.policyNotes.join(' ') || 'Не найден доступный провайдер для выполнения задачи.');
+      }
+
+      const contextSize = Math.max(512, settingsManifest?.settings.inferenceSettings?.contextSize ?? 16384);
+      const acceptanceCriteria = currentTask.description
+        .split(/\r?\n/)
+        .map((line) => line.replace(/^\s*(?:[-*•]|\d+[.)])\s*/, '').trim())
+        .filter(Boolean);
+      const allowedCapabilityMap: Array<{ tool: string; capability: string }> = [
+        { tool: 'list_files', capability: 'list_files' },
+        { tool: 'read_file', capability: 'read_file' },
+        { tool: 'search_code', capability: 'search_code' },
+        { tool: 'read_knowledge', capability: 'read_knowledge' },
+        { tool: 'write_file', capability: 'write_file_proposal' },
+        { tool: 'run_command', capability: 'run_command_proposal' },
+      ];
+      const allowedCapabilities = allowedCapabilityMap
+        .filter((item) => project.allowedTools.includes(item.tool))
+        .map((item) => item.capability);
+      const builtContext = buildTaskContextPackage({
+        executionAttemptId: operationId,
+        taskId,
+        objective: currentTask.title,
+        acceptanceCriteria,
+        projectId,
+        rootLabel: project.name,
+        allowedTools: project.allowedTools,
+        readOnly: false,
+        mode: 'mode.act',
+        roleRef: 'role.architect',
+        allowedCapabilities,
+        constraints: [
+          'Выполняй только указанную задачу, не выполняй соседние задачи проекта.',
+          'Не изменяй содержание и статусы других задач.',
+          'Не расширяй область работ без необходимости.',
+          'Не обходи ограничения разрешений и обязательные подтверждения.',
+        ],
+        tokenLimit: contextSize,
+        rootDir,
+      });
+      if (!builtContext.validation.ok) {
+        throw new Error(`TaskContextPackage не прошёл проверку: ${builtContext.validation.errors.join('; ')}`);
+      }
+      contextPackageId = builtContext.package.context_package_id;
+      contextHash = builtContext.package.context_hash;
+      const taskContextText = [
+        '# Контекст одной задачи',
+        `Проект: ${project.name} (${projectId})`,
+        `Задача: ${currentTask.title} [${taskId}]`,
+        currentTask.description ? `Описание и критерии:\n${currentTask.description}` : 'Описание не задано.',
+        'Не загружай общий список задач, план проекта или историю проекта. Запрашивай через инструменты только данные, необходимые для этой задачи.',
+        '## TaskContextPackage',
+        JSON.stringify(builtContext.package, null, 2),
+      ].join('\n\n');
+      const provisionedContext = {
+        workerId: `project-task-${taskId}`,
+        taskId,
+        context: taskContextText,
+        files: [],
+        providedFiles: [],
+        omittedFiles: [],
+        initialChars: taskContextText.length,
+        maxTotalChars: Math.max(
+          taskContextText.length,
+          systemConfig.unlimited.workerMaxTotalChars ? Number.POSITIVE_INFINITY : systemConfig.workerMaxTotalChars,
+        ),
+      };
+
+      task = saveProjectTask(projectId, { id: taskId, title: currentTask.title, description: currentTask.description, status: 'in-progress' });
+      executionStarted = true;
+      recordAgentEvent({
+        category: 'agent',
+        level: 'info',
+        status: 'running',
+        title: 'Запуск задачи проекта',
+        summary: `Начато выполнение задачи «${currentTask.title}».`,
+        source: 'project-task-runner',
+        projectId,
+        operationId,
+        correlationId: operationId,
+        details: { taskExecution: true, taskId, contextPackageId, contextHash },
+        trace: {
+          stageId: 'project-task-execution',
+          stageLabel: 'Выполнение задачи проекта',
+          actorType: 'agent',
+          actorId: 'project-task-runner',
+          operationKind: 'agent',
+          stepKind: 'request-received',
+          inputSummary: currentTask.title,
+        },
+      });
+
+      const result = await executeGeneralAgentTask({
+        projectId,
+        knowledgeRoot: path.join(rootDir, 'docs', 'knowledge'),
+        provider: {
+          baseUrl: selectedProvider.baseUrl,
+          apiKey: selectedProvider.apiKey,
+          model: selectedProvider.model,
+          temperature: 0.2,
+        },
+        providerId: selectedProvider.providerId,
+        credentialScope: 'primary',
+        messages: [
+          {
+            role: 'system',
+            content: 'Ты исполнитель одной задачи проекта OneCoreAI. Работай строго в границах переданного контекста задачи. Самостоятельно изучай только необходимые для неё файлы через разрешённые инструменты. Не выполняй другие задачи и не обходи подтверждения действий.',
+          },
+          {
+            role: 'user',
+            content: [
+              `Выполни задачу: ${currentTask.title}`,
+              currentTask.description ? `Описание и критерии выполнения:\n${currentTask.description}` : '',
+            ].filter(Boolean).join('\n\n'),
+          },
+        ],
+        mode: 'act',
+        authorityMode,
+        contextSize,
+        provisionedContext,
+        operationId,
+        diagnosticOperationId: operationId,
+        correlationId: operationId,
+        signal: operationSignal,
+      });
+
+      const finishedAt = new Date().toISOString();
+      const durationMs = Math.max(0, Date.parse(finishedAt) - Date.parse(startedAt));
+      const awaitingApproval = result.pendingConfirmations.length > 0;
+      task = saveProjectTask(projectId, {
+        id: taskId,
+        title: currentTask.title,
+        description: currentTask.description,
+        status: awaitingApproval ? 'in-progress' : 'done',
+      });
+      recordProjectTaskExecution({
+        projectId,
+        taskId,
+        taskTitle: currentTask.title,
+        executionStatus: awaitingApproval ? 'awaiting_approval' : 'completed',
+        startedAt,
+        finishedAt,
+        durationMs,
+        contextPackageId,
+        contextHash,
+      });
+      res.locals.httpOutputSummary = awaitingApproval
+        ? `Задача ожидает подтверждения · ${durationMs} мс`
+        : `Задача выполнена · ${durationMs} мс`;
+      res.json({
+        ok: true,
+        task,
+        reply: result.content,
+        pendingConfirmations: result.pendingConfirmations,
+        readFiles: result.readFiles,
+        writtenFiles: result.writtenFiles,
+        toolCalls: result.toolCalls,
+        usage: result.usage,
+        contextPackage: {
+          id: contextPackageId,
+          hash: contextHash,
+          tokens: builtContext.package.token_budget.used,
+          tokenLimit: builtContext.package.token_budget.total_limit,
+        },
+      });
+    } catch (error) {
+      const finishedAt = new Date().toISOString();
+      const durationMs = Math.max(0, Date.parse(finishedAt) - Date.parse(startedAt));
+      if (executionStarted && task) {
+        const executionStatus = operationSignal?.aborted ? 'cancelled' : 'failed';
+        try {
+          saveProjectTask(projectId, {
+            id: taskId,
+            title: task.title,
+            description: task.description,
+            status: 'todo',
+          });
+        } catch {
+          // Preserve the original execution error if status recovery also fails.
+        }
+        try {
+          recordProjectTaskExecution({
+            projectId,
+            taskId,
+            taskTitle: task.title,
+            executionStatus,
+            startedAt,
+            finishedAt,
+            durationMs,
+            contextPackageId: contextPackageId || operationId,
+            contextHash: contextHash || 'unavailable',
+          });
+        } catch {
+          // Preserve the original execution error if history persistence also fails.
+        }
+      }
+      const message = error instanceof Error ? error.message : 'Не удалось выполнить задачу проекта.';
+      const timedOut = /тайм-аут|превышено время|timeout/i.test(message);
+      res.status(timedOut ? 504 : 502).json({ ok: false, error: message });
     }
   });
 

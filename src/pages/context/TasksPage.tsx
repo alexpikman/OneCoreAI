@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { Check, ListTodo, Pencil } from 'lucide-react';
+import { Check, ListTodo, Loader2, Pencil, Play } from 'lucide-react';
 import { useProjectsFacade } from '../../store/facades';
 import type { ProjectTask, ProjectTaskStatus } from '../../types/onecore';
 import { apiFetch } from '../../utils/apiFetch';
@@ -54,6 +54,7 @@ export const TasksPage: React.FC<TasksPageProps> = ({
   const [description, setDescription] = useState('');
   const [taskStatus, setTaskStatus] = useState<ProjectTaskStatus>('todo');
   const [formProjectId, setFormProjectId] = useState('');
+  const [executingTaskIds, setExecutingTaskIds] = useState<string[]>([]);
 
   const refreshTasks = useCallback(async () => {
     if (projectsLoading) return;
@@ -205,6 +206,36 @@ export const TasksPage: React.FC<TasksPageProps> = ({
     }
   };
 
+  const handleExecute = async (task: TaskWithProject) => {
+    if (executingTaskIds.includes(task.id)) return;
+    setError(null);
+    setExecutingTaskIds((current) => [...current, task.id]);
+    setTasks((current) => current.map((item) => item.id === task.id ? { ...item, status: 'in-progress' } : item));
+    let notice: string | null = null;
+    try {
+      const response = await apiFetch(
+        `/api/projects/${encodeURIComponent(task.projectId)}/tasks/${encodeURIComponent(task.id)}/execute`,
+        { method: 'POST' },
+      );
+      const data = (await response.json()) as {
+        ok?: boolean;
+        error?: string;
+        pendingConfirmations?: unknown[];
+      };
+      if (!response.ok || !data.ok) throw new Error(data.error || 'Не удалось выполнить задачу');
+      if ((data.pendingConfirmations?.length ?? 0) > 0) {
+        notice = `Задача «${task.title}» ожидает подтверждения критических действий. Статус оставлен «В работе».`;
+      }
+      await refreshTasks();
+      if (notice) setError(notice);
+    } catch (err) {
+      await refreshTasks();
+      setError(err instanceof Error ? err.message : 'Не удалось выполнить задачу');
+    } finally {
+      setExecutingTaskIds((current) => current.filter((id) => id !== task.id));
+    }
+  };
+
   return (
     <PageLayout>
       <PageHeader showSave={false}>
@@ -329,6 +360,20 @@ export const TasksPage: React.FC<TasksPageProps> = ({
                     openAriaLabel={`Открыть задачу «${task.title}»`}
                     actions={
                       <div className="flex items-center gap-1.5">
+                        {task.status !== 'done' && (
+                          <button
+                            type="button"
+                            onClick={() => void handleExecute(task)}
+                            disabled={executingTaskIds.includes(task.id)}
+                            title="Выполнить задачу"
+                            className="inline-flex h-7 items-center gap-1 rounded-md border border-blue-200 px-2 text-[11px] font-medium text-blue-700 hover:bg-blue-50 disabled:cursor-wait disabled:opacity-60 dark:border-blue-900 dark:text-blue-300 dark:hover:bg-blue-950/40"
+                          >
+                            {executingTaskIds.includes(task.id)
+                              ? <Loader2 className="h-3 w-3 animate-spin" />
+                              : <Play className="h-3 w-3" />}
+                            <span>{executingTaskIds.includes(task.id) ? 'Выполняется' : 'Выполнить'}</span>
+                          </button>
+                        )}
                         <select
                           aria-label={`Статус задачи ${task.title}`}
                           value={task.status}
