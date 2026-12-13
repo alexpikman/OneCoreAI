@@ -2600,6 +2600,103 @@ export function createApiApp(
     res.json({ ok: true, metrics: getModelMetrics() });
   });
 
+  app.get('/api/system/analytics', (_req, res) => {
+    const events = readAgentJournal(5000);
+    const measurableStatuses = new Set(['completed', 'failed', 'cancelled', 'interrupted']);
+    const modelEvents = events.filter((event) =>
+      event.category === 'model' &&
+      event.trace?.actorType === 'model' &&
+      Boolean(event.trace.modelId) &&
+      measurableStatuses.has(event.status),
+    );
+    const modelGroups = new Map<string, typeof modelEvents>();
+    for (const event of modelEvents) {
+      const key = `${event.trace?.providerId ?? 'unknown'}:${event.trace?.modelId ?? 'unknown'}`;
+      const group = modelGroups.get(key) ?? [];
+      group.push(event);
+      modelGroups.set(key, group);
+    }
+    const average = (values: number[]) =>
+      values.length > 0 ? Math.round(values.reduce((sum, value) => sum + value, 0) / values.length) : null;
+    const modelStats = [...modelGroups.values()].map((group) => {
+      const first = group[0];
+      const durations = group.map((event) => event.durationMs).filter((value): value is number => typeof value === 'number' && Number.isFinite(value) && value >= 0);
+      const ttft = group.map((event) => event.trace?.ttftMs).filter((value): value is number => typeof value === 'number' && Number.isFinite(value) && value >= 0);
+      const speeds = group.map((event) => event.trace?.tokensPerSecond).filter((value): value is number => typeof value === 'number' && Number.isFinite(value) && value >= 0);
+      const promptTokens = group.map((event) => event.trace?.promptTokens).filter((value): value is number => typeof value === 'number' && Number.isFinite(value));
+      const completionTokens = group.map((event) => event.trace?.completionTokens).filter((value): value is number => typeof value === 'number' && Number.isFinite(value));
+      const completed = group.filter((event) => event.status === 'completed').length;
+      const failed = group.filter((event) => event.status === 'failed' || event.status === 'interrupted').length;
+      const cancelled = group.filter((event) => event.status === 'cancelled').length;
+      const verificationEvents = events.filter((event) =>
+        event.trace?.actorType === 'verification' &&
+        event.trace.modelId === first.trace?.modelId &&
+        event.trace.providerId === first.trace?.providerId &&
+        (event.status === 'completed' || event.status === 'failed'),
+      );
+      const qualityPassed = verificationEvents.filter((event) => event.status === 'completed').length;
+      const qualityChecks = verificationEvents.length;
+      return {
+        providerId: first.trace?.providerId ?? 'unknown',
+        modelId: first.trace?.modelId ?? 'unknown',
+        requests: group.length,
+        completed,
+        failed,
+        cancelled,
+        successRate: group.length > 0 ? Math.round((completed / group.length) * 100) : null,
+        averageLatencyMs: average(durations),
+        averageTtftMs: average(ttft),
+        averageTokensPerSecond: speeds.length > 0
+          ? Number((speeds.reduce((sum, value) => sum + value, 0) / speeds.length).toFixed(2))
+          : null,
+        promptTokens: promptTokens.length > 0 ? promptTokens.reduce((sum, value) => sum + value, 0) : null,
+        completionTokens: completionTokens.length > 0 ? completionTokens.reduce((sum, value) => sum + value, 0) : null,
+        qualityScore: qualityChecks > 0 ? Math.round((qualityPassed / qualityChecks) * 100) : null,
+        qualityChecks,
+      };
+    });
+    const taskEvents = events.filter((event) =>
+      (event.category === 'agent' || event.category === 'subagent') &&
+      event.trace?.operationKind === 'agent' &&
+      measurableStatuses.has(event.status),
+    );
+    const taskGroups = new Map<string, typeof taskEvents>();
+    for (const event of taskEvents) {
+      const key = event.trace?.actorId ?? event.source;
+      const group = taskGroups.get(key) ?? [];
+      group.push(event);
+      taskGroups.set(key, group);
+    }
+    const taskStats = [...taskGroups.entries()].map(([agentId, group]) => ({
+      agentId,
+      tasks: group.length,
+      completed: group.filter((event) => event.status === 'completed').length,
+      failed: group.filter((event) => event.status === 'failed' || event.status === 'interrupted').length,
+      cancelled: group.filter((event) => event.status === 'cancelled').length,
+      averageDurationMs: average(group.map((event) => event.durationMs).filter((value): value is number => typeof value === 'number' && Number.isFinite(value) && value >= 0)),
+    }));
+    const gatewayEntries = listGatewayAuditEntries(500);
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({
+      ok: true,
+      generatedAt: new Date().toISOString(),
+      coverage: {
+        modelRequests: modelEvents.length,
+        agentTasks: taskEvents.length,
+        objectiveVerifications: events.filter((event) => event.trace?.actorType === 'verification' && measurableStatuses.has(event.status)).length,
+        gatewayRequests: gatewayEntries.length,
+        journalLimit: 5000,
+      },
+      models: modelStats,
+      tasks: taskStats,
+      gateway: {
+        requests: gatewayEntries.length,
+        completed: gatewayEntries.filter((entry) => entry.statusCode >= 200 && entry.statusCode < 400).length,
+        failed: gatewayEntries.filter((entry) => entry.statusCode >= 400).length,
+      },
+    });
+  });
+
   app.get('/api/system/token-history', (req, res) => {
     const rawLimit = typeof req.query.limit === 'string' ? Number(req.query.limit) : 100;
     const limit = Number.isInteger(rawLimit) ? rawLimit : 100;
