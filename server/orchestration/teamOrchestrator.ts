@@ -901,14 +901,14 @@ export async function runTeamExecution(input: {
         files: taskFilesManifest,
         // Only explicit prerequisites may contribute context to this worker.
         findings: executedTasks
-          .filter((previous) => (task.dependsOn ?? []).includes(previous.taskId))
+          .filter((previous) => previous.cycle === cycle && (task.dependsOn ?? []).includes(previous.taskId))
           .flatMap((previous) => previous.result.findings.slice(0, 3).map((finding) => `[${previous.roleId}] ${finding.statement}`))
           .slice(0, 20),
         completedSteps: executedTasks
-          .filter((previous) => (task.dependsOn ?? []).includes(previous.taskId))
+          .filter((previous) => previous.cycle === cycle && (task.dependsOn ?? []).includes(previous.taskId))
           .map((previous) => `${previous.taskId} (${previous.roleId}): ${previous.result.status}`),
         unresolvedQuestions: executedTasks
-          .filter((previous) => (task.dependsOn ?? []).includes(previous.taskId))
+          .filter((previous) => previous.cycle === cycle && (task.dependsOn ?? []).includes(previous.taskId))
           .flatMap((previous) => previous.result.unresolvedQuestions)
           .slice(0, 15),
         allowedCapabilities,
