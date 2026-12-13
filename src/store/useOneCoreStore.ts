@@ -5236,15 +5236,20 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
     const activeSession = state.sessions.find((s) => s.id === state.activeSessionId);
     const activeSkills = state.skills.filter((sk) => sk.enabled);
     const enabledRoles = state.roles.filter((r) => state.enabledRoleIds.includes(r.id));
-    const systemText = [
-      enabledRoles.length > 0
-        ? [GENERAL_AGENT_SYSTEM_PROMPT, ...enabledRoles.map((r) => r.systemPrompt)].join('\n\n')
-        : [state.generalAgentConfig.systemPrompt, state.generalAgentConfig.instructions, state.generalAgentConfig.behaviorSchema].join('\n\n'),
-      state.directives.filter((d) => d.enabled).map((d) => `${d.title}\n${d.instruction}`).join('\n\n'),
-      activeProj ? `${activeProj.name}\n${activeProj.description}\n${state.projectWorkspace.plan?.content ?? ''}` : '',
-      state.memoryDocs.map((m) => m.content).join('\n\n'),
-      activeSkills.map((s) => s.contentMarkdown).join('\n\n'),
-    ].filter(Boolean).join('\n\n');
+    const systemText = buildAgentSystemContext({
+      baseSystemPrompt: GENERAL_AGENT_SYSTEM_PROMPT,
+      generalAgentConfig: state.generalAgentConfig,
+      enabledRoles,
+      directives: state.directives,
+      project: activeProj,
+      projectAgentInstructions: PROJECT_AGENT_INSTRUCTIONS,
+      projectWorkspace: state.projectWorkspace,
+      projectFiles: state.files,
+      memoryDocs: state.memoryDocs,
+      activeSkills,
+      useDirectGeneralChat: false,
+      useGeneralToolRuntime: Boolean(activeProj),
+    });
 
     const rawHistoryMsgs = (activeSession?.messages ?? [])
       .filter((m) => m.role === 'user' || m.role === 'assistant');
