@@ -956,14 +956,21 @@ export async function runTeamExecution(input: {
       const taskStarted = Date.now();
       const contract = resolveRoleContract(task.roleKey);
       const roleKnowledge = safeReadApproved(knowledgeRoot, contract.knowledgeDocId);
-      const delegatedScope = computeDelegatedPermissionScope({
+      const baseDelegatedScope = computeDelegatedPermissionScope({
         sessionAllowedTools: project.allowedTools,
         phaseReadOnly: contract.readOnly,
         workerContract: contract,
       });
-      const allowedCapabilities = delegatedScope.allowedCapabilities.filter((capability) =>
+      const authorityAllowedCapabilities = baseDelegatedScope.allowedCapabilities.filter((capability) =>
         isCapabilityAvailableAtAuthority(capability, authorityMode, input.rootDir),
       );
+      const delegatedScope = computeDelegatedPermissionScope({
+        sessionAllowedTools: project.allowedTools,
+        phaseReadOnly: contract.readOnly,
+        phaseAllowedCapabilities: authorityAllowedCapabilities,
+        workerContract: contract,
+      });
+      const allowedCapabilities = delegatedScope.allowedCapabilities;
       const delegationId = `del-${cycle}-${task.taskId}`;
 
       const childOpId = `team-worker-${task.taskId}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
