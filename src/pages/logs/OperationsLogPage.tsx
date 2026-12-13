@@ -1047,7 +1047,7 @@ export const OperationsLogPage: FC<{ initialView?: OperationsLogViewId }> = ({ i
                             </table>
                           </div>
                         ) : <div className="text-xs text-zinc-500">Локальные модели не зарегистрированы.</div>}
-                        <div className="text-[10px] text-zinc-500">Размер и квантование берутся из инвентаризации. Архитектура и число параметров не выводятся без проверенных метаданных.</div>
+                        <div className="text-[10px] text-zinc-500">Размер берётся из файла. Квантование может определяться по имени модели и не считается подтверждённым GGUF metadata. Архитектура и число параметров не выводятся без проверенных метаданных.</div>
                       </section>
                     </div>
 
