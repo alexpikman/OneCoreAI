@@ -199,7 +199,7 @@ export interface PageHeaderStyle {
 }
 export type OperationsLogViewId = 'all' | 'errors' | 'warnings' | 'execution' | 'trace' | 'permissions' | 'analytics';
 
-export type AgentMode = 'plan' | 'act';
+export type AgentMode = 'chat' | 'plan' | 'act';
 export type GpuBackend = 'auto' | 'cuda' | 'vulkan' | 'cpu';
 export type ServerStatus = 'ready' | 'generating' | 'loading' | 'stopped' | 'error';
 export type AgentActivity = 'idle' | 'thinking' | 'reading' | 'editing' | 'writing' | 'terminal';
