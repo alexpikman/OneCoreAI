@@ -197,7 +197,7 @@ export interface PageHeaderStyle {
   size: 'sm' | 'md' | 'lg';
   textTransform: 'uppercase' | 'capitalize' | 'none';
 }
-export type OperationsLogViewId = 'all' | 'errors' | 'warnings' | 'execution' | 'trace' | 'permissions';
+export type OperationsLogViewId = 'all' | 'errors' | 'warnings' | 'execution' | 'trace' | 'permissions' | 'analytics';
 
 export type AgentMode = 'plan' | 'act';
 export type GpuBackend = 'auto' | 'cuda' | 'vulkan' | 'cpu';
