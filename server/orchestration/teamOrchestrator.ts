@@ -2,7 +2,7 @@ import path from 'node:path';
 import { getProjectById, getProjectWorkspaceData } from '../projectsManager';
 import { listProjectFiles, readProjectFile, type RealProjectFileInfo } from '../projectAgent';
 import { isProjectToolAllowed } from '../permissionManager';
-import { readApprovedKnowledgeDocument, type KnowledgeDocument } from '../knowledgeManager';
+import { listKnowledgeDocuments, readApprovedKnowledgeDocument, type KnowledgeDocument } from '../knowledgeManager';
 import { GENERAL_AGENT_SYSTEM_PROMPT, INITIAL_GENERAL_AGENT_CONFIG } from '../../src/data/rolesAndRules';
 import { buildAgentSystemContext } from '../../src/utils/agentSystemContext';
 import { estimateTextTokens } from '../../src/utils/tokenEstimator';
@@ -16,7 +16,7 @@ import { getEffectiveRoleContracts, resolveRoleContract } from './roleContracts'
 import { runLifecycleHooks } from './hookRunner';
 import { buildProvisionedWorkerContext } from './contextBuilder';
 import { buildTaskContextPackage, buildWorkerContextSubset } from './taskContextPackage';
-import { getSkillRegistryEntry } from './skillRegistry';
+import { getSkillRegistryEntry, matchSkillsForTask } from './skillRegistry';
 import { resolveToolAccessInMode } from '../agentToolPolicyManager';
 import {
   computeDelegatedPermissionScope,
@@ -62,6 +62,74 @@ export function filterEnabledTeamTasks<T extends { roleKey: string }>(
 ): T[] {
   const enabled = new Set(enabledRoleKeys);
   return tasks.filter((task) => enabled.has(task.roleKey));
+}
+
+const ROLE_TRIGGER_STOPWORDS = new Set([
+  'task', 'workflow', 'stage', 'multi', 'specialist', 'assignment', 'role', 'user',
+  'general', 'context', 'preparation', 'procedure',
+]);
+
+function normalizeRoleTriggerToken(value: string): string {
+  const token = value.toLowerCase();
+  const aliases: Record<string, string> = {
+    implementation: 'implement', implementing: 'implement', implemented: 'implement',
+    analysis: 'analy', analyst: 'analy', analyze: 'analy', analyzing: 'analy',
+    verification: 'verif', verify: 'verif', verified: 'verif',
+    testing: 'test', tests: 'test', tester: 'test',
+    reviewer: 'review', reviewing: 'review', researcher: 'research', researching: 'research',
+    decomposition: 'decompos', decompose: 'decompos', architecture: 'architect', architectural: 'architect',
+    assessment: 'assess', assessing: 'assess', authoring: 'author',
+  };
+  return aliases[token] ?? token.replace(/(?:ation|tion|ing|ed|es|s)$/, '');
+}
+
+export function matchRoleDocumentTriggers(objective: string, triggers: readonly string[]): { score: number; matchedTriggers: string[] } {
+  const normalizedObjective = objective.toLowerCase().replace(/[^a-zа-я0-9]+/gi, ' ').trim();
+  const objectiveTokens = new Set(normalizedObjective.split(/\s+/).filter(Boolean).map(normalizeRoleTriggerToken));
+  const matchedTriggers: string[] = [];
+  let score = 0;
+  for (const trigger of triggers) {
+    const triggerPhrase = trigger.toLowerCase().replace(/[_-]+/g, ' ').replace(/[^a-zа-я0-9]+/gi, ' ').trim();
+    const meaningfulTokens = triggerPhrase.split(/\s+/).map(normalizeRoleTriggerToken)
+      .filter((token) => token.length > 2 && !ROLE_TRIGGER_STOPWORDS.has(token));
+    if (meaningfulTokens.length === 0) continue;
+    const matchedTokens = meaningfulTokens.filter((token) => objectiveTokens.has(token));
+    const exactPhrase = normalizedObjective.includes(triggerPhrase);
+    if (matchedTokens.length === 0 && !exactPhrase) continue;
+    matchedTriggers.push(trigger);
+    score += matchedTokens.length * 2 + (exactPhrase ? 4 : 0);
+    if (matchedTokens.length === meaningfulTokens.length && meaningfulTokens.length > 1) score += 2;
+  }
+  return { score, matchedTriggers };
+}
+
+export interface TeamRoleCandidate {
+  roleKey: string;
+  score: number;
+  matchedTriggers: string[];
+  matchedSkillIds: string[];
+  selectionReason: string;
+}
+
+export function selectTeamRoleCandidate(candidates: readonly TeamRoleCandidate[], proposedRoleKey?: string): TeamRoleCandidate | null {
+  if (candidates.length === 0) return null;
+  const ordered = [...candidates].sort((a, b) => b.score - a.score || a.roleKey.localeCompare(b.roleKey));
+  if (ordered[0].score <= 0) return ordered.find((candidate) => candidate.roleKey === proposedRoleKey) ?? null;
+  const best = ordered.filter((candidate) => candidate.score === ordered[0].score);
+  return best.find((candidate) => candidate.roleKey === proposedRoleKey) ?? best[0];
+}
+
+export function buildExplicitDependencyContext(executedTasks: TeamTaskExecutionRecord[], task: Pick<PlannedSubtask, 'taskId' | 'cycle' | 'dependsOn'>): {
+  findings: string[]; completedSteps: string[]; unresolvedQuestions: string[];
+} {
+  const dependencyIds = new Set(task.dependsOn ?? []);
+  const dependencies = executedTasks.filter((previous) => previous.cycle === task.cycle && dependencyIds.has(previous.taskId));
+  return {
+    findings: dependencies.filter((previous) => previous.result.status === 'completed' && previous.validationOk)
+      .flatMap((previous) => previous.result.findings.slice(0, 3).map((finding) => `[${previous.roleId}] ${finding.statement}`)).slice(0, 20),
+    completedSteps: dependencies.map((previous) => `${previous.taskId} (${previous.roleId}): ${previous.result.status}${previous.validationOk ? ', validated' : ', not validated'}`),
+    unresolvedQuestions: dependencies.flatMap((previous) => previous.result.unresolvedQuestions.map((question) => `[${previous.taskId} · ${previous.result.status}] ${question}`)).slice(0, 15),
+  };
 }
 
 export function registerNeedsMoreContextRetry(
@@ -129,6 +197,9 @@ export interface PlannedSubtask {
   acceptanceCriteria: string[];
   files: string[];
   dependsOn?: string[];
+  roleSelectionReason?: string;
+  matchedRoleTriggers?: string[];
+  matchedSkillIds?: string[];
 }
 
 interface DispatcherPlanResponse {
@@ -495,6 +566,13 @@ export async function runTeamExecution(input: {
     throw new Error('Все запрошенные специалисты отключены или отсутствуют в реестре.');
   }
   const allowedRoleKeys = requestedRoleKeys ?? enabledRoleKeys;
+  const roleTriggerDocuments = (() => {
+    try {
+      return listKnowledgeDocuments(knowledgeRoot).filter((document) => document.category === 'roles' && document.status === 'approved');
+    } catch {
+      return [];
+    }
+  })();
   const preferredRoleOrder = ['researcher', 'architect', 'qa'];
   const defaultRoles = [
     ...preferredRoleOrder.filter((roleKey) => allowedRoleKeys.includes(roleKey)),
@@ -655,13 +733,44 @@ export async function runTeamExecution(input: {
             plannedSubtasks = filterEnabledTeamTasks(
               parsed.tasks.flatMap((task, idx) => {
                 if (typeof task.objective !== 'string' || !task.objective.trim()) return [];
-                const roleKey = typeof task.role === 'string' && task.role.trim()
+                const proposedRoleKey = typeof task.role === 'string' && task.role.trim()
                   ? normalizeTeamRoleKey(task.role)
                   : defaultRoles[idx % defaultRoles.length];
-                if (!allowedRoleSet.has(roleKey)) return [];
+                if (!allowedRoleSet.has(proposedRoleKey)) return [];
+                const roleCandidates: TeamRoleCandidate[] = allowedRoleKeys.flatMap((candidateRoleKey) => {
+                  const candidateContract = resolveRoleContract(candidateRoleKey);
+                  const candidateDoc = roleTriggerDocuments.find((document) => document.id === candidateContract.knowledgeDocId);
+                  const candidateScope = computeDelegatedPermissionScope({ sessionAllowedTools: project.allowedTools, phaseReadOnly: candidateContract.readOnly, workerContract: candidateContract });
+                  const availableCapabilities = candidateScope.allowedCapabilities.filter((capability) =>
+                    resolveToolAccessInMode(capability, authorityMode, { rootDir: input.rootDir }).decision !== 'deny');
+                  if (availableCapabilities.length === 0) return [];
+                  const triggerMatch = matchRoleDocumentTriggers(task.objective!, candidateDoc?.triggers ?? []);
+                  const skillMatch = matchSkillsForTask({ objective: task.objective!, roleId: candidateRoleKey, allowedTools: project.allowedTools, maxSkills: 6, rootDir: input.rootDir });
+                  const roleSkillMatches = skillMatch.selected.filter((skill) => skill.entry.compatible_roles.includes(candidateRoleKey));
+                  const skillScore = Math.min(40, roleSkillMatches.reduce((total, skill) => total + Math.min(10, skill.score), 0));
+                  const score = triggerMatch.score * 10 + skillScore;
+                  if (score <= 0) return [];
+                  return [{ roleKey: candidateRoleKey, score, matchedTriggers: triggerMatch.matchedTriggers,
+                    matchedSkillIds: roleSkillMatches.map((skill) => skill.entry.skill_id),
+                    selectionReason: [
+                      ...(triggerMatch.matchedTriggers.length ? [`триггеры: ${triggerMatch.matchedTriggers.join(', ')}`] : []),
+                      ...(roleSkillMatches.length ? [`совместимые навыки: ${roleSkillMatches.map((skill) => skill.entry.skill_id).join(', ')}`] : []),
+                    ].join('; '),
+                  }];
+                });
+                const selectedRole = selectTeamRoleCandidate(roleCandidates, proposedRoleKey);
+                const fallbackRoleKey = roleCandidates.length === 0 && allowedRoleSet.has(proposedRoleKey) ? proposedRoleKey : undefined;
+                const roleKey = selectedRole?.roleKey ?? fallbackRoleKey;
+                if (!roleKey) {
+                  globalLimitations.add(`Подзадача ${task.taskId ?? idx + 1} пропущена: нет включённого специалиста с подходящими триггерами, навыками и разрешёнными полномочиями.`);
+                  return [];
+                }
                 return [{
                   taskId: typeof task.taskId === 'string' && task.taskId.trim() ? task.taskId.trim() : ['c', cycle, '-t', idx + 1].join(''),
                   roleKey,
+                  roleSelectionReason: selectedRole?.selectionReason || 'Сохранено назначение Dispatcher: нет однозначного совпадения триггеров/навыков.',
+                  matchedRoleTriggers: selectedRole?.matchedTriggers ?? [],
+                  matchedSkillIds: selectedRole?.matchedSkillIds ?? [],
                   objective: task.objective.trim(),
                   acceptanceCriteria: Array.isArray(task.acceptanceCriteria) && task.acceptanceCriteria.length > 0
                     ? task.acceptanceCriteria.filter((item): item is string => typeof item === 'string' && item.trim().length > 0).slice(0, 6)
@@ -812,7 +921,9 @@ export async function runTeamExecution(input: {
         phaseReadOnly: contract.readOnly,
         workerContract: contract,
       });
-      const allowedCapabilities = delegatedScope.allowedCapabilities;
+      const allowedCapabilities = delegatedScope.allowedCapabilities.filter((capability) =>
+        resolveToolAccessInMode(capability, authorityMode, { rootDir: input.rootDir }).decision !== 'deny',
+      );
       const delegationId = `del-${cycle}-${task.taskId}`;
 
       const childOpId = `team-worker-${task.taskId}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
@@ -903,17 +1014,7 @@ export async function runTeamExecution(input: {
         },
         files: taskFilesManifest,
         // Only explicit prerequisites may contribute context to this worker.
-        findings: executedTasks
-          .filter((previous) => previous.cycle === cycle && (task.dependsOn ?? []).includes(previous.taskId))
-          .flatMap((previous) => previous.result.findings.slice(0, 3).map((finding) => `[${previous.roleId}] ${finding.statement}`))
-          .slice(0, 20),
-        completedSteps: executedTasks
-          .filter((previous) => previous.cycle === cycle && (task.dependsOn ?? []).includes(previous.taskId))
-          .map((previous) => `${previous.taskId} (${previous.roleId}): ${previous.result.status}`),
-        unresolvedQuestions: executedTasks
-          .filter((previous) => previous.cycle === cycle && (task.dependsOn ?? []).includes(previous.taskId))
-          .flatMap((previous) => previous.result.unresolvedQuestions)
-          .slice(0, 15),
+        ...buildExplicitDependencyContext(executedTasks, task),
         allowedCapabilities,
         outputFormat: 'worker-result.v1.schema.json',
         status: 'ready',
@@ -980,7 +1081,7 @@ export async function runTeamExecution(input: {
           instructionId: roleKnowledge?.id ?? contract.knowledgeDocId,
           instructionVersion: roleKnowledge?.version ?? '1.0.0',
           handoffTarget: contract.knowledgeDocId,
-          handoffReason: task.objective.slice(0, 160),
+          handoffReason: task.roleSelectionReason ?? task.objective.slice(0, 160),
           inputSummary: `capabilities=[${allowedCapabilities.join(', ')}], files=${handoff.files.length}`,
         },
       });
@@ -1057,11 +1158,11 @@ export async function runTeamExecution(input: {
               supportedTasks: skill.supported_tasks,
               declaredTools: skill.declared_tools,
               requiredToolOperations: skill.required_tool_operations,
-              instructions: includeContent ? (skill.content_markdown ?? '').slice(0, Math.min(1200, Math.max(300, skillRef.tokens * 4))) : '',
+              instructions: includeContent ? (skill.content_markdown ?? '').slice(0, Math.min(1200, Math.max(0, skillRef.tokens * 4))) : '',
             }];
           });
           const workerPrompt = [
-            `Изолированное поручение ${handoff.taskId}. Выполняй только указанную задачу, не предполагай наличие истории родительского диалога.`,
+            `Изолированный Worker ${handoff.taskId}. Выполняй только указанную задачу, не предполагай наличие истории родительского диалога.`,
             `TaskContextPackage (JSON):\n${JSON.stringify(workerContextBuild.package)}`,
             `Активированные навыки (подобраны по триггерам, совместимости роли и доступным инструментам):\n${JSON.stringify(matchedSkillInstructions)}`,
             `Handoff (JSON):\n${JSON.stringify({
