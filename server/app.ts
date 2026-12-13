@@ -6193,6 +6193,16 @@ export function createApiApp(
         modelId: model,
         operationKind: 'model',
         stepKind: 'model-round',
+        effectiveConfig: {
+          executionPath: 'provider-chat',
+          temperature,
+          contextLimit: configuredCtx,
+          stream,
+          requestTimeoutMs: systemConfig.unlimited.providerRequestTimeoutMs ? null : systemConfig.providerRequestTimeoutMs,
+          streamIdleTimeoutMs: systemConfig.unlimited.providerStreamIdleTimeoutMs ? null : systemConfig.providerStreamIdleTimeoutMs,
+          fallbackEnabled: fallbackRoutes.length > 0,
+          fallbackAttempts: fallbackRoutes.length,
+        },
         inputSummary: `Сообщений: ${messages.length}; stream=${String(stream)}`,
       },
     });
