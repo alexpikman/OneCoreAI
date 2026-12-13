@@ -771,10 +771,12 @@ export async function runTeamExecution(input: {
             plannedSubtasks = filterEnabledTeamTasks(
               parsed.tasks.flatMap((task, idx) => {
                 if (typeof task.objective !== 'string' || !task.objective.trim()) return [];
-                const proposedRoleKey = typeof task.role === 'string' && task.role.trim()
+                const rawProposedRoleKey = typeof task.role === 'string' && task.role.trim()
                   ? normalizeTeamRoleKey(task.role)
                   : defaultRoles[idx % defaultRoles.length];
-                if (!allowedRoleSet.has(proposedRoleKey)) return [];
+                const proposedRoleKey = allowedRoleSet.has(rawProposedRoleKey)
+                  ? rawProposedRoleKey
+                  : defaultRoles[idx % defaultRoles.length];
                 const roleCandidates: TeamRoleCandidate[] = allowedRoleKeys.flatMap((candidateRoleKey) => {
                   const candidateContract = resolveRoleContract(candidateRoleKey);
                   const candidateDoc = roleTriggerDocuments.find((document) => document.id === candidateContract.knowledgeDocId);
