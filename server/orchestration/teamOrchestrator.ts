@@ -1000,6 +1000,10 @@ export async function runTeamExecution(input: {
         workerAllowedCapabilities: allowedCapabilities,
         workerReadOnly: delegatedScope.readOnly,
         focusFiles: taskFilesManifest.map((f) => f.path),
+        workerEvidence: provisionedContext.files.flatMap((file) => {
+          const excerpt = file.excerpts?.map((item) => item.content).join('\n');
+          return excerpt ? [{ source: 'project_fs', path: file.path, excerpt }] : [];
+        }),
         rootDir: input.rootDir,
       });
 
