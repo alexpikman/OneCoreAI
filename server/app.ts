@@ -5865,6 +5865,7 @@ export function createApiApp(
 
   app.post('/api/providers/chat', async (req, res) => {
     let providerId = typeof req.body?.providerId === 'string' ? req.body.providerId : '';
+    const requestedProviderId = providerId;
     const credentialScope = req.body?.credentialScope === 'subagent' ? 'subagent' : 'primary';
     const roleId = typeof req.body?.roleId === 'string' ? req.body.roleId : undefined;
     const chatProjectId =
@@ -6372,7 +6373,7 @@ export function createApiApp(
 
       if (stream) {
         res.status(200).set({ 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-cache, no-transform', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' });
-        if (activeModel !== model) {
+        if ((providerId !== requestedProviderId || activeModel !== model)) {
           res.write(`data: ${JSON.stringify({ oneCore: { requestedModel: model, usedModel: activeModel, reason: fallbackReason } })}\n\n`);
         }
         const reader = response.body?.getReader();
@@ -6465,7 +6466,7 @@ export function createApiApp(
           durationMs,
           status: streamStatus === 'cancelled' ? 'cancelled' : 'success',
         });
-        recordModelRequest({ success: !controller.signal.aborted, latencyMs: durationMs, fallback: activeModel !== model, promptTokens, completionTokens });
+        recordModelRequest({ success: !controller.signal.aborted, latencyMs: durationMs, fallback: (providerId !== requestedProviderId || activeModel !== model), promptTokens, completionTokens });
         finishAgentEvent(providerChatEventId, {
           status: streamStatus === 'cancelled' ? 'cancelled' : 'completed',
           level: streamStatus === 'cancelled' ? 'warning' : 'info',
@@ -6520,7 +6521,7 @@ export function createApiApp(
       recordModelRequest({
         success: true,
         latencyMs: durationMs,
-        fallback: activeModel !== model,
+        fallback: (providerId !== requestedProviderId || activeModel !== model),
         promptTokens: promptTok,
         completionTokens: completionTok,
       });
@@ -6548,7 +6549,7 @@ export function createApiApp(
         content: json.choices?.[0]?.message?.content ?? '',
         model: json.model ?? activeModel,
         requestedModel: model,
-        ...(activeModel !== model ? { fallback: { requestedModel: model, usedModel: json.model ?? activeModel, reason: fallbackReason } } : {}),
+        ...((providerId !== requestedProviderId || activeModel !== model) ? { fallback: { requestedModel: model, usedModel: json.model ?? activeModel, reason: fallbackReason } } : {}),
         promptTokens: promptTok,
         completionTokens: completionTok,
         totalTokens: totalTok,
