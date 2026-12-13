@@ -2983,10 +2983,12 @@ test('general agent executes real read-only project tools and returns their resu
     ));
     assert.ok(providerRequests[0].tools?.some((tool) => tool.function.name === 'list_knowledge_documents'));
     assert.ok(providerRequests[0].tools?.some((tool) => tool.function.name === 'read_knowledge_document'));
-    const systemMessage = providerRequests[0].messages.find((message) => message.role === 'system' && typeof message.content === 'string');
-    assert.ok(systemMessage?.content?.includes('complex_project_task'));
-    assert.ok(systemMessage?.content?.includes('ui_audit'));
-    assert.equal(systemMessage?.content?.includes('run_approved_team_execution'), false);
+    assert.ok(providerRequests[0].messages.some((message) =>
+      message.role === 'system' && typeof message.content === 'string' && message.content.includes('complex_project_task') && message.content.includes('ui_audit'),
+    ));
+    assert.equal(providerRequests[0].messages.some((message) =>
+      message.role === 'system' && typeof message.content === 'string' && message.content.includes('run_approved_team_execution'),
+    ), false);
     assert.equal(providerRequests[0].tools?.some((tool) => tool.function.name === 'run_approved_team_execution'), false);
     const toolResult = providerRequests[1].messages.find((message) => message.role === 'tool');
     assert.ok(toolResult);
