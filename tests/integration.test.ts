@@ -5740,7 +5740,13 @@ test('global configuration sync migrates newly required navigation items and per
     fs.writeFileSync(currentPath, JSON.stringify(staleDocument, null, 2), 'utf-8');
 
     fs.mkdirSync(tempStructureConfigDir, { recursive: true });
-    fs.writeFileSync(navigationPath, JSON.stringify(sharedCreateDefaultNavigationLayout(), null, 2), 'utf-8');
+    const portableLayout = sharedCreateDefaultNavigationLayout();
+    const portableAgents = portableLayout.groups.find((group) => group.id === 'ai-agents');
+    assert.ok(portableAgents);
+    const portableHiddenItem = portableAgents.items.find((item) => item.id === 'agent-tool-access');
+    assert.ok(portableHiddenItem);
+    portableHiddenItem.visible = false;
+    fs.writeFileSync(navigationPath, JSON.stringify(portableLayout, null, 2), 'utf-8');
     fs.rmSync(dashboardPath, { force: true });
     fs.rmSync(metaPath, { force: true });
 
