@@ -5970,8 +5970,8 @@ export function createApiApp(
       preferredProviderId: providerId,
       preferredModel: model,
       allowFallback: true,
-    });
-    const fallbackRoutes = [...(routeResolution.selected ? [routeResolution.selected] : []), ...routeResolution.fallbacks]
+    }).catch(() => null);
+    const fallbackRoutes = [...(routeResolution?.selected ? [routeResolution.selected] : []), ...(routeResolution?.fallbacks ?? [])]
       .filter((candidate, index, candidates) => candidate.providerId !== providerId && candidates.findIndex((item) => item.providerId === candidate.providerId) === index);
     let fallbackRouteIndex = 0;
     const buildProviderHeaders = (key: string) => {
