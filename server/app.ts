@@ -1877,9 +1877,9 @@ export function createApiApp(
       return;
     }
 
-    const controller = new AbortController();
+    let controller = new AbortController();
     const operationSignal = res.locals.operationSignal as AbortSignal | undefined;
-    const requestSignal = operationSignal ? AbortSignal.any([controller.signal, operationSignal]) : controller.signal;
+    let requestSignal = operationSignal ? AbortSignal.any([controller.signal, operationSignal]) : controller.signal;
     let respondedWaiting = false;
     res.on('close', () => {
       if (!res.writableEnded && !respondedWaiting) {
@@ -6120,9 +6120,15 @@ export function createApiApp(
             signal: requestSignal,
           });
         } catch (error) {
-          const networkFailure = error instanceof TypeError || /fetch failed|ECONNRESET|ECONNREFUSED|ETIMEDOUT|EHOSTUNREACH|socket hang up|network/i.test(error instanceof Error ? error.message : String(error));
+          const requestTimedOut = requestSignal.aborted && !operationSignal?.aborted && controller.signal.aborted;
+          const networkFailure = requestTimedOut || error instanceof TypeError || /fetch failed|ECONNRESET|ECONNREFUSED|ETIMEDOUT|EHOSTUNREACH|socket hang up|network/i.test(error instanceof Error ? error.message : String(error));
           const nextRoute = fallbackRoutes[fallbackRouteIndex++];
-          if (networkFailure && nextRoute && !requestSignal.aborted) {
+          if (networkFailure && nextRoute && (!requestSignal.aborted || requestTimedOut)) {
+            if (requestTimedOut) {
+              clearRequestTimeout();
+              controller = new AbortController();
+              requestSignal = operationSignal ? AbortSignal.any([controller.signal, operationSignal]) : controller.signal;
+            }
             const previousProviderId = activeProviderId;
             providerId = nextRoute.providerId;
             activeProviderId = nextRoute.providerId;
