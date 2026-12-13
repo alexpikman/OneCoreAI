@@ -133,11 +133,11 @@ export function selectTeamRoleCandidate(candidates: readonly TeamRoleCandidate[]
   return best.find((candidate) => candidate.roleKey === proposedRoleKey) ?? best[0];
 }
 
-export function buildExplicitDependencyContext(executedTasks: TeamTaskExecutionRecord[], task: Pick<PlannedSubtask, 'taskId' | 'cycle' | 'dependsOn'>): {
+export function buildExplicitDependencyContext(executedTasks: TeamTaskExecutionRecord[], task: Pick<PlannedSubtask, 'taskId' | 'dependsOn'>, cycle: number): {
   findings: string[]; completedSteps: string[]; unresolvedQuestions: string[];
 } {
   const dependencyIds = new Set(task.dependsOn ?? []);
-  const dependencies = executedTasks.filter((previous) => previous.cycle === task.cycle && dependencyIds.has(previous.taskId));
+  const dependencies = executedTasks.filter((previous) => previous.cycle === cycle && dependencyIds.has(previous.taskId));
   return {
     findings: dependencies.filter((previous) => previous.result.status === 'completed' && previous.validationOk)
       .flatMap((previous) => previous.result.findings.slice(0, 3).map((finding) => `[${previous.roleId}] ${finding.statement}`)).slice(0, 20),
@@ -1047,7 +1047,7 @@ export async function runTeamExecution(input: {
         },
         files: taskFilesManifest,
         // Only explicit prerequisites may contribute context to this worker.
-        ...buildExplicitDependencyContext(executedTasks, task),
+        ...buildExplicitDependencyContext(executedTasks, task, cycle),
         allowedCapabilities,
         outputFormat: 'worker-result.v1.schema.json',
         status: 'ready',
