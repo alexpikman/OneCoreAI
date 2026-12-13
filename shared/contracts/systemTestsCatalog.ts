@@ -1098,6 +1098,51 @@ export const SYSTEM_TEST_DESCRIPTIONS: Record<string, SystemTestDescriptor> = {
     descriptionRu: 'Проверяет запись матрицы LITE/STANDARD/PROFI и прав ролей (SYS) в config/agent-tool-policy.json, изоляцию от localStorage/ONECORE_HOME и сохранение runtime-блокировок при отключённом модуле.',
     category: 'modules-config',
   },
+  'Chat mode routes only to conversation or browser, while Plan and Act retain project routing': {
+    titleRu: 'Chat ограничен разговором и браузером, Plan и Act сохраняют проектную маршрутизацию',
+    descriptionRu: 'Проверяет, что Chat не запускает проектные действия, а Plan и Act используют соответствующие маршруты выполнения.',
+    category: 'agent-streaming',
+  },
+  'Plan mode cannot expose or execute subagent and team delegation tools': {
+    titleRu: 'Plan не раскрывает и не запускает инструменты делегирования',
+    descriptionRu: 'Проверяет серверную read-only границу режима Plan для субагентов, командного выполнения и инструментов изменения.',
+    category: 'playbook-occ',
+  },
+  'Role document triggers resolve overlapping specialist assignments deterministically': {
+    titleRu: 'Триггеры ролевых документов разрешают пересечения специалистов',
+    descriptionRu: 'Проверяет специфичность совпадений, разрешение равных оценок и детерминированный выбор специалиста при пересекающихся триггерах.',
+    category: 'playbook-occ',
+  },
+  'Worker context cannot regain capabilities omitted from the parent package': {
+    titleRu: 'Worker не получает capabilities, отсутствующие в пакете родителя',
+    descriptionRu: 'Проверяет строгое пересечение разрешений Worker с capabilities, явно разрешёнными в родительском TaskContextPackage.',
+    category: 'playbook-occ',
+  },
+  'Team specialist capabilities obey authority-tier tool policy': {
+    titleRu: 'Полномочия специалиста учитывают политику инструментов',
+    descriptionRu: 'Проверяет, что доступность capability определяется фактическим инструментом и уровнем полномочий LITE, STANDARD или PROFI.',
+    category: 'core-security',
+  },
+  'Dependent Workers receive only explicit validated dependency findings': {
+    titleRu: 'Зависимый Worker получает только проверенные результаты своих зависимостей',
+    descriptionRu: 'Проверяет передачу только прямых зависимостей текущего цикла и исключение findings из неуспешных или неподтверждённых задач.',
+    category: 'playbook-occ',
+  },
+  'Team workers receive isolated task packages without the shared parent starter context': {
+    titleRu: 'Worker получает изолированный пакет задачи без стартового контекста родителя',
+    descriptionRu: 'Проверяет отсутствие общей истории родителя в prompt Worker и передачу только его TaskContextPackage.',
+    category: 'playbook-occ',
+  },
+  'Team workers execute in Act with tool access restricted to delegated capabilities': {
+    titleRu: 'Worker выполняется в Act только с делегированными capabilities',
+    descriptionRu: 'Проверяет режим Act и серверное ограничение инструментов фактическим набором capabilities Worker.',
+    category: 'playbook-occ',
+  },
+  'Dispatcher dependency graph orders prerequisites and safely falls back on cycles': {
+    titleRu: 'Dispatcher упорядочивает зависимости и безопасно обрабатывает циклы',
+    descriptionRu: 'Проверяет топологический порядок подзадач и последовательный fallback при некорректном графе зависимостей.',
+    category: 'playbook-occ',
+  },
 };
 
 export function inferSystemTestCategory(rawName: string): SystemTestCategoryId {
