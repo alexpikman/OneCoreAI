@@ -4407,6 +4407,36 @@ test('Role document triggers resolve overlapping specialist assignments determin
   assert.equal(selectTeamRoleCandidate(tied)?.roleKey, 'coder');
 });
 
+test('Worker context resolves role-compatible skills directly from Skill Registry', () => {
+  const parent = buildTaskContextPackage({
+    executionAttemptId: 'test-worker-skill-context',
+    taskId: 'root',
+    objective: 'Prepare isolated worker context',
+    projectId: 'test-project',
+    rootLabel: 'Test project',
+    allowedTools: ['read_file', 'write_file'],
+    mode: 'mode.act',
+    roleRef: 'role.manager',
+    allowedCapabilities: ['read_file', 'write_file_proposal'],
+    tokenLimit: 3000,
+    rootDir: process.cwd(),
+  }).package;
+
+  assert.equal(parent.skill_refs.some((skill) => skill.skill_id === 'skill.coding'), false);
+
+  const worker = buildWorkerContextSubset({
+    parentPackage: parent,
+    workerTaskId: 'coder-worker',
+    workerRoleRef: 'role.coder',
+    workerObjective: 'Implement a bounded code change',
+    workerAllowedCapabilities: ['read_file', 'write_file_proposal'],
+    workerMode: 'mode.act',
+    rootDir: process.cwd(),
+  });
+
+  assert.ok(worker.package.skill_refs.some((skill) => skill.skill_id === 'skill.coding'));
+});
+
 test('Worker context cannot regain capabilities omitted from the parent package', () => {
   const parent = buildTaskContextPackage({
     executionAttemptId: 'test-team-context',
