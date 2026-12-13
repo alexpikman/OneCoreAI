@@ -2676,6 +2676,32 @@ export function createApiApp(
       averageDurationMs: average(group.map((event) => event.durationMs).filter((value): value is number => typeof value === 'number' && Number.isFinite(value) && value >= 0)),
     }));
     const gatewayEntries = listGatewayAuditEntries(500);
+    const gatewayModelGroups = new Map<string, typeof gatewayEntries>();
+    for (const entry of gatewayEntries) {
+      if (!entry.resolvedProviderId || !entry.resolvedModel) continue;
+      const key = `${entry.resolvedProviderId}:${entry.resolvedModel}`;
+      const group = gatewayModelGroups.get(key) ?? [];
+      group.push(entry);
+      gatewayModelGroups.set(key, group);
+    }
+    const gatewayModels = [...gatewayModelGroups.values()].map((group) => {
+      const first = group[0];
+      const completed = group.filter((entry) => entry.statusCode >= 200 && entry.statusCode < 400).length;
+      const durations = group.map((entry) => entry.durationMs).filter((value) => Number.isFinite(value) && value >= 0);
+      const promptTokens = group.map((entry) => entry.promptTokens).filter((value): value is number => typeof value === 'number' && Number.isFinite(value));
+      const completionTokens = group.map((entry) => entry.completionTokens).filter((value): value is number => typeof value === 'number' && Number.isFinite(value));
+      return {
+        providerId: first.resolvedProviderId ?? 'unknown',
+        modelId: first.resolvedModel ?? 'unknown',
+        requests: group.length,
+        completed,
+        failed: group.length - completed,
+        successRate: Math.round((completed / group.length) * 100),
+        averageLatencyMs: average(durations),
+        promptTokens: promptTokens.length > 0 ? promptTokens.reduce((sum, value) => sum + value, 0) : null,
+        completionTokens: completionTokens.length > 0 ? completionTokens.reduce((sum, value) => sum + value, 0) : null,
+      };
+    });
     const analyticsSystemConfig = readCurrentSystemConfig();
     let hardware: {
       cpu: { model: string; cores: number };
@@ -2731,6 +2757,7 @@ export function createApiApp(
         requests: gatewayEntries.length,
         completed: gatewayEntries.filter((entry) => entry.statusCode >= 200 && entry.statusCode < 400).length,
         failed: gatewayEntries.filter((entry) => entry.statusCode >= 400).length,
+        models: gatewayModels,
       },
       retention: {
         agentJournal: { maxRecords: analyticsSystemConfig.unlimited.maxJournalEvents ? null : analyticsSystemConfig.maxJournalEvents, persisted: true },
