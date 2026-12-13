@@ -385,7 +385,13 @@ async function resolveModelRouteCore(request: ModelRouteRequest = {}): Promise<{
 
   const fallbackOrder = Array.isArray(manifest?.settings.providerFallbackOrder)
     ? manifest.settings.providerFallbackOrder.filter((id): id is string => typeof id === 'string')
-    : [];
+    : [...new Set([
+        ...(manifest?.settings.freeProviders ?? []).map((provider) => provider.id),
+        ...(manifest?.settings.subagentConfig?.providers ?? []).map((provider) => provider.id),
+        ...Object.values(manifest?.settings.subagentConfig?.providerProfilesByRole ?? {}).flatMap((profile) =>
+          (profile.providers ?? []).map((provider) => provider.id),
+        ),
+      ])];
   const fallbackPriority = new Map(fallbackOrder.map((id, index) => [id, index]));
   const primaryProviderId = request.preferredProviderId || activeProviderId;
   const eligibleCandidates = candidates.filter((c) => c.eligible).sort((a, b) => {
