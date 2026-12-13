@@ -255,6 +255,12 @@ export const NAV_GROUPS: NavigationGroup[] = [
         icon: 'shield',
         tab: 'agent-tool-access',
       },
+      {
+        id: 'starter-context',
+        label: 'Стартовый контекст',
+        icon: 'layers',
+        tab: 'starter-context',
+      },
     ],
   },
   {
