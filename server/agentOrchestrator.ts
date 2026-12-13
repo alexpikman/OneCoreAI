@@ -2404,6 +2404,7 @@ async function executeTool(options: {
         verifiedFiles: result.verifiedFiles.slice(0, 80),
         unresolvedQuestions: result.unresolvedQuestions.slice(0, 20),
         limitations: result.limitations.slice(0, 20),
+        contextIsolation: result.contextIsolation,
         finalReport: result.finalReport.slice(0, 12000),
       }),
       readFiles: result.verifiedFiles,
