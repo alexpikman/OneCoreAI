@@ -28,6 +28,7 @@ export type AppTab =
   | 'debug-flow'
   | 'one-core-construct'
   | 'agent-tool-access'
+  | 'starter-context'
   | 'modules'
   | 'custom-page';
 
