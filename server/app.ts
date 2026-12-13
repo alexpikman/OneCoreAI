@@ -6159,6 +6159,7 @@ export function createApiApp(
         knowledgeRoot: path.join(rootDir, 'docs', 'knowledge'),
         mode,
         authorityMode,
+        coordinatorMode: mode === 'act',
         customSubagents,
         providerId: typeof provider.providerId === 'string' ? provider.providerId : undefined,
         credentialScope: provider.credentialScope === 'subagent' ? 'subagent' : 'primary',
