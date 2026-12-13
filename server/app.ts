@@ -4772,6 +4772,11 @@ export function createApiApp(
           projectId: req.params.id,
           prompt,
           mode,
+          operationId: String(res.locals.operationId ?? '') || undefined,
+          parentOperationId: String(res.locals.parentOperationId ?? '') || undefined,
+          correlationId: String(res.locals.correlationId ?? '') || undefined,
+          sessionId: typeof res.locals.sessionId === 'string' ? res.locals.sessionId : undefined,
+          messageId: typeof res.locals.messageId === 'string' ? res.locals.messageId : undefined,
           provider: providerConnection && provider
             ? {
                 providerId: provider.providerId,
