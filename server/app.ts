@@ -6975,7 +6975,7 @@ export function createApiApp(
         category: timedOut ? 'TIMEOUT' : undefined,
         component: 'Model Provider',
         agentName: chatAgentName,
-        model,
+        model: activeModelForTrace,
         provider: providerId,
         operationId: String(res.locals.operationId ?? '') || null,
         parentOperationId: String(res.locals.parentOperationId ?? '') || null,
@@ -6994,7 +6994,7 @@ export function createApiApp(
         summary: diagnostic ? diagnostic.userMessage : errorMessage.slice(0, 240),
         durationMs,
         ...(diagnostic ? { diagnostic } : {}),
-        details: { ...(diagnostic ? { errorId: diagnostic.errorId } : {}), providerId, model, durationMs, role: chatAgentName },
+        details: { ...(diagnostic ? { errorId: diagnostic.errorId } : {}), providerId, model: activeModelForTrace, durationMs, role: chatAgentName },
         trace: {
           providerId,
           modelId: activeModelForTrace,
@@ -7043,10 +7043,10 @@ export function createApiApp(
         });
         emitChatTrace(
           requestSignal.aborted ? 'execution_cancelled' : 'execution_failed',
-          `Provider chat stream interrupted (${model}): ${errorMessage}`,
+          `Provider chat stream interrupted (${activeModelForTrace}): ${errorMessage}`,
           requestSignal.aborted ? 'cancelled' : 'failed',
           requestSignal.aborted ? 'cancellation' : 'stream_error',
-          [`provider:${providerId}`, `model:${model}`],
+          [`provider:${providerId}`, `model:${activeModelForTrace}`],
         );
         if (!res.destroyed && !res.writableEnded) res.end();
         return;
