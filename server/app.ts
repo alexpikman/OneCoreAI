@@ -5924,14 +5924,32 @@ export function createApiApp(
       return;
     }
 
-    const cleanBase = rawBaseUrl.replace(/\/+$/, '');
-    const headers: Record<string, string> = {
-      'Content-Type': 'application/json',
-      Accept: stream ? 'text/event-stream' : 'application/json',
-      'HTTP-Referer': 'https://github.com/alexpikman/OneCoreAI',
-      'X-Title': 'ONE CORE AI',
+    let activeBaseUrl = rawBaseUrl.replace(/\/+$/, '');
+    let activeProviderId = providerId;
+    let activeApiKey = apiKey;
+    const routeScope = credentialScope === 'subagent' ? (roleId ? 'role_profile' : 'subagent') : 'primary';
+    const routeResolution = await resolveModelRouteWithSecrets({
+      taskType: 'chat',
+      credentialScope: routeScope,
+      roleId,
+      preferredProviderId: providerId,
+      preferredModel: model,
+      allowFallback: true,
+    });
+    const fallbackRoutes = [...(routeResolution.selected ? [routeResolution.selected] : []), ...routeResolution.fallbacks]
+      .filter((candidate, index, candidates) => candidate.providerId !== providerId && candidates.findIndex((item) => item.providerId === candidate.providerId) === index);
+    let fallbackRouteIndex = 0;
+    const buildProviderHeaders = (key: string) => {
+      const result: Record<string, string> = {
+        'Content-Type': 'application/json',
+        Accept: stream ? 'text/event-stream' : 'application/json',
+        'HTTP-Referer': 'https://github.com/alexpikman/OneCoreAI',
+        'X-Title': 'ONE CORE AI',
+      };
+      if (key) result.Authorization = `Bearer ${key}`;
+      return result;
     };
-    if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
+    let activeHeaders = buildProviderHeaders(activeApiKey);
 
     const controller = new AbortController();
     const operationSignal = res.locals.operationSignal as AbortSignal | undefined;
@@ -6058,13 +6076,13 @@ export function createApiApp(
       const attemptedModels = new Set([model]);
       while (true) {
         armTimeout('Провайдер не ответил за установленное время', systemConfig.providerRequestTimeoutMs, systemConfig.unlimited.providerRequestTimeoutMs);
-        response = await fetch(`${cleanBase}/chat/completions`, {
+        response = await fetch(`${activeBaseUrl}/chat/completions`, {
           method: 'POST',
-          headers,
+          headers: activeHeaders,
           body: JSON.stringify({ model: activeModel, messages, temperature, stream }),
           signal: requestSignal,
         });
-        if (response.ok || response.status !== 429) break;
+        if (response.ok || (response.status !== 429 && response.status < 500)) break;
 
         armTimeout('Провайдер не завершил тело ошибки за установленное время', systemConfig.providerRequestTimeoutMs, systemConfig.unlimited.providerRequestTimeoutMs);
         responseErrorText = await response.text();
@@ -6076,7 +6094,7 @@ export function createApiApp(
             ? settingsManifest?.settings.subagentConfig?.providerProfilesByRole?.[roleId]?.providers ?? []
             : settingsManifest?.settings.subagentConfig?.providers ?? []
           : settingsManifest?.settings.freeProviders ?? [];
-        const providerProfile = providerProfiles.find((item) => item.id === providerId);
+        const providerProfile = providerProfiles.find((item) => item.id === activeProviderId);
         let parsedRateLimit: {
           error?: string | { message?: string; metadata?: { provider_code?: string; limit_source?: string; error_type?: string } };
           message?: string;
@@ -6097,16 +6115,53 @@ export function createApiApp(
         const isProviderSpecificLimit = response.headers.get('x-openrouter-error-origin') === 'provider' ||
           rateLimitMetadata?.limit_source === 'upstream_provider_shared_pool' ||
           Boolean(rateLimitMetadata?.provider_code);
-        if (isOpenRouterFree && (isSharedFreeQuota || !isProviderSpecificLimit)) break;
-
+        const skipSameProviderFallback = isOpenRouterFree && (isSharedFreeQuota || !isProviderSpecificLimit);
         const configuredModels = Array.isArray(providerProfile?.availableModels)
           ? providerProfile.availableModels.filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
           : [];
-        const nextModel = configuredModels.find((candidate) =>
+        const nextModel = skipSameProviderFallback ? undefined : configuredModels.find((candidate) =>
           !attemptedModels.has(candidate) &&
           (!isOpenRouterFree || candidate.endsWith(':free')),
         );
-        if (!nextModel || (!systemConfig.unlimited.modelFallbackAttempts && attemptedModels.size >= systemConfig.modelFallbackAttempts)) break;
+        if (!nextModel || (!systemConfig.unlimited.modelFallbackAttempts && attemptedModels.size >= systemConfig.modelFallbackAttempts)) {
+          const nextRoute = fallbackRoutes[fallbackRouteIndex++];
+          if (!nextRoute) break;
+          activeProviderId = nextRoute.providerId;
+          activeBaseUrl = nextRoute.baseUrl;
+          activeApiKey = nextRoute.apiKey;
+          activeModel = nextRoute.model;
+          activeHeaders = buildProviderHeaders(activeApiKey);
+          attemptedModels.add(activeModel);
+          fallbackReason = `Провайдер ${providerId} вернул HTTP ${response.status}; переключение на ${activeProviderId}.`;
+          recordAgentEvent({
+            category: 'model',
+            level: 'warning',
+            status: 'info',
+            title: `Переключение на резервного провайдера: ${activeProviderId}`,
+            summary: fallbackReason,
+            source: 'provider-chat',
+            projectId: chatProjectId || undefined,
+            operationId: providerChatOpId,
+            parentOperationId: providerHttpOpId,
+            correlationId: providerCorrelationId,
+            sessionId: providerSessionId,
+            messageId: providerMessageId,
+            trace: {
+              stageId: `provider-route-fallback-${fallbackRouteIndex}`,
+              stageLabel: 'Переключение резервного провайдера',
+              actorType: 'model',
+              actorId: activeModel,
+              providerId: activeProviderId,
+              modelId: activeModel,
+              operationKind: 'model',
+              stepKind: 'retry',
+              retryCount: fallbackRouteIndex,
+              inputSummary: `Предыдущий провайдер: ${providerId}`,
+              outputSummary: `Выбран провайдер: ${activeProviderId}`,
+            },
+          });
+          continue;
+        }
 
         attemptedModels.add(nextModel);
         fallbackReason = 'Провайдер вернул HTTP 429: лимит запросов выбранной модели исчерпан.';
