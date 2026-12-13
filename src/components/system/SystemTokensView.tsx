@@ -379,6 +379,11 @@ export const SystemTokensView: React.FC = () => {
                             </span>
                           )}
                         </div>
+                        {entry.unit && (
+                          <div className="text-[10px] text-zinc-500 dark:text-zinc-400">
+                            {entry.unit === 'model-request' ? 'Отдельный запрос модели' : 'Полная задача агента'}
+                          </div>
+                        )}
                         <div className="truncate max-w-[240px] font-mono text-[10.5px] text-zinc-500">
                           {entry.model}
                         </div>
