@@ -649,10 +649,6 @@ export async function runTeamExecution(input: {
           });
         }
       } catch (err) {
-        if (input.signal?.aborted) {
-          cancelled = true;
-          break;
-        }
         const dispatcherDurationMs = Math.max(0, Date.now() - dispatcherStartedAt);
         const diagnostic = createDiagnosticError(err, {
           category: 'DISPATCHER_ERROR', component: 'Dispatcher', agentName: 'Dispatcher',
@@ -661,7 +657,7 @@ export async function runTeamExecution(input: {
         });
         recordAgentEvent({
           category: 'model',
-          level: 'error',
+          level: input.signal?.aborted ? 'warning' : 'error',
           status: input.signal?.aborted ? 'cancelled' : 'failed',
           title: 'Запрос модели Dispatcher',
           summary: diagnostic.userMessage,
@@ -683,6 +679,10 @@ export async function runTeamExecution(input: {
             outputSummary: diagnostic.technicalMessage.slice(0, 180),
           },
         });
+        if (input.signal?.aborted) {
+          cancelled = true;
+          break;
+        }
         recordAgentEvent({
           category: 'agent', level: 'warning', status: 'failed', title: 'Ошибка планирования Dispatcher',
           summary: diagnostic.userMessage, source: 'team-orchestrator', operationId: rootOpId,
