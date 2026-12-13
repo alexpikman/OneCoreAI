@@ -6164,6 +6164,8 @@ test('Stage 2: Dispatcher task files and excerpts reach the Worker handoff', asy
 
     const runRes = await jsonReqApproved<{
       ok: boolean;
+      status?: string;
+      limitations?: string[];
       tasks: Array<{
         handoff: { files: Array<{ path: string; excerpts?: Array<{ content: string }> }> };
         result: { filesInspected: string[] };
