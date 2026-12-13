@@ -6558,6 +6558,7 @@ test('General Agent GOD mode opens normalized ./ files, creates & delegates to c
       name: 'GOD Mode Integration Test',
       folderSource: 'local',
       folderPath: projectDir,
+      allowedTools: ['read_file', 'list_files', 'run_command'],
     }),
   });
   assert.equal(projectResponse.status, 201);
@@ -10849,11 +10850,11 @@ test('Playbook Engine creates immutable Execution Snapshot and runs Dynamic Runt
           name: 'Динамический анализ',
           activity_type: 'analysis',
           required_competencies: ['analysis'],
-          role: 'role.architect',
+          role: 'role.analyst',
           mode: 'mode.read',
           skills: ['skill.reasoning'],
           selection: 'system_choice',
-          allowed_specializations: ['specialist.architecture', 'specialist.qa'],
+          allowed_specializations: ['specialist.analysis', 'specialist.qa'],
           read_only: true,
           required_tools: ['read_file', 'search_code'],
           required_capabilities: ['read_file', 'search_code'],
@@ -10876,7 +10877,7 @@ test('Playbook Engine creates immutable Execution Snapshot and runs Dynamic Runt
     assert.ok(sysRun.snapshot.snapshotId);
     assert.ok(sysRun.snapshot.candidatesByPhase.analyze_dynamic.length >= 2);
     assert.equal(sysRun.runtimeResolutions[0]?.strategy, 'system_scoring');
-    assert.equal(sysRun.runtimeResolutions[0]?.selectedRoleId, 'architect');
+    assert.equal(sysRun.runtimeResolutions[0]?.selectedRoleId, 'analyst');
 
     // 2. agent_choice rejects privilege escalation (developer on read_only=true) in strictAgentChoice and falls back otherwise
     const agentChoicePb: PlaybookDefinition = {
