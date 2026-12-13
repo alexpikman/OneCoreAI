@@ -41,6 +41,20 @@ const MAX_CYCLES = 4;
 const MAX_TASKS_PER_CYCLE = 8;
 const MAX_NEEDS_MORE_CONTEXT_RETRIES = 2;
 
+const CAPABILITY_POLICY_TOOL_IDS: Record<string, string> = {
+  list_files: 'list_project_files',
+  read_file: 'read_project_file',
+  search_code: 'search_project_code',
+  read_knowledge: 'read_knowledge_document',
+  write_file_proposal: 'write_project_file',
+  run_command_proposal: 'run_project_command',
+};
+
+function isCapabilityAvailableAtAuthority(capability: string, authorityMode: GeneralAgentAuthorityMode, rootDir: string): boolean {
+  const policyToolId = CAPABILITY_POLICY_TOOL_IDS[capability] ?? capability;
+  return resolveToolAccessInMode(policyToolId, authorityMode, { rootDir }).decision !== 'deny';
+}
+
 export function getEnabledTeamSpecialistRoleKeys(
   teamRoleSettings?: Record<string, { enabled?: boolean }>,
 ): string[] {
@@ -761,7 +775,7 @@ export async function runTeamExecution(input: {
                   const candidateDoc = roleTriggerDocuments.find((document) => document.id === candidateContract.knowledgeDocId);
                   const candidateScope = computeDelegatedPermissionScope({ sessionAllowedTools: project.allowedTools, phaseReadOnly: candidateContract.readOnly, workerContract: candidateContract });
                   const availableCapabilities = candidateScope.allowedCapabilities.filter((capability) =>
-                    resolveToolAccessInMode(capability, authorityMode, { rootDir: input.rootDir }).decision !== 'deny');
+                    isCapabilityAvailableAtAuthority(capability, authorityMode, input.rootDir));
                   if (availableCapabilities.length === 0) return [];
                   const triggerMatch = matchRoleDocumentTriggers(task.objective!, candidateDoc?.triggers ?? []);
                   const skillMatch = matchSkillsForTask({ objective: task.objective!, roleId: candidateRoleKey, allowedTools: project.allowedTools, maxSkills: 6, rootDir: input.rootDir });
@@ -941,7 +955,7 @@ export async function runTeamExecution(input: {
         workerContract: contract,
       });
       const allowedCapabilities = delegatedScope.allowedCapabilities.filter((capability) =>
-        resolveToolAccessInMode(capability, authorityMode, { rootDir: input.rootDir }).decision !== 'deny',
+        isCapabilityAvailableAtAuthority(capability, authorityMode, input.rootDir),
       );
       const delegationId = `del-${cycle}-${task.taskId}`;
 
