@@ -1195,7 +1195,7 @@ export async function runTeamExecution(input: {
             }];
           });
           const workerPrompt = [
-            `Изолированный Worker ${handoff.taskId}. Выполняй только указанную задачу, не предполагай наличие истории родительского диалога.`,
+            `изолированный Worker ${handoff.taskId}. Выполняй только указанную задачу, не предполагай наличие истории родительского диалога.`,
             `TaskContextPackage (JSON):\n${JSON.stringify(workerContextBuild.package)}`,
             `Активированные навыки (подобраны по триггерам, совместимости роли и доступным инструментам):\n${JSON.stringify(matchedSkillInstructions)}`,
             `Handoff (JSON):\n${JSON.stringify({
