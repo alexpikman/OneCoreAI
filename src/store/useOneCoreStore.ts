@@ -1084,7 +1084,11 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
   githubAccess: INITIAL_GITHUB_SETTINGS,
 
   freeProviders: INITIAL_FREE_PROVIDERS,
-  providerFallbackOrder: INITIAL_FREE_PROVIDERS.map((provider) => provider.id),
+  providerFallbackOrder: [...new Set([
+    ...INITIAL_FREE_PROVIDERS,
+    ...INITIAL_SUBAGENT_CONFIG.providers,
+    ...Object.values(INITIAL_SUBAGENT_CONFIG.providerProfilesByRole).flatMap((profile) => profile.providers),
+  ].map((provider) => provider.id))],
   activeProviderId: 'prov-deepseek-api',
   modelCapabilityReport: null,
   modelCapabilityStatus: 'idle',
@@ -1966,9 +1970,18 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
         sshSettings: saved.sshSettings,
         githubAccess: saved.githubAccess,
         freeProviders: saved.freeProviders,
-        providerFallbackOrder: Array.isArray(saved.providerFallbackOrder)
-          ? [...saved.providerFallbackOrder.filter((id) => saved.freeProviders.some((provider) => provider.id === id)), ...saved.freeProviders.map((provider) => provider.id).filter((id) => !saved.providerFallbackOrder!.includes(id))]
-          : saved.freeProviders.map((provider) => provider.id),
+        providerFallbackOrder: (() => {
+          const allProviderIds = [...new Set([
+            ...saved.freeProviders,
+            ...(saved.subagentConfig?.providers ?? []),
+            ...Object.values(saved.subagentConfig?.providerProfilesByRole ?? {}).flatMap((profile) => profile.providers ?? []),
+          ].map((provider) => provider.id))];
+          const configuredOrder = Array.isArray(saved.providerFallbackOrder) ? saved.providerFallbackOrder : [];
+          return [
+            ...configuredOrder.filter((id) => allProviderIds.includes(id)),
+            ...allProviderIds.filter((id) => !configuredOrder.includes(id)),
+          ];
+        })(),
         activeProviderId: saved.activeProviderId ?? 'prov-deepseek-api',
         modelCategory: getProviderCategory(
           saved.freeProviders.find((provider) => provider.id === (saved.activeProviderId ?? 'prov-deepseek-api'))?.kind ?? 'deepseek-api',
