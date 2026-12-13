@@ -4287,7 +4287,8 @@ export async function executeGeneralAgentTask(input: {
       }
     } catch (error) {
       if (providerTimeout) clearTimeout(providerTimeout);
-      const networkFailure = error instanceof TypeError || /fetch failed|ECONNRESET|ECONNREFUSED|ETIMEDOUT|EHOSTUNREACH|socket hang up|network/i.test(error instanceof Error ? error.message : String(error));
+      const requestTimedOut = providerController.signal.aborted && !input.signal?.aborted;
+      const networkFailure = requestTimedOut || error instanceof TypeError || /fetch failed|ECONNRESET|ECONNREFUSED|ETIMEDOUT|EHOSTUNREACH|socket hang up|network/i.test(error instanceof Error ? error.message : String(error));
       const nextProvider = providerFallbacks.shift();
       if (nextProvider && networkFailure && !input.signal?.aborted && !streamStartEmitted) {
         activeProviderId = nextProvider.providerId;
@@ -4306,7 +4307,6 @@ export async function executeGeneralAgentTask(input: {
         continue;
       }
       const roundDurationMs = Math.max(0, Date.now() - roundStartedAt);
-      const requestTimedOut = providerController.signal.aborted && !input.signal?.aborted;
       const effectiveError = requestTimedOut && providerController.signal.reason instanceof Error
         ? providerController.signal.reason
         : error;
