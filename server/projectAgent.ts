@@ -1312,6 +1312,12 @@ export async function executeProjectTask(input: {
           input.providerRequestTimeoutMs ?? 25000,
         );
     const llmStartedAt = Date.now();
+    let lastAttemptStartedAt = llmStartedAt;
+    let activeProviderForTrace: { providerId: string; model: string; temperature?: number } = {
+      providerId: input.provider.providerId ?? '',
+      model: input.provider.model,
+      temperature: input.provider.temperature,
+    };
     recordAgentEvent({
       category: 'model',
       level: 'info',
@@ -1361,6 +1367,10 @@ export async function executeProjectTask(input: {
       let resp: Response | null = null;
       for (let candidateIndex = 0; candidateIndex < providerCandidates.length; candidateIndex += 1) {
         const candidate = providerCandidates[candidateIndex];
+        const attemptStartedAt = Date.now();
+        lastAttemptStartedAt = attemptStartedAt;
+        activeProvider = candidate;
+        activeProviderForTrace = candidate;
         const headers: Record<string, string> = { 'Content-Type': 'application/json', Accept: 'application/json' };
         if (candidate.apiKey.trim()) headers.Authorization = `Bearer ${candidate.apiKey.trim()}`;
         try {
@@ -1382,6 +1392,43 @@ export async function executeProjectTask(input: {
           const requestTimedOut = requestSignal.aborted && !input.signal?.aborted;
           const networkFailure = requestTimedOut || error instanceof TypeError || /fetch failed|ECONNRESET|ECONNREFUSED|ETIMEDOUT|EHOSTUNREACH|socket hang up|network/i.test(error instanceof Error ? error.message : String(error));
           if (networkFailure && candidateIndex < providerCandidates.length - 1 && !input.signal?.aborted) {
+            const attemptDurationMs = Math.max(0, Date.now() - attemptStartedAt);
+            recordAgentEvent({
+              category: 'model',
+              level: 'error',
+              status: 'failed',
+              title: `Запрос модели проекта (${candidate.model})`,
+              summary: error instanceof Error ? error.message : 'Сетевой сбой провайдера',
+              source: 'project-agent',
+              projectId: project.id,
+              operationId: input.operationId,
+              parentOperationId: input.parentOperationId,
+              correlationId: input.correlationId ?? input.operationId,
+              sessionId: input.sessionId,
+              messageId: input.messageId,
+              durationMs: attemptDurationMs,
+              trace: {
+                stageId: `project-llm-attempt-${candidateIndex + 1}`,
+                stageLabel: 'Попытка запроса модели проекта',
+                actorType: 'model',
+                actorId: candidate.model,
+                providerId: candidate.providerId,
+                modelId: candidate.model,
+                operationKind: 'model',
+                stepKind: 'error',
+                round: candidateIndex + 1,
+                effectiveConfig: {
+                  executionPath: 'project-agent',
+                  temperature: typeof candidate.temperature === 'number' ? candidate.temperature : null,
+                  contextLimit: null,
+                  stream: false,
+                  requestTimeoutMs: input.providerRequestTimeoutUnlimited ? null : input.providerRequestTimeoutMs ?? 25000,
+                  fallbackEnabled: providerCandidates.length > 1,
+                  fallbackAttempts: providerCandidates.length - candidateIndex - 1,
+                },
+                outputSummary: (error instanceof Error ? error.message : 'Сетевой сбой').slice(0, 180),
+              },
+            });
             if (requestTimedOut) {
               if (timer) clearTimeout(timer);
               ctrl = new AbortController();
@@ -1411,7 +1458,6 @@ export async function executeProjectTask(input: {
           }
           throw error;
         }
-        activeProvider = candidate;
         void captureProviderResponseQuota({
           providerId: candidate.providerId || '',
           model: candidate.model,
@@ -1419,12 +1465,13 @@ export async function executeProjectTask(input: {
           status: resp.status,
         });
         if (resp.ok || (resp.status !== 429 && resp.status < 500) || candidateIndex === providerCandidates.length - 1) break;
+        const attemptDurationMs = Math.max(0, Date.now() - attemptStartedAt);
         recordAgentEvent({
           category: 'model',
           level: 'warning',
-          status: 'info',
-          title: `HTTP ${resp.status}. Переключение на ${providerCandidates[candidateIndex + 1].providerId}`,
-          summary: `Провайдер ${candidate.providerId || 'исходный'} вернул временную ошибку; выбран резервный маршрут.`,
+          status: 'failed',
+          title: `Запрос модели проекта (${candidate.model})`,
+          summary: `HTTP ${resp.status}. Переключение на ${providerCandidates[candidateIndex + 1].providerId}`,
           source: 'project-agent',
           projectId: project.id,
           operationId: input.operationId,
@@ -1432,10 +1479,33 @@ export async function executeProjectTask(input: {
           correlationId: input.correlationId ?? input.operationId,
           sessionId: input.sessionId,
           messageId: input.messageId,
+          durationMs: attemptDurationMs,
+          trace: {
+            stageId: `project-llm-attempt-${candidateIndex + 1}`,
+            stageLabel: 'Попытка запроса модели проекта',
+            actorType: 'model',
+            actorId: candidate.model,
+            providerId: candidate.providerId,
+            modelId: candidate.model,
+            operationKind: 'model',
+            stepKind: 'error',
+            round: candidateIndex + 1,
+            statusCode: resp.status,
+            effectiveConfig: {
+              executionPath: 'project-agent',
+              temperature: typeof candidate.temperature === 'number' ? candidate.temperature : null,
+              contextLimit: null,
+              stream: false,
+              requestTimeoutMs: input.providerRequestTimeoutUnlimited ? null : input.providerRequestTimeoutMs ?? 25000,
+              fallbackEnabled: providerCandidates.length > 1,
+              fallbackAttempts: providerCandidates.length - candidateIndex - 1,
+            },
+            outputSummary: `HTTP ${resp.status}`,
+          },
         });
       }
       if (!resp) throw new Error('Не удалось получить ответ ни от одного провайдера.');
-      const llmDurationMs = Math.max(0, Date.now() - llmStartedAt);
+      const llmDurationMs = Math.max(0, Date.now() - lastAttemptStartedAt);
       if (resp.ok) {
         const json = (await resp.json()) as {
           choices?: Array<{ message?: { content?: string } }>;
@@ -1612,12 +1682,12 @@ export async function executeProjectTask(input: {
       if (timer) clearTimeout(timer);
     } catch (error) {
       if (timer) clearTimeout(timer);
-      const llmDurationMs = Math.max(0, Date.now() - llmStartedAt);
+      const llmDurationMs = Math.max(0, Date.now() - lastAttemptStartedAt);
       recordAgentEvent({
         category: 'model',
         level: requestSignal.aborted ? 'warning' : 'error',
         status: requestSignal.aborted ? 'cancelled' : 'failed',
-        title: `Запрос модели проекта (${input.provider.model})`,
+        title: `Запрос модели проекта (${activeProviderForTrace.model})`,
         summary: error instanceof Error ? error.message : 'Ошибка запроса модели проекта',
         source: 'project-agent',
         projectId: project.id,
@@ -1631,12 +1701,12 @@ export async function executeProjectTask(input: {
           stageId: 'project-llm-request',
           stageLabel: 'Запрос модели проекта',
           actorType: 'model',
-          actorId: input.provider.model,
-          providerId: input.provider.providerId,
+          actorId: activeProviderForTrace.model,
+          providerId: activeProviderForTrace.providerId,
           operationKind: 'model',
           stepKind: 'error',
           round: 1,
-          modelId: input.provider.model,
+          modelId: activeProviderForTrace.model,
           effectiveConfig: {
             executionPath: 'project-agent',
             temperature: typeof input.provider.temperature === 'number' ? input.provider.temperature : null,
