@@ -6563,6 +6563,16 @@ test('General Agent GOD mode opens normalized ./ files, creates & delegates to c
   });
   assert.equal(projectResponse.status, 201);
   const projectId = projectResponse.data.project.id;
+  const projectToolsRes = await jsonReq<{ ok: boolean }>(`/api/projects/${encodeURIComponent(projectId)}`, {
+    method: 'PUT',
+    body: JSON.stringify({
+      name: 'GOD Mode Integration Test',
+      folderSource: 'local',
+      folderPath: projectDir,
+      allowedTools: ['read_file', 'list_files', 'run_command'],
+    }),
+  });
+  assert.equal(projectToolsRes.status, 200);
 
   let callStep = 0;
   const providerServer = http.createServer((req, res) => {
@@ -10850,11 +10860,11 @@ test('Playbook Engine creates immutable Execution Snapshot and runs Dynamic Runt
           name: 'Динамический анализ',
           activity_type: 'analysis',
           required_competencies: ['analysis'],
-          role: 'role.analyst',
+          role: 'role.reviewer',
           mode: 'mode.read',
           skills: ['skill.reasoning'],
           selection: 'system_choice',
-          allowed_specializations: ['specialist.analysis', 'specialist.qa'],
+          allowed_specializations: ['specialist.review', 'specialist.qa'],
           read_only: true,
           required_tools: ['read_file', 'search_code'],
           required_capabilities: ['read_file', 'search_code'],
@@ -10877,7 +10887,7 @@ test('Playbook Engine creates immutable Execution Snapshot and runs Dynamic Runt
     assert.ok(sysRun.snapshot.snapshotId);
     assert.ok(sysRun.snapshot.candidatesByPhase.analyze_dynamic.length >= 2);
     assert.equal(sysRun.runtimeResolutions[0]?.strategy, 'system_scoring');
-    assert.equal(sysRun.runtimeResolutions[0]?.selectedRoleId, 'analyst');
+    assert.equal(sysRun.runtimeResolutions[0]?.selectedRoleId, 'reviewer');
 
     // 2. agent_choice rejects privilege escalation (developer on read_only=true) in strictAgentChoice and falls back otherwise
     const agentChoicePb: PlaybookDefinition = {
