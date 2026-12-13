@@ -6993,6 +6993,38 @@ export function createApiApp(
           outputSummary: errorMessage.slice(0, 200),
         },
       });
+      const failedPromptEstimate = estimateChatMessagesTokens(
+        messages.map((m: unknown) => {
+          const item = m && typeof m === 'object' ? (m as { role?: string; content?: string }) : {};
+          return { role: typeof item.role === 'string' ? item.role : 'user', content: typeof item.content === 'string' ? item.content : '' };
+        }),
+      );
+      recordModelRequest({
+        success: false,
+        latencyMs: durationMs,
+        fallback: providerId !== requestedProviderId || activeModel !== model,
+        error: errorMessage,
+      });
+      recordTokenUsage({
+        source: 'provider-chat',
+        operationId: providerChatOpId,
+        parentOperationId: providerHttpOpId,
+        correlationId: providerCorrelationId,
+        sessionId: providerSessionId,
+        messageId: providerMessageId,
+        providerId,
+        model: activeModel,
+        promptTokens: null,
+        completionTokens: null,
+        totalTokens: null,
+        estimatedPromptTokens: failedPromptEstimate,
+        contextLimit: effectiveContextLimit,
+        usagePct: effectiveContextLimit > 0 ? Math.min(999, Math.round((failedPromptEstimate / effectiveContextLimit) * 100)) : null,
+        tokensPerSecond: null,
+        durationMs,
+        status: requestSignal.aborted && !timedOut ? 'cancelled' : 'error',
+        error: errorMessage.slice(0, 300),
+      });
       if (res.headersSent) {
         await recordLlamaHistory({
           status: requestSignal.aborted ? 'cancelled' : 'error', usedModel: model, ttftMs: null,
@@ -7010,7 +7042,6 @@ export function createApiApp(
         return;
       }
       if (res.destroyed || res.writableEnded) return;
-      recordModelRequest({ success: false, latencyMs: durationMs, error: errorMessage });
       await recordLlamaHistory({
         status: requestSignal.aborted ? 'cancelled' : 'error', usedModel: model, ttftMs: null,
         promptTokens: null, completionTokens: null, error: errorMessage,
