@@ -2211,6 +2211,7 @@ async function executeTool(options: {
   permissions: EffectivePermissionPolicies;
   provider: AgentProvider;
   providerId?: string;
+  providerFallbacks: Array<{ providerId: string; baseUrl: string; apiKey: string; model: string; temperature?: number }>;
   subagentsPool: CustomSubagentBlueprint[];
   createdSubagents: CustomSubagentBlueprint[];
   pendingConfirmations: CriticalActionConfirmationRequest[];
@@ -2242,6 +2243,7 @@ async function executeTool(options: {
     permissions,
     provider,
     providerId,
+    providerFallbacks,
     subagentsPool,
     createdSubagents,
     pendingConfirmations,
@@ -4934,8 +4936,9 @@ export async function executeGeneralAgentTask(input: {
           mode,
           authorityMode,
           permissions,
-          provider: input.provider,
+          provider: { baseUrl, apiKey: activeApiKey, model, temperature: input.provider.temperature },
           providerId: activeProviderId,
+          providerFallbacks,
           subagentsPool,
           createdSubagents,
           pendingConfirmations,
