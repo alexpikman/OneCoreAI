@@ -11578,6 +11578,7 @@ test('Model Router ranks providers honestly and External OpenAI API Gateway hand
         settings: {
           ...savedSettingsRes.data.settings,
           activeProviderId: 'gw-primary',
+          providerFallbackOrder: ['gw-backup', 'gw-primary'],
           subagentConfig: {
             providerId: 'gw-backup',
             model: 'backup-coder',
@@ -11640,7 +11641,7 @@ test('Model Router ranks providers honestly and External OpenAI API Gateway hand
     assert.equal(resolveRes.data.ok, true);
     assert.equal(resolveRes.data.selected?.providerId, 'gw-primary');
     assert.equal(resolveRes.data.selected?.capabilitySupport.tools, 'unknown');
-    assert.ok(resolveRes.data.fallbacks.some((fb) => fb.providerId === 'gw-backup'));
+    assert.equal(resolveRes.data.fallbacks[0]?.providerId, 'gw-backup');
     assert.equal(JSON.stringify(resolveRes.data).includes('sk-upstream-'), false);
 
     // 2. Mint Gateway API Keys via approval-gated /api/gateway/keys
