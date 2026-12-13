@@ -350,7 +350,7 @@ async function resolveModelRouteCore(request: ModelRouteRequest = {}): Promise<{
   const activeProviderId = manifest?.settings.activeProviderId ?? '';
 
   const providers: Array<{ profile: FreeProviderProfile; scope: 'primary' | 'subagent' | 'role_profile' }> = [];
-  if (roleId && manifest?.settings.subagentConfig?.providerProfilesByRole?.[roleId]) {
+  if ((!request.credentialScope || request.credentialScope === 'role_profile') && roleId && manifest?.settings.subagentConfig?.providerProfilesByRole?.[roleId]) {
     for (const p of manifest.settings.subagentConfig.providerProfilesByRole[roleId].providers ?? []) {
       providers.push({ profile: p, scope: 'role_profile' });
     }
