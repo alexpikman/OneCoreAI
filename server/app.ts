@@ -5892,7 +5892,7 @@ export function createApiApp(
       matchedProvider?.kind === 'llama-cpp' ||
       providerId === 'prov-llama-cpp' ||
       providerId === 'sub-prov-llama-cpp';
-    const ollamaProvider = matchedProvider?.kind === 'ollama' ? matchedProvider : undefined;
+    let ollamaProvider = matchedProvider?.kind === 'ollama' ? matchedProvider : undefined;
     const refreshOllamaKeepAlive = () => {
       if (!ollamaProvider) return;
       void warmOllamaModel(ollamaProvider).catch((error) => {
@@ -6136,6 +6136,10 @@ export function createApiApp(
             activeApiKey = nextRoute.apiKey;
             activeModel = nextRoute.model;
             isLlamaCppRequest = nextRoute.providerKind === 'llama-cpp';
+          const fallbackProfile = allKnownProviders.find((item) => item.id === activeProviderId);
+          ollamaProvider = fallbackProfile?.kind === 'ollama' ? fallbackProfile : undefined;
+            const fallbackProfile = allKnownProviders.find((item) => item.id === activeProviderId);
+            ollamaProvider = fallbackProfile?.kind === 'ollama' ? fallbackProfile : undefined;
             activeHeaders = buildProviderHeaders(activeApiKey);
             fallbackReason = `Сетевой сбой провайдера ${previousProviderId}; переключение на ${activeProviderId}.`;
             recordAgentEvent({
