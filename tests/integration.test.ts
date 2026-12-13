@@ -10885,7 +10885,10 @@ test('Playbook Engine creates immutable Execution Snapshot and runs Dynamic Runt
     });
     assert.equal(sysRun.status, 'completed');
     assert.ok(sysRun.snapshot.snapshotId);
-    assert.ok(sysRun.snapshot.candidatesByPhase.analyze_dynamic.length >= 2);
+    assert.ok(
+      sysRun.snapshot.candidatesByPhase.analyze_dynamic.length >= 2,
+      `Candidates: ${JSON.stringify(sysRun.snapshot.candidatesByPhase.analyze_dynamic)}; rejected: ${JSON.stringify(sysRun.snapshot.rejectedByPhase.analyze_dynamic)}`,
+    );
     assert.equal(sysRun.runtimeResolutions[0]?.strategy, 'system_scoring');
     assert.equal(sysRun.runtimeResolutions[0]?.selectedRoleId, 'reviewer');
 
