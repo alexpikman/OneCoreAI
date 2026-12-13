@@ -97,6 +97,7 @@ interface PerformanceAnalytics {
     completed: number;
     failed: number;
     cancelled: number;
+    successRate: number | null;
     averageDurationMs: number | null;
   }>;
   gateway: {
@@ -1113,12 +1114,12 @@ export const OperationsLogPage: FC<{ initialView?: OperationsLogViewId }> = ({ i
                       <div className="overflow-x-auto border border-zinc-200 dark:border-zinc-800">
                         <table className="w-full text-left text-[11px]">
                           <thead className="bg-zinc-50 dark:bg-zinc-900/70 text-zinc-500">
-                            <tr><th className="p-2">Агент / роль</th><th className="p-2">Задач</th><th className="p-2">Завершено</th><th className="p-2">Ошибки</th><th className="p-2">Среднее время</th></tr>
+                            <tr><th className="p-2">Агент / роль</th><th className="p-2">Задач</th><th className="p-2">Завершено</th><th className="p-2">Ошибки</th><th className="p-2">Успех</th><th className="p-2">Среднее время</th></tr>
                           </thead>
                           <tbody>
                             {[...analytics.tasks].sort((a, b) => (a.averageDurationMs ?? Infinity) - (b.averageDurationMs ?? Infinity)).map((item) => (
                               <tr key={item.agentId} className="border-t border-zinc-100 dark:border-zinc-800">
-                                <td className="p-2 font-medium text-zinc-800 dark:text-zinc-200">{item.agentId}</td><td className="p-2 tabular-nums">{item.tasks}</td><td className="p-2 tabular-nums">{item.completed}</td><td className="p-2 tabular-nums">{item.failed}</td><td className="p-2 tabular-nums">{formatDuration(item.averageDurationMs) ?? 'Нет данных'}</td>
+                                <td className="p-2 font-medium text-zinc-800 dark:text-zinc-200">{item.agentId}</td><td className="p-2 tabular-nums">{item.tasks}</td><td className="p-2 tabular-nums">{item.completed}</td><td className="p-2 tabular-nums">{item.failed}</td><td className="p-2 tabular-nums">{item.successRate === null ? 'Нет данных' : `${item.successRate}%`}</td><td className="p-2 tabular-nums">{formatDuration(item.averageDurationMs) ?? 'Нет данных'}</td>
                               </tr>
                             ))}
                           </tbody>
