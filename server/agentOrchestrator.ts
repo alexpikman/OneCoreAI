@@ -4248,6 +4248,16 @@ export async function executeGeneralAgentTask(input: {
       modelId: model,
       stepKind: 'model-round',
       round: round + 1,
+      effectiveConfig: {
+        executionPath: 'general-agent',
+        temperature: typeof input.provider.temperature === 'number' ? input.provider.temperature : null,
+        contextLimit: configuredContextSize,
+        stream: Boolean(input.onContentDelta),
+        requestTimeoutMs: systemConfig.unlimited.providerRequestTimeoutMs ? null : systemConfig.providerRequestTimeoutMs,
+        streamIdleTimeoutMs: systemConfig.unlimited.providerStreamIdleTimeoutMs ? null : systemConfig.providerStreamIdleTimeoutMs,
+        fallbackEnabled: providerFallbacks.length > 0,
+        fallbackAttempts: providerFallbacks.length,
+      },
       inputSummary: `Сообщений: ${messages.length}; оценка prompt: ~${preflightPromptTokens} токенов; окно: ${configuredContextSize}; резерв ответа: ${responseReserve}; max_tokens: ${roundMaxTokens}; бюджет prompt: ${promptBudgetTokens}; схемы инструментов: ${activeToolTokens}; доступно инструментов: ${allowToolsThisRound ? tools.length : 0}`,
     };
     emitTrace(providerTrace, 'running', 'Запрос отправлен провайдеру');
