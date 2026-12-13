@@ -17,6 +17,7 @@ import {
 import { assertProjectToolAllowed, isProjectToolAllowed } from './permissionManager';
 import { listKnowledgeDocuments, readApprovedKnowledgeDocument } from './knowledgeManager';
 import { readAppSettings, readCurrentSystemConfig } from './settingsManager';
+import { resolveModelRouteWithSecrets } from './orchestration/modelRouter';
 import { normalizeSystemConfig, type SystemConfig } from '../src/data/systemConfig';
 import { recordAgentEvent, type AgentTraceMetadata } from './agentJournal';
 import { createDiagnosticError } from './errorDiagnostics';
@@ -3326,6 +3327,8 @@ export async function executeGeneralAgentTask(input: {
   knowledgeRoot?: string;
   provider: AgentProvider;
   providerId?: string;
+  credentialScope?: 'primary' | 'subagent';
+  roleId?: string;
   messages: ChatMessage[];
   mode?: 'plan' | 'act';
   authorityMode?: GeneralAgentAuthorityMode;
@@ -3386,8 +3389,10 @@ export async function executeGeneralAgentTask(input: {
   if (!projectId && authorityMode !== 'profi') {
     throw new Error('Для анализа кода необходимо подключить проект.');
   }
-  const baseUrl = input.provider.baseUrl.trim().replace(/\/+$/, '');
-  const model = input.provider.model.trim();
+  let baseUrl = input.provider.baseUrl.trim().replace(/\/+$/, '');
+  let model = input.provider.model.trim();
+  let activeProviderId = input.providerId;
+  let activeApiKey = input.provider.apiKey ?? '';
   if (!baseUrl || !model) throw new Error('Не заданы адрес провайдера или модель.');
 
   const messages: ChatMessage[] = input.messages.map((message) => ({
@@ -3445,7 +3450,7 @@ export async function executeGeneralAgentTask(input: {
       actorType: 'runtime',
       actorId: 'general-agent-entry',
       stepKind: 'request-received',
-      providerId: input.providerId,
+      providerId: activeProviderId,
       modelId: model,
       inputSummary: `Сообщений в запросе: ${messages.length}; длина prompt: ${rawUserPrompt.length} симв.; режим: ${mode}/${authorityMode}`,
     },
@@ -3460,7 +3465,7 @@ export async function executeGeneralAgentTask(input: {
       actorType: 'agent',
       actorId: 'general-agent',
       operationKind: 'agent',
-      providerId: input.providerId,
+      providerId: activeProviderId,
       modelId: model,
       inputSummary: `Режим: ${mode}/${authorityMode}${projectId ? `; проект: ${projectId}` : ''}`,
     },
@@ -3483,7 +3488,7 @@ export async function executeGeneralAgentTask(input: {
         actorId: 'general-agent',
         operationKind: 'agent',
         stepKind: status === 'completed' ? 'completed' : 'error',
-        providerId: input.providerId,
+        providerId: activeProviderId,
         modelId: model,
         promptTokens: lastPromptTokens,
         completionTokens: totalCompletionTokens > 0 ? totalCompletionTokens : null,
@@ -3512,6 +3517,20 @@ export async function executeGeneralAgentTask(input: {
   const sysContextStartedAt = Date.now();
   const settingsManifest = await readAppSettings();
   const systemConfig = normalizeSystemConfig(settingsManifest?.settings.systemConfig);
+  const routeScope = input.credentialScope === 'subagent' ? (input.roleId ? 'role_profile' : 'subagent') : 'primary';
+  const routeResolution = activeProviderId
+    ? await resolveModelRouteWithSecrets({
+        taskType: 'chat',
+        credentialScope: routeScope,
+        roleId: input.roleId,
+        preferredProviderId: activeProviderId,
+        preferredModel: model,
+        allowFallback: true,
+      }).catch(() => null)
+    : null;
+  const providerFallbacks = [...(routeResolution?.selected ? [routeResolution.selected] : []), ...(routeResolution?.fallbacks ?? [])]
+    .filter((candidate, index, candidates) => candidate.providerId !== activeProviderId && candidate.scope === routeScope && candidates.findIndex((item) => item.providerId === candidate.providerId) === index)
+    .slice(0, 4);
   const permissions = resolveEffectivePermissions(settingsManifest?.settings.permissions);
   if (!bypassProjectGate && permissions.fsRead === 'deny' && projectId) {
     throw new Error('Чтение файлов проекта отключено в Библиотекой разрешений (perm-fs-read = deny).');
@@ -3538,7 +3557,7 @@ export async function executeGeneralAgentTask(input: {
       actorType: 'runtime',
       actorId: 'agent-orchestrator',
       stepKind: 'context-system',
-      providerId: input.providerId,
+      providerId: activeProviderId,
       modelId: model,
       outputSummary: `Полномочия: ${authorityMode}; режим: ${mode}; окно: ${configuredContextSize} токенов${activeModuleIds.length ? `; модули: ${activeModuleIds.join(', ')}` : ''}`,
     },
@@ -3850,7 +3869,7 @@ export async function executeGeneralAgentTask(input: {
       actorType: 'runtime',
       actorId: 'agent-orchestrator',
       stepKind: 'context-project',
-      providerId: input.providerId,
+      providerId: activeProviderId,
       modelId: model,
       outputSummary: `Файлов в проекте: ${projectListedFiles.length}; прочитано в старт: ${initialContext.readFiles.length}; утверждённых документов: ${knowledgeCatalog.length}`,
     },
@@ -3876,11 +3895,11 @@ export async function executeGeneralAgentTask(input: {
       stageId: 'provider-select',
       stageLabel: 'Выбор провайдера и модели',
       actorType: 'runtime',
-      actorId: input.providerId || 'model-provider',
+      actorId: activeProviderId || 'model-provider',
       stepKind: 'provider-select',
-      providerId: input.providerId,
+      providerId: activeProviderId,
       modelId: model,
-      outputSummary: `Провайдер: ${input.providerId || 'custom'}; модель: ${model}; потоковый режим: ${input.onContentDelta ? 'да' : 'нет'}; инструментов: ${tools.length}`,
+      outputSummary: `Провайдер: ${activeProviderId || 'custom'}; модель: ${model}; потоковый режим: ${input.onContentDelta ? 'да' : 'нет'}; инструментов: ${tools.length}`,
     },
     'completed',
     `Выбрана модель ${model}`,
@@ -3931,7 +3950,7 @@ export async function executeGeneralAgentTask(input: {
         : null;
     recordTokenUsage({
       source: 'general-agent',
-      providerId: input.providerId || 'unknown',
+      providerId: activeProviderId || 'unknown',
       model,
       promptTokens: lastPromptTokens,
       completionTokens: totalCompletionTokens > 0 ? totalCompletionTokens : null,
@@ -4004,7 +4023,7 @@ export async function executeGeneralAgentTask(input: {
       'HTTP-Referer': 'https://github.com/alexpikman/OneCoreAI',
       'X-Title': 'ONE CORE AI',
     };
-    if (input.provider.apiKey?.trim()) headers.Authorization = `Bearer ${input.provider.apiKey.trim()}`;
+    if (activeApiKey.trim()) headers.Authorization = `Bearer ${activeApiKey.trim()}`;
 
     const requestOrdinal = [
       'Первый', 'Второй', 'Третий', 'Четвёртый', 'Пятый',
@@ -4017,7 +4036,7 @@ export async function executeGeneralAgentTask(input: {
       stageLabel: requestOrdinal ? `${requestOrdinal} запрос модели` : `Запрос модели № ${round + 1}`,
       actorType: 'model',
       actorId: model,
-      providerId: input.providerId,
+      providerId: activeProviderId,
       modelId: model,
       stepKind: 'model-round',
       round: round + 1,
@@ -4097,7 +4116,7 @@ export async function executeGeneralAgentTask(input: {
               stageLabel: `Начало потокового ответа (раунд ${round + 1})`,
               actorType: 'model',
               actorId: model,
-              providerId: input.providerId,
+              providerId: activeProviderId,
               modelId: model,
               stepKind: 'stream-start',
               round: round + 1,
@@ -4244,6 +4263,24 @@ export async function executeGeneralAgentTask(input: {
       }
     } catch (error) {
       if (providerTimeout) clearTimeout(providerTimeout);
+      const networkFailure = error instanceof TypeError || /fetch failed|ECONNRESET|ECONNREFUSED|ETIMEDOUT|EHOSTUNREACH|socket hang up|network/i.test(error instanceof Error ? error.message : String(error));
+      const nextProvider = providerFallbacks.shift();
+      if (nextProvider && networkFailure && !input.signal?.aborted && !streamStartEmitted) {
+        activeProviderId = nextProvider.providerId;
+        baseUrl = nextProvider.baseUrl;
+        model = nextProvider.model;
+        activeApiKey = nextProvider.apiKey;
+        retryCount += 1;
+        failedStage = null;
+        emitTrace(
+          { stageId: `provider-route-fallback-${retryCount}`, stageLabel: 'Переключение резервного провайдера', actorType: 'model', actorId: model, providerId: activeProviderId, modelId: model, stepKind: 'retry', retryCount, round: round + 1, outputSummary: `Сетевой сбой. Выбран ${activeProviderId}.` },
+          'info',
+          `Сетевой сбой. Переключение на резервного провайдера ${activeProviderId}.`,
+          0,
+        );
+        round -= 1;
+        continue;
+      }
       const roundDurationMs = Math.max(0, Date.now() - roundStartedAt);
       const requestTimedOut = providerController.signal.aborted && !input.signal?.aborted;
       const effectiveError = requestTimedOut && providerController.signal.reason instanceof Error
@@ -4252,7 +4289,7 @@ export async function executeGeneralAgentTask(input: {
       failedStage = providerTrace.stageId;
       const diagnostic = createDiagnosticError(effectiveError, {
         category: requestTimedOut ? 'TIMEOUT' : undefined,
-        component: 'Model Provider', model, provider: input.providerId ?? null,
+        component: 'Model Provider', model, provider: activeProviderId ?? null,
         operationId: input.diagnosticOperationId ?? null,
         parentOperationId: input.parentOperationId ?? null,
         correlationId: input.correlationId ?? null,
@@ -4325,7 +4362,7 @@ export async function executeGeneralAgentTask(input: {
                 stepKind: 'retry',
                 retryCount,
                 round: round + 1,
-                providerId: input.providerId,
+                providerId: activeProviderId,
                 modelId: model,
                 outputSummary: 'Автоматическое сжатие контекста после превышения окна токенов',
               },
@@ -4339,7 +4376,7 @@ export async function executeGeneralAgentTask(input: {
         }
         recordTokenUsage({
           source: 'general-agent',
-          providerId: input.providerId || 'unknown',
+          providerId: activeProviderId || 'unknown',
           model,
           promptTokens: exceeded.nPromptTokens,
           completionTokens: null,
@@ -4379,7 +4416,7 @@ export async function executeGeneralAgentTask(input: {
             stepKind: 'retry',
             retryCount,
             round: round + 1,
-            providerId: input.providerId,
+            providerId: activeProviderId,
             modelId: model,
             outputSummary: 'Повтор после ошибки разбора JSON аргументов инструмента (LlamaServer)',
           },
@@ -4417,7 +4454,7 @@ export async function executeGeneralAgentTask(input: {
             stepKind: 'retry',
             retryCount,
             round: round + 1,
-            providerId: input.providerId,
+            providerId: activeProviderId,
             modelId: model,
             outputSummary: 'Повтор без function tools (провайдер отклонил tools)',
           },
@@ -4426,6 +4463,23 @@ export async function executeGeneralAgentTask(input: {
           0,
         );
         maxLoopIterations = Math.max(maxLoopIterations, round + 1);
+        continue;
+      }
+      const nextProvider = providerFallbacks.shift();
+      if ((effectiveStatus === 429 || effectiveStatus >= 500) && nextProvider && !input.signal?.aborted && !streamStartEmitted) {
+        activeProviderId = nextProvider.providerId;
+        baseUrl = nextProvider.baseUrl;
+        model = nextProvider.model;
+        activeApiKey = nextProvider.apiKey;
+        retryCount += 1;
+        failedStage = null;
+        emitTrace(
+          { stageId: `provider-route-fallback-${retryCount}`, stageLabel: 'Переключение резервного провайдера', actorType: 'model', actorId: model, providerId: activeProviderId, modelId: model, stepKind: 'retry', retryCount, round: round + 1, outputSummary: `HTTP ${effectiveStatus}. Выбран ${activeProviderId}.` },
+          'info',
+          `HTTP ${effectiveStatus}. Переключение на резервного провайдера ${activeProviderId}.`,
+          0,
+        );
+        round -= 1;
         continue;
       }
       throw new Error(errorText || `Провайдер вернул HTTP ${effectiveStatus}`);
@@ -4522,7 +4576,7 @@ export async function executeGeneralAgentTask(input: {
             stepKind: 'retry',
             retryCount,
             round: round + 1,
-            providerId: input.providerId,
+            providerId: activeProviderId,
             modelId: model,
             outputSummary: 'Запрос финального текстового отчёта после лимита циклов',
           },
@@ -4605,7 +4659,7 @@ export async function executeGeneralAgentTask(input: {
               stepKind: 'retry',
               retryCount,
               round: round + 1,
-              providerId: input.providerId,
+              providerId: activeProviderId,
               modelId: model,
               outputSummary: 'Повтор после пустого ответа модели при наличии результатов инструментов',
             },
@@ -4635,7 +4689,7 @@ export async function executeGeneralAgentTask(input: {
               stepKind: 'retry',
               retryCount,
               round: round + 1,
-              providerId: input.providerId,
+              providerId: activeProviderId,
               modelId: model,
               outputSummary: 'Отклонён текстовый псевдовызов инструмента; повтор со структурированным tool_call',
             },
@@ -4670,7 +4724,7 @@ export async function executeGeneralAgentTask(input: {
             stepKind: 'retry',
             retryCount,
             round: round + 1,
-            providerId: input.providerId,
+            providerId: activeProviderId,
             modelId: model,
             outputSummary: `Отклонены неподтверждённые заявления: ${unsupportedClaims.join('; ').slice(0, 140)}`,
           },
@@ -4859,7 +4913,7 @@ export async function executeGeneralAgentTask(input: {
           authorityMode,
           permissions,
           provider: input.provider,
-          providerId: input.providerId,
+          providerId: activeProviderId,
           subagentsPool,
           createdSubagents,
           pendingConfirmations,
@@ -4923,7 +4977,7 @@ export async function executeGeneralAgentTask(input: {
           component: error instanceof ToolArgumentsParseError ? 'Model Provider' : 'Tool Execution',
           agentName: 'General Agent',
           model,
-          provider: input.providerId ?? null,
+          provider: activeProviderId ?? null,
           operationId: input.diagnosticOperationId ?? null,
           parentOperationId: input.parentOperationId ?? null,
           correlationId: input.correlationId ?? null,
