@@ -101,7 +101,7 @@ export const FallbacksWorkspace: React.FC = () => {
 
   useEffect(() => {
     void refreshFallbackStatus();
-  }, [refreshFallbackStatus]);
+  }, []);
 
   const fallbackEntriesMap = new Map<string, FallbackEntry>();
   for (const provider of freeProviders) {
@@ -195,7 +195,7 @@ export const FallbacksWorkspace: React.FC = () => {
   }).length;
 
   return (
-    <div className="space-y-5 px-1 pb-6">
+    <div className="space-y-5">
       {providerQuotaAlerts.enabled &&
         providerQuotaAlerts.channels.banner &&
         !fallbackBannerDismissed &&

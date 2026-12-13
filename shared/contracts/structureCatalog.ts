@@ -588,6 +588,33 @@ export const BUILTIN_PAGE_STRUCTURE_CATALOG: readonly PageStructureMeta[] = [
     ],
   },
   {
+    pageId: 'page.fallbacks',
+    navItemId: 'fallback-settings',
+    title: 'FALLBACKS',
+    renderer: 'FallbacksPage',
+    supportsModularBlocks: false,
+    protectedTarget: false,
+    systemLock: { locked: true, reason: 'Встроенная страница настройки резервных цепочек и квот провайдеров.' },
+    blocks: [
+      {
+        id: 'fallbacks.workspace',
+        title: 'Резервные маршруты, квоты и оповещения',
+        kind: 'builtin-section',
+        systemLocked: true,
+        systemReason: 'Привязано к FallbacksWorkspace и /api/providers/fallbacks/*.',
+        allowedOperations: ['Просмотр'],
+        elements: lockedControls(
+          [
+            { id: 'fallbacks.order', label: 'Порядок резервных провайдеров' },
+            { id: 'fallbacks.availability', label: 'Проверка доступности и квот' },
+            { id: 'fallbacks.alerts', label: 'Каналы и пороги оповещения' },
+          ],
+          'Страница управления Fallbacks.',
+        ),
+      },
+    ],
+  },
+  {
     pageId: 'page.llama-gguf',
     navItemId: 'llama-gguf',
     title: 'Модели GGUF',

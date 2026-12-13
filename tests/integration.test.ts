@@ -687,7 +687,7 @@ test('page-level navigation shares the primary catalog and resolves active desti
       'Журналы',
     ],
   );
-  assert.deepEqual(NAV_GROUPS.map((group) => group.items.length), [1, 6, 3, 3, 4, 6, 8, 4, 1, 4]);
+  assert.deepEqual(NAV_GROUPS.map((group) => group.items.length), [1, 6, 4, 3, 4, 6, 8, 4, 1, 4]);
   for (const group of NAV_GROUPS) {
     assert.ok(group.items.length <= 8, `Group ${group.id} exceeds 8 items`);
   }
@@ -711,6 +711,7 @@ test('page-level navigation shares the primary catalog and resolves active desti
   assert.equal(getActiveNavigationGroup('models', 'llama-models'), 'Модели');
   assert.equal(getActiveNavigationGroup('models', 'voice-models'), 'Модели');
   assert.equal(getActiveNavigationGroup('models', 'voice-providers'), 'Провайдеры');
+  assert.equal(getActiveNavigationGroup('models', 'fallbacks'), 'Провайдеры');
   assert.equal(getActiveNavigationGroup('models', 'llama-launch'), 'Провайдеры');
   assert.equal(getActiveNavigationGroup('instructions', 'intelligence-library'), 'Система OCAI');
   assert.equal(getActiveNavigationGroup('settings', 'voice'), 'Настройки');
@@ -727,11 +728,11 @@ test('page-level navigation shares the primary catalog and resolves active desti
   const providersGroup = NAV_GROUPS.find((group) => group.id === 'providers-group');
   assert.deepEqual(
     providersGroup?.items.map((item) => item.id),
-    ['provider-local', 'llama-settings', 'voice-providers'],
+    ['provider-local', 'llama-settings', 'voice-providers', 'fallback-settings'],
   );
   assert.deepEqual(
     providersGroup?.items.map((item) => item.label),
-    ['Провайдеры', 'LlamaServer', 'Голосовой сервер'],
+    ['Провайдеры', 'LlamaServer', 'Голосовой сервер', 'FALLBACKS'],
   );
 
   const aiAgentsGroup = NAV_GROUPS.find((group) => group.id === 'ai-agents');

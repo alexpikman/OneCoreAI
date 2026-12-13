@@ -34,6 +34,7 @@ export const LEFT_MENU_VISIBILITY: VisibilityGroup[] = [
       { id: 'item.provider-local', label: 'Провайдеры' },
       { id: 'item.llama-settings', label: 'LlamaServer' },
       { id: 'item.voice-providers', label: 'Голосовой сервер' },
+      { id: 'item.fallback-settings', label: 'FALLBACKS' },
     ]},
     { id: 'group.models-group', label: 'Модели', children: [
       { id: 'item.llama-gguf', label: 'Модели GGUF' },

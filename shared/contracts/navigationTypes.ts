@@ -58,7 +58,8 @@ export type SettingsSectionId =
   | 'storage'
   | 'voice'
   | 'voice-providers'
-  | 'voice-models';
+  | 'voice-models'
+  | 'fallbacks';
 
 export type SystemSectionId = 'installation' | 'ai-config' | 'tokens' | 'tests';
 export type ModulesSectionId = 'builtin' | 'external' | 'connected';

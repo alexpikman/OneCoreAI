@@ -158,6 +158,13 @@ export const NAV_GROUPS: NavigationGroup[] = [
         tab: 'models',
         section: 'voice-providers',
       },
+      {
+        id: 'fallback-settings',
+        label: 'FALLBACKS',
+        icon: 'shield',
+        tab: 'models',
+        section: 'fallbacks',
+      },
     ],
   },
   {
@@ -427,6 +434,7 @@ export const BUILTIN_MODULE_NAV_BINDINGS: ReadonlyArray<{ moduleId: string; navI
   { moduleId: 'models-providers', navId: 'provider-local' },
   { moduleId: 'models-providers', navId: 'llama-settings' },
   { moduleId: 'models-providers', navId: 'voice-providers' },
+  { moduleId: 'models-providers', navId: 'fallback-settings' },
   { moduleId: 'models-providers', navId: 'llama-gguf' },
   { moduleId: 'models-providers', navId: 'llama-models' },
   { moduleId: 'models-providers', navId: 'voice-models' },
@@ -524,6 +532,9 @@ export function isNavigationItemActive(
   }
   if (item.id === 'voice-providers') {
     return activeTab === 'models' && settingsSection === 'voice-providers';
+  }
+  if (item.id === 'fallback-settings') {
+    return activeTab === 'models' && settingsSection === 'fallbacks';
   }
   if (item.id === 'voice-models') {
     return activeTab === 'models' && settingsSection === 'voice-models';

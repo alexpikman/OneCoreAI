@@ -14,6 +14,7 @@ import { ModelSwitcherModal } from './components/workstation/ModelSwitcherModal'
 import { AgentTeamPage } from './pages/ai-resources/AgentTeamPage';
 import { AgentToolAccessPage } from './pages/ai-resources/AgentToolAccessPage';
 import { DirectoriesPage } from './pages/ai-resources/DirectoriesPage';
+import { FallbacksPage } from './pages/ai-resources/FallbacksPage';
 import { InstructionsCatalogPage } from './pages/ai-resources/InstructionsCatalogPage';
 import { IntelligenceLibraryPage } from './pages/ai-resources/IntelligenceLibraryPage';
 import { LlamaServerModelsPage } from './pages/ai-resources/LlamaServerModelsPage';
@@ -196,6 +197,8 @@ export default function App() {
         return <SubAgentsPage />;
       case 'skills-memory':
         return <SkillsDirectoryPage />;
+      case 'fallbacks':
+        return <FallbacksPage />;
       case 'providers':
       case 'model-manager':
       default:
