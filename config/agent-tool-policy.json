@@ -1,6 +1,24 @@
 {
   "version": 1,
-  "updatedAt": "2026-12-12T00:00:00.000Z",
-  "toolOverrides": {},
-  "roleOverrides": {}
+  "updatedAt": "2026-12-13T06:36:12.477Z",
+  "updatedBy": "tool-access-module",
+  "toolOverrides": {
+    "exec_project_command": {
+      "standard": "allow"
+    },
+    "manage_project_tasks": {
+      "allowInPlan": true
+    }
+  },
+  "roleOverrides": {
+    "coordinator": {
+      "allowedCapabilities": [
+        "read_file",
+        "search_code",
+        "list_files",
+        "read_knowledge"
+      ],
+      "readOnly": true
+    }
+  }
 }
