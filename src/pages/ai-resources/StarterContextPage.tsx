@@ -25,6 +25,10 @@ export const StarterContextPage: React.FC = () => {
   const activeProjectId = useOneCoreStore((state) => state.activeProjectId);
   const files = useOneCoreStore((state) => state.files);
   const projectWorkspace = useOneCoreStore((state) => state.projectWorkspace);
+  const sessions = useOneCoreStore((state) => state.sessions);
+  const activeSessionId = useOneCoreStore((state) => state.activeSessionId);
+  const inferenceSettings = useOneCoreStore((state) => state.inferenceSettings);
+  const tokenBudget = useOneCoreStore((state) => state.tokenBudget);
   const saveSettings = useOneCoreStore((state) => state.saveSettings);
 
   const [saveStatus, setSaveStatus] = useState<string | null>(null);
@@ -58,6 +62,16 @@ export const StarterContextPage: React.FC = () => {
     skills,
   ]);
   const systemContextTokens = estimateTextTokens(systemContext);
+
+  const activeSession = sessions.find((session) => session.id === activeSessionId);
+  const lastTokenUsage = [...(activeSession?.messages ?? [])].reverse().find((message) => message.tokenUsage)?.tokenUsage;
+  const observedPromptTokens = lastTokenUsage?.promptTokens ?? lastTokenUsage?.estimatedPromptTokens ?? null;
+  const observedContextPercent = observedPromptTokens === null
+    ? null
+    : Math.round((observedPromptTokens / Math.max(1, inferenceSettings.contextSize)) * 100);
+  const remainingAfterReserve = observedPromptTokens === null
+    ? null
+    : Math.max(0, inferenceSettings.contextSize - observedPromptTokens - tokenBudget.responseReserveTokens);
 
   const handleSave = async () => {
     const result = await saveSettings();
@@ -293,6 +307,27 @@ export const StarterContextPage: React.FC = () => {
               <summary className="cursor-pointer text-xs font-medium text-blue-600 dark:text-blue-400">Показать полный собранный контекст</summary>
               <pre className="mt-3 max-h-[560px] overflow-auto whitespace-pre-wrap break-words rounded-lg border border-zinc-200 bg-zinc-50 p-3 text-[11px] leading-relaxed text-zinc-800 dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-200">{systemContext || 'Стартовый контекст пуст.'}</pre>
             </details>
+            <div className="mt-4 grid grid-cols-1 gap-2 sm:grid-cols-2 xl:grid-cols-4">
+              <div className="rounded-lg border border-zinc-200 p-3 dark:border-zinc-800">
+                <div className="text-[10px] text-zinc-500 dark:text-zinc-400">Стартовый контекст · оценка</div>
+                <div className="mt-1 font-mono text-sm tabular-nums text-zinc-900 dark:text-zinc-100">{systemContextTokens.toLocaleString('ru-RU')} токенов</div>
+              </div>
+              <div className="rounded-lg border border-zinc-200 p-3 dark:border-zinc-800">
+                <div className="text-[10px] text-zinc-500 dark:text-zinc-400">Последний запрос · prompt</div>
+                <div className="mt-1 font-mono text-sm tabular-nums text-zinc-900 dark:text-zinc-100">{observedPromptTokens === null ? 'Нет данных' : `${observedPromptTokens.toLocaleString('ru-RU')} токенов`}</div>
+                <div className="mt-1 text-[10px] text-zinc-500 dark:text-zinc-400">{lastTokenUsage?.source === 'provider' ? 'Фактическое значение провайдера' : lastTokenUsage ? 'Оценка приложения' : 'Нет завершённого запроса с usage'}</div>
+              </div>
+              <div className="rounded-lg border border-zinc-200 p-3 dark:border-zinc-800">
+                <div className="text-[10px] text-zinc-500 dark:text-zinc-400">Окно модели</div>
+                <div className="mt-1 font-mono text-sm tabular-nums text-zinc-900 dark:text-zinc-100">{inferenceSettings.contextSize.toLocaleString('ru-RU')} токенов</div>
+                <div className="mt-1 text-[10px] text-zinc-500 dark:text-zinc-400">{observedContextPercent === null ? 'Загрузка не рассчитана' : `Последний запрос: ${observedContextPercent}%`}</div>
+              </div>
+              <div className="rounded-lg border border-zinc-200 p-3 dark:border-zinc-800">
+                <div className="text-[10px] text-zinc-500 dark:text-zinc-400">Остаток после резерва ответа</div>
+                <div className="mt-1 font-mono text-sm tabular-nums text-zinc-900 dark:text-zinc-100">{remainingAfterReserve === null ? 'Нет данных' : `${remainingAfterReserve.toLocaleString('ru-RU')} токенов`}</div>
+                <div className="mt-1 text-[10px] text-zinc-500 dark:text-zinc-400">Резерв: {tokenBudget.responseReserveTokens.toLocaleString('ru-RU')}</div>
+              </div>
+            </div>
             <p className="mt-3 text-[11px] leading-relaxed text-zinc-500 dark:text-zinc-400">
               История диалога, динамическая инструкция под конкретный запрос и схемы инструментов добавляются отдельно во время запуска. Они не являются постоянным стартовым контекстом.
             </p>
