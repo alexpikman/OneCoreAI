@@ -5,6 +5,7 @@ import { isProjectToolAllowed } from '../permissionManager';
 import { readApprovedKnowledgeDocument, type KnowledgeDocument } from '../knowledgeManager';
 import { GENERAL_AGENT_SYSTEM_PROMPT, INITIAL_GENERAL_AGENT_CONFIG } from '../../src/data/rolesAndRules';
 import { buildAgentSystemContext } from '../../src/utils/agentSystemContext';
+import { estimateTextTokens } from '../../src/utils/tokenEstimator';
 import { getProviderConnection, readAppSettings, readCurrentSystemConfig } from '../settingsManager';
 import { executeGeneralAgentTask } from '../agentOrchestrator';
 import { recordAgentEvent } from '../agentJournal';
@@ -354,6 +355,7 @@ export async function runTeamExecution(input: {
     useDirectGeneralChat: true,
     useGeneralToolRuntime: true,
   });
+  const sharedStarterContextTokens = estimateTextTokens(sharedStarterContext);
   if (settingsManifest?.settings.subagentConfig?.enabled === false) {
     throw new Error('Командное выполнение отключено в настройках SUB Agents.');
   }
@@ -948,6 +950,13 @@ export async function runTeamExecution(input: {
           validationOk: false,
           validationErrors: handoffCheck.errors,
           durationMs: Date.now() - taskStarted,
+          tokenUsage: {
+            promptTokens: null,
+            completionTokens: null,
+            totalTokens: null,
+            estimatedPromptTokens: 0,
+            contextPackageTokens: workerContextBuild.package.token_budget.used,
+          },
         });
         continue;
       }
@@ -978,6 +987,7 @@ export async function runTeamExecution(input: {
       const provider = await resolveRoleProvider(contract.roleKey);
       let workerResultRaw: WorkerResultContract;
       let usedLiveLlm = false;
+      let workerTokenUsage: TeamTaskExecutionRecord['tokenUsage'];
       const confirmedReadForWorker = new Set<string>();
       const confirmedSearchForWorker = new Set<string>();
 
@@ -1082,6 +1092,13 @@ export async function runTeamExecution(input: {
           if (childSignal.aborted || input.signal?.aborted) throw new Error('Дочерняя операция отменена после выполнения Worker.');
 
           usedLiveLlm = true;
+          workerTokenUsage = {
+            promptTokens: agentOutcome.usage?.promptTokens ?? null,
+            completionTokens: agentOutcome.usage?.completionTokens ?? null,
+            totalTokens: agentOutcome.usage?.totalTokens ?? null,
+            estimatedPromptTokens: agentOutcome.usage?.estimatedPromptTokens ?? workerContextBuild.package.token_budget.used,
+            contextPackageTokens: workerContextBuild.package.token_budget.used,
+          };
           agentOutcome.readFiles.forEach((p) => confirmedReadForWorker.add(p));
           agentOutcome.searchedFiles.forEach((p) => confirmedSearchForWorker.add(p));
           const parsedWorker = tryExtractJsonObject<Partial<WorkerResultContract>>(agentOutcome.content);
@@ -1263,6 +1280,13 @@ export async function runTeamExecution(input: {
         validationOk: validation.ok,
         validationErrors: validation.errors,
         durationMs: Date.now() - taskStarted,
+        tokenUsage: workerTokenUsage ?? {
+          promptTokens: null,
+          completionTokens: null,
+          totalTokens: null,
+          estimatedPromptTokens: workerContextBuild.package.token_budget.used,
+          contextPackageTokens: workerContextBuild.package.token_budget.used,
+        },
       });
     }
 
@@ -1294,11 +1318,61 @@ export async function runTeamExecution(input: {
     anyCompleted,
   });
 
+  const workerContextPackageTokens = executedTasks.reduce(
+    (total, task) => total + (task.tokenUsage?.contextPackageTokens ?? 0),
+    0,
+  );
+  const workerActualPromptTokens = executedTasks.reduce(
+    (total, task) => total + (task.tokenUsage?.promptTokens ?? 0),
+    0,
+  );
+  const workerEstimatedPromptTokens = executedTasks.reduce(
+    (total, task) => total + (task.tokenUsage?.estimatedPromptTokens ?? 0),
+    0,
+  );
+  const workerCompletionTokens = executedTasks.reduce(
+    (total, task) => total + (task.tokenUsage?.completionTokens ?? 0),
+    0,
+  );
+  const workerResultTokens = estimateTextTokens(JSON.stringify(executedTasks.map((task) => task.result)));
+  const mainAgentResultTokens = estimateTextTokens(JSON.stringify({
+    tasks: executedTasks.map((task) => ({
+      taskId: task.taskId,
+      roleId: task.roleId,
+      roleTitle: task.roleTitle,
+      status: task.result.status,
+      summary: task.result.summary.slice(0, 1600),
+      validationOk: task.validationOk,
+      providerId: task.providerId,
+      modelName: task.modelName,
+      findings: task.result.findings.slice(0, 8),
+      limitations: task.result.limitations.slice(0, 10),
+    })),
+    verifiedFiles: [...verifiedReadPaths].slice(0, 80),
+    unresolvedQuestions: [...globalQuestions].slice(0, 20),
+    limitations: [...globalLimitations].slice(0, 20),
+  }));
+  const singleAgentContextBaselineTokens = workerContextPackageTokens + workerResultTokens;
+  const estimatedTokensSavedInMainContext = Math.max(0, singleAgentContextBaselineTokens - mainAgentResultTokens);
+  const repeatedParentContextTokensAvoided = sharedStarterContextTokens * executedTasks.filter((task) => task.usedLiveLlm).length;
+  const contextIsolation = {
+    workersCount: executedTasks.length,
+    workerContextPackageTokens,
+    workerActualPromptTokens,
+    workerEstimatedPromptTokens,
+    workerCompletionTokens,
+    singleAgentContextBaselineTokens,
+    multiAgentMainContextTokens: mainAgentResultTokens,
+    estimatedTokensSavedInMainContext,
+    repeatedParentContextTokensAvoided,
+  };
+
   const summaryLines = [
     `## Отчёт Manager по командному запуску (${finalStatus.toUpperCase()})`,
     `- Проект: **${project.name}** (\`${project.id}\`)`,
     `- Уровень риска: **${riskLevel}** · Циклов: **${cyclesExecuted}/${maxCycles}** · Задач выполнено: **${executedTasks.length}**`,
     `- Проверенных файлов (application-confirmed): **${verifiedReadPaths.size}**`,
+    `- Изоляция контекста (оценка): Worker-пакеты **${workerContextPackageTokens}** токенов; основной контекст **${mainAgentResultTokens}**; экономия **${estimatedTokensSavedInMainContext}**; устранено повторение стартового контекста **${repeatedParentContextTokensAvoided}** токенов.`,
     ...(managerReconciliation
       ? [
           `- Приёмка Manager (Delegation v2): принято **${managerReconciliation.acceptedIds.length}**, отклонено **${managerReconciliation.rejectedIds.length}**, требует уточнения **${managerReconciliation.needsRevisionIds.length}**`,
@@ -1365,6 +1439,7 @@ export async function runTeamExecution(input: {
     maxCycles,
     maxTasksPerCycle: MAX_TASKS_PER_CYCLE,
     tasks: executedTasks,
+    contextIsolation,
     verifiedFiles: [...verifiedReadPaths],
     unresolvedQuestions: [...globalQuestions],
     limitations: [...globalLimitations],
