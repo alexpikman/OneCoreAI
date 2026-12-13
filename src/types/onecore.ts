@@ -235,6 +235,11 @@ export interface TokenBudgetSettings {
 export interface TokenUsageHistoryEntry {
   id: string;
   timestamp: string;
+  operationId?: string;
+  parentOperationId?: string;
+  correlationId?: string;
+  sessionId?: string;
+  messageId?: string;
   source: 'general-agent' | 'provider-chat' | 'project-agent' | 'subagent';
   providerId: string;
   model: string;
