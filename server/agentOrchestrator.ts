@@ -3581,6 +3581,10 @@ export async function executeGeneralAgentTask(input: {
   const mode: 'plan' | 'act' = input.mode ?? 'plan';
   const bypassProjectGate = authorityMode === 'god' || authorityMode === 'profi';
   const taskStartedAt = Date.now();
+  let taskContextLimit = typeof input.contextSize === 'number' && Number.isInteger(input.contextSize) && input.contextSize >= 512
+    ? input.contextSize
+    : 16384;
+  let taskUsageRecorded = false;
 
   if (input.signal?.aborted) throw new Error('Запрос отменён до подготовки контекста.');
   const policyDoc = readAgentToolPolicy();
@@ -3742,6 +3746,7 @@ export async function executeGeneralAgentTask(input: {
     typeof input.contextSize === 'number' && Number.isInteger(input.contextSize) && input.contextSize >= 512
       ? input.contextSize
       : settingsManifest?.settings.inferenceSettings?.contextSize ?? 16384;
+  taskContextLimit = configuredContextSize;
   const tokenBudget = normalizeTokenBudget({
     ...(settingsManifest?.settings.tokenBudget ?? {}),
     ...(input.tokenBudget ?? {}),
@@ -4171,6 +4176,7 @@ export async function executeGeneralAgentTask(input: {
       status: 'success',
       compacted: compactedAnyRound,
     });
+    taskUsageRecorded = true;
     return {
       promptTokens: hasPromptTokenUsage ? totalPromptTokens : null,
       completionTokens: totalCompletionTokens > 0 ? totalCompletionTokens : null,
@@ -4604,6 +4610,11 @@ export async function executeGeneralAgentTask(input: {
         }
         recordTokenUsage({
           source: 'general-agent',
+          operationId: input.operationId,
+          parentOperationId: input.parentOperationId,
+          correlationId: input.correlationId ?? input.operationId,
+          sessionId: input.sessionId,
+          messageId: input.messageId,
           providerId: activeProviderId || 'unknown',
           model,
           promptTokens: exceeded.nPromptTokens,
@@ -4621,6 +4632,7 @@ export async function executeGeneralAgentTask(input: {
           compacted: compactedAnyRound,
           error: errorText.slice(0, 300),
         });
+        taskUsageRecorded = true;
         throw new ContextSizeExceededError(
           errorText || `Запрос превысил окно контекста (${effectiveCtx} токенов)`,
           exceeded.nPromptTokens,
@@ -5314,6 +5326,30 @@ export async function executeGeneralAgentTask(input: {
     if (!failedStage) failedStage = cancelled ? 'cancelled' : 'agent-execution';
     const summary = error instanceof Error ? error.message : 'Ошибка выполнения General Agent';
     finalizeAgentTrace(cancelled ? 'cancelled' : 'failed', summary.slice(0, 220));
+    if (!taskUsageRecorded) {
+      const estimatedPromptTokens = estimateChatMessagesTokens(messages);
+      recordTokenUsage({
+        source: 'general-agent',
+        operationId: input.operationId,
+        parentOperationId: input.parentOperationId,
+        correlationId: input.correlationId ?? input.operationId,
+        sessionId: input.sessionId,
+        messageId: input.messageId,
+        providerId: activeProviderId || 'unknown',
+        model,
+        promptTokens: hasPromptTokenUsage ? totalPromptTokens : null,
+        completionTokens: totalCompletionTokens > 0 ? totalCompletionTokens : null,
+        totalTokens: hasPromptTokenUsage ? totalPromptTokens + totalCompletionTokens : null,
+        estimatedPromptTokens,
+        contextLimit: taskContextLimit,
+        usagePct: taskContextLimit > 0 ? Math.min(999, Math.round((estimatedPromptTokens / taskContextLimit) * 100)) : null,
+        tokensPerSecond: lastReportedSpeed,
+        durationMs: Math.max(0, Date.now() - taskStartedAt),
+        status: cancelled ? 'cancelled' : 'error',
+        error: summary.slice(0, 300),
+      });
+      taskUsageRecorded = true;
+    }
     throw error;
   }
 }
