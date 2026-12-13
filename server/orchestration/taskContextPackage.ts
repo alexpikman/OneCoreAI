@@ -482,6 +482,7 @@ export function buildWorkerContextSubset(input: {
   workerMode?: string;
   workerReadOnly?: boolean;
   focusFiles?: string[];
+  workerEvidence?: Array<{ source: string; path: string; range?: string; excerpt?: string }>;
   tokenLimit?: number;
   rootDir?: string;
 }): {
@@ -489,15 +490,31 @@ export function buildWorkerContextSubset(input: {
   validation: { ok: boolean; errors: string[] };
 } {
   const focusSet = input.focusFiles && input.focusFiles.length > 0 ? new Set(input.focusFiles) : null;
-  const filteredEvidence = input.parentPackage.evidence_refs
-    .filter((ev) => !focusSet || focusSet.has(ev.path))
-    .map((ev) => ({
-      source: ev.source,
-      path: ev.path,
-      range: ev.range,
-      excerpt: ev.excerpt,
+  const evidenceByPath = new Map<string, { source: string; path: string; range?: string; excerpt?: string; required: boolean }>();
+  for (const evidence of input.parentPackage.evidence_refs) {
+    if (focusSet && !focusSet.has(evidence.path)) continue;
+    evidenceByPath.set(evidence.path, {
+      source: evidence.source,
+      path: evidence.path,
+      ...(evidence.range ? { range: evidence.range } : {}),
+      ...(evidence.excerpt !== undefined ? { excerpt: evidence.excerpt } : {}),
       required: false,
-    }));
+    });
+  }
+  for (const evidence of input.workerEvidence ?? []) {
+    if (focusSet && !focusSet.has(evidence.path)) continue;
+    const existing = evidenceByPath.get(evidence.path);
+    if (!existing || (evidence.excerpt?.length ?? 0) > (existing.excerpt?.length ?? 0)) {
+      evidenceByPath.set(evidence.path, {
+        source: evidence.source,
+        path: evidence.path,
+        ...(evidence.range ? { range: evidence.range } : {}),
+        ...(evidence.excerpt !== undefined ? { excerpt: evidence.excerpt } : {}),
+        required: false,
+      });
+    }
+  }
+  const filteredEvidence = [...evidenceByPath.values()];
 
   const parentAllowedCapSet = new Set(
     input.parentPackage.tool_capability_refs.filter((c) => c.allowed).map((c) => c.capability),
