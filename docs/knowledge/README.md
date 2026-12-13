@@ -10,6 +10,10 @@ The knowledge base is distinct from:
 - Chat history: user/assistant transcripts.
 - Agent journal: immutable operational events and execution evidence.
 
+## Language translations
+
+Russian reading translations of the runtime knowledge documents are maintained outside the scanned knowledge categories in [the translation index](../translations/README.md). These files are not runtime entries and must not be moved into `architecture/`, `roles/`, `procedures/`, or `protocols/`.
+
 ## Structure
 
 ```text
