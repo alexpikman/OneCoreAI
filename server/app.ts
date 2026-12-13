@@ -2665,12 +2665,17 @@ export function createApiApp(
         cancelled,
         successRate: group.length > 0 ? Math.round((completed / group.length) * 100) : null,
         averageLatencyMs: average(durations),
+        latencySamples: durations.length,
         averageTtftMs: average(ttft),
+        ttftSamples: ttft.length,
         averageTokensPerSecond: speeds.length > 0
           ? Number((speeds.reduce((sum, value) => sum + value, 0) / speeds.length).toFixed(2))
           : null,
+        throughputSamples: speeds.length,
         promptTokens: promptTokens.length > 0 ? promptTokens.reduce((sum, value) => sum + value, 0) : null,
+        promptTokenSamples: promptTokens.length,
         completionTokens: completionTokens.length > 0 ? completionTokens.reduce((sum, value) => sum + value, 0) : null,
+        completionTokenSamples: completionTokens.length,
         qualityScore: qualityChecks > 0 ? Math.round((qualityPassed / qualityChecks) * 100) : null,
         qualityChecks,
       };
@@ -2695,6 +2700,7 @@ export function createApiApp(
       cancelled: group.filter((event) => event.status === 'cancelled').length,
       successRate: group.length > 0 ? Math.round((group.filter((event) => event.status === 'completed').length / group.length) * 100) : null,
       averageDurationMs: average(group.map((event) => event.durationMs).filter((value): value is number => typeof value === 'number' && Number.isFinite(value) && value >= 0)),
+      durationSamples: group.filter((event) => typeof event.durationMs === 'number' && Number.isFinite(event.durationMs) && event.durationMs >= 0).length,
     }));
     const gatewayEntries = listGatewayAuditEntries(500);
     const gatewayModelGroups = new Map<string, typeof gatewayEntries>();
@@ -2719,8 +2725,11 @@ export function createApiApp(
         failed: group.length - completed,
         successRate: Math.round((completed / group.length) * 100),
         averageLatencyMs: average(durations),
+        latencySamples: durations.length,
         promptTokens: promptTokens.length > 0 ? promptTokens.reduce((sum, value) => sum + value, 0) : null,
+        promptTokenSamples: promptTokens.length,
         completionTokens: completionTokens.length > 0 ? completionTokens.reduce((sum, value) => sum + value, 0) : null,
+        completionTokenSamples: completionTokens.length,
       };
     });
     const analyticsSystemConfig = readCurrentSystemConfig();
