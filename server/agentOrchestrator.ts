@@ -4064,7 +4064,7 @@ export async function executeGeneralAgentTask(input: {
         ...knowledgeCatalog
           .filter((document) => document.id.startsWith('role.') && document.triggers.length > 0)
           .map((document) => `${document.id}: ${document.triggers.join(', ')}`),
-      ].join('\\n')
+      ].join('\n')
     : '';
   const canRunTeamExecution = Boolean(
     !input.workerContextOnly &&
