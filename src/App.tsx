@@ -23,6 +23,7 @@ import { OneCoreConstructPage } from './pages/ai-resources/OneCoreConstructPage'
 import { ProvidersPage } from './pages/ai-resources/ProvidersPage';
 import { SkillsDirectoryPage } from './pages/ai-resources/SkillsDirectoryPage';
 import { SubAgentsPage } from './pages/ai-resources/SubAgentsPage';
+import { StarterContextPage } from './pages/ai-resources/StarterContextPage';
 import { FilesPage } from './pages/context/FilesPage';
 import { ProcessesPage } from './pages/context/ProcessesPage';
 import { ProjectHistoryPage } from './pages/context/ProjectHistoryPage';
@@ -309,6 +310,8 @@ export default function App() {
         return <OneCoreConstructPage />;
       case 'agent-tool-access':
         return <AgentToolAccessPage />;
+      case 'starter-context':
+        return <StarterContextPage />;
       case 'directories':
         return <DirectoriesPage />;
       case 'skills':
