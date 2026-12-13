@@ -52,7 +52,6 @@ process.env.HOME = tempOneCoreHome;
 process.env.USERPROFILE = tempOneCoreHome;
 process.env.ONECORE_TEST_DISABLE_OS_KEYCHAIN = '1';
 
-import { listKnowledgeDocuments } from '../server/knowledgeManager';
 import { createApiApp } from '../server/app';
 import { classifyDiagnosticError, createDiagnosticError } from '../server/errorDiagnostics';
 import { execSystemCommandDirect } from '../server/agentOrchestrator';
