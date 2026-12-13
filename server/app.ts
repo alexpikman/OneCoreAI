@@ -6997,7 +6997,7 @@ export function createApiApp(
         details: { ...(diagnostic ? { errorId: diagnostic.errorId } : {}), providerId, model, durationMs, role: chatAgentName },
         trace: {
           providerId,
-          modelId: activeModel,
+          modelId: activeModelForTrace,
           stepKind: 'error',
           outputSummary: errorMessage.slice(0, 200),
         },
@@ -7011,7 +7011,7 @@ export function createApiApp(
       recordModelRequest({
         success: false,
         latencyMs: durationMs,
-        fallback: providerId !== requestedProviderId || activeModel !== model,
+        fallback: providerId !== requestedProviderId || activeModelForTrace !== model,
         error: errorMessage,
       });
       recordTokenUsage({
@@ -7023,7 +7023,7 @@ export function createApiApp(
         sessionId: providerSessionId,
         messageId: providerMessageId,
         providerId,
-        model: activeModel,
+        model: activeModelForTrace,
         promptTokens: null,
         completionTokens: null,
         totalTokens: null,
