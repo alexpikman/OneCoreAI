@@ -2614,20 +2614,21 @@ export function createApiApp(
     );
     const modelGroups = new Map<string, typeof modelEvents>();
     for (const event of modelEvents) {
-      const key = `${event.trace?.providerId ?? 'unknown'}:${event.trace?.modelId ?? 'unknown'}`;
+      const key = `${event.trace?.providerId ?? 'unknown'}:${event.trace?.modelId ?? 'unknown'}:${event.trace?.effectiveConfig?.executionPath ?? 'unknown'}`;
       const group = modelGroups.get(key) ?? [];
       group.push(event);
       modelGroups.set(key, group);
     }
     const average = (values: number[]) =>
       values.length > 0 ? Math.round(values.reduce((sum, value) => sum + value, 0) / values.length) : null;
-    const modelIdentityByOperation = new Map<string, { providerId: string; modelId: string }>();
+    const modelIdentityByOperation = new Map<string, { providerId: string; modelId: string; executionPath: string }>();
     for (const event of modelEvents) {
       if (!event.operationId || modelIdentityByOperation.has(event.operationId)) continue;
       if (event.trace?.providerId && event.trace.modelId) {
         modelIdentityByOperation.set(event.operationId, {
           providerId: event.trace.providerId,
           modelId: event.trace.modelId,
+          executionPath: event.trace.effectiveConfig?.executionPath ?? 'unknown',
         });
       }
     }
@@ -2637,8 +2638,9 @@ export function createApiApp(
       const linkedModel = modelIdentityByOperation.get(event.operationId);
       const providerId = linkedModel?.providerId ?? event.trace.providerId;
       const modelId = linkedModel?.modelId ?? event.trace.modelId;
+      const executionPath = linkedModel?.executionPath ?? event.trace.effectiveConfig?.executionPath ?? 'unknown';
       if (!providerId || !modelId) continue;
-      const key = `${providerId}:${modelId}`;
+      const key = `${providerId}:${modelId}:${executionPath}`;
       const quality = qualityGroups.get(key) ?? { passed: 0, total: 0 };
       quality.total += 1;
       if (event.trace.validationPassed) quality.passed += 1;
@@ -2654,12 +2656,14 @@ export function createApiApp(
       const completed = group.filter((event) => event.status === 'completed').length;
       const failed = group.filter((event) => event.status === 'failed' || event.status === 'interrupted').length;
       const cancelled = group.filter((event) => event.status === 'cancelled').length;
-      const quality = qualityGroups.get(`${first.trace?.providerId ?? 'unknown'}:${first.trace?.modelId ?? 'unknown'}`);
+      const executionPath = first.trace?.effectiveConfig?.executionPath ?? 'unknown';
+      const quality = qualityGroups.get(`${first.trace?.providerId ?? 'unknown'}:${first.trace?.modelId ?? 'unknown'}:${executionPath}`);
       const qualityPassed = quality?.passed ?? 0;
       const qualityChecks = quality?.total ?? 0;
       return {
         providerId: first.trace?.providerId ?? 'unknown',
         modelId: first.trace?.modelId ?? 'unknown',
+        executionPath,
         requests: group.length,
         completed,
         failed,
