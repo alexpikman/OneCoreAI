@@ -52,6 +52,7 @@ process.env.HOME = tempOneCoreHome;
 process.env.USERPROFILE = tempOneCoreHome;
 process.env.ONECORE_TEST_DISABLE_OS_KEYCHAIN = '1';
 
+import { listKnowledgeDocuments } from '../server/knowledgeManager';
 import { createApiApp } from '../server/app';
 import { classifyDiagnosticError, createDiagnosticError } from '../server/errorDiagnostics';
 import { execSystemCommandDirect } from '../server/agentOrchestrator';
@@ -4379,25 +4380,18 @@ test('Plan mode cannot expose or execute subagent and team delegation tools', ()
 });
 
 test('Role document triggers resolve overlapping specialist assignments deterministically', () => {
-  const coderMatch = matchRoleDocumentTriggers('Implement a bounded code change', [
-    'implementation_task',
-    'bounded_code_change',
-  ]);
-  const developerMatch = matchRoleDocumentTriggers('Implement a bounded code change', [
-    'implementation_task',
-    'bug_fix',
-  ]);
+  const roleDocuments = listKnowledgeDocuments(path.join(process.cwd(), 'docs', 'knowledge'));
+  const coderDocument = roleDocuments.find((document) => document.id === 'role.coder');
+  const developerDocument = roleDocuments.find((document) => document.id === 'role.developer');
+  assert.ok(coderDocument);
+  assert.ok(developerDocument);
+  const coderMatch = matchRoleDocumentTriggers('Implement a bounded code change', coderDocument.triggers);
+  const developerMatch = matchRoleDocumentTriggers('Implement a bounded code change', developerDocument.triggers);
   assert.ok(coderMatch.score > developerMatch.score);
   assert.deepEqual(coderMatch.matchedTriggers, ['implementation_task', 'bounded_code_change']);
 
-  const bugFixCoder = matchRoleDocumentTriggers('Fix a bug in the implementation', [
-    'implementation_task',
-    'bounded_code_change',
-  ]);
-  const bugFixDeveloper = matchRoleDocumentTriggers('Fix a bug in the implementation', [
-    'implementation_task',
-    'bug_fix',
-  ]);
+  const bugFixCoder = matchRoleDocumentTriggers('Fix a bug in the implementation', coderDocument.triggers);
+  const bugFixDeveloper = matchRoleDocumentTriggers('Fix a bug in the implementation', developerDocument.triggers);
   assert.ok(bugFixDeveloper.score > bugFixCoder.score);
 
   const tied = [
