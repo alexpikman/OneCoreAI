@@ -178,63 +178,63 @@ export const StarterContextPage: React.FC = () => {
 
           <section className="rounded-xl border border-zinc-200 bg-white p-5 dark:border-zinc-800 dark:bg-[#111114]">
             <div className="flex items-start gap-3">
-              <BookOpen className="mt-0.5 h-5 w-5 shrink-0 text-blue-600 dark:text-blue-400" />
+              <Layers3 className="mt-0.5 h-5 w-5 shrink-0 text-blue-600 dark:text-blue-400" />
               <div>
-                <h2 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">Базовые инструкции General Agent</h2>
+                <h2 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">Базовые инструкции General Agent и глобальная память</h2>
                 <p className="mt-1 text-xs leading-relaxed text-zinc-600 dark:text-zinc-400">
-                  Существующие настройки General Agent. Нажмите карточку, чтобы открыть редактор.
+                  Единый блок стартового контекста. Нажмите любой элемент, чтобы открыть его редактор. Для каждого элемента показана оценка количества токенов.
                 </p>
               </div>
             </div>
-            <div className="mt-4 flex gap-3 overflow-x-auto pb-2">
-              {([
-                { field: 'systemPrompt', title: 'Системный промпт', description: 'Базовая установка агента.' },
-                { field: 'instructions', title: 'Инструкции', description: 'Правила выполнения задач.' },
-                { field: 'behaviorSchema', title: 'Схема поведения', description: 'Структура и ограничения поведения.' },
-              ] as const).map((item) => (
-                <button
-                  key={item.field}
-                  type="button"
-                  onClick={() => openGeneralEditor(item.field, item.title)}
-                  className="flex min-w-[220px] max-w-[280px] flex-1 flex-col rounded-lg border border-zinc-200 p-3 text-left transition hover:border-blue-400 hover:bg-blue-50/50 dark:border-zinc-800 dark:hover:border-blue-700 dark:hover:bg-blue-950/20"
-                >
-                  <span className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">{item.title}</span>
-                  <span className="mt-1 min-h-8 text-[11px] leading-relaxed text-zinc-500 dark:text-zinc-400">{item.description}</span>
-                  <span className="mt-3 font-mono text-xs tabular-nums text-zinc-700 dark:text-zinc-300">
-                    {estimateTextTokens(generalAgentConfig[item.field]).toLocaleString('ru-RU')} токенов
-                  </span>
-                  <span className="mt-1 text-[10px] text-blue-600 dark:text-blue-400">Открыть редактор</span>
-                </button>
-              ))}
-            </div>
-          </section>
 
-          <section className="rounded-xl border border-zinc-200 bg-white p-5 dark:border-zinc-800 dark:bg-[#111114]">
-            <div className="flex items-start gap-3">
-              <Brain className="mt-0.5 h-5 w-5 shrink-0 text-blue-600 dark:text-blue-400" />
+            <div className="mt-4 space-y-4">
               <div>
-                <h2 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">Глобальная память</h2>
-                <p className="mt-1 text-xs text-zinc-600 dark:text-zinc-400">Существующие документы памяти, передаваемые в системный контекст.</p>
+                <h3 className="mb-2 text-xs font-semibold text-zinc-800 dark:text-zinc-200">Базовые инструкции General Agent</h3>
+                <div className="flex flex-wrap gap-3">
+                  {([
+                    { field: 'systemPrompt', title: 'Системный промпт', description: 'Базовая установка агента.' },
+                    { field: 'instructions', title: 'Инструкции', description: 'Правила выполнения задач.' },
+                    { field: 'behaviorSchema', title: 'Схема поведения', description: 'Структура и ограничения поведения.' },
+                  ] as const).map((item) => (
+                    <button
+                      key={item.field}
+                      type="button"
+                      onClick={() => openGeneralEditor(item.field, item.title)}
+                      className="flex min-w-[220px] max-w-[280px] flex-1 flex-col rounded-lg border border-zinc-200 p-3 text-left transition hover:border-blue-400 hover:bg-blue-50/50 dark:border-zinc-800 dark:hover:border-blue-700 dark:hover:bg-blue-950/20"
+                    >
+                      <span className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">{item.title}</span>
+                      <span className="mt-1 min-h-8 text-[11px] leading-relaxed text-zinc-500 dark:text-zinc-400">{item.description}</span>
+                      <span className="mt-3 font-mono text-xs tabular-nums text-zinc-700 dark:text-zinc-300">
+                        {estimateTextTokens(generalAgentConfig[item.field]).toLocaleString('ru-RU')} токенов
+                      </span>
+                      <span className="mt-1 text-[10px] text-blue-600 dark:text-blue-400">Открыть редактор</span>
+                    </button>
+                  ))}
+                </div>
               </div>
-            </div>
-            <div className="mt-4 flex gap-3 overflow-x-auto pb-2">
-              {memoryDocs.length > 0 ? memoryDocs.map((doc) => (
-                <button
-                  key={doc.key}
-                  type="button"
-                  onClick={() => openMemoryEditor(doc)}
-                  className="flex min-w-[220px] max-w-[280px] flex-1 flex-col rounded-lg border border-zinc-200 p-3 text-left transition hover:border-blue-400 hover:bg-blue-50/50 dark:border-zinc-800 dark:hover:border-blue-700 dark:hover:bg-blue-950/20"
-                >
-                  <span className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">{doc.filename}</span>
-                  <span className="mt-1 min-h-8 text-[11px] leading-relaxed text-zinc-500 dark:text-zinc-400">{doc.title}</span>
-                  <span className="mt-3 font-mono text-xs tabular-nums text-zinc-700 dark:text-zinc-300">
-                    {estimateTextTokens(doc.content).toLocaleString('ru-RU')} токенов
-                  </span>
-                  <span className="mt-1 text-[10px] text-blue-600 dark:text-blue-400">Открыть редактор</span>
-                </button>
-              )) : (
-                <p className="text-xs text-zinc-500 dark:text-zinc-400">Документы глобальной памяти пока не добавлены.</p>
-              )}
+
+              <div>
+                <h3 className="mb-2 text-xs font-semibold text-zinc-800 dark:text-zinc-200">Глобальная память</h3>
+                <div className="flex flex-wrap gap-3">
+                  {memoryDocs.length > 0 ? memoryDocs.map((doc) => (
+                    <button
+                      key={doc.key}
+                      type="button"
+                      onClick={() => openMemoryEditor(doc)}
+                      className="flex min-w-[220px] max-w-[280px] flex-1 flex-col rounded-lg border border-zinc-200 p-3 text-left transition hover:border-blue-400 hover:bg-blue-50/50 dark:border-zinc-800 dark:hover:border-blue-700 dark:hover:bg-blue-950/20"
+                    >
+                      <span className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">{doc.filename}</span>
+                      <span className="mt-1 min-h-8 text-[11px] leading-relaxed text-zinc-500 dark:text-zinc-400">{doc.title}</span>
+                      <span className="mt-3 font-mono text-xs tabular-nums text-zinc-700 dark:text-zinc-300">
+                        {estimateTextTokens(doc.content).toLocaleString('ru-RU')} токенов
+                      </span>
+                      <span className="mt-1 text-[10px] text-blue-600 dark:text-blue-400">Открыть редактор</span>
+                    </button>
+                  )) : (
+                    <p className="text-xs text-zinc-500 dark:text-zinc-400">Документы глобальной памяти пока не добавлены.</p>
+                  )}
+                </div>
+              </div>
             </div>
           </section>
 
