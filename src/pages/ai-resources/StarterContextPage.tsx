@@ -65,7 +65,10 @@ export const StarterContextPage: React.FC = () => {
 
   const activeSession = sessions.find((session) => session.id === activeSessionId);
   const lastTokenUsage = [...(activeSession?.messages ?? [])].reverse().find((message) => message.tokenUsage)?.tokenUsage;
-  const observedPromptTokens = lastTokenUsage?.promptTokens ?? lastTokenUsage?.estimatedPromptTokens ?? null;
+  const hasProviderPromptUsage = lastTokenUsage?.source === 'provider' && lastTokenUsage.promptTokens !== null;
+  const observedPromptTokens = hasProviderPromptUsage
+    ? lastTokenUsage.promptTokens
+    : lastTokenUsage?.estimatedPromptTokens ?? null;
   const observedContextPercent = observedPromptTokens === null
     ? null
     : Math.round((observedPromptTokens / Math.max(1, inferenceSettings.contextSize)) * 100);
@@ -315,7 +318,7 @@ export const StarterContextPage: React.FC = () => {
               <div className="rounded-lg border border-zinc-200 p-3 dark:border-zinc-800">
                 <div className="text-[10px] text-zinc-500 dark:text-zinc-400">Последний запрос · prompt</div>
                 <div className="mt-1 font-mono text-sm tabular-nums text-zinc-900 dark:text-zinc-100">{observedPromptTokens === null ? 'Нет данных' : `${observedPromptTokens.toLocaleString('ru-RU')} токенов`}</div>
-                <div className="mt-1 text-[10px] text-zinc-500 dark:text-zinc-400">{lastTokenUsage?.source === 'provider' ? 'Фактическое значение провайдера' : lastTokenUsage ? 'Оценка приложения' : 'Нет завершённого запроса с usage'}</div>
+                <div className="mt-1 text-[10px] text-zinc-500 dark:text-zinc-400">{hasProviderPromptUsage ? 'Фактическое значение провайдера' : lastTokenUsage ? 'Оценка приложения' : 'Нет завершённого запроса с usage'}</div>
               </div>
               <div className="rounded-lg border border-zinc-200 p-3 dark:border-zinc-800">
                 <div className="text-[10px] text-zinc-500 dark:text-zinc-400">Окно модели</div>
