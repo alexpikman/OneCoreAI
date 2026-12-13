@@ -265,7 +265,7 @@ export function buildTaskContextPackage(input: BuildTaskContextPackageInput): {
   // Approved-only Skill matching & boundary checking
   const skillMatch = matchSkillsForTask({
     objective: objectiveClean,
-    roleId: input.roleRef,
+    roleId: input.roleRef.replace(/^role[.-]/, ''),
     requestedSkillIds: input.requestedSkillIds,
     allowedTools: input.allowedTools,
     maxSkills: 6,
@@ -502,18 +502,17 @@ export function buildWorkerContextSubset(input: {
   const parentAllowedCapSet = new Set(
     input.parentPackage.tool_capability_refs.filter((c) => c.allowed).map((c) => c.capability),
   );
-  const narrowedCapabilities = input.workerAllowedCapabilities.filter(
-    (cap) => parentAllowedCapSet.size === 0 || parentAllowedCapSet.has(cap),
-  );
+  const narrowedCapabilities = input.workerAllowedCapabilities.filter((cap) => parentAllowedCapSet.has(cap));
 
-  // Filter skill refs strictly to those compatible with worker role
-  const compatibleSkillIds = input.parentPackage.skill_refs
-    .filter((sr) => {
-      const entry = getSkillRegistryEntry(sr.skill_id, sr.content_hash);
-      if (!entry || entry.status !== 'approved') return false;
-      return entry.compatible_roles.length === 0 || entry.compatible_roles.includes(input.workerRoleRef);
-    })
-    .map((sr) => sr.skill_id);
+  // Re-run the existing Skill Registry against the isolated task and normalized worker role.
+  // The parent Manager package is not the source of the worker's skill candidates.
+  const compatibleSkillIds = matchSkillsForTask({
+    objective: input.workerObjective,
+    roleId: input.workerRoleRef.replace(/^role[.-]/, ''),
+    allowedTools: input.parentPackage.project_scope.allowed_tools,
+    maxSkills: 6,
+    rootDir: input.rootDir,
+  }).selected.map((matched) => matched.entry.skill_id);
 
   const subset = buildTaskContextPackage({
     executionAttemptId: input.parentPackage.execution_attempt_id,
