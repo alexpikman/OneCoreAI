@@ -179,6 +179,7 @@ import {
 } from './orchestration/modelRouter';
 import {
   appendGatewayAuditEntry,
+  MAX_GATEWAY_AUDIT_RECORDS,
   createGatewayApiKey,
   isModelAllowedForGatewayKey,
   listGatewayApiKeys,
@@ -2808,7 +2809,7 @@ export function createApiApp(
         tokenHistory: { maxRecords: 500, persisted: true },
         llamaRequests: { maxRecords: 1000, persisted: true },
         decisionTrace: { maxRecords: 2500, persisted: true },
-        gatewayAudit: { maxRecords: 5000, persisted: true },
+        gatewayAudit: { maxRecords: MAX_GATEWAY_AUDIT_RECORDS, persisted: true },
         playbookRuns: { maxRecords: 100, persisted: false },
         modelMetrics: { maxRecords: null, persisted: false, resetOnRestart: true },
       },
