@@ -1,5 +1,7 @@
 # ONE CORE AI Knowledge Base
 
+[Русская версия](README.ru.md)
+
 The knowledge base is the versioned source of truth for reusable agent procedures, role contracts, handoff protocols, and validated lessons. The broader document-first architecture and «Справочники» integration are defined in [Documentation-First Knowledge Architecture](../architecture/DOCUMENTATION_FIRST_KNOWLEDGE.md).
 
 The knowledge base is distinct from:
