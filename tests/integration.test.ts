@@ -4384,8 +4384,10 @@ test('Role document triggers resolve overlapping specialist assignments determin
   const roleDocuments = listKnowledgeDocuments(path.join(process.cwd(), 'docs', 'knowledge'));
   const coderDocument = roleDocuments.find((document) => document.id === 'role.coder');
   const developerDocument = roleDocuments.find((document) => document.id === 'role.developer');
+  const researcherDocument = roleDocuments.find((document) => document.id === 'role.researcher');
   assert.ok(coderDocument);
   assert.ok(developerDocument);
+  assert.ok(researcherDocument);
   const coderMatch = matchRoleDocumentTriggers('Implement a bounded code change', coderDocument.triggers);
   const developerMatch = matchRoleDocumentTriggers('Implement a bounded code change', developerDocument.triggers);
   assert.ok(coderMatch.score > developerMatch.score);
@@ -4394,6 +4396,8 @@ test('Role document triggers resolve overlapping specialist assignments determin
   const bugFixCoder = matchRoleDocumentTriggers('Fix a bug in the implementation', coderDocument.triggers);
   const bugFixDeveloper = matchRoleDocumentTriggers('Fix a bug in the implementation', developerDocument.triggers);
   assert.ok(bugFixDeveloper.score > bugFixCoder.score);
+  assert.ok(matchRoleDocumentTriggers('Prepare context for the Worker', researcherDocument.triggers).matchedTriggers.includes('context_preparation'));
+  assert.ok(matchRoleDocumentTriggers('Discover the repository structure', researcherDocument.triggers).matchedTriggers.includes('repository_discovery'));
 
   const tied = [
     { roleKey: 'coder', score: 10, matchedTriggers: ['implementation_task'], matchedSkillIds: [], selectionReason: 'coder' },
