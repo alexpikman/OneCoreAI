@@ -2606,6 +2606,7 @@ export function createApiApp(
     const modelEvents = events.filter((event) =>
       event.category === 'model' &&
       event.trace?.actorType === 'model' &&
+      event.trace.stepKind !== 'stream-start' &&
       Boolean(event.trace.modelId) &&
       measurableStatuses.has(event.status),
     );
