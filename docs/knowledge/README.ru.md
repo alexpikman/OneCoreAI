@@ -16,7 +16,6 @@
 docs/knowledge/
 ├── README.md
 ├── README.ru.md
-├── README.ru.md
 ├── architecture/
 │   └── multi-agent-runtime.md
 ├── roles/
