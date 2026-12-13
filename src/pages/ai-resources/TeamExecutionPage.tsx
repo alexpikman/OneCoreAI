@@ -251,7 +251,7 @@ export const TeamExecutionPage: React.FC = () => {
                   Dispatcher: оценка {teamExecutionResult.contextIsolation.dispatcherEstimatedPromptTokens.toLocaleString('ru-RU')} / {teamExecutionResult.contextIsolation.dispatcherEstimatedCompletionTokens.toLocaleString('ru-RU')} ток.
                 </div>
                 <div className="text-[10px] text-zinc-400">
-                  Baseline и командная оценка являются приближёнными расчётами. Фактическая сумма включает Dispatcher и Workers; {teamExecutionResult.contextIsolation.teamActualUsageComplete ? 'провайдер вернул usage для всех запросов.' : 'часть запросов не вернула полный usage, поэтому фактическая сумма неполная.'} Внешний запрос Coordinator не включён.
+                  Baseline и командная оценка являются приближёнными расчётами. Фактическая сумма включает Dispatcher и Workers ({teamExecutionResult.contextIsolation.teamLlmRequests} вызовов модели); {teamExecutionResult.contextIsolation.teamLlmRequests === 0 ? 'вызовов модели не было.' : teamExecutionResult.contextIsolation.teamActualUsageComplete ? 'провайдер вернул usage для всех запросов.' : 'часть запросов не вернула полный usage, поэтому фактическая сумма неполная.'} Внешний запрос Coordinator не включён.
                 </div>
               </div>
             )}
