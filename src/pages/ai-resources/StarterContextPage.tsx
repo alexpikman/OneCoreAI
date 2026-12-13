@@ -83,12 +83,6 @@ export const StarterContextPage: React.FC = () => {
     ? null
     : Math.max(0, inferenceSettings.contextSize - observedPromptTokens - tokenBudget.responseReserveTokens);
 
-  const handleSave = async () => {
-    const result = await saveSettings();
-    setSaveStatus(result.ok ? 'Изменения стартового контекста сохранены.' : result.error || 'Не удалось сохранить изменения.');
-    return result.ok;
-  };
-
   const openGeneralEditor = (field: 'systemPrompt' | 'instructions' | 'behaviorSchema', title: string) => {
     setEditor({ kind: 'general', field, title });
     setEditorDraft(generalAgentConfig[field]);
@@ -103,7 +97,13 @@ export const StarterContextPage: React.FC = () => {
     if (!editor) return;
     setIsSavingEditor(true);
     if (editor.kind === 'general') {
-      updateGeneralAgentConfig({ [editor.field]: editorDraft });
+      if (editor.field === 'systemPrompt') {
+        updateGeneralAgentConfig({ systemPrompt: editorDraft });
+      } else if (editor.field === 'instructions') {
+        updateGeneralAgentConfig({ instructions: editorDraft });
+      } else {
+        updateGeneralAgentConfig({ behaviorSchema: editorDraft });
+      }
     } else {
       updateMemoryDoc(editor.key as (typeof memoryDocs)[number]['key'], editorDraft);
     }
@@ -292,6 +292,8 @@ export const StarterContextPage: React.FC = () => {
             </div>
           </section>
 
+          {saveStatus && <p role="status" className="text-xs text-zinc-500 dark:text-zinc-400">{saveStatus}</p>}
+
           <section className="rounded-xl border border-zinc-200 bg-white p-5 dark:border-zinc-800 dark:bg-[#111114]">
             <div className="flex flex-wrap items-start justify-between gap-3">
               <div>
@@ -401,7 +403,6 @@ export const StarterContextPage: React.FC = () => {
           </section>
         </div>
       )}
-      {saveStatus && <div role="status" className="sr-only">{saveStatus}</div>}
     </AIResourcePageLayout>
   );
 };
