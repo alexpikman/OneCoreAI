@@ -6650,7 +6650,7 @@ export function createApiApp(
         recordModelRequest({ success: false, latencyMs: durationMs, fallback: attemptedModels.size > 1, error: diagnostic.technicalMessage });
         recordTokenUsage({
           source: 'provider-chat',
-          unit: 'model-request',
+        unit: 'model-request',
           operationId: providerChatOpId,
           parentOperationId: providerHttpOpId,
           correlationId: providerCorrelationId,
@@ -6818,7 +6818,7 @@ export function createApiApp(
         });
         recordTokenUsage({
           source: 'provider-chat',
-          unit: 'model-request',
+        unit: 'model-request',
           operationId: providerChatOpId,
           parentOperationId: providerHttpOpId,
           correlationId: providerCorrelationId,
@@ -6898,7 +6898,7 @@ export function createApiApp(
       });
       recordTokenUsage({
         source: 'provider-chat',
-          unit: 'model-request',
+        unit: 'model-request',
         operationId: providerChatOpId,
         parentOperationId: providerHttpOpId,
         correlationId: providerCorrelationId,
@@ -7016,7 +7016,7 @@ export function createApiApp(
       });
       recordTokenUsage({
         source: 'provider-chat',
-          unit: 'model-request',
+        unit: 'model-request',
         operationId: providerChatOpId,
         parentOperationId: providerHttpOpId,
         correlationId: providerCorrelationId,
@@ -7037,7 +7037,7 @@ export function createApiApp(
       });
       if (res.headersSent) {
         await recordLlamaHistory({
-          status: requestSignal.aborted ? 'cancelled' : 'error', usedModel: model, ttftMs: null,
+          status: requestSignal.aborted ? 'cancelled' : 'error', usedModel: activeModelForTrace, ttftMs: null,
           promptTokens: null, completionTokens: null,
           error: errorMessage,
         });
@@ -7053,7 +7053,7 @@ export function createApiApp(
       }
       if (res.destroyed || res.writableEnded) return;
       await recordLlamaHistory({
-        status: requestSignal.aborted ? 'cancelled' : 'error', usedModel: model, ttftMs: null,
+        status: requestSignal.aborted ? 'cancelled' : 'error', usedModel: activeModelForTrace, ttftMs: null,
         promptTokens: null, completionTokens: null, error: errorMessage,
       });
       emitChatTrace(
