@@ -57,6 +57,7 @@ import {
   getIntegrationSecret,
   getProviderConnection,
   readAppSettings,
+  readCurrentSystemConfig,
   readVoiceSettingsSnapshot,
   saveAppSettings,
   saveGeneralAgentAuthorityState,
@@ -6381,6 +6382,7 @@ export function createApiApp(
       },
     });
 
+    let activeModelForTrace = model;
     try {
       armTimeout('Провайдер не ответил за установленное время', systemConfig.providerRequestTimeoutMs, systemConfig.unlimited.providerRequestTimeoutMs);
       let activeModel = model;
@@ -6413,6 +6415,7 @@ export function createApiApp(
             activeBaseUrl = nextRoute.baseUrl;
             activeApiKey = nextRoute.apiKey;
             activeModel = nextRoute.model;
+            activeModelForTrace = nextRoute.model;
             isLlamaCppRequest = nextRoute.providerKind === 'llama-cpp';
             const fallbackProfile = allKnownProviders.find((item) => item.id === activeProviderId);
             ollamaProvider = fallbackProfile?.kind === 'ollama' ? fallbackProfile : undefined;
@@ -6503,6 +6506,7 @@ export function createApiApp(
           activeBaseUrl = nextRoute.baseUrl;
           activeApiKey = nextRoute.apiKey;
           activeModel = nextRoute.model;
+            activeModelForTrace = nextRoute.model;
           activeHeaders = buildProviderHeaders(activeApiKey);
           attemptedModels.add(activeModel);
           fallbackReason = `Провайдер ${previousProviderId} вернул HTTP ${response.status}; переключение на ${activeProviderId}.`;
@@ -6566,6 +6570,7 @@ export function createApiApp(
           },
         });
         activeModel = nextModel;
+            activeModelForTrace = nextModel;
       }
 
       if (!response.ok) {
