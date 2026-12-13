@@ -88,6 +88,13 @@ export function evaluateQuotaAlertState(
     } else {
       status = 'ok';
     }
+  } else if (
+    (quota.unit === 'requests' || quota.unit === 'tokens') &&
+    quota.remainingValue !== null &&
+    quota.remainingValue <= 0
+  ) {
+    severity = 'exhausted';
+    status = 'exhausted';
   } else if (quota.status === 'warning') {
     severity = 'warning';
   }

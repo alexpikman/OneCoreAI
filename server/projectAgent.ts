@@ -1384,6 +1384,7 @@ export async function executeProjectTask(input: {
         activeProvider = candidate;
         void captureProviderResponseQuota({
           providerId: candidate.providerId || '',
+          model: candidate.model,
           headers: resp.headers,
           status: resp.status,
         });

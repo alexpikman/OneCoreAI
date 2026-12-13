@@ -15612,17 +15612,23 @@ test('Fallback availability checks, OpenRouter/DeepSeek/header quota probes, and
       return;
     }
     if (req.url === '/v1/chat/completions') {
+      let bodyText = '';
+      for await (const chunk of req) {
+        bodyText += String(chunk);
+      }
+      const parsedBody = bodyText ? (JSON.parse(bodyText) as { max_tokens?: number }) : {};
+      const isProbe = parsedBody.max_tokens === 1;
       res.writeHead(200, {
         'Content-Type': 'application/json',
         'x-ratelimit-limit-requests': '100',
-        'x-ratelimit-remaining-requests': '5',
-        'x-ratelimit-reset-requests': '12s',
+        'x-ratelimit-remaining-requests': isProbe ? '15' : '5',
+        'x-ratelimit-reset-requests': isProbe ? '30s' : '12s',
       });
       res.end(JSON.stringify({
         id: 'chatcmpl-quota-header-1',
         object: 'chat.completion',
         model: 'llama-3.3-70b-versatile',
-        choices: [{ index: 0, message: { role: 'assistant', content: 'Quota header OK' }, finish_reason: 'stop' }],
+        choices: [{ index: 0, message: { role: 'assistant', content: isProbe ? 'ok' : 'Quota header OK' }, finish_reason: 'stop' }],
         usage: { prompt_tokens: 10, completion_tokens: 4, total_tokens: 14 },
       }));
       return;
@@ -16015,6 +16021,319 @@ test('pluggable tool-access module persists 3-mode core policies in config/agent
     }
   }
 });
+
+test('Message-level fallback probe separates provider reachability from exhausted OpenRouter free-tier quota', async () => {
+  const savedSettingsRes = await jsonReq<{ ok: boolean; settings?: Record<string, unknown> }>('/api/settings');
+  assert.equal(savedSettingsRes.status, 200);
+  const originalSettings = savedSettingsRes.data.settings;
+  const baseSettings = originalSettings ?? {
+    appNavigationWidth: 260,
+    appSettings: { cloudFallbackKey: '' },
+    githubAccess: { tokenInput: '' },
+    gateways: [],
+    freeProviders: [],
+  };
+
+  let completionProbeHits = 0;
+  const mockExhaustedOpenRouter = http.createServer((req, res) => {
+    if (req.url === '/v1/models') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({
+        data: [{ id: 'qwen/qwen-2.5-coder-32b-instruct:free', pricing: { prompt: '0', completion: '0' } }],
+      }));
+      return;
+    }
+    if (req.url === '/v1/key') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({
+        data: { limit: null, limit_remaining: null, usage: 0, usage_daily: 0, is_free_tier: true },
+      }));
+      return;
+    }
+    if (req.url === '/v1/chat/completions') {
+      completionProbeHits += 1;
+      res.writeHead(429, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({
+        error: { message: 'Rate limit exceeded: free-models-per-day. Add 10 credits to unlock more requests.' },
+      }));
+      return;
+    }
+    res.writeHead(404).end();
+  });
+
+  try {
+    await new Promise<void>((resolve) => mockExhaustedOpenRouter.listen(0, '127.0.0.1', () => resolve()));
+    const addr = mockExhaustedOpenRouter.address();
+    assert.ok(addr && typeof addr === 'object');
+
+    const putRes = await jsonReq<{ ok: boolean }>('/api/settings', {
+      method: 'PUT',
+      body: JSON.stringify({
+        settings: {
+          ...baseSettings,
+          providerFallbackOrder: ['test-or-exhausted'],
+          freeProviders: [
+            {
+              id: 'test-or-exhausted',
+              kind: 'openrouter-free',
+              name: 'OpenRouter Exhausted Mock',
+              badgeText: '$0.00',
+              baseUrl: `http://127.0.0.1:${addr.port}/v1`,
+              apiKey: 'sk-or-exhausted-test',
+              requiresKey: true,
+              isLocal: false,
+              enabled: true,
+              selectedModel: 'qwen/qwen-2.5-coder-32b-instruct:free',
+              availableModels: ['qwen/qwen-2.5-coder-32b-instruct:free'],
+              description: 'Mock OpenRouter Free Exhausted',
+              status: 'idle',
+            },
+          ],
+        },
+      }),
+    });
+    assert.equal(putRes.status, 200);
+
+    const checkRes = await jsonReq<{
+      ok: boolean;
+      result: {
+        available: boolean;
+        status: string;
+        quotaAvailable: boolean | null;
+        probeMethod?: string;
+        quota: { status: string; remainingPercent: number | null; label: string; detail: string };
+        modelChecks?: Record<string, { status: string; httpStatus: number | null; available: boolean }>;
+        alertTriggered: boolean;
+        alertSeverity: string;
+      };
+    }>('/api/providers/fallbacks/check', {
+      method: 'POST',
+      body: JSON.stringify({ providerId: 'test-or-exhausted' }),
+    });
+    assert.equal(checkRes.status, 200);
+    assert.equal(checkRes.data.ok, true);
+    assert.equal(completionProbeHits, 1);
+    assert.equal(checkRes.data.result.available, true);
+    assert.equal(checkRes.data.result.status, 'connected');
+    assert.equal(checkRes.data.result.quotaAvailable, false);
+    assert.equal(checkRes.data.result.probeMethod, 'models-and-message');
+    assert.equal(checkRes.data.result.quota.status, 'exhausted');
+    assert.equal(checkRes.data.result.quota.remainingPercent, 0);
+    assert.equal(checkRes.data.result.alertTriggered, true);
+    assert.equal(checkRes.data.result.alertSeverity, 'exhausted');
+    assert.equal(
+      checkRes.data.result.modelChecks?.['qwen/qwen-2.5-coder-32b-instruct:free']?.status,
+      'exhausted',
+    );
+    assert.equal(
+      checkRes.data.result.modelChecks?.['qwen/qwen-2.5-coder-32b-instruct:free']?.httpStatus,
+      429,
+    );
+  } finally {
+    await jsonReq('/api/settings', {
+      method: 'PUT',
+      body: JSON.stringify({ settings: originalSettings ?? baseSettings }),
+    }).catch(() => undefined);
+    mockExhaustedOpenRouter.close();
+    mockExhaustedOpenRouter.closeAllConnections?.();
+  }
+});
+
+test('Per-provider model order, auto-fallback toggle, and per-model quota split govern probes, chat retries, and modelRouter', async () => {
+  const savedSettingsRes = await jsonReq<{ ok: boolean; settings?: Record<string, unknown> }>('/api/settings');
+  assert.equal(savedSettingsRes.status, 200);
+  const originalSettings = savedSettingsRes.data.settings;
+  const baseSettings = originalSettings ?? {
+    appNavigationWidth: 260,
+    appSettings: { cloudFallbackKey: '' },
+    githubAccess: { tokenInput: '' },
+    gateways: [],
+    freeProviders: [],
+  };
+
+  const probeModelsSeen: string[] = [];
+  const chatModelsSeen: string[] = [];
+  const mockSplitQuotaServer = http.createServer(async (req, res) => {
+    if (req.url === '/v1/models') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({
+        data: [
+          { id: 'model-primary' },
+          { id: 'model-disabled' },
+          { id: 'model-second' },
+          { id: 'model-third' },
+        ],
+      }));
+      return;
+    }
+    if (req.url === '/v1/chat/completions') {
+      let bodyText = '';
+      for await (const chunk of req) {
+        bodyText += String(chunk);
+      }
+      const payload = JSON.parse(bodyText) as { model: string; max_tokens?: number };
+      const isProbe = payload.max_tokens === 1;
+      if (isProbe) {
+        probeModelsSeen.push(payload.model);
+        if (payload.model === 'model-primary') {
+          res.writeHead(429, {
+            'Content-Type': 'application/json',
+            'x-ratelimit-limit-requests': '100',
+            'x-ratelimit-remaining-requests': '0',
+          });
+          res.end(JSON.stringify({ error: { message: 'Model capacity exceeded for model-primary' } }));
+          return;
+        }
+        if (payload.model === 'model-second') {
+          res.writeHead(200, {
+            'Content-Type': 'application/json',
+            'x-ratelimit-limit-requests': '100',
+            'x-ratelimit-remaining-requests': '25',
+          });
+          res.end(JSON.stringify({
+            id: 'probe-2',
+            object: 'chat.completion',
+            model: 'model-second',
+            choices: [{ index: 0, message: { role: 'assistant', content: 'ok' }, finish_reason: 'stop' }],
+          }));
+          return;
+        }
+        res.writeHead(200, {
+          'Content-Type': 'application/json',
+          'x-ratelimit-limit-requests': '1000',
+          'x-ratelimit-remaining-requests': '900',
+        });
+        res.end(JSON.stringify({
+          id: 'probe-3',
+          object: 'chat.completion',
+          model: payload.model,
+          choices: [{ index: 0, message: { role: 'assistant', content: 'ok' }, finish_reason: 'stop' }],
+        }));
+        return;
+      }
+
+      chatModelsSeen.push(payload.model);
+      if (payload.model === 'model-primary' || payload.model === 'model-second') {
+        res.writeHead(429, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: { message: `Rate limited ${payload.model}` } }));
+        return;
+      }
+      res.writeHead(200, {
+        'Content-Type': 'application/json',
+        'x-ratelimit-limit-requests': '1000',
+        'x-ratelimit-remaining-requests': '899',
+      });
+      res.end(JSON.stringify({
+        id: 'chat-ok-3',
+        object: 'chat.completion',
+        model: payload.model,
+        choices: [{ index: 0, message: { role: 'assistant', content: 'Third model answered' }, finish_reason: 'stop' }],
+        usage: { prompt_tokens: 5, completion_tokens: 3, total_tokens: 8 },
+      }));
+      return;
+    }
+    res.writeHead(404).end();
+  });
+
+  try {
+    await new Promise<void>((resolve) => mockSplitQuotaServer.listen(0, '127.0.0.1', () => resolve()));
+    const addr = mockSplitQuotaServer.address();
+    assert.ok(addr && typeof addr === 'object');
+
+    const putRes = await jsonReq<{ ok: boolean }>('/api/settings', {
+      method: 'PUT',
+      body: JSON.stringify({
+        settings: {
+          ...baseSettings,
+          activeProviderId: 'test-split-models',
+          providerFallbackOrder: ['test-split-models'],
+          freeProviders: [
+            {
+              id: 'test-split-models',
+              kind: 'groq-free',
+              name: 'Split Model Quota Mock',
+              badgeText: 'Free',
+              baseUrl: `http://127.0.0.1:${addr.port}/v1`,
+              apiKey: 'gsk-split-test-key',
+              requiresKey: true,
+              isLocal: false,
+              enabled: true,
+              selectedModel: 'model-primary',
+              availableModels: ['model-primary', 'model-disabled', 'model-second', 'model-third'],
+              fallbackModelOrder: ['model-disabled', 'model-second', 'model-third', 'model-primary'],
+              disabledFallbackModels: ['model-disabled'],
+              description: 'Mock Split Quota Provider',
+              status: 'idle',
+            },
+          ],
+        },
+      }),
+    });
+    assert.equal(putRes.status, 200);
+
+    // 1. Probe all enabled models and confirm per-model quota split + skipped disabled model
+    const checkAllModels = await jsonReq<{
+      ok: boolean;
+      result: {
+        available: boolean;
+        modelChecks?: Record<string, {
+          status: string;
+          quota?: { remainingValue: number | null; remainingPercent: number | null } | null;
+        }>;
+      };
+    }>('/api/providers/fallbacks/check', {
+      method: 'POST',
+      body: JSON.stringify({ providerId: 'test-split-models', probeAllModels: true }),
+    });
+    assert.equal(checkAllModels.status, 200);
+    assert.equal(checkAllModels.data.ok, true);
+    assert.equal(probeModelsSeen.includes('model-disabled'), false);
+    assert.deepEqual(probeModelsSeen, ['model-second', 'model-third', 'model-primary']);
+    assert.equal(checkAllModels.data.result.modelChecks?.['model-second']?.status, 'available');
+    assert.equal(checkAllModels.data.result.modelChecks?.['model-second']?.quota?.remainingValue, 25);
+    assert.equal(checkAllModels.data.result.modelChecks?.['model-third']?.quota?.remainingValue, 900);
+    assert.equal(checkAllModels.data.result.modelChecks?.['model-primary']?.status, 'rate_limited');
+
+    // 2. Router resolution skips disabled model and exhausted model-primary, prefers model-second before model-third per fallbackModelOrder
+    const routeRes = await jsonReq<{
+      ok: boolean;
+      selected: { providerId: string; model: string } | null;
+      fallbacks: Array<{ providerId: string; model: string }>;
+      candidates: Array<{ model: string; eligible: boolean }>;
+    }>('/api/intelligence/model-router/resolve', {
+      method: 'POST',
+      body: JSON.stringify({ taskType: 'general', preferredProviderId: 'test-split-models' }),
+    });
+    assert.equal(routeRes.status, 200);
+    assert.equal(routeRes.data.ok, true);
+    assert.equal(routeRes.data.selected?.model, 'model-second');
+    assert.equal(routeRes.data.candidates.find((c) => c.model === 'model-disabled')?.eligible, false);
+    assert.equal(routeRes.data.fallbacks[0]?.model, 'model-third');
+
+    // 3. Live /api/providers/chat starting from model-primary skips disabled model and tries model-second -> model-third in order
+    const chatRes = await jsonReq<{ ok: boolean; content: string; usedModel?: string }>('/api/providers/chat', {
+      method: 'POST',
+      body: JSON.stringify({
+        providerId: 'test-split-models',
+        model: 'model-primary',
+        stream: false,
+        messages: [{ role: 'user', content: 'Run ordered model fallback' }],
+      }),
+    });
+    assert.equal(chatRes.status, 200);
+    assert.equal(chatRes.data.ok, true);
+    assert.equal(chatModelsSeen.includes('model-disabled'), false);
+    assert.deepEqual(chatModelsSeen, ['model-primary', 'model-second', 'model-third']);
+  } finally {
+    await jsonReq('/api/settings', {
+      method: 'PUT',
+      body: JSON.stringify({ settings: originalSettings ?? baseSettings }),
+    }).catch(() => undefined);
+    mockSplitQuotaServer.close();
+    mockSplitQuotaServer.closeAllConnections?.();
+  }
+});
+
 
 
 

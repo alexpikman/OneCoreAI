@@ -4293,6 +4293,7 @@ export async function executeGeneralAgentTask(input: {
       }
       void captureProviderResponseQuota({
         providerId: activeProviderId ?? input.providerId ?? '',
+        model,
         headers: response.headers,
         status: response.status,
         errorText: responseErrorText,

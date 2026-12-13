@@ -68,8 +68,10 @@ import {
   captureProviderResponseQuota,
   checkAllFallbackProviders,
   checkSingleFallbackProvider,
+  getCachedFallbackCheckResults,
   getFallbackStatusOverview,
 } from './providerQuota';
+import { getEnabledFallbackModels } from '../src/data/providerModelFallback';
 import {
   assertProjectToolAllowed,
   createApprovalTicketRegistry,
@@ -5329,9 +5331,16 @@ export function createApiApp(
           ? req.body.scope
           : undefined;
       const roleId = typeof req.body?.roleId === 'string' ? req.body.roleId.trim() : undefined;
+      const model = typeof req.body?.model === 'string' ? req.body.model.trim() : undefined;
+      const probeAllModels = req.body?.probeAllModels === true;
 
       if (!checkAll && providerId) {
-        const result = await checkSingleFallbackProvider(providerId, { scope, roleId });
+        const result = await checkSingleFallbackProvider(providerId, {
+          scope,
+          roleId,
+          ...(model ? { model } : {}),
+          ...(probeAllModels ? { probeAllModels } : {}),
+        });
         if (!result) {
           res.status(404).json({ ok: false, error: 'Провайдер не найден в настройках' });
           return;
@@ -5343,7 +5352,9 @@ export function createApiApp(
       const providerIds = Array.isArray(req.body?.providerIds)
         ? req.body.providerIds.filter((id: unknown): id is string => typeof id === 'string' && id.trim().length > 0)
         : undefined;
-      const results = await checkAllFallbackProviders(providerIds);
+      const results = await checkAllFallbackProviders(providerIds, {
+        ...(probeAllModels ? { probeAllModels } : {}),
+      });
       res.json({ ok: true, results });
     } catch (err) {
       res.status(500).json({
@@ -6230,6 +6241,7 @@ export function createApiApp(
         clearRequestTimeout();
         void captureProviderResponseQuota({
           providerId: activeProviderId,
+          model: activeModel,
           headers: response.headers,
           status: response.status,
           errorText: responseErrorText,
@@ -6263,13 +6275,20 @@ export function createApiApp(
           rateLimitMetadata?.limit_source === 'upstream_provider_shared_pool' ||
           Boolean(rateLimitMetadata?.provider_code);
         const skipSameProviderFallback = response.status >= 500 || (isOpenRouterFree && (isSharedFreeQuota || !isProviderSpecificLimit));
-        const configuredModels = Array.isArray(providerProfile?.availableModels)
-          ? providerProfile.availableModels.filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+        const configuredModels = providerProfile
+          ? getEnabledFallbackModels(providerProfile)
           : [];
-        const nextModel = skipSameProviderFallback ? undefined : configuredModels.find((candidate) =>
+        const cachedProviderChecks = getCachedFallbackCheckResults()[activeProviderId]?.modelChecks;
+        const eligibleSameProviderCandidates = configuredModels.filter((candidate) =>
           !attemptedModels.has(candidate) &&
           (!isOpenRouterFree || candidate.endsWith(':free')),
         );
+        const nonExhaustedCandidate = eligibleSameProviderCandidates.find(
+          (candidate) => cachedProviderChecks?.[candidate]?.status !== 'exhausted',
+        );
+        const nextModel = skipSameProviderFallback
+          ? undefined
+          : nonExhaustedCandidate ?? eligibleSameProviderCandidates[0];
         if (!nextModel || (!systemConfig.unlimited.modelFallbackAttempts && attemptedModels.size >= systemConfig.modelFallbackAttempts)) {
           const nextRoute = fallbackRoutes[fallbackRouteIndex++];
           if (!nextRoute) break;
@@ -6353,6 +6372,7 @@ export function createApiApp(
         clearRequestTimeout();
         await captureProviderResponseQuota({
           providerId: activeProviderId,
+          model: activeModel,
           headers: response.headers,
           status: response.status,
           errorText: text,
@@ -6477,6 +6497,7 @@ export function createApiApp(
 
       const liveQuotaResult = await captureProviderResponseQuota({
         providerId: activeProviderId,
+        model: activeModel,
         headers: response.headers,
         status: response.status,
       });
@@ -7105,6 +7126,13 @@ export function createApiApp(
         if (!upstreamResp.ok) {
           lastStatus = upstreamResp.status;
           lastError = await upstreamResp.text().catch(() => `HTTP ${upstreamResp.status}`);
+          void captureProviderResponseQuota({
+            providerId: candidate.providerId,
+            model: candidate.model,
+            headers: upstreamResp.headers,
+            status: upstreamResp.status,
+            errorText: lastError,
+          });
           if ((upstreamResp.status === 429 || upstreamResp.status >= 500) && idx < routeCandidates.length - 1) {
             continue;
           }
@@ -7147,6 +7175,13 @@ export function createApiApp(
           });
           return;
         }
+
+        void captureProviderResponseQuota({
+          providerId: candidate.providerId,
+          model: candidate.model,
+          headers: upstreamResp.headers,
+          status: upstreamResp.status,
+        });
 
         if (stream) {
           res.status(200).set({

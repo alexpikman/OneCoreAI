@@ -3,9 +3,16 @@ import path from 'node:path';
 import type {
   FreeProviderProfile,
   ProviderFallbackCheckResult,
+  ProviderModelFallbackCheck,
   ProviderQuotaAlertSettings,
   ProviderQuotaSnapshot,
 } from '../src/types/onecore';
+import {
+  computeQuotaAvailable,
+  getEnabledFallbackModels,
+  getOrderedProviderModels,
+  mergeDiscoveredProviderModels,
+} from '../src/data/providerModelFallback';
 import { evaluateQuotaAlertState } from '../src/data/providerQuotaAlerts';
 import { recordAgentEvent } from './agentJournal';
 import { getLlamaCppStatus } from './llamaCppRuntime';
@@ -21,6 +28,13 @@ interface ResolvedProviderEntry {
   profile: FreeProviderProfile;
   scope: 'primary' | 'subagent' | 'role_profile';
   roleId?: string;
+}
+
+interface MessageProbeOutcome {
+  model: string;
+  check: ProviderModelFallbackCheck;
+  isSharedQuotaExhaustion: boolean;
+  unsupportedEndpoint: boolean;
 }
 
 interface QuotaCacheStore {
@@ -166,11 +180,12 @@ export function extractQuotaFromHeaders(
   const tokRemaining = parseFiniteNonNegativeNumber(headers.get('x-ratelimit-remaining-tokens'));
   const tokReset = headers.get('x-ratelimit-reset-tokens');
 
-  const isDailyFreeExhausted = /free-models-per-day|openrouter_free_tier_daily|quota exceeded|insufficient_quota/i.test(errorText);
+  const isDailyFreeExhausted = /free-models-per-(day|min)|openrouter_free_tier_(daily|per_minute)|quota exceeded|insufficient_quota|insufficient[_\s-]*credits|exceeded your current quota|payment required/i.test(errorText);
+  const isQuotaHttpStatus = httpStatus === 429 || httpStatus === 402;
   const hasHeaderMetrics =
     reqLimit !== null || reqRemaining !== null || tokLimit !== null || tokRemaining !== null;
 
-  if (!hasHeaderMetrics && httpStatus !== 429 && !isDailyFreeExhausted) {
+  if (!hasHeaderMetrics && !isQuotaHttpStatus && !isDailyFreeExhausted) {
     return null;
   }
 
@@ -192,7 +207,7 @@ export function extractQuotaFromHeaders(
     remainingPercent = tokPct;
   }
 
-  if (httpStatus === 429 || isDailyFreeExhausted) {
+  if (isQuotaHttpStatus || isDailyFreeExhausted) {
     remainingPercent = 0;
   }
 
@@ -228,18 +243,20 @@ export function extractQuotaFromHeaders(
   }
 
   const label =
-    httpStatus === 429 || isDailyFreeExhausted
-      ? 'Лимит запросов исчерпан (HTTP 429)'
-      : remainingPercent !== null && remainingValue !== null && limitValue !== null
-        ? `${Math.round(remainingPercent)}% (${remainingValue} / ${limitValue} ${unit === 'tokens' ? 'ток.' : 'запр.'})`
-        : parts[0] || 'Получены заголовки лимитов';
+    httpStatus === 402
+      ? 'Кредиты / квота исчерпаны (HTTP 402)'
+      : isQuotaHttpStatus || isDailyFreeExhausted
+        ? `Лимит запросов исчерпан (HTTP ${httpStatus || 429})`
+        : remainingPercent !== null && remainingValue !== null && limitValue !== null
+          ? `${Math.round(remainingPercent)}% (${remainingValue} / ${limitValue} ${unit === 'tokens' ? 'ток.' : 'запр.'})`
+          : parts[0] || 'Получены заголовки лимитов';
 
   const detail =
     parts.length > 0
       ? parts.join(' · ')
       : isDailyFreeExhausted
         ? 'Провайдер сообщил об исчерпании квоты.'
-        : 'Провайдер вернул HTTP 429 (превышен лимит запросов).';
+        : `Провайдер вернул HTTP ${httpStatus || 429} (лимит / квота исчерпаны).`;
 
   return {
     supported: true,
@@ -600,15 +617,17 @@ function buildInitialResult(
   const { profile, scope } = entry;
   if (cached) {
     const evaluated = evaluateQuotaAlertState(profile.name, cached.quota, alertSettings);
+    const nextQuota: ProviderQuotaSnapshot = {
+      ...cached.quota,
+      status: evaluated.status,
+    };
     return {
       ...cached,
       providerName: profile.name,
       kind: profile.kind,
       scope,
-      quota: {
-        ...cached.quota,
-        status: evaluated.status,
-      },
+      quotaAvailable: computeQuotaAvailable(nextQuota),
+      quota: nextQuota,
       alertTriggered: evaluated.alertTriggered,
       alertSeverity: evaluated.alertSeverity,
       alertMessage: evaluated.alertMessage,
@@ -622,7 +641,7 @@ function buildInitialResult(
         profile.requiresKey && !profile.secretConfigured ? 'Нет API-ключа' : 'Не проверялась',
         profile.requiresKey && !profile.secretConfigured
           ? 'Добавьте API-ключ провайдера и нажмите «Проверить доступность».'
-          : 'Нажмите «Проверить доступность» для опроса квоты и соединения.',
+          : 'Нажмите «Проверить доступность» для опроса квоты и тестового сообщения.',
         profile.requiresKey && !profile.secretConfigured ? 'unavailable' : 'unknown',
       );
 
@@ -639,6 +658,8 @@ function buildInitialResult(
         : profile.status === 'error'
           ? 'error'
           : 'idle',
+    quotaAvailable: computeQuotaAvailable(quota),
+    probeMethod: 'none',
     latencyMs: null,
     modelCount: profile.availableModels.length || null,
     message: profile.lastCheckMessage || (isDisabled ? 'Провайдер выключен' : 'Проверка ещё не запускалась'),
@@ -648,6 +669,10 @@ function buildInitialResult(
     alertSeverity: 'none',
     alertMessage: null,
   };
+}
+
+export function getCachedFallbackCheckResults(): Record<string, ProviderFallbackCheckResult> {
+  return { ...getCacheStore().entries };
 }
 
 export async function getFallbackStatusOverview(): Promise<{
@@ -675,28 +700,94 @@ export async function getFallbackStatusOverview(): Promise<{
 export async function captureProviderResponseQuota(input: {
   providerId: string;
   providerName?: string;
+  model?: string;
   headers: Headers;
   status: number;
   errorText?: string;
 }): Promise<ProviderFallbackCheckResult | null> {
   if (!input.providerId) return null;
   const extracted = extractQuotaFromHeaders(input.headers, input.status, input.errorText);
-  if (!extracted) return null;
-
+  const nowIso = new Date().toISOString();
   const store = getCacheStore();
   const existing = store.entries[input.providerId];
   const alertSettings = readProviderQuotaAlertSettings();
   const providerName = input.providerName || existing?.providerName || input.providerId;
-  const evaluated = evaluateQuotaAlertState(providerName, extracted, alertSettings);
+  const modelId = typeof input.model === 'string' ? input.model.trim() : '';
 
+  const isExhaustedResponse =
+    input.status === 402 ||
+    input.status === 429 ||
+    /free-models-per-(day|min)|openrouter_free_tier_(daily|per_minute)|insufficient_quota|insufficient[_\s-]*credits|quota exceeded|payment required/i.test(input.errorText ?? '');
+
+  if (!extracted && !modelId) return null;
+  if (!extracted && !isExhaustedResponse && input.status < 400 && !existing) return null;
+
+  const nextQuotaRaw: ProviderQuotaSnapshot | null = extracted
+    ? extracted
+    : isExhaustedResponse
+      ? {
+          supported: true,
+          source: 'chat-probe',
+          status: 'exhausted',
+          label: input.status === 402 ? 'Кредиты / квота исчерпаны (HTTP 402)' : `Лимит запросов исчерпан (HTTP ${input.status || 429})`,
+          detail: (input.errorText ?? '').trim().slice(0, 220) || 'Провайдер отклонил запрос из-за квоты.',
+          remainingPercent: 0,
+          remainingValue: 0,
+          limitValue: null,
+          unit: 'requests',
+          updatedAt: nowIso,
+        }
+      : existing?.quota ?? null;
+
+  const updatedModelChecks: Record<string, ProviderModelFallbackCheck> | undefined = modelId
+    ? {
+        ...(existing?.modelChecks ?? {}),
+        [modelId]: {
+          model: modelId,
+          available: input.status >= 200 && input.status < 300,
+          status:
+            input.status >= 200 && input.status < 300
+              ? 'available'
+              : isExhaustedResponse
+                ? /free-models-per-min|per_minute/i.test(input.errorText ?? '') || (input.status === 429 && !/free-models-per-day|insufficient_quota|insufficient[_\s-]*credits/i.test(input.errorText ?? ''))
+                  ? 'rate_limited'
+                  : 'exhausted'
+                : 'error',
+          latencyMs: null,
+          httpStatus: input.status,
+          message:
+            input.status >= 200 && input.status < 300
+              ? 'Последний запрос выполнен успешно'
+              : (input.errorText ?? '').trim().slice(0, 180) || `HTTP ${input.status}`,
+          checkedAt: nowIso,
+          quota: extracted ?? nextQuotaRaw,
+        },
+      }
+    : existing?.modelChecks;
+
+  if (!nextQuotaRaw) {
+    if (existing && updatedModelChecks) {
+      store.entries[input.providerId] = {
+        ...existing,
+        modelChecks: updatedModelChecks,
+      };
+      persistCacheStore(store);
+      return store.entries[input.providerId];
+    }
+    return null;
+  }
+
+  const evaluated = evaluateQuotaAlertState(providerName, nextQuotaRaw, alertSettings);
   const nextQuota: ProviderQuotaSnapshot = {
-    ...extracted,
+    ...nextQuotaRaw,
     status: evaluated.status,
   };
 
   const nextResult: ProviderFallbackCheckResult = existing
     ? {
         ...existing,
+        quotaAvailable: computeQuotaAvailable(nextQuota),
+        ...(updatedModelChecks ? { modelChecks: updatedModelChecks } : {}),
         quota: nextQuota,
         alertTriggered: evaluated.alertTriggered,
         alertSeverity: evaluated.alertSeverity,
@@ -709,10 +800,13 @@ export async function captureProviderResponseQuota(input: {
         scope: 'primary',
         available: input.status >= 200 && input.status < 300,
         status: input.status >= 200 && input.status < 300 ? 'connected' : 'error',
+        quotaAvailable: computeQuotaAvailable(nextQuota),
+        probeMethod: 'models-and-message',
         latencyMs: null,
         modelCount: null,
-        message: input.status === 429 ? 'HTTP 429: превышен лимит запросов' : 'Обновлено по заголовкам ответа',
-        checkedAt: new Date().toISOString(),
+        ...(updatedModelChecks ? { modelChecks: updatedModelChecks } : {}),
+        message: isExhaustedResponse ? `HTTP ${input.status || 429}: квота / лимит исчерпаны` : 'Обновлено по заголовкам ответа',
+        checkedAt: nowIso,
         quota: nextQuota,
         alertTriggered: evaluated.alertTriggered,
         alertSeverity: evaluated.alertSeverity,
@@ -764,9 +858,301 @@ function findInternalProviderEntry(
   return roleMatches[0] ?? null;
 }
 
+async function probeChatCompletionMessage(input: {
+  baseUrl: string;
+  apiKey: string;
+  model: string;
+  isOpenRouterFree: boolean;
+}): Promise<MessageProbeOutcome> {
+  const checkedAt = new Date().toISOString();
+  const startedAt = Date.now();
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    Accept: 'application/json',
+    'HTTP-Referer': 'https://github.com/alexpikman/OneCoreAI',
+    'X-Title': 'ONE CORE AI',
+    'User-Agent': 'ONECOREAI/1.0',
+  };
+  if (input.apiKey) headers.Authorization = `Bearer ${input.apiKey}`;
+
+  try {
+    const res = await fetch(`${input.baseUrl}/chat/completions`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        model: input.model,
+        messages: [{ role: 'user', content: 'ping' }],
+        max_tokens: 1,
+        temperature: 0,
+        stream: false,
+      }),
+      signal: AbortSignal.timeout(PROBE_TIMEOUT_MS),
+    });
+    const latencyMs = Math.max(1, Date.now() - startedAt);
+    const bodyText = await res.text().catch(() => '');
+
+    if (res.status === 404) {
+      return {
+        model: input.model,
+        isSharedQuotaExhaustion: false,
+        unsupportedEndpoint: true,
+        check: {
+          model: input.model,
+          available: false,
+          status: 'unsupported',
+          latencyMs,
+          httpStatus: 404,
+          message: 'Endpoint /chat/completions вернул HTTP 404',
+          checkedAt,
+          quota: extractQuotaFromHeaders(res.headers, res.status, bodyText),
+        },
+      };
+    }
+
+    let parsed: {
+      error?: string | {
+        code?: number | string;
+        message?: string;
+        metadata?: { provider_code?: string; limit_source?: string; error_type?: string };
+      };
+      message?: string;
+    } = {};
+    try {
+      if (bodyText.trim().startsWith('{')) {
+        parsed = JSON.parse(bodyText) as typeof parsed;
+      }
+    } catch {
+      // Non-JSON response body
+    }
+
+    const embeddedCodeRaw = typeof parsed.error === 'object' ? parsed.error?.code : undefined;
+    const embeddedCode = typeof embeddedCodeRaw === 'number'
+      ? embeddedCodeRaw
+      : typeof embeddedCodeRaw === 'string' && /^\d{3}$/.test(embeddedCodeRaw)
+        ? Number(embeddedCodeRaw)
+        : NaN;
+    const effectiveStatus = res.ok && parsed.error && Number.isFinite(embeddedCode) && embeddedCode >= 400
+      ? embeddedCode
+      : res.status;
+
+    const rawErrorMessage = typeof parsed.error === 'string'
+      ? parsed.error
+      : parsed.error?.message ?? parsed.message ?? (!res.ok ? bodyText : '');
+    const cleanErrorMessage = rawErrorMessage.replace(/\s+/g, ' ').trim().slice(0, 220);
+    const metadata = typeof parsed.error === 'object' ? parsed.error?.metadata : undefined;
+    const limitSource = metadata?.limit_source ?? '';
+    const providerCode = metadata?.provider_code ?? '';
+    const isProviderSpecific =
+      res.headers.get('x-openrouter-error-origin') === 'provider' ||
+      limitSource === 'upstream_provider_shared_pool' ||
+      Boolean(providerCode);
+
+    const combinedText = `${cleanErrorMessage} ${limitSource} ${metadata?.error_type ?? ''}`.trim();
+    const isSharedDailyOrCredits =
+      effectiveStatus === 402 ||
+      /free-models-per-day|openrouter_free_tier_daily|insufficient_quota|insufficient[_\s-]*credits|credits?.*exhaust|exceeded your current quota|billing|payment required|no credits|credit limit/i.test(combinedText);
+    const isRateLimit =
+      !isSharedDailyOrCredits &&
+      (effectiveStatus === 429 ||
+        /free-models-per-min|openrouter_free_tier_per_minute|rate.?limit|too many requests|capacity/i.test(combinedText));
+
+    const headerQuota = extractQuotaFromHeaders(res.headers, effectiveStatus, combinedText || cleanErrorMessage);
+
+    if (!res.ok || parsed.error) {
+      const status: ProviderModelFallbackCheck['status'] = isSharedDailyOrCredits
+        ? 'exhausted'
+        : isRateLimit
+          ? 'rate_limited'
+          : 'error';
+      const fallbackQuota: ProviderQuotaSnapshot | null = headerQuota ?? (
+        isSharedDailyOrCredits || isRateLimit
+          ? {
+              supported: true,
+              source: 'chat-probe',
+              status: 'exhausted',
+              label:
+                effectiveStatus === 402
+                  ? 'Кредиты / квота исчерпаны (HTTP 402)'
+                  : isSharedDailyOrCredits
+                    ? 'Дневная квота исчерпана'
+                    : `Лимит запросов модели (HTTP ${effectiveStatus || 429})`,
+              detail: cleanErrorMessage || `Тестовое сообщение вернуло HTTP ${effectiveStatus}.`,
+              remainingPercent: 0,
+              remainingValue: 0,
+              limitValue: null,
+              unit: 'requests',
+              updatedAt: checkedAt,
+            }
+          : null
+      );
+
+      return {
+        model: input.model,
+        isSharedQuotaExhaustion:
+          (isSharedDailyOrCredits && !isProviderSpecific) ||
+          (input.isOpenRouterFree && !isProviderSpecific && /free-models-per-(day|min)/i.test(combinedText)),
+        unsupportedEndpoint: false,
+        check: {
+          model: input.model,
+          available: false,
+          status,
+          latencyMs,
+          httpStatus: effectiveStatus || res.status,
+          message: cleanErrorMessage || `HTTP ${effectiveStatus || res.status}`,
+          checkedAt,
+          quota: fallbackQuota,
+        },
+      };
+    }
+
+    const successQuota: ProviderQuotaSnapshot = headerQuota ?? {
+      supported: true,
+      source: 'chat-probe',
+      status: 'ok',
+      label: 'Тест сообщения пройден (HTTP 200)',
+      detail: `Ответ модели получен за ${latencyMs} мс; числовые заголовки лимита не переданы.`,
+      remainingPercent: null,
+      remainingValue: null,
+      limitValue: null,
+      unit: 'none',
+      updatedAt: checkedAt,
+    };
+
+    const quotaExhaustedByHeader = successQuota.status === 'exhausted';
+    return {
+      model: input.model,
+      isSharedQuotaExhaustion: false,
+      unsupportedEndpoint: false,
+      check: {
+        model: input.model,
+        available: !quotaExhaustedByHeader,
+        status: quotaExhaustedByHeader ? 'exhausted' : 'available',
+        latencyMs,
+        httpStatus: res.status,
+        message: `Тест сообщения: OK (${latencyMs} мс)`,
+        checkedAt,
+        quota: successQuota,
+      },
+    };
+  } catch (err) {
+    const latencyMs = Math.max(1, Date.now() - startedAt);
+    return {
+      model: input.model,
+      isSharedQuotaExhaustion: false,
+      unsupportedEndpoint: false,
+      check: {
+        model: input.model,
+        available: false,
+        status: 'error',
+        latencyMs,
+        httpStatus: null,
+        message: err instanceof Error ? err.message : 'Ошибка отправки тестового сообщения',
+        checkedAt,
+        quota: null,
+      },
+    };
+  }
+}
+
+function mergeProviderQuotaWithMessageProbes(
+  apiQuota: ProviderQuotaSnapshot,
+  outcomes: MessageProbeOutcome[],
+): ProviderQuotaSnapshot {
+  const realOutcomes = outcomes.filter((item) => !item.unsupportedEndpoint);
+  if (realOutcomes.length === 0) {
+    return apiQuota;
+  }
+
+  const okOutcome = realOutcomes.find((item) => item.check.available);
+  const exhaustedOutcomes = realOutcomes.filter(
+    (item) => item.check.status === 'exhausted' || item.check.status === 'rate_limited',
+  );
+
+  if (!okOutcome && exhaustedOutcomes.length > 0) {
+    const primaryFailure = exhaustedOutcomes[0];
+    const failureQuota = primaryFailure.check.quota;
+    const probeDetail = `Тест сообщения (${primaryFailure.model}): HTTP ${primaryFailure.check.httpStatus ?? 429} · ${primaryFailure.check.message}`;
+
+    if (apiQuota.supported && (apiQuota.source === 'openrouter-api' || apiQuota.source === 'deepseek-api')) {
+      const mergedDetails = [
+        probeDetail,
+        apiQuota.detail && apiQuota.detail !== probeDetail ? apiQuota.detail : '',
+      ].filter(Boolean).join(' · ');
+      return {
+        ...apiQuota,
+        supported: true,
+        status: 'exhausted',
+        remainingPercent: 0,
+        label:
+          primaryFailure.check.httpStatus === 402
+            ? 'Квота / кредиты исчерпаны (HTTP 402)'
+            : `Квота исчерпана (${primaryFailure.check.quota?.label || `HTTP ${primaryFailure.check.httpStatus ?? 429}`})`,
+        detail: mergedDetails,
+        rateLimit: failureQuota?.rateLimit ?? apiQuota.rateLimit,
+        updatedAt: primaryFailure.check.checkedAt,
+      };
+    }
+
+    return failureQuota ?? {
+      supported: true,
+      source: 'chat-probe',
+      status: 'exhausted',
+      label: 'Квота исчерпана (по тесту сообщения)',
+      detail: probeDetail,
+      remainingPercent: 0,
+      remainingValue: 0,
+      limitValue: null,
+      unit: 'requests',
+      updatedAt: primaryFailure.check.checkedAt,
+    };
+  }
+
+  if (okOutcome) {
+    const okQuota = okOutcome.check.quota;
+    if (apiQuota.source === 'openrouter-api' || apiQuota.source === 'deepseek-api') {
+      const rateLimitDetail =
+        okQuota?.source === 'rate-limit-headers' && okQuota.detail ? okQuota.detail : '';
+      const probeDetail = `Тест сообщения (${okOutcome.model}): OK (${okOutcome.check.latencyMs ?? 0} мс)`;
+      const combinedDetails = [
+        probeDetail,
+        rateLimitDetail,
+        apiQuota.detail,
+      ].filter(Boolean).join(' · ');
+      return {
+        ...apiQuota,
+        detail: combinedDetails,
+        ...(okQuota?.rateLimit ? { rateLimit: okQuota.rateLimit } : {}),
+        updatedAt: okOutcome.check.checkedAt,
+      };
+    }
+
+    if (okQuota && okQuota.source === 'rate-limit-headers') {
+      return okQuota;
+    }
+
+    if (!apiQuota.supported || apiQuota.source === 'unsupported') {
+      return okQuota ?? apiQuota;
+    }
+
+    if (okQuota) {
+      return {
+        ...apiQuota,
+        detail: [
+          `Тест сообщения (${okOutcome.model}): OK (${okOutcome.check.latencyMs ?? 0} мс)`,
+          apiQuota.detail,
+        ].filter(Boolean).join(' · '),
+        updatedAt: okOutcome.check.checkedAt,
+      };
+    }
+  }
+
+  return apiQuota;
+}
+
 async function checkSingleResolvedEntry(
   entry: ResolvedProviderEntry,
   alertSettings: ProviderQuotaAlertSettings,
+  options?: { model?: string; probeAllModels?: boolean },
 ): Promise<ProviderFallbackCheckResult> {
   const { profile, scope } = entry;
   const checkedAt = new Date().toISOString();
@@ -776,12 +1162,14 @@ async function checkSingleResolvedEntry(
 
   const finalize = (result: ProviderFallbackCheckResult): ProviderFallbackCheckResult => {
     const evaluated = evaluateQuotaAlertState(profile.name, result.quota, alertSettings);
+    const nextQuota: ProviderQuotaSnapshot = {
+      ...result.quota,
+      status: evaluated.status,
+    };
     const enriched: ProviderFallbackCheckResult = {
       ...result,
-      quota: {
-        ...result.quota,
-        status: evaluated.status,
-      },
+      quotaAvailable: computeQuotaAvailable(nextQuota),
+      quota: nextQuota,
       alertTriggered: evaluated.alertTriggered,
       alertSeverity: evaluated.alertSeverity,
       alertMessage: evaluated.alertMessage,
@@ -808,8 +1196,10 @@ async function checkSingleResolvedEntry(
       scope,
       available: false,
       status: 'disabled',
+      probeMethod: 'none',
       latencyMs: null,
       modelCount: profile.availableModels.length || null,
+      ...(store.entries[profile.id]?.modelChecks ? { modelChecks: store.entries[profile.id].modelChecks } : {}),
       message: 'Провайдер выключен в настройках',
       checkedAt,
       quota: profile.isLocal
@@ -844,6 +1234,18 @@ async function checkSingleResolvedEntry(
     const available = pingOk || llamaStatus.status === 'ready';
     const latencyMs = pingOk ? Math.max(1, Date.now() - startedAt) : null;
     const modelNames = localModels.map((item) => item.name);
+    let modelChecks: Record<string, ProviderModelFallbackCheck> | undefined = store.entries[profile.id]?.modelChecks;
+    if (options?.model && available && baseUrl) {
+      const outcome = await probeChatCompletionMessage({
+        baseUrl,
+        apiKey,
+        model: options.model,
+        isOpenRouterFree: false,
+      });
+      if (!outcome.unsupportedEndpoint) {
+        modelChecks = { ...(modelChecks ?? {}), [options.model]: outcome.check };
+      }
+    }
     const message = available
       ? `llama-server готов (локальных GGUF: ${localModels.length})`
       : `llama-server в статусе «${llamaStatus.status}» (локальных GGUF: ${localModels.length})`;
@@ -854,9 +1256,11 @@ async function checkSingleResolvedEntry(
       scope,
       available,
       status: available ? 'connected' : 'error',
+      probeMethod: options?.model && available ? 'models-and-message' : 'local-runtime',
       latencyMs,
       modelCount: localModels.length,
       models: modelNames.slice(0, 60),
+      ...(modelChecks ? { modelChecks } : {}),
       message,
       checkedAt,
       quota: buildLocalUnlimitedQuotaSnapshot(),
@@ -874,6 +1278,7 @@ async function checkSingleResolvedEntry(
       scope,
       available: false,
       status: 'error',
+      probeMethod: 'none',
       latencyMs: null,
       modelCount: null,
       message: 'Не указан baseUrl провайдера',
@@ -900,6 +1305,7 @@ async function checkSingleResolvedEntry(
       scope,
       available: false,
       status: 'error',
+      probeMethod: 'none',
       latencyMs: null,
       modelCount: null,
       message: 'Некорректный формат baseUrl',
@@ -919,6 +1325,7 @@ async function checkSingleResolvedEntry(
       scope,
       available: false,
       status: 'unconfigured',
+      probeMethod: 'none',
       latencyMs: null,
       modelCount: profile.availableModels.length || null,
       message: 'Требуется API-ключ провайдера (не настроен)',
@@ -944,12 +1351,14 @@ async function checkSingleResolvedEntry(
   let models: string[] | undefined;
   let message = '';
   let headerQuota: ProviderQuotaSnapshot | null = null;
+  let modelsHttpStatus: number | null = null;
 
   try {
     const modelsRes = await fetch(`${baseUrl}/models`, {
       headers,
       signal: AbortSignal.timeout(PROBE_TIMEOUT_MS),
     });
+    modelsHttpStatus = modelsRes.status;
     latencyMs = Math.max(1, Date.now() - startedAt);
     headerQuota = extractQuotaFromHeaders(
       modelsRes.headers,
@@ -1001,10 +1410,94 @@ async function checkSingleResolvedEntry(
     quota = buildUnsupportedQuotaSnapshot(
       'API квоты не поддерживается',
       available
-        ? 'Этот провайдер не отдаёт отдельный баланс; лимиты x-ratelimit обновятся при запросах в чат.'
+        ? 'Этот провайдер не отдаёт отдельный баланс; лимиты проверяются тестовым сообщением и в чате.'
         : 'Сервер недоступен; данные квоты не получены.',
       available ? 'unknown' : 'unavailable',
     );
+  }
+
+  let probeMethod: ProviderFallbackCheckResult['probeMethod'] = available ? 'models-only' : 'none';
+  const mergedModels = models && models.length > 0
+    ? mergeDiscoveredProviderModels(profile, models).availableModels
+    : getOrderedProviderModels(profile);
+  const enabledModels = getEnabledFallbackModels({
+    ...profile,
+    availableModels: mergedModels,
+  });
+
+  const existingModelChecks: Record<string, ProviderModelFallbackCheck> = {
+    ...(store.entries[profile.id]?.modelChecks ?? {}),
+  };
+  const probeOutcomes: MessageProbeOutcome[] = [];
+
+  const shouldProbeMessages =
+    (!profile.isLocal && (available || modelsHttpStatus === 404)) ||
+    (profile.isLocal && available && Boolean(options?.model?.trim()));
+
+  if (shouldProbeMessages) {
+    const requestedModel = options?.model?.trim();
+    const fallbackTargets = enabledModels.length > 0
+      ? enabledModels
+      : [profile.selectedModel?.trim() || mergedModels[0] || ''].filter(Boolean);
+    const probeTargets = requestedModel
+      ? [requestedModel]
+      : options?.probeAllModels
+        ? fallbackTargets.slice(0, 8)
+        : fallbackTargets.slice(0, 3);
+
+    for (let i = 0; i < probeTargets.length; i += 1) {
+      const targetModel = probeTargets[i];
+      if (!targetModel) continue;
+      const outcome = await probeChatCompletionMessage({
+        baseUrl,
+        apiKey,
+        model: targetModel,
+        isOpenRouterFree: isOpenRouterProfile(profile),
+      });
+      probeOutcomes.push(outcome);
+
+      if (outcome.unsupportedEndpoint) {
+        break;
+      }
+
+      probeMethod = 'models-and-message';
+      existingModelChecks[targetModel] = outcome.check;
+
+      if (!available && outcome.check.available && modelsHttpStatus === 404) {
+        available = true;
+        status = 'connected';
+        message = `Доступен через /chat/completions (${outcome.check.latencyMs ?? latencyMs ?? 0} мс)`;
+      }
+
+      if (!options?.probeAllModels && !requestedModel) {
+        if (outcome.check.available || outcome.isSharedQuotaExhaustion) {
+          break;
+        }
+      } else if (options?.probeAllModels && outcome.isSharedQuotaExhaustion) {
+        break;
+      }
+    }
+
+    if (!profile.isLocal && probeOutcomes.some((item) => !item.unsupportedEndpoint)) {
+      const shouldUpdateProviderQuota =
+        !requestedModel ||
+        requestedModel === fallbackTargets[0] ||
+        requestedModel === profile.selectedModel?.trim() ||
+        probeOutcomes.some((item) => item.isSharedQuotaExhaustion) ||
+        !quota.supported;
+      if (shouldUpdateProviderQuota) {
+        quota = mergeProviderQuotaWithMessageProbes(quota, probeOutcomes);
+      }
+      const firstRealOutcome = probeOutcomes.find((item) => !item.unsupportedEndpoint);
+      const anyOkOutcome = probeOutcomes.find((item) => !item.unsupportedEndpoint && item.check.available);
+      if (available && firstRealOutcome) {
+        if (anyOkOutcome) {
+          message = `${message} · тест сообщения (${anyOkOutcome.model}): OK`;
+        } else if (firstRealOutcome.check.status === 'exhausted' || firstRealOutcome.check.status === 'rate_limited') {
+          message = `${message} · тест сообщения (${firstRealOutcome.model}): лимит/квота исчерпаны (HTTP ${firstRealOutcome.check.httpStatus ?? 429})`;
+        }
+      }
+    }
   }
 
   return finalize({
@@ -1014,9 +1507,11 @@ async function checkSingleResolvedEntry(
     scope,
     available,
     status,
+    probeMethod,
     latencyMs,
     modelCount,
     ...(models ? { models } : {}),
+    ...(Object.keys(existingModelChecks).length > 0 ? { modelChecks: existingModelChecks } : {}),
     message,
     checkedAt,
     quota,
@@ -1028,7 +1523,12 @@ async function checkSingleResolvedEntry(
 
 export async function checkSingleFallbackProvider(
   providerId: string,
-  options?: { scope?: 'primary' | 'subagent' | 'role_profile'; roleId?: string },
+  options?: {
+    scope?: 'primary' | 'subagent' | 'role_profile';
+    roleId?: string;
+    model?: string;
+    probeAllModels?: boolean;
+  },
 ): Promise<ProviderFallbackCheckResult | null> {
   if (!/^[a-zA-Z0-9._:-]{1,128}$/.test(providerId)) return null;
   const manifest = await readInternalAppSettings();
@@ -1036,10 +1536,16 @@ export async function checkSingleFallbackProvider(
   const entry = findInternalProviderEntry(manifest, providerId, options?.scope, options?.roleId);
   if (!entry) return null;
   const alertSettings = readProviderQuotaAlertSettings();
-  return checkSingleResolvedEntry(entry, alertSettings);
+  return checkSingleResolvedEntry(entry, alertSettings, {
+    model: options?.model,
+    probeAllModels: options?.probeAllModels,
+  });
 }
 
-export async function checkAllFallbackProviders(requestedIds?: string[]): Promise<ProviderFallbackCheckResult[]> {
+export async function checkAllFallbackProviders(
+  requestedIds?: string[],
+  options?: { probeAllModels?: boolean },
+): Promise<ProviderFallbackCheckResult[]> {
   const manifest = await readInternalAppSettings();
   if (!manifest) return [];
 
@@ -1090,7 +1596,9 @@ export async function checkAllFallbackProviders(requestedIds?: string[]): Promis
       const idx = cursor++;
       const item = queue[idx];
       if (!item) break;
-      const checked = await checkSingleResolvedEntry(item, alertSettings);
+      const checked = await checkSingleResolvedEntry(item, alertSettings, {
+        probeAllModels: options?.probeAllModels,
+      });
       results[idx] = checked;
     }
   });

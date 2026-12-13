@@ -60,11 +60,17 @@ export function PageContextHeaderProvider({ children }: { children: ReactNode })
 
   const registerHeader = useCallback((owner: string, data: PageContextHeaderData) => {
     setRegisteredHeader((current) => {
+      const sameStatus =
+        current?.data.status === data.status ||
+        (Boolean(current?.data.status) &&
+          Boolean(data.status) &&
+          current?.data.status?.label === data.status?.label &&
+          current?.data.status?.variant === data.status?.variant);
       if (
         current &&
         current.owner === owner &&
         current.data.actions === data.actions &&
-        current.data.status === data.status &&
+        sameStatus &&
         current.data.content === data.content
       ) {
         return current;

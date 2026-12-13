@@ -1,9 +1,14 @@
 import path from 'node:path';
-import type { FreeProviderProfile } from '../../src/types/onecore';
+import type { FreeProviderProfile, ProviderFallbackCheckResult } from '../../src/types/onecore';
+import {
+  getOrderedProviderModels,
+  isModelEnabledForFallback,
+} from '../../src/data/providerModelFallback';
 import { detectHardware, type HardwareProfile } from '../hardware';
 import { getLlamaCppStatus, type LlamaCppRuntimeSnapshot } from '../llamaCppRuntime';
 import { getModelMetrics, type ModelMetricsSnapshot } from '../modelMetrics';
 import { listLocalModels, type ManagedModelRecord } from '../modelsManager';
+import { getCachedFallbackCheckResults } from '../providerQuota';
 import { readInternalAppSettings } from '../settingsManager';
 import { resolveRoleContract, type ModelTier } from './roleContracts';
 
@@ -41,6 +46,9 @@ export interface ModelRouteCandidatePublic {
 
 export interface ModelRouteCandidateInternal extends ModelRouteCandidatePublic {
   apiKey: string;
+  modelOrderIndex?: number;
+  fallbackEnabled?: boolean;
+  quotaExhausted?: boolean;
 }
 
 export interface ModelRouteResolutionPublic {
@@ -104,7 +112,7 @@ function matchLocalGgufRecord(
 }
 
 function sanitizeCandidatePublic(candidate: ModelRouteCandidateInternal): ModelRouteCandidatePublic {
-  const { apiKey: _stripped, ...rest } = candidate;
+  const { apiKey: _stripped, modelOrderIndex: _idx, fallbackEnabled: _fe, quotaExhausted: _qe, ...rest } = candidate;
   return rest;
 }
 
@@ -122,12 +130,15 @@ function evaluateProviderCandidates(input: {
   llamaStatus: LlamaCppRuntimeSnapshot;
   localModels: ManagedModelRecord[];
   modelsDir: string;
+  cachedChecks?: Record<string, ProviderFallbackCheckResult>;
 }): ModelRouteCandidateInternal[] {
   const seenKey = new Set<string>();
   const evaluated: ModelRouteCandidateInternal[] = [];
 
   for (const { profile, scope } of input.providers) {
     const baseUrl = typeof profile.baseUrl === 'string' ? profile.baseUrl.trim().replace(/\/+$/, '') : '';
+    const orderedProviderModels = getOrderedProviderModels(profile);
+    const modelOrderLookup = new Map(orderedProviderModels.map((name, idx) => [name, idx]));
     const candidateModels: string[] = [];
     if (
       input.preferredModel &&
@@ -135,19 +146,19 @@ function evaluateProviderCandidates(input: {
     ) {
       candidateModels.push(input.preferredModel.trim());
     }
-    if (profile.selectedModel && profile.selectedModel.trim()) {
-      candidateModels.push(profile.selectedModel.trim());
-    }
-    for (const m of profile.availableModels ?? []) {
-      if (typeof m === 'string' && m.trim()) {
-        candidateModels.push(m.trim());
-      }
+    for (const m of orderedProviderModels) {
+      candidateModels.push(m);
     }
 
-    const uniqueModels = [...new Set(candidateModels)].slice(0, 8);
+    const uniqueModels = [...new Set(candidateModels)].slice(0, 12);
     if (uniqueModels.length === 0) {
       uniqueModels.push('');
     }
+
+    const cachedProviderCheck = input.cachedChecks?.[profile.id];
+    const providerQuotaExhausted =
+      cachedProviderCheck?.quota?.status === 'exhausted' ||
+      cachedProviderCheck?.quotaAvailable === false;
 
     for (const modelName of uniqueModels) {
       const dedupeKey = `${profile.id}::${modelName}`;
@@ -159,9 +170,32 @@ function evaluateProviderCandidates(input: {
       let eligible = true;
       let score = 50;
 
+      const fallbackEnabled = modelName ? isModelEnabledForFallback(profile, modelName) : true;
+      const isExplicitlyRequested =
+        Boolean(input.preferredModel && modelName === input.preferredModel.trim()) &&
+        (!input.preferredProviderId || input.preferredProviderId === profile.id);
+      const cachedModelCheck = modelName ? cachedProviderCheck?.modelChecks?.[modelName] : undefined;
+      const modelQuotaExhausted =
+        cachedModelCheck?.status === 'exhausted' ||
+        cachedModelCheck?.status === 'rate_limited' ||
+        cachedModelCheck?.quota?.status === 'exhausted';
+      const quotaExhausted = modelQuotaExhausted || (
+        cachedModelCheck ? false : providerQuotaExhausted
+      );
+
       if (profile.enabled === false) {
         eligible = false;
         reasons.push('Провайдер отключён в настройках.');
+      }
+
+      if (!fallbackEnabled && !isExplicitlyRequested) {
+        eligible = false;
+        reasons.push('Модель отключена для автоматической замены в настройках Fallbacks.');
+      }
+
+      if (quotaExhausted) {
+        warnings.push('По последней проверке квота модели или провайдера исчерпана.');
+        score -= modelQuotaExhausted ? 45 : 35;
       }
 
       if (!baseUrl) {
@@ -310,6 +344,9 @@ function evaluateProviderCandidates(input: {
         reasons,
         warnings,
         apiKey,
+        modelOrderIndex: modelName ? (modelOrderLookup.get(modelName) ?? 9999) : 9999,
+        fallbackEnabled,
+        quotaExhausted,
       });
     }
   }
@@ -367,6 +404,7 @@ async function resolveModelRouteCore(request: ModelRouteRequest = {}): Promise<{
   }
 
   const roleContract = roleId ? resolveRoleContract(roleId) : undefined;
+  const cachedChecks = getCachedFallbackCheckResults();
   const candidates = evaluateProviderCandidates({
     providers,
     activeProviderId,
@@ -381,6 +419,7 @@ async function resolveModelRouteCore(request: ModelRouteRequest = {}): Promise<{
     llamaStatus,
     localModels: localModelsData.models,
     modelsDir: localModelsData.modelsDir,
+    cachedChecks,
   });
 
   const fallbackOrder = Array.isArray(manifest?.settings.providerFallbackOrder)
@@ -394,24 +433,49 @@ async function resolveModelRouteCore(request: ModelRouteRequest = {}): Promise<{
       ])];
   const fallbackPriority = new Map(fallbackOrder.map((id, index) => [id, index]));
   const primaryProviderId = request.preferredProviderId || activeProviderId;
+  const requestedModelTrimmed = request.preferredModel?.trim() || '';
   const eligibleCandidates = candidates.filter((c) => c.eligible).sort((a, b) => {
     const aPreferred = primaryProviderId === a.providerId ? 0 : 1;
     const bPreferred = primaryProviderId === b.providerId ? 0 : 1;
     if (aPreferred !== bPreferred) return aPreferred - bPreferred;
+    if (requestedModelTrimmed && a.providerId === b.providerId) {
+      const aExact = a.model === requestedModelTrimmed ? 0 : 1;
+      const bExact = b.model === requestedModelTrimmed ? 0 : 1;
+      if (aExact !== bExact) return aExact - bExact;
+    }
+    const aExhausted = a.quotaExhausted ? 1 : 0;
+    const bExhausted = b.quotaExhausted ? 1 : 0;
+    if (aExhausted !== bExhausted) return aExhausted - bExhausted;
     const aOrder = fallbackPriority.get(a.providerId) ?? Number.MAX_SAFE_INTEGER;
     const bOrder = fallbackPriority.get(b.providerId) ?? Number.MAX_SAFE_INTEGER;
     if (aOrder !== bOrder) return aOrder - bOrder;
+    if (a.providerId === b.providerId) {
+      const aModelIdx = a.modelOrderIndex ?? 9999;
+      const bModelIdx = b.modelOrderIndex ?? 9999;
+      if (aModelIdx !== bModelIdx) return aModelIdx - bModelIdx;
+    }
     return b.score - a.score || a.providerId.localeCompare(b.providerId) || a.model.localeCompare(b.model);
   });
   const selected = eligibleCandidates[0] ?? null;
   const allowFallback = request.allowFallback !== false;
   const sameProviderFallbacks = selected
-    ? eligibleCandidates.filter((candidate) => candidate.providerId === selected.providerId && candidate.model !== selected.model)
+    ? eligibleCandidates.filter(
+        (candidate) =>
+          candidate.providerId === selected.providerId &&
+          candidate.model !== selected.model &&
+          candidate.fallbackEnabled !== false,
+      )
     : [];
   const fallbackProviderIds = new Set<string>();
   const crossProviderFallbacks = selected
     ? eligibleCandidates.filter((candidate) => {
-        if (candidate.providerId === selected.providerId || fallbackProviderIds.has(candidate.providerId)) return false;
+        if (
+          candidate.providerId === selected.providerId ||
+          fallbackProviderIds.has(candidate.providerId) ||
+          candidate.fallbackEnabled === false
+        ) {
+          return false;
+        }
         fallbackProviderIds.add(candidate.providerId);
         return true;
       })

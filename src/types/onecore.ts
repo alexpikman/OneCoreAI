@@ -484,6 +484,8 @@ export interface FreeProviderProfile {
   enabled?: boolean;
   selectedModel: string;
   availableModels: string[];
+  fallbackModelOrder?: string[];
+  disabledFallbackModels?: string[];
   description: string;
   status: 'idle' | 'checking' | 'connected' | 'error';
   lastCheckMessage?: string;
@@ -493,6 +495,7 @@ export type ProviderQuotaSource =
   | 'openrouter-api'
   | 'deepseek-api'
   | 'rate-limit-headers'
+  | 'chat-probe'
   | 'unlimited-local'
   | 'unsupported';
 
@@ -527,6 +530,17 @@ export interface ProviderQuotaSnapshot {
   updatedAt: string;
 }
 
+export interface ProviderModelFallbackCheck {
+  model: string;
+  available: boolean;
+  status: 'available' | 'exhausted' | 'rate_limited' | 'error' | 'unsupported' | 'untested';
+  latencyMs: number | null;
+  httpStatus: number | null;
+  message: string;
+  checkedAt: string;
+  quota?: ProviderQuotaSnapshot | null;
+}
+
 export interface ProviderFallbackCheckResult {
   providerId: string;
   providerName: string;
@@ -534,9 +548,12 @@ export interface ProviderFallbackCheckResult {
   scope: 'primary' | 'subagent' | 'role_profile';
   available: boolean;
   status: 'connected' | 'error' | 'disabled' | 'unconfigured' | 'idle';
+  quotaAvailable?: boolean | null;
+  probeMethod?: 'models-and-message' | 'models-only' | 'local-runtime' | 'none';
   latencyMs: number | null;
   modelCount: number | null;
   models?: string[];
+  modelChecks?: Record<string, ProviderModelFallbackCheck>;
   message: string;
   checkedAt: string;
   quota: ProviderQuotaSnapshot;
