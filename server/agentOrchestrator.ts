@@ -1575,7 +1575,7 @@ async function runScopedSubagentTurn(input: {
         );
         const subMaxTokens = Math.max(1024, subCtxSize - subPromptTokens - 64);
         const subProviderCandidates = [
-          { providerId: providerId ?? '', baseUrl, apiKey: provider.apiKey ?? '', model: activeSubProvider.model, temperature: provider.temperature },
+          { providerId: providerId ?? '', baseUrl, apiKey: provider.apiKey ?? '', model: provider.model, temperature: provider.temperature },
           ...providerFallbacks,
         ];
         let activeSubProvider = subProviderCandidates[0];
@@ -1635,7 +1635,7 @@ async function runScopedSubagentTurn(input: {
             operationKind: 'subagent',
             stepKind: 'model-round',
             round: round + 1,
-            activeSubProvider.providerId,
+            providerId: activeSubProvider.providerId,
             modelId: activeSubProvider.model,
             promptTokens: typeof payload.usage?.prompt_tokens === 'number' ? payload.usage.prompt_tokens : null,
             completionTokens: typeof payload.usage?.completion_tokens === 'number' ? payload.usage.completion_tokens : null,
