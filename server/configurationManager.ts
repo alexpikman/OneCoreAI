@@ -329,6 +329,12 @@ export function syncGlobalStructureFromPortableFiles(): ConfigurationDocument | 
   const globalScope: ConfigurationScope = { type: 'global' };
   const paths = storagePaths(globalScope);
   let current = readDocument(paths.current, globalScope);
+  const storedCurrent = current
+    ? JSON.parse(fs.readFileSync(paths.current, 'utf-8')) as ConfigurationDocument
+    : null;
+  const currentWasMigrated = Boolean(
+    current && storedCurrent && JSON.stringify(storedCurrent) !== JSON.stringify(current),
+  );
 
   const structureDir = getStructureConfigDir();
 
@@ -337,7 +343,7 @@ export function syncGlobalStructureFromPortableFiles(): ConfigurationDocument | 
   const meta = readStructureSyncMeta();
   const nextMeta: StructureSyncMeta = { ...meta };
   let metaDirty = false;
-  let configDirty = false;
+  let configDirty = currentWasMigrated;
 
   const nextConfig: ConfigurationObject = current ? { ...current.config } : {};
 
