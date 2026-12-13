@@ -11,6 +11,7 @@ export type ModelRouterTaskType = 'analysis' | 'coding' | 'verification' | 'chat
 
 export interface ModelRouteRequest {
   taskType?: ModelRouterTaskType;
+  credentialScope?: 'primary' | 'subagent' | 'role_profile';
   roleId?: string;
   preferredProviderId?: string;
   preferredModel?: string;
