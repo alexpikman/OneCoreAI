@@ -11750,7 +11750,27 @@ test('Model Router ranks providers honestly and External OpenAI API Gateway hand
     assert.match(sseText, /Fallback-OK/);
     assert.match(sseText, /\[DONE\]/);
 
-    // 7. Gateway audit log records requests without leaking prompts or full Bearer secrets
+    // 7. Provider Chat switches to another configured provider after an upstream 5xx
+    const providerChatFallback = await jsonReq<{
+      ok: boolean;
+      content: string;
+      fallback?: { requestedModel: string; usedModel: string; reason: string };
+    }>('/api/providers/chat', {
+      method: 'POST',
+      body: JSON.stringify({
+        providerId: 'gw-primary',
+        model: 'shared-coder',
+        messages: [{ role: 'user', content: 'provider chat fallback check' }],
+      }),
+    });
+    assert.equal(providerChatFallback.status, 200);
+    assert.equal(providerChatFallback.data.ok, true);
+    assert.equal(providerChatFallback.data.content, 'Gateway Fallback Response OK');
+    assert.equal(providerChatFallback.data.fallback?.usedModel, 'shared-coder');
+    assert.equal(primaryCalls, 3);
+    assert.equal(backupCalls, 3);
+
+    // 8. Gateway audit log records requests without leaking prompts or full Bearer secrets
     const auditRes = await jsonReq<{
       ok: boolean;
       entries: Array<{ endpoint: string; statusCode: number; resolvedProviderId: string | null }>;
@@ -11761,7 +11781,7 @@ test('Model Router ranks providers honestly and External OpenAI API Gateway hand
     assert.equal(auditSerialized.includes('GATEWAY_SENSITIVE_PROMPT_SHOULD_BE_REDACTED'), false);
     assert.equal(auditSerialized.includes(key1Res.data.apiKey), false);
 
-    // 8. Key revocation immediately blocks subsequent /v1/models and /v1/chat/completions calls
+    // 9. Key revocation immediately blocks subsequent /v1/models and /v1/chat/completions calls
     const revokeRes = await jsonReqApproved<{ ok: boolean; key: { enabled: boolean } }>(
       `/api/gateway/keys/${encodeURIComponent(key1Res.data.key.id)}/revoke`,
       'gateway.verify',
