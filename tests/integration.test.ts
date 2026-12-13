@@ -4384,6 +4384,16 @@ test('Team workers receive isolated task packages without the shared parent star
   assert.doesNotMatch(workerExecutionBlock, /sharedStarterContext/);
 });
 
+test('Team workers execute in Act with tool access restricted to delegated capabilities', () => {
+  const teamSource = readSource('server/orchestration/teamOrchestrator.ts');
+  const runtimeSource = readSource('server/agentOrchestrator.ts');
+
+  assert.match(teamSource, /mode: 'act',[\\s\\S]*authorityMode,[\\s\\S]*allowedCapabilities,[\\s\\S]*enforceCapabilityScope: true,[\\s\\S]*workerContextOnly: true/);
+  assert.ok(runtimeSource.includes('if (enforceCapabilityScope) {'));
+  assert.ok(runtimeSource.includes('const requiredCapability = WORKER_TOOL_CAPABILITY[name];'));
+  assert.ok(runtimeSource.includes('return Boolean(requiredCapability && allowedCapabilities.has(requiredCapability));'));
+});
+
 test('Dispatcher dependency graph orders prerequisites and safely falls back on cycles', () => {
   const validPlan = orderPlannedSubtasksByDependencies([
     { taskId: 'ui', roleKey: 'developer', objective: 'Implement UI', acceptanceCriteria: [], files: [], dependsOn: ['analysis'] },
