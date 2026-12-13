@@ -539,12 +539,7 @@ export function migrateNavigationLayout(value: unknown): unknown {
   const hasLegacySignature =
     [...groupIds].some((id) => LEGACY_GROUP_IDS.has(id)) ||
     [...itemIds].some((id) => LEGACY_REMOVED_ITEMS.has(id)) ||
-    !itemIds.has('voice-providers') ||
-    !itemIds.has('voice-models') ||
-    !itemIds.has('one-core-construct') ||
-    !itemIds.has('agent-tool-access') ||
-    !itemIds.has('error-registry') ||
-    !itemIds.has('modules') ||
+    BUILTIN_NAVIGATION_REGISTRY.some((binding) => !itemIds.has(binding.id)) ||
     !groupIds.has('modules-group') ||
     hasOutdatedDefaultLabel;
 
