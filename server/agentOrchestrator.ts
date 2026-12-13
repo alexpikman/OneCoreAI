@@ -241,6 +241,15 @@ function resolveEffectivePermissions(rawPermissions?: PermissionRule[]): Effecti
   };
 }
 
+const PLAN_READ_ONLY_TOOL_IDS = new Set([
+  'list_project_files',
+  'read_project_file',
+  'search_project_code',
+  'open_project_file',
+  'list_knowledge_documents',
+  'read_knowledge_document',
+]);
+
 const WORKER_TOOL_CAPABILITY: Record<string, string> = {
   list_project_files: 'list_files',
   read_project_file: 'read_file',
@@ -692,20 +701,19 @@ function buildTools(options: {
   };
 
   for (const hostToolId of PROFI_HOST_SUBTOOL_IDS) {
-    if (canIncludeTool(hostToolId, authorityMode === 'profi')) {
+    if (mode === 'act' && canIncludeTool(hostToolId, authorityMode === 'profi')) {
       tools.push(profiHostToolDefs[hostToolId]);
     }
   }
 
-  const moduleTools = getActiveBuiltinAgentTools({ mode, authorityMode });
-  for (const modTool of moduleTools) {
-    const modPolicy = resolveToolAccessInMode(modTool.function.name, authorityMode, { policy });
-    if (modPolicy.decision === 'deny') continue;
-    if (!standardPlanBaselineGate && !modPolicy.overridden && !modPolicy.allowInPlanOverridden) {
-      continue;
-    }
-    if (!tools.some((t) => t.function.name === modTool.function.name)) {
-      tools.push(modTool);
+  if (mode === 'act') {
+    const moduleTools = getActiveBuiltinAgentTools({ mode, authorityMode });
+    for (const modTool of moduleTools) {
+      const modPolicy = resolveToolAccessInMode(modTool.function.name, authorityMode, { policy });
+      if (modPolicy.decision === 'deny') continue;
+      if (!tools.some((t) => t.function.name === modTool.function.name)) {
+        tools.push(modTool);
+      }
     }
   }
 
@@ -2352,6 +2360,9 @@ async function executeTool(options: {
   } = options;
 
   if (signal?.aborted) throw new Error('Запрос отменён.');
+  if (mode === 'plan' && !PLAN_READ_ONLY_TOOL_IDS.has(name)) {
+    throw new Error(`Инструмент «${name}» недоступен в режиме PLAN: разрешены только операции чтения.`);
+  }
   if (enforceCapabilityScope) {
     const requiredCapability = WORKER_TOOL_CAPABILITY[name];
     if (!requiredCapability || !allowedCapabilities?.includes(requiredCapability)) {
