@@ -4349,6 +4349,19 @@ test('file mutation verification permits recovery after a failed write when requ
   );
 });
 
+test('Team workers receive isolated task packages without the shared parent starter context', () => {
+  const source = readSource('server/orchestration/teamOrchestrator.ts');
+  const promptStart = source.indexOf('const workerPrompt = [');
+  const workerCallStart = source.indexOf('const agentOutcome = await executeGeneralAgentTask', promptStart);
+  assert.ok(promptStart >= 0);
+  assert.ok(workerCallStart > promptStart);
+  const workerExecutionBlock = source.slice(promptStart, workerCallStart);
+
+  assert.match(workerExecutionBlock, /TaskContextPackage \\(JSON\\)/);
+  assert.match(workerExecutionBlock, /изолированный Worker/);
+  assert.doesNotMatch(workerExecutionBlock, /sharedStarterContext/);
+});
+
 test('Dispatcher dependency graph orders prerequisites and safely falls back on cycles', () => {
   const validPlan = orderPlannedSubtasksByDependencies([
     { taskId: 'ui', roleKey: 'developer', objective: 'Implement UI', acceptanceCriteria: [], files: [], dependsOn: ['analysis'] },
