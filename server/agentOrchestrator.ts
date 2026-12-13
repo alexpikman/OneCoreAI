@@ -4053,7 +4053,7 @@ export async function executeGeneralAgentTask(input: {
         '## Контракт Координатора (основной агент в Act)',
         coordinatorDocument.content,
         'Этот документ задаёт поведение и распределение работы. Фактические права инструментов определяются режимом Act, уровнем доступа и разрешениями проекта. Для многоэтапной задачи используй существующий командный контур Manager → Dispatcher → Worker → Manager; простую задачу выполняй самостоятельно.',
-      ].join('\\n\\n');
+      ].join('\n\n');
     } catch {
       coordinatorRoleGuidance = '';
     }
