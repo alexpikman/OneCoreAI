@@ -1,5 +1,7 @@
 # OneCoreAI
 
+[English version](README.en.md)
+
 ![OneCoreAI](public/onecore-ai-banner.png)
 
 Локальный ИИ-агент для Windows 10/11. OneCoreAI объединяет чат с моделями, работу с проектами, файлами, Git и терминалом PowerShell в настольном приложении на Tauri 2. Для запуска локальных GGUF-моделей используется `llama.cpp`; также доступны Ollama, LM Studio и совместимые облачные API.
