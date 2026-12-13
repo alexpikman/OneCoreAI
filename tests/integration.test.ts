@@ -753,11 +753,11 @@ test('page-level navigation shares the primary catalog and resolves active desti
   const aiAgentsGroup = NAV_GROUPS.find((group) => group.id === 'ai-agents');
   assert.deepEqual(
     aiAgentsGroup?.items.map((item) => item.id),
-    ['agent-roles', 'subagents-delegation', 'one-core-construct', 'agent-tool-access'],
+    ['agent-roles', 'subagents-delegation', 'one-core-construct', 'agent-tool-access', 'starter-context'],
   );
   assert.deepEqual(
     aiAgentsGroup?.items.map((item) => item.label),
-    ['General Agent', 'SUB Agents', 'One Core Construct', 'Доступ инструментов'],
+    ['General Agent', 'SUB Agents', 'One Core Construct', 'Доступ инструментов', 'Стартовый контекст'],
   );
 
   const modelsGroup = NAV_GROUPS.find((group) => group.id === 'models-group');
@@ -784,6 +784,7 @@ test('page-level navigation shares the primary catalog and resolves active desti
   assert.match(appSourceForRoutes, /case 'voice':[\s\S]*<VoiceSettingsPage view="settings" \/>/);
   assert.match(appSourceForRoutes, /case 'subagents-delegation':[\s\S]*<SubAgentsPage \/>/);
   assert.match(appSourceForRoutes, /case 'one-core-construct':[\s\S]*<OneCoreConstructPage \/>/);
+  assert.match(appSourceForRoutes, /case 'starter-context':[\s\S]*<StarterContextPage \/>/);
   assert.match(appSourceForRoutes, /case 'execution-env':[\s\S]*<ExecutionEnvPage \/>/);
   assert.match(appSourceForRoutes, /case 'directories':[\s\S]*<DirectoriesPage \/>/);
   assert.match(appSourceForRoutes, /case 'modules':[\s\S]*<ModulesPage \/>/);
