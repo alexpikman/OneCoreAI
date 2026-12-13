@@ -1,5 +1,7 @@
 # OneCoreAI documentation
 
+[Русская версия](README.ru.md)
+
 This directory is the documentation home for OneCoreAI. Use this index to find the authoritative document for each concern; do not duplicate rules or status across documents.
 
 ## Authority model
@@ -46,5 +48,5 @@ If implementation diverges from an architecture contract, record and investigate
 - `docs/knowledge/` is the runtime-curated knowledge base. Its currently supported category layout and YAML frontmatter are constrained by `server/knowledgeManager.ts`; do not move or nest runtime documents without updating and testing the loader.
 - Governance, project, and architecture documents provide human/project context but are not automatically runtime knowledge entries.
 - Live memory, chat history, tasks, operation state, secrets, and journals remain in their owning structured stores; documents define their policies and contracts rather than replacing those stores.
-- `GO/ContinueDevProject.md` is only a short entry point. This index is the canonical navigation map.
+- `GO/ContinueDevProject.md` is referenced by older instructions but is absent from the current `main` tree. Do not rely on that path; this index is the canonical documentation navigation map.
 - Archived documents preserve context but must not be treated as current instructions.
