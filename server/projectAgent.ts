@@ -1705,8 +1705,8 @@ export async function executeProjectTask(input: {
       const llmDurationMs = Math.max(0, Date.now() - lastAttemptStartedAt);
       recordAgentEvent({
         category: 'model',
-        level: requestSignal.aborted ? 'warning' : 'error',
-        status: requestSignal.aborted ? 'cancelled' : 'failed',
+        level: input.signal?.aborted ? 'warning' : 'error',
+        status: input.signal?.aborted ? 'cancelled' : 'failed',
         title: `Запрос модели проекта (${activeProviderForTrace.model})`,
         summary: error instanceof Error ? error.message : 'Ошибка запроса модели проекта',
         source: 'project-agent',
