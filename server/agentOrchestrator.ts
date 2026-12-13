@@ -376,7 +376,8 @@ function buildTools(options: {
   }
 
   const baselineTeamExec = Boolean(
-    canRunTeamExecution &&
+    mode === 'act' &&
+      canRunTeamExecution &&
       agentsModuleActive &&
       canReadProject &&
       (authorityMode === 'profi' || permissions.subagentExec !== 'deny'),
@@ -540,6 +541,7 @@ function buildTools(options: {
   }
 
   const canUseSubagents =
+    mode === 'act' &&
     agentsModuleActive &&
     (authorityMode === 'profi' ||
       (permissions.subagentExec !== 'deny' && (isGodOrPro || mode === 'act')));
@@ -3086,8 +3088,8 @@ async function executeTool(options: {
     if (authorityMode !== 'profi' && permissions.subagentExec === 'deny') {
       throw new Error('Создание субагентов отключено в Библиотеке разрешений (perm-subagent-exec = deny).');
     }
-    if (!bypassProjectGate && mode !== 'act') {
-      throw new Error('Создание субагентов в режиме Standard доступно только в ACT.');
+    if (mode !== 'act') {
+      throw new Error('Создание субагентов доступно только в режиме ACT.');
     }
     const subName = typeof args.name === 'string' ? args.name.trim() : '';
     const purpose = typeof args.purpose === 'string' ? args.purpose.trim() : '';
@@ -3152,8 +3154,8 @@ async function executeTool(options: {
     if (authorityMode !== 'profi' && permissions.subagentExec === 'deny') {
       throw new Error('Запуск субагентов отключён в Библиотеке разрешений (perm-subagent-exec = deny).');
     }
-    if (!bypassProjectGate && mode !== 'act') {
-      throw new Error('Делегирование задач субагентам в режиме Standard доступно только в ACT.');
+    if (mode !== 'act') {
+      throw new Error('Делегирование задач субагентам доступно только в режиме ACT.');
     }
     const targetRef = typeof args.subagentIdOrName === 'string' ? args.subagentIdOrName.trim() : '';
     const objective = typeof args.objective === 'string' ? args.objective.trim() : '';
@@ -3997,6 +3999,7 @@ export async function executeGeneralAgentTask(input: {
     : [];
   const teamExecutionProcedure = knowledgeCatalog.find((document) => document.id === 'procedure.team-execution');
   const canRunTeamExecution = Boolean(
+    mode === 'act' &&
     input.runTeamExecution &&
     projectId &&
     isBuiltinModuleActive('builtin.context') &&
