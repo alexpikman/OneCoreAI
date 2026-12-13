@@ -223,6 +223,37 @@ export const TeamExecutionPage: React.FC = () => {
               <span className="font-mono text-[10px] text-zinc-400">{teamExecutionResult.operationId}</span>
             </div>
 
+            {teamExecutionResult.contextIsolation && (
+              <div className="space-y-2 rounded-xl border border-zinc-200 bg-zinc-50/70 p-3 dark:border-zinc-800 dark:bg-zinc-900/50">
+                <div className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">
+                  Экономия контекста основного агента
+                </div>
+                <div className="grid grid-cols-2 gap-2 lg:grid-cols-4">
+                  {[
+                    ['Baseline одного агента', teamExecutionResult.contextIsolation.singleAgentContextBaselineTokens],
+                    ['Контекст основного агента', teamExecutionResult.contextIsolation.multiAgentMainContextTokens],
+                    ['Оценочная экономия', teamExecutionResult.contextIsolation.estimatedTokensSavedInMainContext],
+                    ['Не дублировали стартовый контекст', teamExecutionResult.contextIsolation.repeatedParentContextTokensAvoided],
+                  ].map(([label, value]) => (
+                    <div key={label} className="rounded-lg border border-zinc-200 bg-white px-2.5 py-2 dark:border-zinc-800 dark:bg-zinc-950">
+                      <div className="text-[10px] text-zinc-500">{label}</div>
+                      <div className="mt-1 font-mono text-sm font-semibold tabular-nums text-zinc-900 dark:text-zinc-100">
+                        {Number(value).toLocaleString('ru-RU')} ток.
+                      </div>
+                    </div>
+                  ))}
+                </div>
+                <div className="text-[10px] text-zinc-500">
+                  Worker-пакеты: {teamExecutionResult.contextIsolation.workerContextPackageTokens.toLocaleString('ru-RU')} ток. ·
+                  оценка входных запросов Worker: {teamExecutionResult.contextIsolation.workerEstimatedPromptTokens.toLocaleString('ru-RU')} ток. ·
+                  фактические prompt-токены: {teamExecutionResult.contextIsolation.workerActualPromptTokens.toLocaleString('ru-RU')} ток.
+                </div>
+                <div className="text-[10px] text-zinc-400">
+                  Расчёт контекстной экономии является оценочным; фактическое потребление моделей показывается отдельно.
+                </div>
+              </div>
+            )}
+
             <div className="space-y-2.5">
               {teamExecutionResult.tasks.map((task) => (
                 <article
@@ -249,6 +280,11 @@ export const TeamExecutionPage: React.FC = () => {
                       >
                         {task.validationOk ? 'Контракт v1 валиден' : 'Ошибка контракта'}
                       </span>
+                      {task.tokenUsage && (
+                        <span className="font-mono text-zinc-400 tabular-nums">
+                          {task.tokenUsage.promptTokens ?? task.tokenUsage.estimatedPromptTokens} ток.
+                        </span>
+                      )}
                       <span className="font-mono text-zinc-400 tabular-nums">{task.durationMs} мс</span>
                     </div>
                   </div>
