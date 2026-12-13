@@ -1534,6 +1534,7 @@ export async function runTeamExecution(input: {
   const teamEstimatedPromptTokens = dispatcherTokenUsage.estimatedPromptTokens + workerEstimatedPromptTokens;
   const teamEstimatedCompletionTokens = dispatcherTokenUsage.estimatedCompletionTokens + workerEstimatedCompletionTokens;
   const teamActualUsageComplete = dispatcherTokenUsage.actualUsageComplete && workerActualUsageComplete;
+  const teamLlmRequests = dispatcherTokenUsage.requests + workerLlmRequests;
   const repeatedParentContextTokensAvoided = sharedStarterContextTokens * executedTasks.filter((task) => task.usedLiveLlm).length;
   const contextIsolation = {
     workersCount: executedTasks.length,
@@ -1552,6 +1553,7 @@ export async function runTeamExecution(input: {
     teamActualCompletionTokens,
     teamActualTotalTokens: teamActualPromptTokens + teamActualCompletionTokens,
     teamActualUsageComplete,
+    teamLlmRequests,
     teamEstimatedPromptTokens,
     teamEstimatedCompletionTokens,
     teamEstimatedTotalTokens: teamEstimatedPromptTokens + teamEstimatedCompletionTokens,
