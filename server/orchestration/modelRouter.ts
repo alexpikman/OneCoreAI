@@ -355,11 +355,15 @@ async function resolveModelRouteCore(request: ModelRouteRequest = {}): Promise<{
       providers.push({ profile: p, scope: 'role_profile' });
     }
   }
-  for (const p of manifest?.settings.freeProviders ?? []) {
-    providers.push({ profile: p, scope: 'primary' });
+  if (!request.credentialScope || request.credentialScope === 'primary') {
+    for (const p of manifest?.settings.freeProviders ?? []) {
+      providers.push({ profile: p, scope: 'primary' });
+    }
   }
-  for (const p of manifest?.settings.subagentConfig?.providers ?? []) {
-    providers.push({ profile: p, scope: 'subagent' });
+  if (!request.credentialScope || request.credentialScope === 'subagent') {
+    for (const p of manifest?.settings.subagentConfig?.providers ?? []) {
+      providers.push({ profile: p, scope: 'subagent' });
+    }
   }
 
   const roleContract = roleId ? resolveRoleContract(roleId) : undefined;
