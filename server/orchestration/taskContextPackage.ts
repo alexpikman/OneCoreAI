@@ -504,7 +504,7 @@ export function buildWorkerContextSubset(input: {
   );
   const narrowedCapabilities = input.workerAllowedCapabilities.filter((cap) => parentAllowedCapSet.has(cap));
 
-  // Re-run the existing Skill Registry against the isolated task and normalized worker role.
+  // Re-run the existing Skill Registry against the isolated task and canonical worker role ID.
   // The parent Manager package is not the source of the worker's skill candidates.
   const compatibleSkillIds = matchSkillsForTask({
     objective: input.workerObjective,
