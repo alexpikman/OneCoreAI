@@ -79,7 +79,7 @@ export const MemoryPage: React.FC = () => {
       <PageHeader>
         <div className="flex items-center gap-2 text-zinc-900 dark:text-zinc-100">
           <Brain className="h-5 w-5 text-emerald-600 dark:text-emerald-400" />
-          <h1 className="text-xl font-semibold">Трёхслойная память агента</h1>
+          <h1 className="text-xl font-semibold">Память проекта</h1>
         </div>
       </PageHeader>
       <PageContent contentClassName="space-y-6 pb-6">
