@@ -1,6 +1,6 @@
 # Translation Index / Индекс переводов
 
-This directory contains human-readable Russian translations of selected English project documents. Русские переводы выбранных документов проекта находятся в этом каталоге.
+This directory maps language companions and contains human-readable Russian translations of selected project documents. Здесь собраны парные языковые версии и русские переводы выбранных документов проекта.
 
 ## Authority and runtime boundary / Полномочия и граница runtime
 
@@ -12,7 +12,7 @@ This directory contains human-readable Russian translations of selected English 
 
 ## Core project documents / Основные документы проекта
 
-| English source | Russian version |
+| Existing version | Companion translation |
 |---|---|
 | [README.md](../../README.md) | [README.en.md](../../README.en.md) |
 | [AGENTS.md](../../AGENTS.md) | [AGENTS.en.md](../../AGENTS.en.md) |
