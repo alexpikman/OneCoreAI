@@ -1007,7 +1007,7 @@ export const OperationsLogPage: FC<{ initialView?: OperationsLogViewId }> = ({ i
                         ['Запросы моделей', analytics.coverage.modelRequests],
                         ['Задачи агентов', analytics.coverage.agentTasks],
                         ['Объективные проверки', analytics.coverage.objectiveVerifications],
-                        ['Gateway запросы', analytics.gateway.requests],
+                        ['Gateway audit · последние 500', analytics.gateway.requests],
                       ].map(([label, value]) => (
                         <div key={String(label)} className={cn('border p-3', tokens.cardRadius, tokens.cardBorder)}>
                           <div className="text-[11px] text-zinc-500 dark:text-zinc-400">{label}</div>
