@@ -4363,6 +4363,8 @@ test('Chat mode routes only to conversation or browser, while Plan and Act retai
 
 test('Plan mode cannot expose or execute subagent and team delegation tools', () => {
   const source = readSource('server/agentOrchestrator.ts');
+  assert.ok(source.includes('const PLAN_READ_ONLY_TOOL_IDS = new Set(['));
+  assert.ok(source.includes("if (mode === 'plan' && !PLAN_READ_ONLY_TOOL_IDS.has(name))"));
   assert.ok(source.includes('const canUseSubagents ='));
   assert.ok(source.includes("mode === 'act' &&"));
   assert.ok(source.includes('const baselineTeamExec = Boolean('));
