@@ -55,6 +55,6 @@
 
 ## Связанные документы жизненного цикла
 
-- [Operation Lifecycle](../../architecture/OPERATION_LIFECYCLE.md) описывает идентичность runtime-операций, переходы состояний, отмену и проверку.
+- [Operation Lifecycle](../../../architecture/OPERATION_LIFECYCLE.md) описывает идентичность runtime-операций, переходы состояний, отмену и проверку.
 - [File Content Provisioning Protocol](file-content-provisioning.ru.md) описывает утверждённое поведение предоставления контекста Worker.
 - [Индекс базы знаний](../../../knowledge/README.ru.md) — точка навигации по утверждённым ролям, процедурам, протоколам и схемам.
