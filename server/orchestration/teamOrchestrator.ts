@@ -1127,6 +1127,8 @@ export async function runTeamExecution(input: {
           actorId: 'contractValidator',
           instructionId: resultProtoDoc?.id ?? 'protocol.worker-result',
           instructionVersion: resultProtoDoc?.version ?? '1.0.0',
+          validationPassed: validation.ok,
+          validationErrors: validation.errors.length,
           providerId: provider?.providerId,
           modelId: provider?.model,
           outputSummary: `${validation.ok ? `WorkerResult валиден (${finalWorkerResult.status})` : `Отклонены неподтверждённые утверждения: ${validation.errors.length}`}; searched=${confirmedSearchForWorker.size}`,
