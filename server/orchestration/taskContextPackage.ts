@@ -508,7 +508,7 @@ export function buildWorkerContextSubset(input: {
   // The parent Manager package is not the source of the worker's skill candidates.
   const compatibleSkillIds = matchSkillsForTask({
     objective: input.workerObjective,
-    roleId: input.workerRoleRef.replace(/^role[.-]/, ''),
+    roleId: input.workerRoleRef,
     allowedTools: input.parentPackage.project_scope.allowed_tools,
     maxSkills: 6,
     rootDir: input.rootDir,
