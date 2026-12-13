@@ -21,7 +21,7 @@ Use this source map before making assumptions. Read the relevant sources for the
 - `README.md` — product purpose, supported runtime, setup, and top-level documentation links.
 - `package.json` and lockfile — actual scripts and installed dependency versions. These override remembered commands or assumptions.
 - Latest commit on `main`, current Git diff, and working tree — actual change baseline. Inspect these before editing; chat summaries are not a substitute.
-- `GO/ContinueDevProject.md` — continuation entry point and mandatory reading sequence.
+- `GO/ContinueDevProject.md` is referenced by older project notes but is absent from the current `main` tree. Do not rely on this path; use `docs/README.md` as the documentation navigation map.
 
 ### Project governance and current status
 - `docs/governance/AI_WORKING_RULES.md` — authoritative engineering, security, UI, delegation, and response rules.
