@@ -1388,6 +1388,7 @@ export interface TeamExecutionResult {
     teamActualCompletionTokens: number;
     teamActualTotalTokens: number;
     teamActualUsageComplete: boolean;
+    teamLlmRequests: number;
     teamEstimatedPromptTokens: number;
     teamEstimatedCompletionTokens: number;
     teamEstimatedTotalTokens: number;
