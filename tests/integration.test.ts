@@ -52,6 +52,7 @@ process.env.ONECORE_TEST_DISABLE_OS_KEYCHAIN = '1';
 import { createApiApp } from '../server/app';
 import { classifyDiagnosticError, createDiagnosticError } from '../server/errorDiagnostics';
 import { execSystemCommandDirect } from '../server/agentOrchestrator';
+import { restrictAgentRouteForMode } from '../src/utils/agentRouter';
 import { filterEnabledTeamTasks, getEnabledTeamSpecialistRoleKeys, normalizeTeamRoleKey, orderPlannedSubtasksByDependencies, runTeamExecution } from '../server/orchestration/teamOrchestrator';
 import { getEffectiveRoleContracts } from '../server/orchestration/roleContracts';
 import { readAgentToolPolicy, resolveAgentToolPolicyPath, resolveToolAccessInMode } from '../server/agentToolPolicyManager';
@@ -4347,6 +4348,25 @@ test('file mutation verification permits recovery after a failed write when requ
     }),
     true,
   );
+});
+
+test('Chat mode routes only to conversation or browser, while Plan and Act retain project routing', () => {
+  assert.deepEqual(restrictAgentRouteForMode({ kind: 'project' }, 'chat'), { kind: 'chat' });
+  assert.deepEqual(restrictAgentRouteForMode({ kind: 'terminal' }, 'chat'), { kind: 'chat' });
+  assert.deepEqual(
+    restrictAgentRouteForMode({ kind: 'browser', browserAction: 'search', query: 'React docs' }, 'chat'),
+    { kind: 'browser', browserAction: 'search', query: 'React docs' },
+  );
+  assert.deepEqual(restrictAgentRouteForMode({ kind: 'project' }, 'plan'), { kind: 'project' });
+  assert.deepEqual(restrictAgentRouteForMode({ kind: 'project' }, 'act'), { kind: 'project' });
+});
+
+test('Plan mode cannot expose or execute subagent and team delegation tools', () => {
+  const source = readSource('server/agentOrchestrator.ts');
+  assert.match(source, /const canUseSubagents =\\s+mode === 'act'/);
+  assert.match(source, /const baselineTeamExec = Boolean\\([\\s\\S]*?mode === 'act'/);
+  assert.match(source, /if \\(mode !== 'act'\\) \\{\\s+throw new Error\\('Создание субагентов доступно только в режиме ACT/);
+  assert.match(source, /if \\(mode !== 'act'\\) \\{\\s+throw new Error\\('Делегирование задач субагентам доступно только в режиме ACT/);
 });
 
 test('Team workers receive isolated task packages without the shared parent starter context', () => {
