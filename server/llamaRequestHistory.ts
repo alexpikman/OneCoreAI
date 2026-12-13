@@ -14,6 +14,11 @@ export interface LlamaRequestRecord {
   id: string;
   startedAt: string;
   finishedAt: string;
+  operationId?: string;
+  parentOperationId?: string;
+  correlationId?: string;
+  sessionId?: string;
+  messageId?: string;
   providerId: string;
   requestedModel: string;
   usedModel: string;
