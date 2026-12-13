@@ -1234,6 +1234,7 @@ export async function runTeamExecution(input: {
             completionTokens: agentOutcome.usage?.completionTokens ?? null,
             totalTokens: agentOutcome.usage?.totalTokens ?? null,
             estimatedPromptTokens: agentOutcome.usage?.estimatedPromptTokens ?? workerContextBuild.package.token_budget.used,
+            estimatedCompletionTokens: estimateTextTokens(agentOutcome.content),
             contextPackageTokens: workerContextBuild.package.token_budget.used,
           };
           agentOutcome.readFiles.forEach((p) => confirmedReadForWorker.add(p));
