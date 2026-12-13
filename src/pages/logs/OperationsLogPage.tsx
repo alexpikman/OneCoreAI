@@ -99,7 +99,22 @@ interface PerformanceAnalytics {
     cancelled: number;
     averageDurationMs: number | null;
   }>;
-  gateway: { requests: number; completed: number; failed: number };
+  gateway: {
+    requests: number;
+    completed: number;
+    failed: number;
+    models: Array<{
+      providerId: string;
+      modelId: string;
+      requests: number;
+      completed: number;
+      failed: number;
+      successRate: number;
+      averageLatencyMs: number | null;
+      promptTokens: number | null;
+      completionTokens: number | null;
+    }>;
+  };
   hardware: {
     cpu: { model: string; cores: number };
     ram: { totalGb: number; freeGb: number };
@@ -1109,6 +1124,30 @@ export const OperationsLogPage: FC<{ initialView?: OperationsLogViewId }> = ({ i
                           </tbody>
                         </table>
                         {analytics.tasks.length === 0 && <div className="p-3 text-xs text-zinc-500">Нет завершённых задач агентов.</div>}
+                      </div>
+                    </div>
+
+                    <div>
+                      <h3 className="mb-2 text-xs font-semibold text-zinc-800 dark:text-zinc-200">OpenAI-compatible Gateway</h3>
+                      <div className="overflow-x-auto border border-zinc-200 dark:border-zinc-800">
+                        <table className="w-full text-left text-[11px]">
+                          <thead className="bg-zinc-50 dark:bg-zinc-900/70 text-zinc-500">
+                            <tr><th className="p-2">Провайдер / модель</th><th className="p-2">Запросы</th><th className="p-2">Среднее время</th><th className="p-2">Успех</th><th className="p-2">Prompt tokens</th><th className="p-2">Completion tokens</th></tr>
+                          </thead>
+                          <tbody>
+                            {[...analytics.gateway.models].sort((a, b) => (a.averageLatencyMs ?? Infinity) - (b.averageLatencyMs ?? Infinity)).map((item) => (
+                              <tr key={`${item.providerId}:${item.modelId}`} className="border-t border-zinc-100 dark:border-zinc-800">
+                                <td className="p-2"><div className="font-medium text-zinc-800 dark:text-zinc-200">{item.modelId}</div><div className="text-[10px] text-zinc-500">{item.providerId}</div></td>
+                                <td className="p-2 tabular-nums">{item.requests}</td>
+                                <td className="p-2 tabular-nums">{formatDuration(item.averageLatencyMs) ?? 'Нет данных'}</td>
+                                <td className="p-2 tabular-nums">{item.successRate}%</td>
+                                <td className="p-2 tabular-nums">{item.promptTokens ?? 'Нет данных'}</td>
+                                <td className="p-2 tabular-nums">{item.completionTokens ?? 'Нет данных'}</td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                        {analytics.gateway.models.length === 0 && <div className="p-3 text-xs text-zinc-500">В Gateway audit пока нет запросов с определённой фактической моделью.</div>}
                       </div>
                     </div>
 
