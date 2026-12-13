@@ -20,7 +20,7 @@ const DIRECTIVE_CATEGORIES: DirectiveFilter[] = [
 ];
 
 export const DirectivesPage: React.FC = () => {
-  const { directives, toggleDirective, addCustomDirective } = useOneCoreStore();
+  const { directives, addCustomDirective } = useOneCoreStore();
 
   const [query, setQuery] = useState('');
   const [directiveCategoryFilter, setDirectiveCategoryFilter] = useState<DirectiveFilter>('Все');
@@ -135,19 +135,6 @@ export const DirectivesPage: React.FC = () => {
                 </span>
               }
               subtitle={dir.instruction}
-              onOpen={() => toggleDirective(dir.id)}
-              openAriaLabel={`Переключить указание «${dir.title}»`}
-              actions={
-                <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs text-zinc-700 dark:text-zinc-300">
-                  <input
-                    type="checkbox"
-                    checked={dir.enabled}
-                    onChange={() => toggleDirective(dir.id)}
-                    className="rounded accent-blue-600"
-                  />
-                  <span>{dir.enabled ? 'Вкл.' : 'Выкл.'}</span>
-                </label>
-              }
             />
           ))}
         </div>
