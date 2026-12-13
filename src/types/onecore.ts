@@ -912,6 +912,7 @@ export interface AppSettings {
 }
 
 export interface PersistedAppSettings {
+  providerFallbackOrder?: string[];
   systemConfig?: import('../data/systemConfig').SystemConfig;
   tokenBudget?: TokenBudgetSettings;
   theme: 'dark' | 'light';
