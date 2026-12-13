@@ -100,6 +100,23 @@ interface PerformanceAnalytics {
     averageDurationMs: number | null;
   }>;
   gateway: { requests: number; completed: number; failed: number };
+  hardware: {
+    cpu: { model: string; cores: number };
+    ram: { totalGb: number; freeGb: number };
+    gpus: Array<{ vendor: string; name: string; vramTotalGb: number; vramFreeGb: number }>;
+    totalVramGb: number;
+    freeVramGb: number;
+    recommendedBackend: string;
+  } | null;
+  localModels: Array<{
+    id: string;
+    name: string;
+    quant: string;
+    sizeGb: number;
+    status: string;
+    sha256Verified: boolean;
+    totalBytes: number;
+  }>;
 }
 
 interface UnifiedErrorRecord {
@@ -960,6 +977,43 @@ export const OperationsLogPage: FC<{ initialView?: OperationsLogViewId }> = ({ i
                           <div className="mt-1 text-xl font-semibold tabular-nums text-zinc-900 dark:text-zinc-100">{value}</div>
                         </div>
                       ))}
+                    </div>
+
+                    <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
+                      <section className={cn('border p-3 space-y-2', tokens.cardRadius, tokens.cardBorder)}>
+                        <h3 className="text-xs font-semibold text-zinc-800 dark:text-zinc-200">Оборудование</h3>
+                        {analytics.hardware ? (
+                          <>
+                            <div className="text-xs text-zinc-700 dark:text-zinc-300">{analytics.hardware.cpu.model} · {analytics.hardware.cpu.cores} ядер</div>
+                            <div className="text-[11px] text-zinc-500 dark:text-zinc-400">RAM: {analytics.hardware.ram.totalGb} ГБ всего · {analytics.hardware.ram.freeGb} ГБ свободно</div>
+                            <div className="text-[11px] text-zinc-500 dark:text-zinc-400">VRAM: {analytics.hardware.totalVramGb} ГБ всего · {analytics.hardware.freeVramGb} ГБ свободно · backend: {analytics.hardware.recommendedBackend}</div>
+                            {analytics.hardware.gpus.map((gpu, index) => (
+                              <div key={`${gpu.name}:${index}`} className="text-[11px] text-zinc-600 dark:text-zinc-300">{gpu.name} · {gpu.vendor} · VRAM {gpu.vramTotalGb} ГБ</div>
+                            ))}
+                          </>
+                        ) : <div className="text-xs text-zinc-500">Данные оборудования недоступны.</div>}
+                      </section>
+                      <section className={cn('border p-3 space-y-2', tokens.cardRadius, tokens.cardBorder)}>
+                        <h3 className="text-xs font-semibold text-zinc-800 dark:text-zinc-200">Установленные локальные модели</h3>
+                        {analytics.localModels.length > 0 ? (
+                          <div className="overflow-x-auto">
+                            <table className="w-full text-left text-[11px]">
+                              <thead className="text-zinc-500"><tr><th className="pb-1 pr-2">Модель</th><th className="pb-1 pr-2">Квантование</th><th className="pb-1 pr-2">Размер</th><th className="pb-1">SHA-256</th></tr></thead>
+                              <tbody>
+                                {analytics.localModels.map((model) => (
+                                  <tr key={model.id} className="border-t border-zinc-100 dark:border-zinc-800">
+                                    <td className="py-1.5 pr-2"><div className="font-medium text-zinc-800 dark:text-zinc-200">{model.name}</div><div className="text-[10px] text-zinc-500">{model.status}</div></td>
+                                    <td className="py-1.5 pr-2">{model.quant || 'Нет данных'}</td>
+                                    <td className="py-1.5 pr-2 tabular-nums">{model.sizeGb} ГБ</td>
+                                    <td className="py-1.5">{model.sha256Verified ? 'Проверен' : 'Не подтверждён'}</td>
+                                  </tr>
+                                ))}
+                              </tbody>
+                            </table>
+                          </div>
+                        ) : <div className="text-xs text-zinc-500">Локальные модели не зарегистрированы.</div>}
+                        <div className="text-[10px] text-zinc-500">Размер и квантование берутся из инвентаризации. Архитектура и число параметров не выводятся без проверенных метаданных.</div>
+                      </section>
                     </div>
 
                     <div className="grid grid-cols-1 gap-4 xl:grid-cols-3">
