@@ -1317,7 +1317,7 @@ export async function executeProjectTask(input: {
         operationKind: 'model',
         stepKind: 'model-round',
         round: 1,
-        modelId: activeProvider.model,
+        modelId: input.provider.model,
       },
     });
     try {
@@ -1326,7 +1326,7 @@ export async function executeProjectTask(input: {
           providerId: input.provider.providerId ?? '',
           baseUrl: base,
           apiKey: input.provider.apiKey ?? '',
-          model: activeProvider.model,
+          model: input.provider.model,
           temperature: input.provider.temperature,
         },
         ...(input.providerFallbacks ?? []),
