@@ -13,7 +13,7 @@ import { apiFetch as fetch } from '../utils/apiFetch';
 import { createChatSession, selectChatForProject } from '../utils/projectChatSessions';
 import { grantScopedSideEffectClickApproval } from '../utils/sideEffectApproval';
 import { getProviderCategory } from '../utils/providerCategories';
-import { inferAgentMode, isClearlyGeneralChatPrompt, isPureConversationalGreeting, routeAgentPrompt } from '../utils/agentRouter';
+import { isClearlyGeneralChatPrompt, isPureConversationalGreeting, restrictAgentRouteForMode, routeAgentPrompt } from '../utils/agentRouter';
 import { buildLearnedSkillPayload } from '../utils/skillMarkdown';
 import { buildAgentSystemContext } from '../utils/agentSystemContext';
 import { notifyError, notifyInfo, playQuotaAlertSound } from '../utils/notifications';
@@ -2866,10 +2866,12 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
     const isReadOnlyProjectRequest =
       !options?.forceGeneralAgent &&
       /(?:только анализ|только отч[её]т|без изменений|ничего не менять|менять ничего не нужно|не меняй|не изменяй|не вноси прав|не трогай файлы|read[- ]only|analysis only)/i.test(trimmed);
-    const mode = isReadOnlyProjectRequest ? 'plan' : options?.mode ?? inferAgentMode(trimmed, state.agentMode);
-    const route = options?.forceGeneralAgent
+    const selectedMode = options?.mode ?? state.agentMode;
+    const mode = selectedMode === 'chat' ? 'chat' : isReadOnlyProjectRequest ? 'plan' : selectedMode;
+    const detectedRoute = options?.forceGeneralAgent
       ? { kind: (targetProjectId ? 'project' : 'chat') as 'project' | 'chat' }
       : routeAgentPrompt(trimmed);
+    const route = restrictAgentRouteForMode(detectedRoute, mode);
     const commandPrompt =
       route.kind === 'browser' && !trimmed.startsWith('/')
         ? `/${route.browserAction === 'read' ? 'browse' : 'web'} ${route.query || trimmed}`
@@ -3338,15 +3340,19 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
       .slice(-6)
       .some((message) => message.role === 'user' && routeAgentPrompt(message.content).kind === 'project');
     const useDirectGeneralChat =
-      Boolean(activeProj) &&
-      route.kind === 'chat' &&
-      authorityMode !== 'profi' &&
-      attachments.length === 0 &&
-      !options?.forceGeneralAgent &&
-      !options?.agentOverride &&
-      !recentProjectRequest &&
-      isClearlyGeneralChatPrompt(trimmed);
+      mode === 'chat' ||
+      (
+        Boolean(activeProj) &&
+        route.kind === 'chat' &&
+        authorityMode !== 'profi' &&
+        attachments.length === 0 &&
+        !options?.forceGeneralAgent &&
+        !options?.agentOverride &&
+        !recentProjectRequest &&
+        isClearlyGeneralChatPrompt(trimmed)
+      );
     const useGeneralToolRuntime =
+      mode !== 'chat' &&
       !trimmed.startsWith('/') &&
       !pureGreeting &&
       route.kind !== 'browser' &&
@@ -3410,8 +3416,10 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
       ' Всегда отвечай строго на ПОСЛЕДНЕЕ сообщение пользователя; не возвращайся к более ранним прерванным или завершившимся с ошибкой запросам из истории, если пользователь прямо не попросил повторить или продолжить их.';
     const toolRuntimeInstruction = pureGreeting
       ? `${agentPersonaPrefix}. Пользователь прислал короткое приветствие или разговорную реплику.${latestMessageRule} Ответь коротко, естественно и по делу, без чтения файлов и без анализа репозитория.`
-      : useDirectGeneralChat
-        ? `${agentPersonaPrefix}. Пользователь задал самостоятельный общий вопрос, не относящийся к подключённому проекту. Отвечай напрямую по теме вопроса, не анализируй и не используй файлы подключённого проекта.${latestMessageRule}`
+      : mode === 'chat'
+        ? `${agentPersonaPrefix} в режиме CHAT. Веди текстовый диалог; для поиска и чтения публичных веб-страниц используй только браузерные команды /web и /browse. Не анализируй файлы проекта, не вызывай инструменты проекта, терминал, Git или субагентов.${latestMessageRule}`
+        : useDirectGeneralChat
+          ? `${agentPersonaPrefix}. Пользователь задал самостоятельный общий вопрос, не относящийся к подключённому проекту. Отвечай напрямую по теме вопроса, не анализируй и не используй файлы подключённого проекта.${latestMessageRule}`
       : authorityMode === 'profi'
         ? `${agentPersonaPrefix} в максимальном неограниченном режиме PROFI (без навязанной роли). ${activeProj ? `Активный проект: «${activeProj.name}» (${activeProj.folderPath}).` : 'Можно работать даже без выбранного проекта.'} Используй реальные function tools (open_project_file, read_project_file, list_project_files, search_project_code, edit_project_file, write_project_file, delete_project_file, run_project_command, run_project_git, create_custom_subagent, delegate_subagent_task, list_directory, read_any_file, write_any_file, delete_any_file, exec_system_command). Для точечных правок существующих файлов предпочитай edit_project_file.${latestMessageRule}`
         : authorityMode === 'god'
