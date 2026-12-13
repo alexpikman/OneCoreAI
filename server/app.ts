@@ -7038,7 +7038,7 @@ export function createApiApp(
       } catch (err) {
         lastStatus = 502;
         lastError = err instanceof Error ? err.message : 'Upstream connection failure';
-        if (idx < routeCandidates.length - 1 && !controller.signal.aborted) {
+        if (idx < routeCandidates.length - 1 && !controller.signal.aborted && !res.headersSent) {
           continue;
         }
       }
