@@ -32,6 +32,7 @@ export const ProvidersPage: React.FC = () => {
     aiSettingsCategory,
     setAiSettingsCategory,
     freeProviders,
+    subagentConfig,
     providerFallbackOrder,
     setProviderFallbackOrder,
     saveSettings,
@@ -42,12 +43,17 @@ export const ProvidersPage: React.FC = () => {
   const selectedCategory: ProviderTabCategory =
     aiSettingsCategory === 'llama-server' ? 'local' : aiSettingsCategory;
 
+  const allFallbackProviders = [...new Map([
+    ...freeProviders,
+    ...(subagentConfig.providers ?? []),
+    ...Object.values(subagentConfig.providerProfilesByRole ?? {}).flatMap((profile) => profile.providers ?? []),
+  ].map((provider) => [provider.id, provider])).values()];
   const orderedFallbackProviders = [
     ...providerFallbackOrder.flatMap((id) => {
-      const provider = freeProviders.find((item) => item.id === id);
+      const provider = allFallbackProviders.find((item) => item.id === id);
       return provider ? [provider] : [];
     }),
-    ...freeProviders.filter((provider) => !providerFallbackOrder.includes(provider.id)),
+    ...allFallbackProviders.filter((provider) => !providerFallbackOrder.includes(provider.id)),
   ];
   const moveFallbackProvider = async (providerId: string, direction: -1 | 1) => {
     const currentIndex = orderedFallbackProviders.findIndex((provider) => provider.id === providerId);
