@@ -241,6 +241,18 @@ function resolveEffectivePermissions(rawPermissions?: PermissionRule[]): Effecti
   };
 }
 
+const WORKER_TOOL_CAPABILITY: Record<string, string> = {
+  list_project_files: 'list_files',
+  read_project_file: 'read_file',
+  open_project_file: 'read_file',
+  search_project_code: 'search_code',
+  list_knowledge_documents: 'read_knowledge',
+  read_knowledge_document: 'read_knowledge',
+  write_project_file: 'write_file_proposal',
+  edit_project_file: 'write_file_proposal',
+  run_project_command: 'run_command_proposal',
+};
+
 function buildTools(options: {
   projectId: string;
   knowledgeRoot?: string;
@@ -249,6 +261,9 @@ function buildTools(options: {
   permissions: EffectivePermissionPolicies;
   canRunTeamExecution?: boolean;
   policy?: AgentToolPolicyDocument;
+  allowedCapabilities?: string[];
+  enforceCapabilityScope?: boolean;
+  workerContextOnly?: boolean;
 }): AgentTool[] {
   const { projectId, knowledgeRoot, mode, authorityMode, permissions, canRunTeamExecution } = options;
   const policy = options.policy ?? readAgentToolPolicy();
@@ -541,6 +556,7 @@ function buildTools(options: {
   }
 
   const canUseSubagents =
+    !options.workerContextOnly &&
     mode === 'act' &&
     agentsModuleActive &&
     (authorityMode === 'profi' ||
@@ -693,7 +709,12 @@ function buildTools(options: {
     }
   }
 
-  return tools;
+  if (!options.enforceCapabilityScope) return tools;
+  const allowedCapabilities = new Set(options.allowedCapabilities ?? []);
+  return tools.filter((tool) => {
+    const requiredCapability = WORKER_TOOL_CAPABILITY[tool.function.name];
+    return Boolean(requiredCapability && allowedCapabilities.has(requiredCapability));
+  });
 }
 
 function normalizeProjectRelPathCandidate(projectId: string, rawPath: string): string {
@@ -2292,6 +2313,8 @@ async function executeTool(options: {
   messageId?: string;
   systemConfig: SystemConfig;
   runTeamExecution?: (objective: string) => Promise<TeamExecutionResult>;
+  allowedCapabilities?: string[];
+  enforceCapabilityScope?: boolean;
 }): Promise<{
   content: string;
   readFiles: string[];
@@ -2324,9 +2347,17 @@ async function executeTool(options: {
     messageId,
     systemConfig,
     runTeamExecution,
+    allowedCapabilities,
+    enforceCapabilityScope,
   } = options;
 
   if (signal?.aborted) throw new Error('Запрос отменён.');
+  if (enforceCapabilityScope) {
+    const requiredCapability = WORKER_TOOL_CAPABILITY[name];
+    if (!requiredCapability || !allowedCapabilities?.includes(requiredCapability)) {
+      throw new Error(`Инструмент «${name}» не входит в capabilities изолированного Worker.`);
+    }
+  }
   const args = parseArguments(rawArguments, { finishReason, toolName: name });
   const policyDoc = readAgentToolPolicy();
   const toolPolicy = resolveToolAccessInMode(name, authorityMode, { policy: policyDoc });
@@ -3536,6 +3567,9 @@ export async function executeGeneralAgentTask(input: {
   contextSize?: number;
   tokenBudget?: Partial<TokenBudgetSettings>;
   provisionedContext?: ProvisionedWorkerContext;
+  allowedCapabilities?: string[];
+  enforceCapabilityScope?: boolean;
+  workerContextOnly?: boolean;
   sessionId?: string;
   messageId?: string;
   signal?: AbortSignal;
@@ -3994,11 +4028,12 @@ export async function executeGeneralAgentTask(input: {
           : Math.max(0, input.provisionedContext.maxTotalChars - input.provisionedContext.initialChars),
       }
     : undefined;
-  const knowledgeCatalog = input.knowledgeRoot && knowledgeModuleActive
+  const knowledgeCatalog = !input.workerContextOnly && input.knowledgeRoot && knowledgeModuleActive
     ? listKnowledgeDocuments(input.knowledgeRoot).filter((document) => document.status === 'approved')
     : [];
   const teamExecutionProcedure = knowledgeCatalog.find((document) => document.id === 'procedure.team-execution');
   const canRunTeamExecution = Boolean(
+    !input.workerContextOnly &&
     mode === 'act' &&
     input.runTeamExecution &&
     projectId &&
@@ -4024,19 +4059,22 @@ export async function executeGeneralAgentTask(input: {
       ? '\n\n## Размер вызовов записи файлов\nПри создании или обновлении крупных файлов (> ~10–12 КБ или > ~200 строк, например больших HTML-страниц со стилями/скриптами) разбивай запись на компактные части: сначала запиши каркас/первую часть через write_project_file, затем дописывай остальные части через write_project_file с append: true или через edit_project_file, чтобы JSON аргументов не обрезался по лимиту длины вывода.'
       : '';
   const subagentExecutionGuidance =
-    agentsModuleActive && mode === 'act' && (authorityMode === 'profi' || permissions.subagentExec !== 'deny')
+    !input.workerContextOnly && agentsModuleActive && mode === 'act' && (authorityMode === 'profi' || permissions.subagentExec !== 'deny')
       ? '\n\n## Автоматическое выполнение и создание файлов\nНикогда не выводи код в ответ с просьбой к пользователю создать файл вручную. Для точечного изменения существующих или больших файлов предпочитай edit_project_file (oldText -> newText) вместо полной перезаписи. Когда требуется создать или полностью перезаписать файл с кодом либо выполнить промежуточную подзадачу, используй write_project_file напрямую или создай файлового субагента через create_custom_subagent (allowedCapabilities: ["list_files", "read_file", "write_file"], readOnly: false), поручи ему задачу через delegate_subagent_task и дождись фактического сохранения файла на диске в реальном времени. Не утверждай, что файл создан или изменён, пока инструмент не подтвердил запись через Verification Gate. Ошибку записи называй ошибкой; если операция ожидает подтверждения, сообщай об ожидании, а не об успехе.'
       : '';
 
-  const projectDiscoveryGuidance =
-    projectId && contextModuleActive
+  const projectDiscoveryGuidance = input.workerContextOnly
+    ? '\n\n## Изолированное обнаружение Worker\nРаботай в границах назначенной задачи и TaskContextPackage. Сначала используй переданные evidence и файлы. Дополнительное чтение выполняй только через разрешённые инструменты и только для критериев этой задачи. Не создавай и не запускай субагентов.'
+    : projectId && contextModuleActive
       ? agentsModuleActive && mode === 'act' && (authorityMode === 'profi' || permissions.subagentExec !== 'deny')
         ? '\n\n## Обязательное обнаружение проекта перед чтением исходников\nНачальный контекст содержит только проверенный список путей. Для незнакомой области проекта сначала создай read-only субагента-исследователя с capabilities ["list_files", "search_code", "read_file"] и поручением вернуть компактный file manifest: релевантные пути, причины выбора, связи импортов/вызовов и пробелы контекста. Делегируй ему поиск; не передавай ему задачу реализации. После результата самостоятельно прочитай только файлы, необходимые для критериев задачи. Если делегирование недоступно или не удалось, используй list_project_files/search_project_code и продолжай без массового чтения.'
         : '\n\n## Обнаружение проекта\nНачальный контекст содержит только список проверенных путей, а не содержимое исходников. Перед чтением определи минимальный набор файлов через list_project_files и search_project_code. Читай только релевантные файлы. Не имитируй делегирование: если субагентные инструменты недоступны в текущем режиме, выполняй точечное обнаружение самостоятельно.'
       : '';
 
   const authorityInstructions =
-    authorityMode === 'profi'
+    input.workerContextOnly
+      ? `\n\n## Граница полномочий Worker\nНесмотря на общий уровень полномочий сессии, доступны только capabilities этой делегированной задачи: ${(input.allowedCapabilities ?? []).join(', ') || 'none'}. Не используй инструменты вне этого списка и не делегируй работу.`
+      : authorityMode === 'profi'
       ? `\n\n## Режим полномочий: PROFI (Максимум без ограничений)\nТебе открыт полный системный доступ (${projectId ? 'включая текущий проект и ' : ''}любые пути на диске и команды ОС). Все операции выполняются напрямую без остановок на подтверждение.${subagentExecutionGuidance}`
       : authorityMode === 'god'
         ? `\n\n## Режим полномочий: EXPERT (Опасный с подтверждением)\nУ тебя нет жёсткой узкой роли — ты главный оркестратор. Ты можешь свободно открывать и читать файлы (open_project_file, read_project_file, list_project_files, search_project_code), создавать кастомных субагентов с точными правами и инструкциями (create_custom_subagent) и делегировать им задачи (delegate_subagent_task), а в ACT — сохранять файлы через write_project_file или через субагента с правом write_file.\nКРИТИЧЕСКОЕ ПРАВИЛО БЕЗОПАСНОСТИ EXPERT: при попытке любого действия с риском краха или необратимых изменений (удаление файлов, команды терминала, изменение .env/секретов/package.json/settings.json/server.ts, git commit/push/fetch/reset, выход за пределы папки проекта) инструмент поставит действие на паузу (requiresConfirmation: true) и будет ждать явного подтверждения пользователя. В этом случае НЕ пытайся обойти запрет — чётко сообщи пользователю, какое действие ждёт его подтверждения.${subagentExecutionGuidance}`
@@ -4045,7 +4083,7 @@ export async function executeGeneralAgentTask(input: {
           : '\n\n## Режим: STANDARD PLAN (Безопасный)\nДоступны только инструменты чтения и исследования (read-only). Не утверждай о внесении изменений.';
 
   const customSubagentsNotice =
-    agentsModuleActive && subagentsPool.length > 0
+    !input.workerContextOnly && agentsModuleActive && subagentsPool.length > 0
       ? `\n\nДоступные кастомные субагенты: ${JSON.stringify(subagentsPool.map(({ id, name, purpose, allowedCapabilities, readOnly }) => ({ id, name, purpose, allowedCapabilities, readOnly })))}`
       : '';
 
@@ -4097,6 +4135,9 @@ export async function executeGeneralAgentTask(input: {
     authorityMode,
     permissions,
     canRunTeamExecution,
+    allowedCapabilities: input.allowedCapabilities,
+    enforceCapabilityScope: input.enforceCapabilityScope,
+    workerContextOnly: input.workerContextOnly,
   });
   if (tools.length === 0) {
     throw new Error('В разрешениях проекта или Библиотеке разрешений отключены доступные инструменты.');
@@ -5172,6 +5213,8 @@ export async function executeGeneralAgentTask(input: {
           correlationId: input.correlationId ?? input.operationId,
           systemConfig,
           runTeamExecution: canRunTeamExecution ? input.runTeamExecution : undefined,
+          allowedCapabilities: input.allowedCapabilities,
+          enforceCapabilityScope: input.enforceCapabilityScope,
         });
         const toolDurationMs = Math.max(0, Date.now() - toolStartedAt);
         toolsTotalMs += toolDurationMs;
