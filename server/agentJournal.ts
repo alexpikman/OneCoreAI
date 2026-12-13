@@ -90,6 +90,8 @@ export interface AgentTraceMetadata {
   totalTokens?: number | null;
   tokensPerSecond?: number | null;
   retryCount?: number;
+  validationPassed?: boolean;
+  validationErrors?: number;
   effectiveConfig?: {
     executionPath?: string;
     temperature?: number | null;
