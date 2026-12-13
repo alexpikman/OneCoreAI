@@ -37,6 +37,14 @@ export interface GatewayAuditEntry {
   durationMs: number;
   promptTokens: number | null;
   completionTokens: number | null;
+  effectiveConfig?: {
+    taskType: string;
+    temperature: number | null;
+    maxTokens: number | null;
+    topP: number | null;
+    fallbackEnabled: boolean;
+    fallbackAttempts: number;
+  };
   error?: string;
 }
 
