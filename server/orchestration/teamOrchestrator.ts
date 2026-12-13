@@ -1379,7 +1379,7 @@ export async function runTeamExecution(input: {
     ...[...globalLimitations],
   ].join('\n'));
   const multiAgentMainContextTokens = mainAgentResultTokens + managerReportEstimateTokens;
-  const singleAgentContextBaselineTokens = workerContextPackageTokens + workerResultTokens;
+  const singleAgentContextBaselineTokens = workerEstimatedPromptTokens + workerResultTokens;
   const estimatedTokensSavedInMainContext = Math.max(0, singleAgentContextBaselineTokens - multiAgentMainContextTokens);
   const repeatedParentContextTokensAvoided = sharedStarterContextTokens * executedTasks.filter((task) => task.usedLiveLlm).length;
   const contextIsolation = {
