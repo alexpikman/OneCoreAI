@@ -71,9 +71,19 @@ interface PerformanceAnalytics {
   coverage: {
     modelRequests: number;
     agentTasks: number;
+    projectTaskExecutions: number;
     objectiveVerifications: number;
     gatewayRequests: number;
     journalLimit: number;
+  };
+  projectTaskExecutions: {
+    attempts: number;
+    completed: number;
+    failed: number;
+    cancelled: number;
+    awaitingApproval: number;
+    averageDurationMs: number | null;
+    durationSamples: number;
   };
   models: Array<{
     providerId: string;
@@ -1006,6 +1016,7 @@ export const OperationsLogPage: FC<{ initialView?: OperationsLogViewId }> = ({ i
                       {[
                         ['Запросы моделей', analytics.coverage.modelRequests],
                         ['Задачи агентов', analytics.coverage.agentTasks],
+                        ['Выполнения задач проектов', analytics.coverage.projectTaskExecutions],
                         ['Объективные проверки', analytics.coverage.objectiveVerifications],
                         ['Gateway audit · последние 500', analytics.gateway.requests],
                       ].map(([label, value]) => (
@@ -1138,6 +1149,28 @@ export const OperationsLogPage: FC<{ initialView?: OperationsLogViewId }> = ({ i
                           </tbody>
                         </table>
                         {analytics.tasks.length === 0 && <div className="p-3 text-xs text-zinc-500">Нет завершённых задач агентов.</div>}
+                      </div>
+                    </div>
+
+                    <div>
+                      <h3 className="mb-2 text-xs font-semibold text-zinc-800 dark:text-zinc-200">Выполнение задач проектов</h3>
+                      <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6">
+                        {[
+                          ['Попытки', analytics.projectTaskExecutions.attempts],
+                          ['Завершено', analytics.projectTaskExecutions.completed],
+                          ['Ошибки', analytics.projectTaskExecutions.failed],
+                          ['Отменено', analytics.projectTaskExecutions.cancelled],
+                          ['Ожидают подтверждения', analytics.projectTaskExecutions.awaitingApproval],
+                          ['Среднее время', formatDuration(analytics.projectTaskExecutions.averageDurationMs) ?? 'Нет данных'],
+                        ].map(([label, value]) => (
+                          <div key={String(label)} className={cn('border p-3', tokens.cardRadius, tokens.cardBorder)}>
+                            <div className="text-[11px] text-zinc-500 dark:text-zinc-400">{label}</div>
+                            <div className="mt-1 text-base font-semibold tabular-nums text-zinc-900 dark:text-zinc-100">{value}</div>
+                          </div>
+                        ))}
+                      </div>
+                      <div className="mt-2 text-[10px] text-zinc-500 dark:text-zinc-400">
+                        Длительность рассчитана по {analytics.projectTaskExecutions.durationSamples} завершённым попыткам.
                       </div>
                     </div>
 
