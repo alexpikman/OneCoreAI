@@ -3,6 +3,8 @@ import { getProjectById, getProjectWorkspaceData } from '../projectsManager';
 import { listProjectFiles, readProjectFile, type RealProjectFileInfo } from '../projectAgent';
 import { isProjectToolAllowed } from '../permissionManager';
 import { readApprovedKnowledgeDocument, type KnowledgeDocument } from '../knowledgeManager';
+import { GENERAL_AGENT_SYSTEM_PROMPT, INITIAL_GENERAL_AGENT_CONFIG } from '../../src/data/rolesAndRules';
+import { buildAgentSystemContext } from '../../src/utils/agentSystemContext';
 import { getProviderConnection, readAppSettings, readCurrentSystemConfig } from '../settingsManager';
 import { executeGeneralAgentTask } from '../agentOrchestrator';
 import { recordAgentEvent } from '../agentJournal';
@@ -299,6 +301,16 @@ export async function runTeamExecution(input: {
   const primaryDecomposerRole = taskDecomposers.find((c) => c.roleKey === 'dispatcher') ?? taskDecomposers[0];
 
   const settingsManifest = await readAppSettings();
+  const sharedStarterContext = buildAgentSystemContext({
+    baseSystemPrompt: GENERAL_AGENT_SYSTEM_PROMPT,
+    generalAgentConfig: settingsManifest?.settings.generalAgentConfig ?? INITIAL_GENERAL_AGENT_CONFIG,
+    enabledRoles: [],
+    directives: settingsManifest?.settings.directives ?? [],
+    memoryDocs: [],
+    activeSkills: [],
+    useDirectGeneralChat: true,
+    useGeneralToolRuntime: true,
+  });
   if (settingsManifest?.settings.subagentConfig?.enabled === false) {
     throw new Error('Командное выполнение отключено в настройках SUB Agents.');
   }
@@ -517,6 +529,7 @@ export async function runTeamExecution(input: {
     if (dispatcherProvider) {
       const dispatcherStartedAt = Date.now();
       const dispatcherSystemPrompt = [
+        sharedStarterContext,
         dispatcherDoc?.content ?? 'You are Dispatcher. Produce a concise JSON task graph.',
         `Active project: ${project.name}. Allowed tools: ${project.allowedTools.join(', ') || 'none'}.`,
         `Project tasks count: ${workspaceData.tasks.length}. Files found: ${projectFiles.length}.`,
@@ -999,7 +1012,12 @@ export async function runTeamExecution(input: {
             credentialScope: provider.credentialScope,
             roleId: provider.roleId,
             messages: [
-              { role: 'system', content: `Strict contract worker (${contract.knowledgeDocId}). Allowed capabilities: ${allowedCapabilities.join(', ')}.` },
+              {
+                role: 'system',
+                content: [sharedStarterContext, `Strict contract worker (${contract.knowledgeDocId}). Allowed capabilities: ${allowedCapabilities.join(', ')}.`]
+                  .filter(Boolean)
+                  .join('\n\n'),
+              },
               { role: 'user', content: workerPrompt },
             ],
             provisionedContext,
