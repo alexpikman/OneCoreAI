@@ -42,6 +42,7 @@ export const ProvidersPage: React.FC = () => {
 
   const selectedCategory: ProviderTabCategory =
     aiSettingsCategory === 'llama-server' ? 'local' : aiSettingsCategory;
+  const [selectedTab, setSelectedTab] = React.useState<ProviderTabCategory | 'fallbacks'>(selectedCategory);
 
   const allFallbackProviders = [...new Map([
     ...freeProviders,
@@ -97,42 +98,21 @@ export const ProvidersPage: React.FC = () => {
       </PageHeader>
       <PageContent scrollable={false} contentClassName="flex min-h-0 flex-1 flex-col">
         <div className="flex h-full min-h-0 flex-col overflow-hidden">
-            <section className="shrink-0 border-b border-zinc-200 px-1 pb-3 dark:border-zinc-800">
-              <div className="mb-2 flex items-center justify-between gap-3">
-                <div>
-                  <h2 className="text-xs font-semibold text-zinc-800 dark:text-zinc-100">Порядок резервных провайдеров</h2>
-                  <p className="mt-0.5 text-[10px] text-zinc-500 dark:text-zinc-400">После выбранного провайдера маршрутизатор проверяет доступные профили в этом порядке.</p>
-                </div>
-                <span className="shrink-0 text-[10px] text-zinc-500 dark:text-zinc-400">{orderedFallbackProviders.length} пров.</span>
-              </div>
-              {orderedFallbackProviders.length ? (
-                <div className="flex flex-wrap gap-1.5">
-                  {orderedFallbackProviders.map((provider, index) => (
-                    <div key={provider.id} className="inline-flex items-center gap-1 rounded-lg border border-zinc-200 bg-white px-2 py-1 dark:border-zinc-700 dark:bg-zinc-900">
-                      <span className="text-[10px] tabular-nums text-zinc-400">{index + 1}.</span>
-                      <span className="max-w-[150px] truncate text-[10px] font-medium text-zinc-700 dark:text-zinc-200">{provider.name}</span>
-                      <button type="button" aria-label={'Поднять ' + provider.name} disabled={index === 0} onClick={() => void moveFallbackProvider(provider.id, -1)} className="rounded p-0.5 text-zinc-500 hover:bg-zinc-100 disabled:opacity-30 dark:hover:bg-zinc-800">
-                        <ArrowUp className="h-3 w-3" />
-                      </button>
-                      <button type="button" aria-label={'Опустить ' + provider.name} disabled={index === orderedFallbackProviders.length - 1} onClick={() => void moveFallbackProvider(provider.id, 1)} className="rounded p-0.5 text-zinc-500 hover:bg-zinc-100 disabled:opacity-30 dark:hover:bg-zinc-800">
-                        <ArrowDown className="h-3 w-3" />
-                      </button>
-                    </div>
-                  ))}
-                </div>
-              ) : (
-                <p className="text-[10px] text-zinc-500 dark:text-zinc-400">Добавьте провайдеры, чтобы настроить резервный порядок.</p>
-              )}
-            </section>
             <SecondaryTabBar
               ariaLabel="Категории провайдеров ИИ"
-              items={CATEGORY_ORDER.map((category) => ({
-                id: category,
-                label: CATEGORY_LABELS[category],
-                icon: CATEGORY_ICONS[category],
-              }))}
-              selectedId={selectedCategory}
-              onSelect={(id) => setAiSettingsCategory(id as ProviderTabCategory)}
+              items={[
+                ...CATEGORY_ORDER.map((category) => ({
+                  id: category,
+                  label: CATEGORY_LABELS[category],
+                  icon: CATEGORY_ICONS[category],
+                })),
+                { id: 'fallbacks', label: 'FALLBACKS' },
+              ]}
+              selectedId={selectedTab}
+              onSelect={(id) => {
+                setSelectedTab(id as ProviderTabCategory | 'fallbacks');
+                if (id !== 'fallbacks') setAiSettingsCategory(id as ProviderTabCategory);
+              }}
               footer={
                 <div className="mt-2 pb-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-[10px] text-zinc-500 dark:text-zinc-400">
                   <span>
@@ -167,7 +147,37 @@ export const ProvidersPage: React.FC = () => {
             />
 
           <div className="flex min-h-0 flex-1 flex-col overflow-y-auto pb-5 lg:overflow-hidden">
-            <ProviderCategoryWorkspace category={selectedCategory} />
+            {selectedTab === 'fallbacks' ? (
+              <section className="shrink-0 border-b border-zinc-200 px-1 pb-3 dark:border-zinc-800">
+                <div className="mb-2 flex items-center justify-between gap-3">
+                  <div>
+                    <h2 className="text-xs font-semibold text-zinc-800 dark:text-zinc-100">Порядок резервных провайдеров</h2>
+                    <p className="mt-0.5 text-[10px] text-zinc-500 dark:text-zinc-400">После выбранного провайдера маршрутизатор проверяет доступные профили в этом порядке.</p>
+                  </div>
+                  <span className="shrink-0 text-[10px] text-zinc-500 dark:text-zinc-400">{orderedFallbackProviders.length} пров.</span>
+                </div>
+                {orderedFallbackProviders.length ? (
+                  <div className="flex flex-wrap gap-1.5">
+                    {orderedFallbackProviders.map((provider, index) => (
+                      <div key={provider.id} className="inline-flex items-center gap-1 rounded-lg border border-zinc-200 bg-white px-2 py-1 dark:border-zinc-700 dark:bg-zinc-900">
+                        <span className="text-[10px] tabular-nums text-zinc-400">{index + 1}.</span>
+                        <span className="max-w-[150px] truncate text-[10px] font-medium text-zinc-700 dark:text-zinc-200">{provider.name}</span>
+                        <button type="button" aria-label={'Поднять ' + provider.name} disabled={index === 0} onClick={() => void moveFallbackProvider(provider.id, -1)} className="rounded p-0.5 text-zinc-500 hover:bg-zinc-100 disabled:opacity-30 dark:hover:bg-zinc-800">
+                          <ArrowUp className="h-3 w-3" />
+                        </button>
+                        <button type="button" aria-label={'Опустить ' + provider.name} disabled={index === orderedFallbackProviders.length - 1} onClick={() => void moveFallbackProvider(provider.id, 1)} className="rounded p-0.5 text-zinc-500 hover:bg-zinc-100 disabled:opacity-30 dark:hover:bg-zinc-800">
+                          <ArrowDown className="h-3 w-3" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <p className="text-[10px] text-zinc-500 dark:text-zinc-400">Добавьте провайдеры, чтобы настроить резервный порядок.</p>
+                )}
+              </section>
+            ) : (
+              <ProviderCategoryWorkspace category={selectedTab} />
+            )}
           </div>
         </div>
       </PageContent>
