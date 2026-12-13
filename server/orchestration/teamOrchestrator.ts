@@ -783,8 +783,8 @@ export async function runTeamExecution(input: {
                     isCapabilityAvailableAtAuthority(capability, authorityMode, input.rootDir));
                   if (availableCapabilities.length === 0) return [];
                   const triggerMatch = matchRoleDocumentTriggers(task.objective!, candidateDoc?.triggers ?? []);
-                  const skillMatch = matchSkillsForTask({ objective: task.objective!, roleId: candidateRoleKey, allowedTools: project.allowedTools, maxSkills: 6, rootDir: input.rootDir });
-                  const roleSkillMatches = skillMatch.selected.filter((skill) => skill.entry.compatible_roles.includes(candidateRoleKey));
+                  const skillMatch = matchSkillsForTask({ objective: task.objective!, roleId: candidateContract.knowledgeDocId, allowedTools: project.allowedTools, maxSkills: 6, rootDir: input.rootDir });
+                  const roleSkillMatches = skillMatch.selected.filter((skill) => skill.entry.compatible_roles.includes(candidateContract.knowledgeDocId));
                   const skillScore = Math.min(40, roleSkillMatches.reduce((total, skill) => total + Math.min(10, skill.score), 0));
                   const score = triggerMatch.score * 10 + skillScore;
                   return [{ roleKey: candidateRoleKey, score, matchedTriggers: triggerMatch.matchedTriggers,
