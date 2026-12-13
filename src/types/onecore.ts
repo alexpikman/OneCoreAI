@@ -240,6 +240,7 @@ export interface TokenUsageHistoryEntry {
   correlationId?: string;
   sessionId?: string;
   messageId?: string;
+  unit?: 'model-request' | 'agent-task';
   source: 'general-agent' | 'provider-chat' | 'project-agent' | 'subagent';
   providerId: string;
   model: string;
