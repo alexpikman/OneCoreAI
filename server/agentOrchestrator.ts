@@ -3581,6 +3581,10 @@ export async function executeGeneralAgentTask(input: {
   const mode: 'plan' | 'act' = input.mode ?? 'plan';
   const bypassProjectGate = authorityMode === 'god' || authorityMode === 'profi';
   const taskStartedAt = Date.now();
+  let taskContextLimit = typeof input.contextSize === 'number' && Number.isInteger(input.contextSize) && input.contextSize >= 512
+    ? input.contextSize
+    : 16384;
+  let taskUsageRecorded = false;
 
   if (input.signal?.aborted) throw new Error('Запрос отменён до подготовки контекста.');
   const policyDoc = readAgentToolPolicy();
@@ -3610,6 +3614,8 @@ export async function executeGeneralAgentTask(input: {
   let retryCount = 0;
   let failedStage: string | null = null;
   let lastPromptTokens: number | null = null;
+  let totalPromptTokens = 0;
+  let hasPromptTokenUsage = false;
   let totalCompletionTokens = 0;
   let lastReportedSpeed: number | null = null;
   let agentExecutionClosed = false;
@@ -3691,9 +3697,9 @@ export async function executeGeneralAgentTask(input: {
         stepKind: status === 'completed' ? 'completed' : 'error',
         providerId: activeProviderId,
         modelId: model,
-        promptTokens: lastPromptTokens,
+        promptTokens: hasPromptTokenUsage ? totalPromptTokens : null,
         completionTokens: totalCompletionTokens > 0 ? totalCompletionTokens : null,
-        totalTokens: lastPromptTokens !== null ? lastPromptTokens + totalCompletionTokens : null,
+        totalTokens: hasPromptTokenUsage ? totalPromptTokens + totalCompletionTokens : null,
         tokensPerSecond: lastReportedSpeed,
         retryCount,
         outputSummary: summary,
@@ -3740,6 +3746,7 @@ export async function executeGeneralAgentTask(input: {
     typeof input.contextSize === 'number' && Number.isInteger(input.contextSize) && input.contextSize >= 512
       ? input.contextSize
       : settingsManifest?.settings.inferenceSettings?.contextSize ?? 16384;
+  taskContextLimit = configuredContextSize;
   const tokenBudget = normalizeTokenBudget({
     ...(settingsManifest?.settings.tokenBudget ?? {}),
     ...(input.tokenBudget ?? {}),
@@ -4143,7 +4150,7 @@ export async function executeGeneralAgentTask(input: {
         ? Number(((totalCompletionTokens * 1000) / totalModelDurationMs).toFixed(2))
         : null);
     const totalTokens =
-      lastPromptTokens !== null ? lastPromptTokens + totalCompletionTokens : null;
+      hasPromptTokenUsage ? totalPromptTokens + totalCompletionTokens : null;
     const referencePrompt = lastPromptTokens ?? estimatedPromptTokens;
     const usagePct =
       configuredContextSize > 0
@@ -4151,9 +4158,15 @@ export async function executeGeneralAgentTask(input: {
         : null;
     recordTokenUsage({
       source: 'general-agent',
+      unit: 'agent-task',
+      operationId: input.operationId,
+      parentOperationId: input.parentOperationId,
+      correlationId: input.correlationId ?? input.operationId,
+      sessionId: input.sessionId,
+      messageId: input.messageId,
       providerId: activeProviderId || 'unknown',
       model,
-      promptTokens: lastPromptTokens,
+      promptTokens: hasPromptTokenUsage ? totalPromptTokens : null,
       completionTokens: totalCompletionTokens > 0 ? totalCompletionTokens : null,
       totalTokens,
       estimatedPromptTokens,
@@ -4164,8 +4177,9 @@ export async function executeGeneralAgentTask(input: {
       status: 'success',
       compacted: compactedAnyRound,
     });
+    taskUsageRecorded = true;
     return {
-      promptTokens: lastPromptTokens,
+      promptTokens: hasPromptTokenUsage ? totalPromptTokens : null,
       completionTokens: totalCompletionTokens > 0 ? totalCompletionTokens : null,
       totalTokens,
       estimatedPromptTokens,
@@ -4241,6 +4255,17 @@ export async function executeGeneralAgentTask(input: {
       modelId: model,
       stepKind: 'model-round',
       round: round + 1,
+      effectiveConfig: {
+        executionPath: 'general-agent',
+        temperature: typeof input.provider.temperature === 'number' ? input.provider.temperature : null,
+        contextLimit: configuredContextSize,
+        maxTokens: roundMaxTokens,
+        stream: Boolean(input.onContentDelta),
+        requestTimeoutMs: systemConfig.unlimited.providerRequestTimeoutMs ? null : systemConfig.providerRequestTimeoutMs,
+        streamIdleTimeoutMs: systemConfig.unlimited.providerStreamIdleTimeoutMs ? null : systemConfig.providerStreamIdleTimeoutMs,
+        fallbackEnabled: providerFallbacks.length > 0,
+        fallbackAttempts: providerFallbacks.length,
+      },
       inputSummary: `Сообщений: ${messages.length}; оценка prompt: ~${preflightPromptTokens} токенов; окно: ${configuredContextSize}; резерв ответа: ${responseReserve}; max_tokens: ${roundMaxTokens}; бюджет prompt: ${promptBudgetTokens}; схемы инструментов: ${activeToolTokens}; доступно инструментов: ${allowToolsThisRound ? tools.length : 0}`,
     };
     emitTrace(providerTrace, 'running', 'Запрос отправлен провайдеру');
@@ -4472,6 +4497,8 @@ export async function executeGeneralAgentTask(input: {
       }
     } catch (error) {
       if (providerTimeout) clearTimeout(providerTimeout);
+      const roundDurationMs = Math.max(0, Date.now() - roundStartedAt);
+      totalModelDurationMs += roundDurationMs;
       const requestTimedOut = providerController.signal.aborted && !input.signal?.aborted;
       const networkFailure = requestTimedOut || error instanceof TypeError || /fetch failed|ECONNRESET|ECONNREFUSED|ETIMEDOUT|EHOSTUNREACH|socket hang up|network/i.test(error instanceof Error ? error.message : String(error));
       const nextProvider = providerFallbacks.shift();
@@ -4491,7 +4518,6 @@ export async function executeGeneralAgentTask(input: {
         round -= 1;
         continue;
       }
-      const roundDurationMs = Math.max(0, Date.now() - roundStartedAt);
       const effectiveError = requestTimedOut && providerController.signal.reason instanceof Error
         ? providerController.signal.reason
         : error;
@@ -4521,6 +4547,7 @@ export async function executeGeneralAgentTask(input: {
     if (providerTimeout) clearTimeout(providerTimeout);
 
     const roundDurationMs = Math.max(1, Date.now() - roundStartedAt);
+    totalModelDurationMs += roundDurationMs;
     if (input.signal?.aborted) {
       failedStage = providerTrace.stageId;
       emitTrace(
@@ -4585,6 +4612,12 @@ export async function executeGeneralAgentTask(input: {
         }
         recordTokenUsage({
           source: 'general-agent',
+          unit: 'agent-task',
+          operationId: input.operationId,
+          parentOperationId: input.parentOperationId,
+          correlationId: input.correlationId ?? input.operationId,
+          sessionId: input.sessionId,
+          messageId: input.messageId,
           providerId: activeProviderId || 'unknown',
           model,
           promptTokens: exceeded.nPromptTokens,
@@ -4602,6 +4635,7 @@ export async function executeGeneralAgentTask(input: {
           compacted: compactedAnyRound,
           error: errorText.slice(0, 300),
         });
+        taskUsageRecorded = true;
         throw new ContextSizeExceededError(
           errorText || `Запрос превысил окно контекста (${effectiveCtx} токенов)`,
           exceeded.nPromptTokens,
@@ -4694,7 +4728,6 @@ export async function executeGeneralAgentTask(input: {
       throw new Error(errorText || `Провайдер вернул HTTP ${effectiveStatus}`);
     }
 
-    totalModelDurationMs += roundDurationMs;
     if (!parsedPayload) throw new Error('Провайдер вернул пустой ответ.');
     const payload = parsedPayload;
     let roundPromptTokens: number | null = null;
@@ -4707,6 +4740,10 @@ export async function executeGeneralAgentTask(input: {
     } else if (typeof payload.timings?.prompt_n === 'number' && Number.isFinite(payload.timings.prompt_n)) {
       lastPromptTokens = payload.timings.prompt_n;
       roundPromptTokens = payload.timings.prompt_n;
+    }
+    if (roundPromptTokens !== null) {
+      totalPromptTokens += roundPromptTokens;
+      hasPromptTokenUsage = true;
     }
     if (typeof payload.usage?.completion_tokens === 'number' && Number.isFinite(payload.usage.completion_tokens)) {
       totalCompletionTokens += payload.usage.completion_tokens;
@@ -5292,6 +5329,31 @@ export async function executeGeneralAgentTask(input: {
     if (!failedStage) failedStage = cancelled ? 'cancelled' : 'agent-execution';
     const summary = error instanceof Error ? error.message : 'Ошибка выполнения General Agent';
     finalizeAgentTrace(cancelled ? 'cancelled' : 'failed', summary.slice(0, 220));
+    if (!taskUsageRecorded) {
+      const estimatedPromptTokens = estimateChatMessagesTokens(messages);
+      recordTokenUsage({
+        source: 'general-agent',
+        unit: 'agent-task',
+        operationId: input.operationId,
+        parentOperationId: input.parentOperationId,
+        correlationId: input.correlationId ?? input.operationId,
+        sessionId: input.sessionId,
+        messageId: input.messageId,
+        providerId: activeProviderId || 'unknown',
+        model,
+        promptTokens: hasPromptTokenUsage ? totalPromptTokens : null,
+        completionTokens: totalCompletionTokens > 0 ? totalCompletionTokens : null,
+        totalTokens: hasPromptTokenUsage ? totalPromptTokens + totalCompletionTokens : null,
+        estimatedPromptTokens,
+        contextLimit: taskContextLimit,
+        usagePct: taskContextLimit > 0 ? Math.min(999, Math.round((estimatedPromptTokens / taskContextLimit) * 100)) : null,
+        tokensPerSecond: lastReportedSpeed,
+        durationMs: Math.max(0, Date.now() - taskStartedAt),
+        status: cancelled ? 'cancelled' : 'error',
+        error: summary.slice(0, 300),
+      });
+      taskUsageRecorded = true;
+    }
     throw error;
   }
 }

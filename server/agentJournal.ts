@@ -90,6 +90,19 @@ export interface AgentTraceMetadata {
   totalTokens?: number | null;
   tokensPerSecond?: number | null;
   retryCount?: number;
+  validationPassed?: boolean;
+  validationErrors?: number;
+  effectiveConfig?: {
+    executionPath?: string;
+    temperature?: number | null;
+    contextLimit?: number | null;
+    maxTokens?: number | null;
+    stream?: boolean;
+    requestTimeoutMs?: number | null;
+    streamIdleTimeoutMs?: number | null;
+    fallbackEnabled?: boolean;
+    fallbackAttempts?: number;
+  };
   httpMethod?: string;
   httpPath?: string;
   statusCode?: number;

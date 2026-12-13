@@ -37,10 +37,19 @@ export interface GatewayAuditEntry {
   durationMs: number;
   promptTokens: number | null;
   completionTokens: number | null;
+  effectiveConfig?: {
+    taskType: string;
+    temperature: number | null;
+    maxTokens: number | null;
+    topP: number | null;
+    fallbackEnabled: boolean;
+    fallbackAttempts: number;
+  };
   error?: string;
 }
 
 const VALID_SCOPES = new Set<GatewayKeyScope>(['models:read', 'chat:completions']);
+const MAX_GATEWAY_AUDIT_RECORDS = 5000;
 
 function getGatewayKeysFilePath(): string {
   return path.join(ensureOneCoreDirs().settingsDir, 'gateway-keys.json');
@@ -222,7 +231,23 @@ export function appendGatewayAuditEntry(entry: GatewayAuditEntry): void {
       ...entry,
       ...(entry.error ? { error: scrubTraceString(entry.error).slice(0, 400) } : {}),
     };
-    fs.appendFileSync(filePath, `${JSON.stringify(sanitized)}\n`, { encoding: 'utf-8', mode: 0o600 });
+    const serialized = JSON.stringify(sanitized);
+    if (fs.existsSync(filePath)) {
+      const existing = fs.readFileSync(filePath, 'utf-8').split(/\r?\n/).filter(Boolean);
+      if (existing.length >= MAX_GATEWAY_AUDIT_RECORDS) {
+        const retained = existing.slice(-(MAX_GATEWAY_AUDIT_RECORDS - 1));
+        const temporaryPath = `${filePath}.${process.pid}.tmp`;
+        fs.writeFileSync(temporaryPath, `${[...retained, serialized].join('\n')}\n`, { encoding: 'utf-8', mode: 0o600 });
+        fs.renameSync(temporaryPath, filePath);
+        try {
+          fs.chmodSync(filePath, 0o600);
+        } catch {
+          // chmod may be unavailable on Windows.
+        }
+        return;
+      }
+    }
+    fs.appendFileSync(filePath, `${serialized}\n`, { encoding: 'utf-8', mode: 0o600 });
   } catch {
     // Audit append failure must not crash request handling
   }

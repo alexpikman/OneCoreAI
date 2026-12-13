@@ -1133,6 +1133,11 @@ export async function executeProjectTask(input: {
   projectId: string;
   prompt: string;
   mode: 'plan' | 'act';
+  operationId?: string;
+  parentOperationId?: string;
+  correlationId?: string;
+  sessionId?: string;
+  messageId?: string;
   signal?: AbortSignal;
   providerRequestTimeoutMs?: number;
   providerRequestTimeoutUnlimited?: boolean;
@@ -1263,6 +1268,11 @@ export async function executeProjectTask(input: {
       summary: `Файлов в проекте: ${projectFiles.length}; прочитано: ${readFilesList.length}; режим: ${input.mode}`,
       source: 'project-agent',
       projectId: project.id,
+      operationId: input.operationId,
+      parentOperationId: input.parentOperationId,
+      correlationId: input.correlationId ?? input.operationId,
+      sessionId: input.sessionId,
+      messageId: input.messageId,
       durationMs: contextDurationMs,
       trace: {
         stageId: 'project-context',
@@ -1310,15 +1320,30 @@ export async function executeProjectTask(input: {
       summary: `Режим: ${input.mode.toUpperCase()}`,
       source: 'project-agent',
       projectId: project.id,
+      operationId: input.operationId,
+      parentOperationId: input.parentOperationId,
+      correlationId: input.correlationId ?? input.operationId,
+      sessionId: input.sessionId,
+      messageId: input.messageId,
       trace: {
         stageId: 'project-llm-request',
         stageLabel: 'Запрос модели проекта',
         actorType: 'model',
         actorId: input.provider.model,
+        providerId: input.provider.providerId,
         operationKind: 'model',
         stepKind: 'model-round',
         round: 1,
         modelId: input.provider.model,
+        effectiveConfig: {
+          executionPath: 'project-agent',
+          temperature: typeof input.provider.temperature === 'number' ? input.provider.temperature : null,
+          contextLimit: null,
+          stream: false,
+          requestTimeoutMs: input.providerRequestTimeoutUnlimited ? null : input.providerRequestTimeoutMs ?? 25000,
+          fallbackEnabled: (input.providerFallbacks?.length ?? 0) > 0,
+          fallbackAttempts: input.providerFallbacks?.length ?? 0,
+        },
       },
     });
     try {
@@ -1376,6 +1401,11 @@ export async function executeProjectTask(input: {
               summary: `Не удалось подключиться к ${candidate.providerId || 'исходному провайдеру'}; запрос повторяется на резервном маршруте.`,
               source: 'project-agent',
               projectId: project.id,
+              operationId: input.operationId,
+              parentOperationId: input.parentOperationId,
+              correlationId: input.correlationId ?? input.operationId,
+              sessionId: input.sessionId,
+              messageId: input.messageId,
             });
             continue;
           }
@@ -1397,6 +1427,11 @@ export async function executeProjectTask(input: {
           summary: `Провайдер ${candidate.providerId || 'исходный'} вернул временную ошибку; выбран резервный маршрут.`,
           source: 'project-agent',
           projectId: project.id,
+          operationId: input.operationId,
+          parentOperationId: input.parentOperationId,
+          correlationId: input.correlationId ?? input.operationId,
+          sessionId: input.sessionId,
+          messageId: input.messageId,
         });
       }
       if (!resp) throw new Error('Не удалось получить ответ ни от одного провайдера.');
@@ -1416,12 +1451,18 @@ export async function executeProjectTask(input: {
           summary: `HTTP ${resp.status} · ответ ${rawContent.length} симв.`,
           source: 'project-agent',
           projectId: project.id,
+          operationId: input.operationId,
+          parentOperationId: input.parentOperationId,
+          correlationId: input.correlationId ?? input.operationId,
+          sessionId: input.sessionId,
+          messageId: input.messageId,
           durationMs: llmDurationMs,
           trace: {
             stageId: 'project-llm-request',
             stageLabel: 'Запрос модели проекта',
             actorType: 'model',
             actorId: activeProvider.model,
+            providerId: activeProvider.providerId,
             operationKind: 'model',
             stepKind: 'model-round',
             round: 1,
@@ -1547,12 +1588,18 @@ export async function executeProjectTask(input: {
           summary: `HTTP ${resp.status}`,
           source: 'project-agent',
           projectId: project.id,
+          operationId: input.operationId,
+          parentOperationId: input.parentOperationId,
+          correlationId: input.correlationId ?? input.operationId,
+          sessionId: input.sessionId,
+          messageId: input.messageId,
           durationMs: llmDurationMs,
           trace: {
             stageId: 'project-llm-request',
             stageLabel: 'Запрос модели проекта',
             actorType: 'model',
-            actorId: input.provider.model,
+            actorId: activeProvider.model,
+            providerId: activeProvider.providerId,
             operationKind: 'model',
             stepKind: 'model-round',
             round: 1,
@@ -1574,16 +1621,31 @@ export async function executeProjectTask(input: {
         summary: error instanceof Error ? error.message : 'Ошибка запроса модели проекта',
         source: 'project-agent',
         projectId: project.id,
+        operationId: input.operationId,
+        parentOperationId: input.parentOperationId,
+        correlationId: input.correlationId ?? input.operationId,
+        sessionId: input.sessionId,
+        messageId: input.messageId,
         durationMs: llmDurationMs,
         trace: {
           stageId: 'project-llm-request',
           stageLabel: 'Запрос модели проекта',
           actorType: 'model',
           actorId: input.provider.model,
+          providerId: input.provider.providerId,
           operationKind: 'model',
-          stepKind: 'model-round',
+          stepKind: 'error',
           round: 1,
           modelId: input.provider.model,
+          effectiveConfig: {
+            executionPath: 'project-agent',
+            temperature: typeof input.provider.temperature === 'number' ? input.provider.temperature : null,
+            contextLimit: null,
+            stream: false,
+            requestTimeoutMs: input.providerRequestTimeoutUnlimited ? null : input.providerRequestTimeoutMs ?? 25000,
+            fallbackEnabled: (input.providerFallbacks?.length ?? 0) > 0,
+            fallbackAttempts: input.providerFallbacks?.length ?? 0,
+          },
           outputSummary: error instanceof Error ? error.message.slice(0, 180) : 'Ошибка запроса',
         },
       });

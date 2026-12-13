@@ -57,6 +57,7 @@ import {
   getIntegrationSecret,
   getProviderConnection,
   readAppSettings,
+  readCurrentSystemConfig,
   readVoiceSettingsSnapshot,
   saveAppSettings,
   saveGeneralAgentAuthorityState,
@@ -2600,6 +2601,220 @@ export function createApiApp(
     res.json({ ok: true, metrics: getModelMetrics() });
   });
 
+  app.get('/api/system/analytics', async (_req, res) => {
+    const events = readAgentJournal(5000);
+    const measurableStatuses = new Set(['completed', 'failed', 'cancelled', 'interrupted']);
+    const modelEvents = events.filter((event) =>
+      event.category === 'model' &&
+      event.trace?.actorType === 'model' &&
+      event.trace.stepKind !== 'stream-start' &&
+      Boolean(event.trace.modelId) &&
+      measurableStatuses.has(event.status),
+    );
+    const modelGroups = new Map<string, typeof modelEvents>();
+    for (const event of modelEvents) {
+      const key = `${event.trace?.providerId ?? 'unknown'}:${event.trace?.modelId ?? 'unknown'}`;
+      const group = modelGroups.get(key) ?? [];
+      group.push(event);
+      modelGroups.set(key, group);
+    }
+    const average = (values: number[]) =>
+      values.length > 0 ? Math.round(values.reduce((sum, value) => sum + value, 0) / values.length) : null;
+    const modelIdentityByOperation = new Map<string, { providerId: string; modelId: string }>();
+    for (const event of modelEvents) {
+      if (!event.operationId || modelIdentityByOperation.has(event.operationId)) continue;
+      if (event.trace?.providerId && event.trace.modelId) {
+        modelIdentityByOperation.set(event.operationId, {
+          providerId: event.trace.providerId,
+          modelId: event.trace.modelId,
+        });
+      }
+    }
+    const qualityGroups = new Map<string, { passed: number; total: number }>();
+    for (const event of events) {
+      if (event.trace?.actorType !== 'verification' || typeof event.trace.validationPassed !== 'boolean') continue;
+      const linkedModel = modelIdentityByOperation.get(event.operationId);
+      const providerId = linkedModel?.providerId ?? event.trace.providerId;
+      const modelId = linkedModel?.modelId ?? event.trace.modelId;
+      if (!providerId || !modelId) continue;
+      const key = `${providerId}:${modelId}`;
+      const quality = qualityGroups.get(key) ?? { passed: 0, total: 0 };
+      quality.total += 1;
+      if (event.trace.validationPassed) quality.passed += 1;
+      qualityGroups.set(key, quality);
+    }
+    const modelStats = [...modelGroups.values()].map((group) => {
+      const first = group[0];
+      const durations = group.map((event) => event.durationMs).filter((value): value is number => typeof value === 'number' && Number.isFinite(value) && value >= 0);
+      const ttft = group.map((event) => event.trace?.ttftMs).filter((value): value is number => typeof value === 'number' && Number.isFinite(value) && value >= 0);
+      const speeds = group.map((event) => event.trace?.tokensPerSecond).filter((value): value is number => typeof value === 'number' && Number.isFinite(value) && value >= 0);
+      const promptTokens = group.map((event) => event.trace?.promptTokens).filter((value): value is number => typeof value === 'number' && Number.isFinite(value));
+      const completionTokens = group.map((event) => event.trace?.completionTokens).filter((value): value is number => typeof value === 'number' && Number.isFinite(value));
+      const completed = group.filter((event) => event.status === 'completed').length;
+      const failed = group.filter((event) => event.status === 'failed' || event.status === 'interrupted').length;
+      const cancelled = group.filter((event) => event.status === 'cancelled').length;
+      const quality = qualityGroups.get(`${first.trace?.providerId ?? 'unknown'}:${first.trace?.modelId ?? 'unknown'}`);
+      const qualityPassed = quality?.passed ?? 0;
+      const qualityChecks = quality?.total ?? 0;
+      return {
+        providerId: first.trace?.providerId ?? 'unknown',
+        modelId: first.trace?.modelId ?? 'unknown',
+        requests: group.length,
+        completed,
+        failed,
+        cancelled,
+        successRate: group.length > 0 ? Math.round((completed / group.length) * 100) : null,
+        averageLatencyMs: average(durations),
+        latencySamples: durations.length,
+        averageTtftMs: average(ttft),
+        ttftSamples: ttft.length,
+        averageTokensPerSecond: speeds.length > 0
+          ? Number((speeds.reduce((sum, value) => sum + value, 0) / speeds.length).toFixed(2))
+          : null,
+        throughputSamples: speeds.length,
+        promptTokens: promptTokens.length > 0 ? promptTokens.reduce((sum, value) => sum + value, 0) : null,
+        promptTokenSamples: promptTokens.length,
+        completionTokens: completionTokens.length > 0 ? completionTokens.reduce((sum, value) => sum + value, 0) : null,
+        completionTokenSamples: completionTokens.length,
+        qualityScore: qualityChecks > 0 ? Math.round((qualityPassed / qualityChecks) * 100) : null,
+        qualityChecks,
+      };
+    });
+    const taskEvents = events.filter((event) =>
+      (event.category === 'agent' || event.category === 'subagent') &&
+      event.trace?.operationKind === 'agent' &&
+      measurableStatuses.has(event.status),
+    );
+    const taskGroups = new Map<string, typeof taskEvents>();
+    for (const event of taskEvents) {
+      const key = event.trace?.actorId ?? event.source;
+      const group = taskGroups.get(key) ?? [];
+      group.push(event);
+      taskGroups.set(key, group);
+    }
+    const taskStats = [...taskGroups.entries()].map(([agentId, group]) => ({
+      agentId,
+      tasks: group.length,
+      completed: group.filter((event) => event.status === 'completed').length,
+      failed: group.filter((event) => event.status === 'failed' || event.status === 'interrupted').length,
+      cancelled: group.filter((event) => event.status === 'cancelled').length,
+      successRate: group.length > 0 ? Math.round((group.filter((event) => event.status === 'completed').length / group.length) * 100) : null,
+      averageDurationMs: average(group.map((event) => event.durationMs).filter((value): value is number => typeof value === 'number' && Number.isFinite(value) && value >= 0)),
+      durationSamples: group.filter((event) => typeof event.durationMs === 'number' && Number.isFinite(event.durationMs) && event.durationMs >= 0).length,
+    }));
+    const gatewayEntries = listGatewayAuditEntries(500);
+    const gatewayModelGroups = new Map<string, typeof gatewayEntries>();
+    for (const entry of gatewayEntries) {
+      if (!entry.resolvedProviderId || !entry.resolvedModel) continue;
+      const key = `${entry.resolvedProviderId}:${entry.resolvedModel}`;
+      const group = gatewayModelGroups.get(key) ?? [];
+      group.push(entry);
+      gatewayModelGroups.set(key, group);
+    }
+    const gatewayModels = [...gatewayModelGroups.values()].map((group) => {
+      const first = group[0];
+      const completed = group.filter((entry) => entry.statusCode >= 200 && entry.statusCode < 400).length;
+      const durations = group.map((entry) => entry.durationMs).filter((value) => Number.isFinite(value) && value >= 0);
+      const promptTokens = group.map((entry) => entry.promptTokens).filter((value): value is number => typeof value === 'number' && Number.isFinite(value));
+      const completionTokens = group.map((entry) => entry.completionTokens).filter((value): value is number => typeof value === 'number' && Number.isFinite(value));
+      return {
+        providerId: first.resolvedProviderId ?? 'unknown',
+        modelId: first.resolvedModel ?? 'unknown',
+        requests: group.length,
+        completed,
+        failed: group.length - completed,
+        successRate: Math.round((completed / group.length) * 100),
+        averageLatencyMs: average(durations),
+        latencySamples: durations.length,
+        promptTokens: promptTokens.length > 0 ? promptTokens.reduce((sum, value) => sum + value, 0) : null,
+        promptTokenSamples: promptTokens.length,
+        completionTokens: completionTokens.length > 0 ? completionTokens.reduce((sum, value) => sum + value, 0) : null,
+        completionTokenSamples: completionTokens.length,
+      };
+    });
+    const analyticsSystemConfig = readCurrentSystemConfig();
+    let hardware: {
+      cpu: { model: string; cores: number };
+      ram: { totalGb: number; freeGb: number };
+      gpus: Array<{ vendor: string; name: string; vramTotalGb: number; vramFreeGb: number }>;
+      totalVramGb: number;
+      freeVramGb: number;
+      recommendedBackend: string;
+    } | null = null;
+    try {
+      const detected = await detectHardware();
+      hardware = {
+        cpu: detected.cpu,
+        ram: detected.ram,
+        gpus: detected.gpus.map((gpu) => ({
+          vendor: gpu.vendor,
+          name: gpu.name,
+          vramTotalGb: gpu.vramTotalGb,
+          vramFreeGb: gpu.vramFreeGb,
+        })),
+        totalVramGb: detected.totalVramGb,
+        freeVramGb: detected.freeVramGb,
+        recommendedBackend: detected.recommendedBackend,
+      };
+    } catch {
+      // Hardware detection is optional; missing measurements remain unavailable.
+    }
+    let localModels: Array<{
+      id: string;
+      name: string;
+      quant: string;
+      sizeGb: number;
+      status: string;
+      sha256Verified: boolean;
+      totalBytes: number;
+    }> = [];
+    try {
+      localModels = listLocalModels().models.map((model) => ({
+        id: model.id,
+        name: model.name,
+        quant: model.quant,
+        sizeGb: model.sizeGb,
+        status: model.status,
+        sha256Verified: model.sha256Verified,
+        totalBytes: model.totalBytes,
+      }));
+    } catch {
+      // Local model inventory is optional for analytics.
+    }
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({
+      ok: true,
+      generatedAt: new Date().toISOString(),
+      hardware,
+      localModels,
+      coverage: {
+        modelRequests: modelEvents.length,
+        agentTasks: taskEvents.length,
+        objectiveVerifications: events.filter((event) => event.trace?.actorType === 'verification' && typeof event.trace.validationPassed === 'boolean').length,
+        gatewayRequests: gatewayEntries.length,
+        journalLimit: 5000,
+      },
+      models: modelStats,
+      tasks: taskStats,
+      gateway: {
+        requests: gatewayEntries.length,
+        completed: gatewayEntries.filter((entry) => entry.statusCode >= 200 && entry.statusCode < 400).length,
+        failed: gatewayEntries.filter((entry) => entry.statusCode >= 400).length,
+        models: gatewayModels,
+      },
+      retention: {
+        agentJournal: { maxRecords: analyticsSystemConfig.unlimited.maxJournalEvents ? null : analyticsSystemConfig.maxJournalEvents, persisted: true },
+        operations: { maxRecords: 5000, persisted: true },
+        tokenHistory: { maxRecords: 500, persisted: true },
+        llamaRequests: { maxRecords: 1000, persisted: true },
+        decisionTrace: { maxRecords: 2500, persisted: true },
+        gatewayAudit: { maxRecords: 5000, persisted: true },
+        playbookRuns: { maxRecords: 100, persisted: false },
+        modelMetrics: { maxRecords: null, persisted: false, resetOnRestart: true },
+      },
+    });
+  });
+
   app.get('/api/system/token-history', (req, res) => {
     const rawLimit = typeof req.query.limit === 'string' ? Number(req.query.limit) : 100;
     const limit = Number.isInteger(rawLimit) ? rawLimit : 100;
@@ -4772,6 +4987,11 @@ export function createApiApp(
           projectId: req.params.id,
           prompt,
           mode,
+          operationId: String(res.locals.operationId ?? '') || undefined,
+          parentOperationId: String(res.locals.parentOperationId ?? '') || undefined,
+          correlationId: String(res.locals.correlationId ?? '') || undefined,
+          sessionId: typeof res.locals.sessionId === 'string' ? res.locals.sessionId : undefined,
+          messageId: typeof res.locals.messageId === 'string' ? res.locals.messageId : undefined,
           provider: providerConnection && provider
             ? {
                 providerId: provider.providerId,
@@ -6012,6 +6232,11 @@ export function createApiApp(
       appendLlamaRequestRecord({
         startedAt: new Date(requestStartedAt).toISOString(),
         finishedAt,
+        operationId: providerChatOpId,
+        parentOperationId: providerHttpOpId,
+        correlationId: providerCorrelationId,
+        sessionId: providerSessionId,
+        messageId: providerMessageId,
         providerId,
         requestedModel: model,
         usedModel: input.usedModel,
@@ -6038,6 +6263,7 @@ export function createApiApp(
     const messages = Array.isArray(req.body?.messages) ? req.body.messages : [];
     const temperature = typeof req.body?.temperature === 'number' ? req.body.temperature : 0.2;
     const stream = req.body?.stream === true;
+    const effectiveContextLimit = settingsManifest?.settings.inferenceSettings?.contextSize ?? 16384;
 
     if (!rawBaseUrl || !model || messages.length === 0) {
       res.status(400).json({ ok: false, error: 'Не заданы baseUrl, model или messages' });
@@ -6183,10 +6409,21 @@ export function createApiApp(
         modelId: model,
         operationKind: 'model',
         stepKind: 'model-round',
+        effectiveConfig: {
+          executionPath: 'provider-chat',
+          temperature,
+          contextLimit: effectiveContextLimit,
+          stream,
+          requestTimeoutMs: systemConfig.unlimited.providerRequestTimeoutMs ? null : systemConfig.providerRequestTimeoutMs,
+          streamIdleTimeoutMs: systemConfig.unlimited.providerStreamIdleTimeoutMs ? null : systemConfig.providerStreamIdleTimeoutMs,
+          fallbackEnabled: fallbackRoutes.length > 0,
+          fallbackAttempts: fallbackRoutes.length,
+        },
         inputSummary: `Сообщений: ${messages.length}; stream=${String(stream)}`,
       },
     });
 
+    let activeModelForTrace = model;
     try {
       armTimeout('Провайдер не ответил за установленное время', systemConfig.providerRequestTimeoutMs, systemConfig.unlimited.providerRequestTimeoutMs);
       let activeModel = model;
@@ -6219,6 +6456,7 @@ export function createApiApp(
             activeBaseUrl = nextRoute.baseUrl;
             activeApiKey = nextRoute.apiKey;
             activeModel = nextRoute.model;
+            activeModelForTrace = nextRoute.model;
             isLlamaCppRequest = nextRoute.providerKind === 'llama-cpp';
             const fallbackProfile = allKnownProviders.find((item) => item.id === activeProviderId);
             ollamaProvider = fallbackProfile?.kind === 'ollama' ? fallbackProfile : undefined;
@@ -6309,6 +6547,7 @@ export function createApiApp(
           activeBaseUrl = nextRoute.baseUrl;
           activeApiKey = nextRoute.apiKey;
           activeModel = nextRoute.model;
+            activeModelForTrace = nextRoute.model;
           activeHeaders = buildProviderHeaders(activeApiKey);
           attemptedModels.add(activeModel);
           fallbackReason = `Провайдер ${previousProviderId} вернул HTTP ${response.status}; переключение на ${activeProviderId}.`;
@@ -6372,6 +6611,7 @@ export function createApiApp(
           },
         });
         activeModel = nextModel;
+            activeModelForTrace = nextModel;
       }
 
       if (!response.ok) {
@@ -6441,6 +6681,7 @@ export function createApiApp(
           diagnostic,
           details: { errorId: diagnostic.errorId, httpStatus: response.status, providerId, model: activeModel, role: chatAgentName },
           trace: {
+            providerId,
             modelId: activeModel,
             statusCode: response.status,
             stepKind: 'error',
@@ -6450,6 +6691,12 @@ export function createApiApp(
         recordModelRequest({ success: false, latencyMs: durationMs, fallback: attemptedModels.size > 1, error: diagnostic.technicalMessage });
         recordTokenUsage({
           source: 'provider-chat',
+        unit: 'model-request',
+          operationId: providerChatOpId,
+          parentOperationId: providerHttpOpId,
+          correlationId: providerCorrelationId,
+          sessionId: providerSessionId,
+          messageId: providerMessageId,
           providerId,
           model: activeModel,
           promptTokens: exceeded.nPromptTokens,
@@ -6612,6 +6859,12 @@ export function createApiApp(
         });
         recordTokenUsage({
           source: 'provider-chat',
+        unit: 'model-request',
+          operationId: providerChatOpId,
+          parentOperationId: providerHttpOpId,
+          correlationId: providerCorrelationId,
+          sessionId: providerSessionId,
+          messageId: providerMessageId,
           providerId,
           model: activeModel,
           promptTokens,
@@ -6635,6 +6888,7 @@ export function createApiApp(
           durationMs,
           details: { providerId, model: activeModel, stream: true, ttftMs, promptTokens, completionTokens },
           trace: {
+            providerId,
             modelId: activeModel,
             ttftMs,
             promptTokens,
@@ -6685,6 +6939,12 @@ export function createApiApp(
       });
       recordTokenUsage({
         source: 'provider-chat',
+        unit: 'model-request',
+        operationId: providerChatOpId,
+        parentOperationId: providerHttpOpId,
+        correlationId: providerCorrelationId,
+        sessionId: providerSessionId,
+        messageId: providerMessageId,
         providerId,
         model: json.model ?? activeModel,
         promptTokens: promptTok,
@@ -6728,6 +6988,7 @@ export function createApiApp(
         durationMs,
         details: { providerId, model: json.model ?? activeModel, stream: false, promptTokens: promptTok, completionTokens: completionTok },
         trace: {
+          providerId,
           modelId: json.model ?? activeModel,
           promptTokens: promptTok,
           completionTokens: completionTok,
@@ -6755,7 +7016,7 @@ export function createApiApp(
         category: timedOut ? 'TIMEOUT' : undefined,
         component: 'Model Provider',
         agentName: chatAgentName,
-        model,
+        model: activeModelForTrace,
         provider: providerId,
         operationId: String(res.locals.operationId ?? '') || null,
         parentOperationId: String(res.locals.parentOperationId ?? '') || null,
@@ -6774,32 +7035,66 @@ export function createApiApp(
         summary: diagnostic ? diagnostic.userMessage : errorMessage.slice(0, 240),
         durationMs,
         ...(diagnostic ? { diagnostic } : {}),
-        details: { ...(diagnostic ? { errorId: diagnostic.errorId } : {}), providerId, model, durationMs, role: chatAgentName },
+        details: { ...(diagnostic ? { errorId: diagnostic.errorId } : {}), providerId, model: activeModelForTrace, durationMs, role: chatAgentName },
         trace: {
+          providerId,
+          modelId: activeModelForTrace,
           stepKind: 'error',
           outputSummary: errorMessage.slice(0, 200),
         },
       });
+      const failedPromptEstimate = estimateChatMessagesTokens(
+        messages.map((m: unknown) => {
+          const item = m && typeof m === 'object' ? (m as { role?: string; content?: string }) : {};
+          return { role: typeof item.role === 'string' ? item.role : 'user', content: typeof item.content === 'string' ? item.content : '' };
+        }),
+      );
+      recordModelRequest({
+        success: false,
+        latencyMs: durationMs,
+        fallback: providerId !== requestedProviderId || activeModelForTrace !== model,
+        error: errorMessage,
+      });
+      recordTokenUsage({
+        source: 'provider-chat',
+        unit: 'model-request',
+        operationId: providerChatOpId,
+        parentOperationId: providerHttpOpId,
+        correlationId: providerCorrelationId,
+        sessionId: providerSessionId,
+        messageId: providerMessageId,
+        providerId,
+        model: activeModelForTrace,
+        promptTokens: null,
+        completionTokens: null,
+        totalTokens: null,
+        estimatedPromptTokens: failedPromptEstimate,
+        contextLimit: effectiveContextLimit,
+        usagePct: effectiveContextLimit > 0 ? Math.min(999, Math.round((failedPromptEstimate / effectiveContextLimit) * 100)) : null,
+        tokensPerSecond: null,
+        durationMs,
+        status: requestSignal.aborted && !timedOut ? 'cancelled' : 'error',
+        error: errorMessage.slice(0, 300),
+      });
       if (res.headersSent) {
         await recordLlamaHistory({
-          status: requestSignal.aborted ? 'cancelled' : 'error', usedModel: model, ttftMs: null,
+          status: requestSignal.aborted ? 'cancelled' : 'error', usedModel: activeModelForTrace, ttftMs: null,
           promptTokens: null, completionTokens: null,
           error: errorMessage,
         });
         emitChatTrace(
           requestSignal.aborted ? 'execution_cancelled' : 'execution_failed',
-          `Provider chat stream interrupted (${model}): ${errorMessage}`,
+          `Provider chat stream interrupted (${activeModelForTrace}): ${errorMessage}`,
           requestSignal.aborted ? 'cancelled' : 'failed',
           requestSignal.aborted ? 'cancellation' : 'stream_error',
-          [`provider:${providerId}`, `model:${model}`],
+          [`provider:${providerId}`, `model:${activeModelForTrace}`],
         );
         if (!res.destroyed && !res.writableEnded) res.end();
         return;
       }
       if (res.destroyed || res.writableEnded) return;
-      recordModelRequest({ success: false, latencyMs: durationMs, error: errorMessage });
       await recordLlamaHistory({
-        status: requestSignal.aborted ? 'cancelled' : 'error', usedModel: model, ttftMs: null,
+        status: requestSignal.aborted ? 'cancelled' : 'error', usedModel: activeModelForTrace, ttftMs: null,
         promptTokens: null, completionTokens: null, error: errorMessage,
       });
       emitChatTrace(
@@ -7047,6 +7342,14 @@ export function createApiApp(
       ...(routeRes.selected ? [routeRes.selected] : []),
       ...routeRes.fallbacks,
     ].filter((c) => isModelAllowedForGatewayKey(auth.key, c.model));
+    const gatewayEffectiveConfig = {
+      taskType,
+      temperature: typeof req.body?.temperature === 'number' ? req.body.temperature : null,
+      maxTokens: typeof req.body?.max_tokens === 'number' ? req.body.max_tokens : null,
+      topP: typeof req.body?.top_p === 'number' ? req.body.top_p : null,
+      fallbackEnabled: routeCandidates.length > 1,
+      fallbackAttempts: Math.max(0, routeCandidates.length - 1),
+    };
 
     if (routeCandidates.length === 0) {
       const msg = 'No eligible model provider is available for this gateway request.';
@@ -7060,6 +7363,7 @@ export function createApiApp(
         requestedModel: requestedModel || null,
         resolvedProviderId: null,
         resolvedModel: null,
+        effectiveConfig: gatewayEffectiveConfig,
         stream,
         statusCode: 503,
         durationMs: Math.max(0, Date.now() - startedMs),
@@ -7156,6 +7460,7 @@ export function createApiApp(
             requestedModel: requestedModel || null,
             resolvedProviderId: candidate.providerId,
             resolvedModel: candidate.model,
+            effectiveConfig: gatewayEffectiveConfig,
             stream,
             statusCode: upstreamResp.status,
             durationMs,
@@ -7248,6 +7553,7 @@ export function createApiApp(
             requestedModel: requestedModel || null,
             resolvedProviderId: candidate.providerId,
             resolvedModel: candidate.model,
+            effectiveConfig: gatewayEffectiveConfig,
             stream: true,
             statusCode: 200,
             durationMs,
@@ -7295,6 +7601,7 @@ export function createApiApp(
           requestedModel: requestedModel || null,
           resolvedProviderId: candidate.providerId,
           resolvedModel: usedModel,
+          effectiveConfig: gatewayEffectiveConfig,
           stream: false,
           statusCode: 200,
           durationMs,
@@ -7346,6 +7653,7 @@ export function createApiApp(
       requestedModel: requestedModel || null,
       resolvedProviderId: routeCandidates[0]?.providerId ?? null,
       resolvedModel: routeCandidates[0]?.model ?? null,
+      effectiveConfig: gatewayEffectiveConfig,
       stream,
       statusCode: lastStatus,
       durationMs,

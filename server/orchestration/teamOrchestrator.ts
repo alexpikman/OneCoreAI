@@ -515,6 +515,7 @@ export async function runTeamExecution(input: {
     let plannedSubtasks: PlannedSubtask[] = [];
 
     if (dispatcherProvider) {
+      const dispatcherStartedAt = Date.now();
       const dispatcherSystemPrompt = [
         dispatcherDoc?.content ?? 'You are Dispatcher. Produce a concise JSON task graph.',
         `Active project: ${project.name}. Allowed tools: ${project.allowedTools.join(', ') || 'none'}.`,
@@ -545,7 +546,45 @@ export async function runTeamExecution(input: {
           signal: input.signal,
         });
         if (res.ok) {
-          const json = (await res.json()) as { choices?: Array<{ message?: { content?: string } }> };
+          const json = (await res.json()) as {
+            choices?: Array<{ message?: { content?: string } }>;
+            usage?: { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number };
+          };
+          const dispatcherDurationMs = Math.max(0, Date.now() - dispatcherStartedAt);
+          recordAgentEvent({
+            category: 'model',
+            level: 'info',
+            status: 'completed',
+            title: 'Запрос модели Dispatcher',
+            summary: `Планирование команды завершено (${dispatcherDurationMs} мс)`,
+            source: 'team-orchestrator',
+            operationId: rootOpId,
+            correlationId: rootOpId,
+            durationMs: dispatcherDurationMs,
+            trace: {
+              stageId: `team-dispatcher-${cycle}`,
+              stageLabel: 'Планирование задач Dispatcher',
+              actorType: 'model',
+              actorId: dispatcherProvider.model,
+              providerId: dispatcherProvider.providerId,
+              modelId: dispatcherProvider.model,
+              operationKind: 'model',
+              stepKind: 'model-round',
+              round: cycle,
+              effectiveConfig: {
+                executionPath: 'team-dispatcher',
+                temperature: 0.1,
+                contextLimit: null,
+                stream: false,
+                fallbackEnabled: false,
+                fallbackAttempts: 0,
+              },
+              promptTokens: typeof json.usage?.prompt_tokens === 'number' ? json.usage.prompt_tokens : null,
+              completionTokens: typeof json.usage?.completion_tokens === 'number' ? json.usage.completion_tokens : null,
+              totalTokens: typeof json.usage?.total_tokens === 'number' ? json.usage.total_tokens : null,
+              outputSummary: `HTTP ${res.status}; план получен`,
+            },
+          });
           const parsed = tryExtractJsonObject<DispatcherPlanResponse>(json.choices?.[0]?.message?.content ?? '');
           if (parsed?.riskLevel && ['low', 'medium', 'high'].includes(parsed.riskLevel)) {
             riskLevel = parsed.riskLevel;
@@ -574,16 +613,76 @@ export async function runTeamExecution(input: {
               allowedRoleKeys,
             ).slice(0, maxTasksPerCycleLimit);
           }
+        } else {
+          const dispatcherDurationMs = Math.max(0, Date.now() - dispatcherStartedAt);
+          recordAgentEvent({
+            category: 'model',
+            level: 'error',
+            status: 'failed',
+            title: 'Запрос модели Dispatcher',
+            summary: `HTTP ${res.status}`,
+            source: 'team-orchestrator',
+            operationId: rootOpId,
+            correlationId: rootOpId,
+            durationMs: dispatcherDurationMs,
+            trace: {
+              stageId: `team-dispatcher-${cycle}`,
+              stageLabel: 'Планирование задач Dispatcher',
+              actorType: 'model',
+              actorId: dispatcherProvider.model,
+              providerId: dispatcherProvider.providerId,
+              modelId: dispatcherProvider.model,
+              operationKind: 'model',
+              stepKind: 'error',
+              round: cycle,
+              effectiveConfig: {
+                executionPath: 'team-dispatcher',
+                temperature: 0.1,
+                contextLimit: null,
+                stream: false,
+                fallbackEnabled: false,
+                fallbackAttempts: 0,
+              },
+              statusCode: res.status,
+              outputSummary: `HTTP ${res.status}`,
+            },
+          });
         }
       } catch (err) {
+        const dispatcherDurationMs = Math.max(0, Date.now() - dispatcherStartedAt);
+        const diagnostic = createDiagnosticError(err, {
+          category: 'DISPATCHER_ERROR', component: 'Dispatcher', agentName: 'Dispatcher',
+          operationId: rootOpId, correlationId: rootOpId, executionStage: 'dispatcher-planning',
+          durationMs: dispatcherDurationMs,
+        });
+        recordAgentEvent({
+          category: 'model',
+          level: input.signal?.aborted ? 'warning' : 'error',
+          status: input.signal?.aborted ? 'cancelled' : 'failed',
+          title: 'Запрос модели Dispatcher',
+          summary: diagnostic.userMessage,
+          source: 'team-orchestrator',
+          operationId: rootOpId,
+          correlationId: rootOpId,
+          durationMs: dispatcherDurationMs,
+          diagnostic,
+          trace: {
+            stageId: `team-dispatcher-${cycle}`,
+            stageLabel: 'Планирование задач Dispatcher',
+            actorType: 'model',
+            actorId: dispatcherProvider.model,
+            providerId: dispatcherProvider.providerId,
+            modelId: dispatcherProvider.model,
+            operationKind: 'model',
+            stepKind: 'error',
+            round: cycle,
+            outputSummary: diagnostic.technicalMessage.slice(0, 180),
+          },
+        });
         if (input.signal?.aborted) {
           cancelled = true;
           break;
         }
-        const diagnostic = createDiagnosticError(err, {
-          category: 'DISPATCHER_ERROR', component: 'Dispatcher', agentName: 'Dispatcher',
-          operationId: rootOpId, correlationId: rootOpId, executionStage: 'dispatcher-planning',
-        });
         recordAgentEvent({
           category: 'agent', level: 'warning', status: 'failed', title: 'Ошибка планирования Dispatcher',
           summary: diagnostic.userMessage, source: 'team-orchestrator', operationId: rootOpId,
@@ -904,6 +1003,9 @@ export async function runTeamExecution(input: {
               { role: 'user', content: workerPrompt },
             ],
             provisionedContext,
+            operationId: childOpId,
+            parentOperationId: rootOpId,
+            correlationId: rootOpId,
             signal: input.signal ? AbortSignal.any([childSignal, input.signal]) : childSignal,
           });
           if (childSignal.aborted || input.signal?.aborted) throw new Error('Дочерняя операция отменена после выполнения Worker.');
@@ -1025,6 +1127,8 @@ export async function runTeamExecution(input: {
           actorId: 'contractValidator',
           instructionId: resultProtoDoc?.id ?? 'protocol.worker-result',
           instructionVersion: resultProtoDoc?.version ?? '1.0.0',
+          validationPassed: validation.ok,
+          validationErrors: validation.errors.length,
           providerId: provider?.providerId,
           modelId: provider?.model,
           outputSummary: `${validation.ok ? `WorkerResult валиден (${finalWorkerResult.status})` : `Отклонены неподтверждённые утверждения: ${validation.errors.length}`}; searched=${confirmedSearchForWorker.size}`,

@@ -197,7 +197,7 @@ export interface PageHeaderStyle {
   size: 'sm' | 'md' | 'lg';
   textTransform: 'uppercase' | 'capitalize' | 'none';
 }
-export type OperationsLogViewId = 'all' | 'errors' | 'warnings' | 'execution' | 'trace' | 'permissions';
+export type OperationsLogViewId = 'all' | 'errors' | 'warnings' | 'execution' | 'trace' | 'permissions' | 'analytics';
 
 export type AgentMode = 'plan' | 'act';
 export type GpuBackend = 'auto' | 'cuda' | 'vulkan' | 'cpu';
@@ -235,6 +235,12 @@ export interface TokenBudgetSettings {
 export interface TokenUsageHistoryEntry {
   id: string;
   timestamp: string;
+  operationId?: string;
+  parentOperationId?: string;
+  correlationId?: string;
+  sessionId?: string;
+  messageId?: string;
+  unit?: 'model-request' | 'agent-task';
   source: 'general-agent' | 'provider-chat' | 'project-agent' | 'subagent';
   providerId: string;
   model: string;
