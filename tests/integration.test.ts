@@ -5753,13 +5753,15 @@ test('global configuration sync migrates newly required navigation items and per
     const migrated = syncGlobalStructureFromPortableFiles();
     assert.ok(migrated);
     assert.equal(migrated.revision, 41);
-    const migratedAgents = migrated.config.navigation?.groups.find((group) => group.id === 'ai-agents');
+    const migratedNavigation = migrated.config.navigation as NavigationLayoutConfig | undefined;
+    const migratedAgents = migratedNavigation?.groups.find((group) => group.id === 'ai-agents');
     assert.ok(migratedAgents?.items.some((item) => item.id === 'starter-context'));
     assert.equal(migratedAgents?.items.find((item) => item.id === 'agent-tool-access')?.visible, false);
 
     const persisted = JSON.parse(fs.readFileSync(currentPath, 'utf-8')) as typeof migrated;
+    const persistedNavigation = persisted.config.navigation as NavigationLayoutConfig | undefined;
     assert.equal(persisted.revision, 41);
-    assert.ok(persisted.config.navigation?.groups.some((group) =>
+    assert.ok(persistedNavigation?.groups.some((group) =>
       group.items.some((item) => item.id === 'starter-context'),
     ));
     assert.equal(readConfigurationDocument({ type: 'global' })?.revision, 41);
