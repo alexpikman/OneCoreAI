@@ -105,6 +105,7 @@ import type {
   ProjectWorkspaceData,
   PersistedAppSettings,
   ProviderFallbackCheckResult,
+  ProviderModelFallbackCheck,
   ProviderQuotaAlertSettings,
   ServerStatus,
   SettingsSectionId,
@@ -370,6 +371,7 @@ interface OneCoreStore {
   githubAccess: GitHubAccessSettings;
 
   freeProviders: FreeProviderProfile[];
+  dismissedBuiltInProviderIds: string[];
   activeProviderId: string;
   modelCapabilityReport: ModelCapabilityReport | null;
   modelCapabilityStatus: 'idle' | 'checking' | 'ready' | 'error';
@@ -629,6 +631,12 @@ interface OneCoreStore {
     modelName: string,
     roleId?: string,
   ) => void;
+  activateFallbackModel: (
+    providerId: string,
+    scope: 'primary' | 'subagent' | 'role_profile',
+    modelName: string,
+    roleId?: string,
+  ) => Promise<{ ok: boolean; error?: string }>;
   triggerQuotaAlertNotification: (input: { providerId: string; providerName?: string; severity: 'warning' | 'exhausted'; message: string; force?: boolean }) => void;
   dismissFallbackQuotaBanner: () => void;
   testQuotaAlertChannels: () => void;
@@ -1127,6 +1135,7 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
   githubAccess: INITIAL_GITHUB_SETTINGS,
 
   freeProviders: INITIAL_FREE_PROVIDERS,
+  dismissedBuiltInProviderIds: [],
   providerFallbackOrder: [...new Set([
     ...INITIAL_FREE_PROVIDERS,
     ...INITIAL_SUBAGENT_CONFIG.providers,
@@ -1939,6 +1948,48 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
       }
 
       const saved = data.settings;
+      const dismissedBuiltInIds = Array.isArray(saved.dismissedBuiltInProviderIds)
+        ? saved.dismissedBuiltInProviderIds.filter((id): id is string => typeof id === 'string')
+        : [];
+      const dismissedSet = new Set(dismissedBuiltInIds);
+      const NEW_FREE_SEED_IDS = new Set([
+        'prov-gemini-free',
+        'prov-sambanova-free',
+        'prov-nvidia-nim',
+        'prov-cohere-free',
+        'prov-zhipu-free',
+        'prov-mistral-free',
+        'prov-cerebras-free',
+        'prov-cloudflare-ai',
+      ]);
+      const addedSeedProviders =
+        saved.freeProviders.length > 0
+          ? INITIAL_FREE_PROVIDERS.filter(
+              (seed) =>
+                NEW_FREE_SEED_IDS.has(seed.id) &&
+                !dismissedSet.has(seed.id) &&
+                !saved.freeProviders.some((existing) => existing.id === seed.id),
+            )
+          : [];
+      const mergedFreeProviders: FreeProviderProfile[] =
+        addedSeedProviders.length > 0
+          ? [...saved.freeProviders, ...addedSeedProviders]
+          : saved.freeProviders;
+      const allFallbackProviderIds = [...new Set([
+        ...mergedFreeProviders,
+        ...(saved.subagentConfig?.providers ?? []),
+        ...Object.values(saved.subagentConfig?.providerProfilesByRole ?? {}).flatMap((profile) => profile.providers ?? []),
+      ].map((provider) => provider.id))];
+      const configuredFallbackOrder = Array.isArray(saved.providerFallbackOrder) ? saved.providerFallbackOrder : [];
+      const resolvedFallbackOrder = [
+        ...configuredFallbackOrder.filter((id) => allFallbackProviderIds.includes(id)),
+        ...allFallbackProviderIds.filter((id) => !configuredFallbackOrder.includes(id)),
+      ];
+      const resolvedActiveProviderId = saved.activeProviderId ?? 'prov-deepseek-api';
+      const resolvedActiveKind =
+        mergedFreeProviders.find((provider) => provider.id === resolvedActiveProviderId)?.kind ?? 'deepseek-api';
+      const resolvedActiveCategory = getProviderCategory(resolvedActiveKind);
+
       set((state) => ({
         theme: saved.theme,
         uiStyle: saved.uiStyle,
@@ -2018,29 +2069,15 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
         sshHosts: saved.sshHosts,
         sshSettings: saved.sshSettings,
         githubAccess: saved.githubAccess,
-        freeProviders: saved.freeProviders,
-        providerFallbackOrder: (() => {
-          const allProviderIds = [...new Set([
-            ...saved.freeProviders,
-            ...(saved.subagentConfig?.providers ?? []),
-            ...Object.values(saved.subagentConfig?.providerProfilesByRole ?? {}).flatMap((profile) => profile.providers ?? []),
-          ].map((provider) => provider.id))];
-          const configuredOrder = Array.isArray(saved.providerFallbackOrder) ? saved.providerFallbackOrder : [];
-          return [
-            ...configuredOrder.filter((id) => allProviderIds.includes(id)),
-            ...allProviderIds.filter((id) => !configuredOrder.includes(id)),
-          ];
-        })(),
+        freeProviders: mergedFreeProviders,
+        dismissedBuiltInProviderIds: dismissedBuiltInIds,
+        providerFallbackOrder: resolvedFallbackOrder,
         providerQuotaAlerts: normalizeProviderQuotaAlerts(saved.providerQuotaAlerts),
-        activeProviderId: saved.activeProviderId ?? 'prov-deepseek-api',
-        modelCategory: getProviderCategory(
-          saved.freeProviders.find((provider) => provider.id === (saved.activeProviderId ?? 'prov-deepseek-api'))?.kind ?? 'deepseek-api',
-        ),
-        modelSource: getProviderCategory(
-          saved.freeProviders.find((provider) => provider.id === (saved.activeProviderId ?? 'prov-deepseek-api'))?.kind ?? 'deepseek-api',
-        ),
+        activeProviderId: resolvedActiveProviderId,
+        modelCategory: resolvedActiveCategory,
+        modelSource: resolvedActiveCategory,
         providerSelectionByCategory: normalizeProviderSelections(
-          saved.freeProviders,
+          mergedFreeProviders,
           saved.providerSelectionByCategory as Partial<Record<AiProviderCategory | 'runtime', string>> | undefined,
         ),
         skills:
@@ -2109,6 +2146,9 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
         settingsError: null,
         settingsSaveStatus: 'saved',
       }));
+      if (addedSeedProviders.length > 0) {
+        void get().saveSettings();
+      }
     } catch (err) {
       set({
         settingsError: err instanceof Error ? err.message : 'Не удалось загрузить настройки',
@@ -2152,6 +2192,7 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
       sshSettings: state.sshSettings,
       githubAccess: state.githubAccess,
       freeProviders: state.freeProviders,
+      dismissedBuiltInProviderIds: state.dismissedBuiltInProviderIds,
       providerFallbackOrder: state.providerFallbackOrder,
       providerQuotaAlerts: state.providerQuotaAlerts,
       activeProviderId: state.activeProviderId,
@@ -5717,6 +5758,167 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
         },
       };
     }),
+  activateFallbackModel: async (providerId, scope, modelName, roleId) => {
+    const targetModel = modelName.trim();
+    if (!targetModel) {
+      return { ok: false, error: 'Не указано имя модели' };
+    }
+    const state = get();
+    const targetProvider =
+      scope === 'primary'
+        ? state.freeProviders.find((p) => p.id === providerId)
+        : scope === 'subagent'
+          ? (state.subagentConfig.providers ?? []).find((p) => p.id === providerId)
+          : (roleId
+              ? state.subagentConfig.providerProfilesByRole?.[roleId]?.providers
+              : Object.values(state.subagentConfig.providerProfilesByRole ?? {}).flatMap((profile) => profile.providers ?? [])
+            )?.find((p) => p.id === providerId);
+
+    if (!targetProvider) {
+      const error = 'Провайдер не найден';
+      notifyError('Ошибка запуска модели', error);
+      return { ok: false, error };
+    }
+
+    const withSelectedModel = (p: FreeProviderProfile): FreeProviderProfile => {
+      if (p.id !== providerId) return p;
+      const ordered = getOrderedProviderModels(p);
+      const nextAvailable = p.availableModels.includes(targetModel)
+        ? p.availableModels
+        : [targetModel, ...p.availableModels];
+      const nextOrder = ordered.includes(targetModel)
+        ? ordered
+        : [targetModel, ...ordered];
+      return {
+        ...p,
+        enabled: true,
+        selectedModel: targetModel,
+        availableModels: nextAvailable,
+        fallbackModelOrder: nextOrder,
+      };
+    };
+
+    try {
+      if (scope === 'primary') {
+        if (targetProvider.kind === 'llama-cpp') {
+          const normalizedTarget = targetModel.replace(/\\/g, '/').toLowerCase();
+          const matchedLocalModel = state.localModels.find((m) => {
+            const normPath = (m.localPath || '').replace(/\\/g, '/').toLowerCase();
+            return (
+              m.id === targetModel ||
+              m.name.toLowerCase() === normalizedTarget ||
+              (m.filename || '').toLowerCase() === normalizedTarget ||
+              normPath === normalizedTarget ||
+              normPath.endsWith(`/${normalizedTarget}`)
+            );
+          });
+
+          if (matchedLocalModel) {
+            const activateResp = await fetch(`/api/models/local/${encodeURIComponent(matchedLocalModel.id)}/activate`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({}),
+            });
+            const activateData = (await activateResp.json().catch(() => ({}))) as { ok?: boolean; error?: string };
+            if (!activateResp.ok || !activateData.ok) {
+              throw new Error(activateData.error || `Не удалось активировать GGUF-модель (HTTP ${activateResp.status})`);
+            }
+          }
+
+          set((s) => ({
+            freeProviders: s.freeProviders.map(withSelectedModel),
+            ...(matchedLocalModel
+              ? {
+                  activeModelId: matchedLocalModel.id,
+                  vramUsedGb: Math.min(s.inferenceSettings.maxVramGb, matchedLocalModel.minVramGb),
+                }
+              : {}),
+          }));
+          get().setActiveProvider(providerId);
+          get().setModelCategory('llama-server');
+          await get().saveSettings();
+
+          const startResp = await fetch('/api/models/llama-cpp/start', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ restart: true }),
+          });
+          const startData = (await startResp.json().catch(() => ({}))) as { ok?: boolean; error?: string };
+          await Promise.all([get().refreshLocalModels(), get().refreshLlamaCppStatus()]);
+          if (!startResp.ok || !startData.ok) {
+            const warnMsg = startData.error || `HTTP ${startResp.status}`;
+            notifyInfo(`Модель ${targetModel} выбрана`, `Сохранена как активная; llama-server не запущен: ${warnMsg}`);
+            return { ok: true };
+          }
+          notifyInfo(`Модель ${targetModel} запущена`, `${targetProvider.name} установлен как действующий провайдер и llama-server запущен.`);
+          return { ok: true };
+        }
+
+        set((s) => ({
+          freeProviders: s.freeProviders.map(withSelectedModel),
+        }));
+        get().setActiveProvider(providerId);
+        await get().saveSettings();
+        notifyInfo(
+          `Активна модель ${targetModel}`,
+          targetProvider.kind === 'ollama'
+            ? `${targetProvider.name} выбран как действующий, модель ${targetModel} прогревается в Ollama.`
+            : `${targetProvider.name} · ${targetModel} установлена как действующая модель.`,
+        );
+        return { ok: true };
+      }
+
+      if (scope === 'subagent') {
+        const cat = getProviderCategory(targetProvider.kind);
+        set((s) => ({
+          subagentConfig: {
+            ...s.subagentConfig,
+            providerCategory: cat,
+            providerSelectionByCategory: {
+              ...s.subagentConfig.providerSelectionByCategory,
+              [cat]: providerId,
+            },
+            providers: (s.subagentConfig.providers ?? []).map(withSelectedModel),
+          },
+        }));
+        await get().saveSettings();
+        notifyInfo(`Субагенты: ${targetModel}`, `Установлена активная модель для субагентов (${targetProvider.name}).`);
+        return { ok: true };
+      }
+
+      const cat = getProviderCategory(targetProvider.kind);
+      set((s) => {
+        const profilesByRole = { ...(s.subagentConfig.providerProfilesByRole ?? {}) };
+        for (const [rId, roleProfile] of Object.entries(profilesByRole)) {
+          if (roleId && rId !== roleId) continue;
+          if ((roleProfile.providers ?? []).some((p) => p.id === providerId)) {
+            profilesByRole[rId] = {
+              ...roleProfile,
+              providerCategory: cat,
+              providerSelectionByCategory: {
+                ...roleProfile.providerSelectionByCategory,
+                [cat]: providerId,
+              },
+              providers: (roleProfile.providers ?? []).map(withSelectedModel),
+            };
+          }
+        }
+        return {
+          subagentConfig: {
+            ...s.subagentConfig,
+            providerProfilesByRole: profilesByRole,
+          },
+        };
+      });
+      await get().saveSettings();
+      notifyInfo(`Профиль роли: ${targetModel}`, `Установлена активная модель (${targetProvider.name}).`);
+      return { ok: true };
+    } catch (err) {
+      const error = err instanceof Error ? err.message : 'Не удалось активировать модель';
+      notifyError('Ошибка запуска модели', error);
+      return { ok: false, error };
+    }
+  },
   updateProviderQuotaAlerts: (patch) =>
     set((s) => {
       const nextSettings = normalizeProviderQuotaAlerts({
@@ -5769,7 +5971,10 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
   addFreeProvider: (provider) =>
     set((state) => state.freeProviders.some((item) => item.id === provider.id)
       ? {}
-      : { freeProviders: [...state.freeProviders, provider] }),
+      : {
+          freeProviders: [...state.freeProviders, provider],
+          dismissedBuiltInProviderIds: state.dismissedBuiltInProviderIds.filter((id) => id !== provider.id),
+        }),
 
   updateFreeProvider: (providerId, patch) =>
     set((s) => {
@@ -5817,8 +6022,12 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
         nextActiveId = replacement?.id ?? '';
         if (replacement) nextCategory = getProviderCategory(replacement.kind);
       }
+      const isBuiltInSeed = INITIAL_FREE_PROVIDERS.some((seed) => seed.id === providerId);
       return {
         freeProviders: nextProviders,
+        dismissedBuiltInProviderIds: isBuiltInSeed
+          ? [...new Set([...s.dismissedBuiltInProviderIds, providerId])]
+          : s.dismissedBuiltInProviderIds,
         activeProviderId: nextActiveId,
         modelCategory: nextCategory,
         modelSource: nextCategory,
@@ -6052,6 +6261,98 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
 
   checkFallbackProviderAvailability: async (providerId, scope, options) => {
     const isSingleModelCheck = Boolean(options?.model);
+    const applyCheckedProviderUpdate = (
+      p: FreeProviderProfile,
+      checked: ProviderFallbackCheckResult,
+    ): FreeProviderProfile => {
+      if (p.id !== providerId) return p;
+      const discoveredUpdate =
+        Array.isArray(checked.models) && checked.models.length > 0
+          ? mergeDiscoveredProviderModels(p, checked.models)
+          : null;
+      return {
+        ...p,
+        status: checked.status === 'connected' ? 'connected' : checked.status === 'error' || checked.status === 'unconfigured' ? 'error' : 'idle',
+        lastCheckMessage: checked.message,
+        ...(discoveredUpdate ?? {}),
+      };
+    };
+
+    const recordSingleModelFailure = (errorMessage: string, httpStatus: number | null) => {
+      if (!isSingleModelCheck || !options?.model) return;
+      const targetModel = options.model.trim();
+      const nowIso = new Date().toISOString();
+      set((s) => {
+        const prevCheck = s.fallbackChecksByProviderId[providerId];
+        const providerSnapshot =
+          s.freeProviders.find((p) => p.id === providerId) ??
+          (s.subagentConfig.providers ?? []).find((p) => p.id === providerId) ??
+          Object.values(s.subagentConfig.providerProfilesByRole ?? {})
+            .flatMap((profile) => profile.providers ?? [])
+            .find((p) => p.id === providerId);
+        const failedModelCheck = {
+          model: targetModel,
+          available: false,
+          quotaAvailable: prevCheck?.quotaAvailable ?? null,
+          status: 'error' as const,
+          httpStatus,
+          latencyMs: null,
+          message: errorMessage,
+          checkedAt: nowIso,
+          quota: prevCheck?.quota ?? null,
+        };
+        const baseResult: ProviderFallbackCheckResult = prevCheck ?? {
+          providerId,
+          providerName: providerSnapshot?.name ?? providerId,
+          kind: providerSnapshot?.kind ?? 'custom',
+          scope: scope ?? 'primary',
+          enabled: providerSnapshot?.enabled !== false,
+          isLocal: Boolean(providerSnapshot?.isLocal),
+          status: 'error',
+          available: false,
+          quotaAvailable: null,
+          httpStatus,
+          latencyMs: null,
+          models: providerSnapshot?.availableModels ?? [],
+          selectedModel: providerSnapshot?.selectedModel ?? targetModel,
+          message: errorMessage,
+          checkedAt: nowIso,
+          quota: {
+            source: 'none',
+            status: 'unknown',
+            available: null,
+            label: 'Нет данных о квоте',
+            detail: errorMessage,
+            remainingPercent: null,
+            usedPercent: null,
+            remainingValue: null,
+            limitValue: null,
+            usedValue: null,
+            unit: 'unknown',
+            currency: null,
+            rateLimit: null,
+            checkedAt: nowIso,
+          },
+          modelChecks: {},
+          alertTriggered: false,
+          alertSeverity: 'none',
+          alertMessage: null,
+        };
+        return {
+          fallbackChecksByProviderId: {
+            ...s.fallbackChecksByProviderId,
+            [providerId]: {
+              ...baseResult,
+              modelChecks: {
+                ...(baseResult.modelChecks ?? {}),
+                [targetModel]: failedModelCheck,
+              },
+            },
+          },
+        };
+      });
+    };
+
     set((s) => ({
       fallbackCheckLoadingIds: isSingleModelCheck
         ? s.fallbackCheckLoadingIds
@@ -6067,28 +6368,39 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
           }),
     }));
     try {
-      const resp = await fetch('/api/providers/fallbacks/check', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          providerId,
-          ...(scope ? { scope } : {}),
-          ...(options?.roleId ? { roleId: options.roleId } : {}),
-          ...(options?.model ? { model: options.model } : {}),
-          ...(options?.probeAllModels ? { probeAllModels: true } : {}),
-        }),
-      });
-      const data = (await resp.json()) as {
+      const executeRequest = () =>
+        fetch('/api/providers/fallbacks/check', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            providerId,
+            ...(scope ? { scope } : {}),
+            ...(options?.roleId ? { roleId: options.roleId } : {}),
+            ...(options?.model ? { model: options.model } : {}),
+            ...(options?.probeAllModels ? { probeAllModels: true } : {}),
+          }),
+        });
+
+      let resp = await executeRequest();
+      if (resp.status === 404) {
+        await get().saveSettings();
+        resp = await executeRequest();
+      }
+
+      const data = (await resp.json().catch(() => ({}))) as {
         ok?: boolean;
         result?: ProviderFallbackCheckResult;
         error?: string;
       };
       if (!resp.ok || !data.ok || !data.result) {
-        if (!isSingleModelCheck) {
+        const errMsg = data.error || `HTTP ${resp.status}`;
+        if (isSingleModelCheck) {
+          recordSingleModelFailure(errMsg, resp.status);
+        } else {
           set((s) => ({
             freeProviders: s.freeProviders.map((p) =>
               p.id === providerId
-                ? { ...p, status: 'error', lastCheckMessage: data.error || `HTTP ${resp.status}` }
+                ? { ...p, status: 'error', lastCheckMessage: errMsg }
                 : p,
             ),
           }));
@@ -6096,25 +6408,29 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
         return null;
       }
       const checked = data.result;
-      set((s) => ({
-        fallbackChecksByProviderId: {
-          ...s.fallbackChecksByProviderId,
-          [providerId]: checked,
-        },
-        freeProviders: s.freeProviders.map((p) => {
-          if (p.id !== providerId) return p;
-          const discoveredUpdate =
-            Array.isArray(checked.models) && checked.models.length > 0
-              ? mergeDiscoveredProviderModels(p, checked.models)
-              : null;
-          return {
-            ...p,
-            status: checked.status === 'connected' ? 'connected' : checked.status === 'error' || checked.status === 'unconfigured' ? 'error' : 'idle',
-            lastCheckMessage: checked.message,
-            ...(discoveredUpdate ?? {}),
-          };
-        }),
-      }));
+      set((s) => {
+        const nextProfilesByRole = { ...(s.subagentConfig.providerProfilesByRole ?? {}) };
+        for (const [rId, roleProfile] of Object.entries(nextProfilesByRole)) {
+          if ((roleProfile.providers ?? []).some((p) => p.id === providerId)) {
+            nextProfilesByRole[rId] = {
+              ...roleProfile,
+              providers: (roleProfile.providers ?? []).map((p) => applyCheckedProviderUpdate(p, checked)),
+            };
+          }
+        }
+        return {
+          fallbackChecksByProviderId: {
+            ...s.fallbackChecksByProviderId,
+            [providerId]: checked,
+          },
+          freeProviders: s.freeProviders.map((p) => applyCheckedProviderUpdate(p, checked)),
+          subagentConfig: {
+            ...s.subagentConfig,
+            providers: (s.subagentConfig.providers ?? []).map((p) => applyCheckedProviderUpdate(p, checked)),
+            providerProfilesByRole: nextProfilesByRole,
+          },
+        };
+      });
       if (checked.alertTriggered && checked.alertSeverity !== 'none' && checked.alertMessage) {
         get().triggerQuotaAlertNotification({
           providerId: checked.providerId,
@@ -6126,7 +6442,9 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
       return checked;
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Сетевая ошибка проверки';
-      if (!isSingleModelCheck) {
+      if (isSingleModelCheck) {
+        recordSingleModelFailure(msg, null);
+      } else {
         set((s) => ({
           freeProviders: s.freeProviders.map((p) =>
             p.id === providerId ? { ...p, status: 'error', lastCheckMessage: msg } : p,
@@ -6155,34 +6473,51 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
           ...(options?.probeAllModels ? { probeAllModels: true } : {}),
         }),
       });
-      const data = (await resp.json()) as {
+      const data = (await resp.json().catch(() => ({}))) as {
         ok?: boolean;
         results?: ProviderFallbackCheckResult[];
+        error?: string;
       };
       if (!resp.ok || !data.ok || !Array.isArray(data.results)) {
+        notifyError('Ошибка проверки провайдеров', data.error || `HTTP ${resp.status}`);
         return [];
       }
       const resultMap = new Map(data.results.map((item) => [item.providerId, item]));
-      set((s) => ({
-        fallbackChecksByProviderId: {
-          ...s.fallbackChecksByProviderId,
-          ...Object.fromEntries(data.results!.map((item) => [item.providerId, item])),
-        },
-        freeProviders: s.freeProviders.map((p) => {
-          const checked = resultMap.get(p.id);
-          if (!checked) return p;
-          const discoveredUpdate =
-            Array.isArray(checked.models) && checked.models.length > 0
-              ? mergeDiscoveredProviderModels(p, checked.models)
-              : null;
-          return {
-            ...p,
-            status: checked.status === 'connected' ? 'connected' : checked.status === 'error' || checked.status === 'unconfigured' ? 'error' : 'idle',
-            lastCheckMessage: checked.message,
-            ...(discoveredUpdate ?? {}),
+      const patchProvider = (p: FreeProviderProfile): FreeProviderProfile => {
+        const checked = resultMap.get(p.id);
+        if (!checked) return p;
+        const discoveredUpdate =
+          Array.isArray(checked.models) && checked.models.length > 0
+            ? mergeDiscoveredProviderModels(p, checked.models)
+            : null;
+        return {
+          ...p,
+          status: checked.status === 'connected' ? 'connected' : checked.status === 'error' || checked.status === 'unconfigured' ? 'error' : 'idle',
+          lastCheckMessage: checked.message,
+          ...(discoveredUpdate ?? {}),
+        };
+      };
+      set((s) => {
+        const nextProfilesByRole = { ...(s.subagentConfig.providerProfilesByRole ?? {}) };
+        for (const [rId, roleProfile] of Object.entries(nextProfilesByRole)) {
+          nextProfilesByRole[rId] = {
+            ...roleProfile,
+            providers: (roleProfile.providers ?? []).map(patchProvider),
           };
-        }),
-      }));
+        }
+        return {
+          fallbackChecksByProviderId: {
+            ...s.fallbackChecksByProviderId,
+            ...Object.fromEntries(data.results!.map((item) => [item.providerId, item])),
+          },
+          freeProviders: s.freeProviders.map(patchProvider),
+          subagentConfig: {
+            ...s.subagentConfig,
+            providers: (s.subagentConfig.providers ?? []).map(patchProvider),
+            providerProfilesByRole: nextProfilesByRole,
+          },
+        };
+      });
       for (const checked of data.results) {
         if (checked.alertTriggered && checked.alertSeverity !== 'none' && checked.alertMessage) {
           get().triggerQuotaAlertNotification({
@@ -6194,7 +6529,8 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
         }
       }
       return data.results;
-    } catch {
+    } catch (err) {
+      notifyError('Ошибка проверки провайдеров', err instanceof Error ? err.message : 'Сетевая ошибка');
       return [];
     } finally {
       set({ fallbackCheckingAll: false });

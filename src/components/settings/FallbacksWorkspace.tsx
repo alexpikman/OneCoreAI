@@ -9,6 +9,7 @@ import {
   ChevronRight,
   Loader2,
   MessageSquare,
+  Play,
   RefreshCw,
   ShieldAlert,
   Volume2,
@@ -20,6 +21,11 @@ import {
   getOrderedProviderModels,
   isModelEnabledForFallback,
 } from '../../data/providerModelFallback';
+import {
+  isModelFreeOnProvider,
+  isProviderFreeTier,
+  getDocumentedModelQuotaSpec,
+} from '../../data/freeProviderQuotas';
 import type {
   FreeProviderProfile,
   ProviderFallbackCheckResult,
@@ -190,6 +196,8 @@ export const FallbacksWorkspace: React.FC = () => {
     setProviderFallbackOrder,
     reorderProviderFallbackModels,
     toggleModelFallbackEnabled,
+    activateFallbackModel,
+    activeProviderId,
     providerQuotaAlerts,
     updateProviderQuotaAlerts,
     fallbackChecksByProviderId,
@@ -479,7 +487,7 @@ export const FallbacksWorkspace: React.FC = () => {
                       <span className="pt-0.5 text-xs font-semibold tabular-nums text-zinc-400">
                         {index + 1}.
                       </span>
-                      <div className="min-w-0 flex-1 space-y-1">
+                      <div className="min-w-0 flex-1 space-y-1.5">
                         <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
                           <span className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">
                             {provider.name}
@@ -492,9 +500,19 @@ export const FallbacksWorkspace: React.FC = () => {
                               · {scopeLabel}
                             </span>
                           )}
-                          <span className="text-zinc-300 dark:text-zinc-700" aria-hidden="true">
-                            ·
-                          </span>
+                          {isProviderFreeTier(provider) && (
+                            <span className="inline-flex items-center rounded bg-emerald-500/15 px-1.5 py-0.2 text-[10px] font-bold text-emerald-700 dark:text-emerald-300">
+                              FREE
+                            </span>
+                          )}
+                          {scope === 'primary' && activeProviderId === provider.id && (
+                            <span className="inline-flex items-center rounded border border-blue-500/30 bg-blue-500/10 px-1.5 py-0.2 text-[10px] font-semibold text-blue-700 dark:text-blue-300">
+                              Активный провайдер
+                            </span>
+                          )}
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
                           <span
                             title="Доступность самого провайдера (соединение, авторизация, список моделей)"
                             className={cn(
@@ -530,6 +548,9 @@ export const FallbacksWorkspace: React.FC = () => {
                                     : effectiveStatus === 'error'
                                       ? 'Провайдер недоступен'
                                       : 'Не проверен'}
+                          </span>
+                          <span className="text-zinc-300 dark:text-zinc-700" aria-hidden="true">
+                            ·
                           </span>
                           <span
                             title="Доступность квоты и лимитов на отправку сообщений"
@@ -707,117 +728,164 @@ export const FallbacksWorkspace: React.FC = () => {
                       </div>
 
                       {isExpanded && (
-                        <div className="mt-2 max-h-60 space-y-1.5 overflow-y-auto pr-1">
+                        <div className="mt-2 max-h-65 space-y-1.5 overflow-y-auto pr-1">
                           {orderedModels.map((modelName, modelIdx) => {
                             const fallbackEnabled = isModelEnabledForFallback(provider, modelName);
                             const modelCheck = modelChecks[modelName];
                             const modelMeta = getModelCheckMeta(modelCheck);
                             const modelRemaining = formatRemainingQuotaSummary(modelCheck?.quota);
+                            const isModelFree = isModelFreeOnProvider(provider, modelName);
+                            const quotaSpec = getDocumentedModelQuotaSpec(provider, modelName);
                             const isModelTesting =
                               checkingModelKey === `${provider.id}::${modelName}`;
+                            const isModelLaunching =
+                              checkingModelKey === `launch::${provider.id}::${modelName}`;
+                            const isActiveModel =
+                              scope === 'primary' && provider.selectedModel === modelName && activeProviderId === provider.id;
 
                             return (
                               <div
                                 key={modelName}
                                 className={cn(
-                                  'flex flex-wrap items-center justify-between gap-2 rounded-lg border px-2.5 py-1.5 text-[11px]',
+                                  'flex flex-col gap-1.5 rounded-lg border px-3 py-2 text-[11px]',
                                   fallbackEnabled
                                     ? 'border-zinc-200/80 bg-zinc-50/70 dark:border-zinc-800 dark:bg-zinc-900/50'
                                     : 'border-zinc-200/60 bg-zinc-100/60 opacity-65 dark:border-zinc-800/60 dark:bg-zinc-950/40',
                                 )}
                               >
-                                <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-0.5">
-                                  <span className="w-4 shrink-0 text-[10px] font-semibold tabular-nums text-zinc-400">
-                                    {modelIdx + 1}.
-                                  </span>
-                                  <span className="truncate font-mono text-[11px] font-medium text-zinc-800 dark:text-zinc-200">
-                                    {modelName}
-                                  </span>
-                                  {modelName === provider.selectedModel && (
-                                    <span className="rounded border border-blue-500/30 bg-blue-500/10 px-1.5 py-0.2 text-[10px] font-medium text-blue-700 dark:text-blue-300">
-                                      Основная
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                  <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-0.5">
+                                    <span className="w-4 shrink-0 text-[10px] font-semibold tabular-nums text-zinc-400">
+                                      {modelIdx + 1}.
                                     </span>
-                                  )}
-                                  <span
-                                    className={cn(
-                                      'inline-flex items-center gap-1 text-[10px] font-medium',
-                                      modelMeta.tone === 'emerald'
-                                        ? 'text-emerald-600 dark:text-emerald-400'
-                                        : modelMeta.tone === 'amber'
-                                          ? 'text-amber-600 dark:text-amber-400'
-                                          : modelMeta.tone === 'rose'
-                                            ? 'text-rose-600 dark:text-rose-400'
-                                            : 'text-zinc-400 dark:text-zinc-500',
+                                    <span className="truncate font-mono text-[11px] font-medium text-zinc-900 dark:text-zinc-100">
+                                      {modelName}
+                                    </span>
+                                    {isModelFree && (
+                                      <span className="rounded bg-emerald-500/15 px-1.5 py-0.2 text-[10px] font-bold text-emerald-700 dark:text-emerald-300">
+                                        FREE
+                                      </span>
                                     )}
-                                  >
-                                    · {modelMeta.label}
-                                  </span>
-                                  {modelRemaining && (
-                                    <span className="text-[10px] tabular-nums text-zinc-600 dark:text-zinc-300">
-                                      · {modelRemaining}
-                                    </span>
-                                  )}
-                                  {modelCheck && !modelCheck.available && modelCheck.message && (
+                                    {isActiveModel ? (
+                                      <span className="rounded border border-emerald-500/40 bg-emerald-500/10 px-1.5 py-0.2 text-[10px] font-semibold text-emerald-700 dark:text-emerald-300">
+                                        Действующая
+                                      </span>
+                                    ) : modelName === provider.selectedModel ? (
+                                      <span className="rounded border border-blue-500/30 bg-blue-500/10 px-1.5 py-0.2 text-[10px] font-medium text-blue-700 dark:text-blue-300">
+                                        Выбрана у пров.
+                                      </span>
+                                    ) : null}
                                     <span
-                                      title={modelCheck.message}
-                                      className="max-w-xs truncate text-[10px] text-rose-600/90 dark:text-rose-400/90"
+                                      className={cn(
+                                        'inline-flex items-center gap-1 text-[10px] font-medium',
+                                        modelMeta.tone === 'emerald'
+                                          ? 'text-emerald-600 dark:text-emerald-400'
+                                          : modelMeta.tone === 'amber'
+                                            ? 'text-amber-600 dark:text-amber-400'
+                                            : modelMeta.tone === 'rose'
+                                              ? 'text-rose-600 dark:text-rose-400'
+                                              : 'text-zinc-400 dark:text-zinc-500',
+                                      )}
                                     >
-                                      · {modelCheck.message}
+                                      · {modelMeta.label}
                                     </span>
-                                  )}
+                                    {modelRemaining && (
+                                      <span className="text-[10px] tabular-nums text-zinc-600 dark:text-zinc-300">
+                                        · {modelRemaining}
+                                      </span>
+                                    )}
+                                    {modelCheck && !modelCheck.available && modelCheck.message && (
+                                      <span
+                                        title={modelCheck.message}
+                                        className="max-w-xs truncate text-[10px] text-rose-600/90 dark:text-rose-400/90"
+                                      >
+                                        · {modelCheck.message}
+                                      </span>
+                                    )}
+                                  </div>
+
+                                  <div className="flex shrink-0 items-center gap-1.5">
+                                    <button
+                                      type="button"
+                                      disabled={isDisabled || isModelLaunching || isChecking}
+                                      onClick={async () => {
+                                        const key = `launch::${provider.id}::${modelName}`;
+                                        setCheckingModelKey(key);
+                                        try {
+                                          await activateFallbackModel(provider.id, scope, modelName, roleId);
+                                        } finally {
+                                          setCheckingModelKey((prev) => (prev === key ? null : prev));
+                                        }
+                                      }}
+                                      title={`Запустить и установить модель ${modelName} как действующую`}
+                                      className="inline-flex h-6 items-center gap-1 rounded border border-blue-500/35 bg-blue-500/10 px-2 text-[10px] font-semibold text-blue-700 transition hover:bg-blue-500/20 disabled:opacity-45 dark:text-blue-300"
+                                    >
+                                      {isModelLaunching ? (
+                                        <Loader2 className="h-2.5 w-2.5 animate-spin" />
+                                      ) : (
+                                        <Play className="h-2.5 w-2.5 fill-current" />
+                                      )}
+                                      Запуск
+                                    </button>
+
+                                    <button
+                                      type="button"
+                                      disabled={isDisabled || isModelTesting || isChecking}
+                                      onClick={() => void handleTestSingleModel(entry, modelName)}
+                                      title={`Отправить тестовое сообщение в ${modelName}`}
+                                      className="inline-flex h-6 items-center gap-1 rounded border border-zinc-200 bg-white px-2 text-[10px] font-medium text-zinc-700 transition hover:bg-zinc-100 disabled:opacity-45 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-300 dark:hover:bg-zinc-800"
+                                    >
+                                      {isModelTesting ? (
+                                        <Loader2 className="h-2.5 w-2.5 animate-spin" />
+                                      ) : (
+                                        <MessageSquare className="h-2.5 w-2.5" />
+                                      )}
+                                      Тест
+                                    </button>
+
+                                    <button
+                                      type="button"
+                                      role="switch"
+                                      aria-checked={fallbackEnabled}
+                                      aria-label={`Автозамена для модели ${modelName}`}
+                                      onClick={() => void handleToggleModelAutoFallback(entry, modelName)}
+                                      className={cn(
+                                        'inline-flex h-6 items-center rounded border px-2 text-[10px] font-semibold transition-colors',
+                                        fallbackEnabled
+                                          ? 'border-emerald-500/35 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                                          : 'border-zinc-300 bg-white text-zinc-500 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-400',
+                                      )}
+                                    >
+                                      {fallbackEnabled ? 'Автозамена: ВКЛ' : 'Автозамена: ВЫКЛ'}
+                                    </button>
+
+                                    <button
+                                      type="button"
+                                      aria-label={`Поднять модель ${modelName}`}
+                                      disabled={modelIdx === 0}
+                                      onClick={() => void moveProviderModel(entry, orderedModels, modelIdx, -1)}
+                                      className="rounded p-1 text-zinc-500 hover:bg-zinc-200/70 disabled:opacity-30 dark:hover:bg-zinc-800"
+                                    >
+                                      <ArrowUp className="h-3 w-3" />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      aria-label={`Опустить модель ${modelName}`}
+                                      disabled={modelIdx === orderedModels.length - 1}
+                                      onClick={() => void moveProviderModel(entry, orderedModels, modelIdx, 1)}
+                                      className="rounded p-1 text-zinc-500 hover:bg-zinc-200/70 disabled:opacity-30 dark:hover:bg-zinc-800"
+                                    >
+                                      <ArrowDown className="h-3 w-3" />
+                                    </button>
+                                  </div>
                                 </div>
 
-                                <div className="flex shrink-0 items-center gap-1.5">
-                                  <button
-                                    type="button"
-                                    disabled={isDisabled || isModelTesting || isChecking}
-                                    onClick={() => void handleTestSingleModel(entry, modelName)}
-                                    title={`Отправить тестовое сообщение в ${modelName}`}
-                                    className="inline-flex h-6 items-center gap-1 rounded border border-zinc-200 bg-white px-2 text-[10px] font-medium text-zinc-700 transition hover:bg-zinc-100 disabled:opacity-45 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-300 dark:hover:bg-zinc-800"
-                                  >
-                                    {isModelTesting ? (
-                                      <Loader2 className="h-2.5 w-2.5 animate-spin" />
-                                    ) : (
-                                      <MessageSquare className="h-2.5 w-2.5" />
-                                    )}
-                                    Тест
-                                  </button>
-
-                                  <button
-                                    type="button"
-                                    role="switch"
-                                    aria-checked={fallbackEnabled}
-                                    aria-label={`Автозамена для модели ${modelName}`}
-                                    onClick={() => void handleToggleModelAutoFallback(entry, modelName)}
-                                    className={cn(
-                                      'inline-flex h-6 items-center rounded border px-2 text-[10px] font-semibold transition-colors',
-                                      fallbackEnabled
-                                        ? 'border-emerald-500/35 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
-                                        : 'border-zinc-300 bg-white text-zinc-500 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-400',
-                                    )}
-                                  >
-                                    {fallbackEnabled ? 'Автозамена: ВКЛ' : 'Автозамена: ВЫКЛ'}
-                                  </button>
-
-                                  <button
-                                    type="button"
-                                    aria-label={`Поднять модель ${modelName}`}
-                                    disabled={modelIdx === 0}
-                                    onClick={() => void moveProviderModel(entry, orderedModels, modelIdx, -1)}
-                                    className="rounded p-1 text-zinc-500 hover:bg-zinc-200/70 disabled:opacity-30 dark:hover:bg-zinc-800"
-                                  >
-                                    <ArrowUp className="h-3 w-3" />
-                                  </button>
-                                  <button
-                                    type="button"
-                                    aria-label={`Опустить модель ${modelName}`}
-                                    disabled={modelIdx === orderedModels.length - 1}
-                                    onClick={() => void moveProviderModel(entry, orderedModels, modelIdx, 1)}
-                                    className="rounded p-1 text-zinc-500 hover:bg-zinc-200/70 disabled:opacity-30 dark:hover:bg-zinc-800"
-                                  >
-                                    <ArrowDown className="h-3 w-3" />
-                                  </button>
-                                </div>
+                                {quotaSpec && (
+                                  <div className="text-[10px] text-zinc-500 dark:text-zinc-400">
+                                    <span>Лимиты: {quotaSpec.summary}</span>
+                                    {quotaSpec.note && <span className="text-zinc-400"> · {quotaSpec.note}</span>}
+                                  </div>
+                                )}
                               </div>
                             );
                           })}

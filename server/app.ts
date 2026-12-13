@@ -5245,6 +5245,14 @@ export function createApiApp(
       res.status(400).json({ ok: false, error: 'Не указан baseUrl провайдера', models: [] });
       return;
     }
+    if (/(?:YOUR_ACCOUNT_ID|<ACCOUNT_ID>)/i.test(rawBaseUrl)) {
+      res.status(400).json({
+        ok: false,
+        error: 'Замените YOUR_ACCOUNT_ID в Base URL на ваш Cloudflare Account ID',
+        models: [],
+      });
+      return;
+    }
 
     const cleanBase = rawBaseUrl.replace(/\/+$/, '');
     const modelsEndpoint = `${cleanBase}/models`;

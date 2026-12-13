@@ -469,6 +469,14 @@ export type FreeProviderKind =
   | 'openai-api'
   | 'openrouter-free'
   | 'groq-free'
+  | 'gemini-free'
+  | 'sambanova-free'
+  | 'nvidia-nim'
+  | 'cohere-free'
+  | 'zhipu-free'
+  | 'mistral-free'
+  | 'cerebras-free'
+  | 'cloudflare-ai'
   | 'custom';
 
 export interface FreeProviderProfile {
@@ -1034,6 +1042,7 @@ export interface PersistedAppSettings {
   sshSettings: SshGlobalSettings;
   githubAccess: GitHubAccessSettings;
   freeProviders: FreeProviderProfile[];
+  dismissedBuiltInProviderIds?: string[];
   activeProviderId: string;
   skills: AgentSkill[];
   memoryDocs: AgentMemoryDoc[];
