@@ -67,7 +67,7 @@ export const StarterContextPage: React.FC = () => {
   const lastTokenUsage = [...(activeSession?.messages ?? [])].reverse().find((message) => message.tokenUsage)?.tokenUsage;
   const hasProviderPromptUsage = lastTokenUsage?.source === 'provider' && lastTokenUsage.promptTokens !== null;
   const observedPromptTokens = hasProviderPromptUsage
-    ? lastTokenUsage.promptTokens
+    ? lastTokenUsage?.promptTokens ?? null
     : lastTokenUsage?.estimatedPromptTokens ?? null;
   const observedContextPercent = observedPromptTokens === null
     ? null
