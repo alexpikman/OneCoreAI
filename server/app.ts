@@ -6012,6 +6012,11 @@ export function createApiApp(
       appendLlamaRequestRecord({
         startedAt: new Date(requestStartedAt).toISOString(),
         finishedAt,
+        operationId: providerChatOpId,
+        parentOperationId: providerHttpOpId,
+        correlationId: providerCorrelationId,
+        sessionId: providerSessionId,
+        messageId: providerMessageId,
         providerId,
         requestedModel: model,
         usedModel: input.usedModel,
@@ -6450,6 +6455,11 @@ export function createApiApp(
         recordModelRequest({ success: false, latencyMs: durationMs, fallback: attemptedModels.size > 1, error: diagnostic.technicalMessage });
         recordTokenUsage({
           source: 'provider-chat',
+          operationId: providerChatOpId,
+          parentOperationId: providerHttpOpId,
+          correlationId: providerCorrelationId,
+          sessionId: providerSessionId,
+          messageId: providerMessageId,
           providerId,
           model: activeModel,
           promptTokens: exceeded.nPromptTokens,
@@ -6612,6 +6622,11 @@ export function createApiApp(
         });
         recordTokenUsage({
           source: 'provider-chat',
+          operationId: providerChatOpId,
+          parentOperationId: providerHttpOpId,
+          correlationId: providerCorrelationId,
+          sessionId: providerSessionId,
+          messageId: providerMessageId,
           providerId,
           model: activeModel,
           promptTokens,
@@ -6685,6 +6700,11 @@ export function createApiApp(
       });
       recordTokenUsage({
         source: 'provider-chat',
+        operationId: providerChatOpId,
+        parentOperationId: providerHttpOpId,
+        correlationId: providerCorrelationId,
+        sessionId: providerSessionId,
+        messageId: providerMessageId,
         providerId,
         model: json.model ?? activeModel,
         promptTokens: promptTok,
