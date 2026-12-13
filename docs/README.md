@@ -55,4 +55,4 @@ If implementation diverges from an architecture contract, record and investigate
 - Governance, project, and architecture documents provide human/project context but are not automatically runtime knowledge entries.
 - Live memory, chat history, tasks, operation state, secrets, and journals remain in their owning structured stores; documents define their policies and contracts rather than replacing those stores.
 - `GO/ContinueDevProject.md` is referenced by older instructions but is absent from the current `main` tree. Do not rely on that path; this index is the canonical documentation navigation map.
-- Archived documents preserve context but must not be treated as current instructions.
+- Documents explicitly marked as archived preserve context but must not be treated as current instructions.
