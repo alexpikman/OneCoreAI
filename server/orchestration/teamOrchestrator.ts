@@ -593,6 +593,15 @@ export async function runTeamExecution(input: {
   const verifiedEvidenceByDelegationId: Record<string, VerifiedWorkerEvidence> = {};
   const globalLimitations = new Set<string>();
   const globalQuestions = new Set<string>();
+  const dispatcherTokenUsage = {
+    promptTokens: 0,
+    completionTokens: 0,
+    estimatedPromptTokens: 0,
+    estimatedCompletionTokens: 0,
+    requests: 0,
+    actualUsageRequests: 0,
+    actualUsageComplete: true,
+  };
   let cyclesExecuted = 0;
   const needsMoreContextRetries = new Map<string, number>();
   const pendingContextRetries = new Map<string, PlannedSubtask>();
@@ -690,6 +699,13 @@ export async function runTeamExecution(input: {
             choices?: Array<{ message?: { content?: string } }>;
             usage?: { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number };
           };
+          const dispatcherOutput = json.choices?.[0]?.message?.content ?? '';
+          dispatcherTokenUsage.estimatedCompletionTokens += estimateTextTokens(dispatcherOutput);
+          if (typeof json.usage?.prompt_tokens === 'number') dispatcherTokenUsage.promptTokens += json.usage.prompt_tokens;
+          else dispatcherTokenUsage.actualUsageComplete = false;
+          if (typeof json.usage?.completion_tokens === 'number') dispatcherTokenUsage.completionTokens += json.usage.completion_tokens;
+          else dispatcherTokenUsage.actualUsageComplete = false;
+          if (typeof json.usage?.prompt_tokens === 'number' && typeof json.usage?.completion_tokens === 'number') dispatcherTokenUsage.actualUsageRequests += 1;
           const dispatcherDurationMs = Math.max(0, Date.now() - dispatcherStartedAt);
           recordAgentEvent({
             category: 'model',
@@ -725,7 +741,7 @@ export async function runTeamExecution(input: {
               outputSummary: `HTTP ${res.status}; план получен`,
             },
           });
-          const parsed = tryExtractJsonObject<DispatcherPlanResponse>(json.choices?.[0]?.message?.content ?? '');
+          const parsed = tryExtractJsonObject<DispatcherPlanResponse>(dispatcherOutput);
           if (parsed?.riskLevel && ['low', 'medium', 'high'].includes(parsed.riskLevel)) {
             riskLevel = parsed.riskLevel;
           }
@@ -786,6 +802,7 @@ export async function runTeamExecution(input: {
             ).slice(0, maxTasksPerCycleLimit);
           }
         } else {
+          dispatcherTokenUsage.actualUsageComplete = false;
           const dispatcherDurationMs = Math.max(0, Date.now() - dispatcherStartedAt);
           recordAgentEvent({
             category: 'model',
@@ -821,6 +838,7 @@ export async function runTeamExecution(input: {
           });
         }
       } catch (err) {
+        dispatcherTokenUsage.actualUsageComplete = false;
         const dispatcherDurationMs = Math.max(0, Date.now() - dispatcherStartedAt);
         const diagnostic = createDiagnosticError(err, {
           category: 'DISPATCHER_ERROR', component: 'Dispatcher', agentName: 'Dispatcher',
@@ -1453,6 +1471,13 @@ export async function runTeamExecution(input: {
     (total, task) => total + (task.tokenUsage?.completionTokens ?? 0),
     0,
   );
+  const workerEstimatedCompletionTokens = executedTasks.reduce(
+    (total, task) => total + (task.tokenUsage?.estimatedCompletionTokens ?? (task.usedLiveLlm ? estimateTextTokens(JSON.stringify(task.result)) : 0)),
+    0,
+  );
+  const workerLlmRequests = executedTasks.filter((task) => task.usedLiveLlm).length;
+  const workerActualUsageRequests = executedTasks.filter((task) => task.usedLiveLlm && typeof task.tokenUsage?.promptTokens === 'number' && typeof task.tokenUsage?.completionTokens === 'number').length;
+  const workerActualUsageComplete = workerLlmRequests === workerActualUsageRequests;
   const workerResultTokens = estimateTextTokens(JSON.stringify(executedTasks.map((task) => task.result)));
   const mainAgentResultTokens = estimateTextTokens(JSON.stringify({
     tasks: executedTasks.map((task) => ({
@@ -1481,8 +1506,13 @@ export async function runTeamExecution(input: {
     ...[...globalLimitations],
   ].join('\n'));
   const multiAgentMainContextTokens = mainAgentResultTokens + managerReportEstimateTokens;
-  const singleAgentContextBaselineTokens = workerEstimatedPromptTokens + workerResultTokens;
-  const estimatedTokensSavedInMainContext = Math.max(0, singleAgentContextBaselineTokens - multiAgentMainContextTokens);
+  const singleAgentContextBaselineTokens = sharedStarterContextTokens + rootContextBuild.package.token_budget.used + workerEstimatedPromptTokens + workerResultTokens;
+  const estimatedTokensSavedInMainContext = singleAgentContextBaselineTokens - multiAgentMainContextTokens;
+  const teamActualPromptTokens = dispatcherTokenUsage.promptTokens + workerActualPromptTokens;
+  const teamActualCompletionTokens = dispatcherTokenUsage.completionTokens + workerCompletionTokens;
+  const teamEstimatedPromptTokens = dispatcherTokenUsage.estimatedPromptTokens + workerEstimatedPromptTokens;
+  const teamEstimatedCompletionTokens = dispatcherTokenUsage.estimatedCompletionTokens + workerEstimatedCompletionTokens;
+  const teamActualUsageComplete = dispatcherTokenUsage.actualUsageComplete && workerActualUsageComplete;
   const repeatedParentContextTokensAvoided = sharedStarterContextTokens * executedTasks.filter((task) => task.usedLiveLlm).length;
   const contextIsolation = {
     workersCount: executedTasks.length,
@@ -1490,6 +1520,20 @@ export async function runTeamExecution(input: {
     workerActualPromptTokens,
     workerEstimatedPromptTokens,
     workerCompletionTokens,
+    workerEstimatedCompletionTokens,
+    dispatcherPromptTokens: dispatcherTokenUsage.promptTokens,
+    dispatcherCompletionTokens: dispatcherTokenUsage.completionTokens,
+    dispatcherEstimatedPromptTokens: dispatcherTokenUsage.estimatedPromptTokens,
+    dispatcherEstimatedCompletionTokens: dispatcherTokenUsage.estimatedCompletionTokens,
+    dispatcherRequests: dispatcherTokenUsage.requests,
+    dispatcherActualUsageRequests: dispatcherTokenUsage.actualUsageRequests,
+    teamActualPromptTokens,
+    teamActualCompletionTokens,
+    teamActualTotalTokens: teamActualPromptTokens + teamActualCompletionTokens,
+    teamActualUsageComplete,
+    teamEstimatedPromptTokens,
+    teamEstimatedCompletionTokens,
+    teamEstimatedTotalTokens: teamEstimatedPromptTokens + teamEstimatedCompletionTokens,
     singleAgentContextBaselineTokens,
     multiAgentMainContextTokens,
     estimatedTokensSavedInMainContext,
