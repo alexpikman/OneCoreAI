@@ -2620,6 +2620,29 @@ export function createApiApp(
     }
     const average = (values: number[]) =>
       values.length > 0 ? Math.round(values.reduce((sum, value) => sum + value, 0) / values.length) : null;
+    const modelIdentityByOperation = new Map<string, { providerId: string; modelId: string }>();
+    for (const event of modelEvents) {
+      if (!event.operationId || modelIdentityByOperation.has(event.operationId)) continue;
+      if (event.trace?.providerId && event.trace.modelId) {
+        modelIdentityByOperation.set(event.operationId, {
+          providerId: event.trace.providerId,
+          modelId: event.trace.modelId,
+        });
+      }
+    }
+    const qualityGroups = new Map<string, { passed: number; total: number }>();
+    for (const event of events) {
+      if (event.trace?.actorType !== 'verification' || typeof event.trace.validationPassed !== 'boolean') continue;
+      const linkedModel = modelIdentityByOperation.get(event.operationId);
+      const providerId = linkedModel?.providerId ?? event.trace.providerId;
+      const modelId = linkedModel?.modelId ?? event.trace.modelId;
+      if (!providerId || !modelId) continue;
+      const key = `${providerId}:${modelId}`;
+      const quality = qualityGroups.get(key) ?? { passed: 0, total: 0 };
+      quality.total += 1;
+      if (event.trace.validationPassed) quality.passed += 1;
+      qualityGroups.set(key, quality);
+    }
     const modelStats = [...modelGroups.values()].map((group) => {
       const first = group[0];
       const durations = group.map((event) => event.durationMs).filter((value): value is number => typeof value === 'number' && Number.isFinite(value) && value >= 0);
@@ -2630,14 +2653,9 @@ export function createApiApp(
       const completed = group.filter((event) => event.status === 'completed').length;
       const failed = group.filter((event) => event.status === 'failed' || event.status === 'interrupted').length;
       const cancelled = group.filter((event) => event.status === 'cancelled').length;
-      const verificationEvents = events.filter((event) =>
-        event.trace?.actorType === 'verification' &&
-        typeof event.trace.validationPassed === 'boolean' &&
-        event.trace.modelId === first.trace?.modelId &&
-        event.trace.providerId === first.trace?.providerId,
-      );
-      const qualityPassed = verificationEvents.filter((event) => event.trace?.validationPassed === true).length;
-      const qualityChecks = verificationEvents.length;
+      const quality = qualityGroups.get(`${first.trace?.providerId ?? 'unknown'}:${first.trace?.modelId ?? 'unknown'}`);
+      const qualityPassed = quality?.passed ?? 0;
+      const qualityChecks = quality?.total ?? 0;
       return {
         providerId: first.trace?.providerId ?? 'unknown',
         modelId: first.trace?.modelId ?? 'unknown',
