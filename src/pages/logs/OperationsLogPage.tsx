@@ -1057,7 +1057,7 @@ export const OperationsLogPage: FC<{ initialView?: OperationsLogViewId }> = ({ i
                         <div className="overflow-x-auto border border-zinc-200 dark:border-zinc-800">
                           <table className="w-full text-left text-[11px]">
                             <thead className="bg-zinc-50 dark:bg-zinc-900/70 text-zinc-500">
-                              <tr><th className="p-2">Модель</th><th className="p-2">Запросы</th><th className="p-2">Среднее время</th><th className="p-2">TTFT</th><th className="p-2">Токенов/с</th></tr>
+                              <tr><th className="p-2">Модель</th><th className="p-2">Запросы</th><th className="p-2">Среднее время</th><th className="p-2">TTFT</th><th className="p-2">Токенов/с</th><th className="p-2">Prompt tokens</th><th className="p-2">Completion tokens</th></tr>
                             </thead>
                             <tbody>
                               {[...analytics.models].filter((item) => item.averageLatencyMs !== null).sort((a, b) => (a.averageLatencyMs ?? Infinity) - (b.averageLatencyMs ?? Infinity)).map((item) => (
@@ -1067,6 +1067,8 @@ export const OperationsLogPage: FC<{ initialView?: OperationsLogViewId }> = ({ i
                                   <td className="p-2 tabular-nums">{formatDuration(item.averageLatencyMs) ?? 'Нет данных'} <span className="text-[10px] text-zinc-500">({item.latencySamples})</span></td>
                                   <td className="p-2 tabular-nums">{formatDuration(item.averageTtftMs) ?? 'Нет данных'} <span className="text-[10px] text-zinc-500">({item.ttftSamples})</span></td>
                                   <td className="p-2 tabular-nums">{item.averageTokensPerSecond ?? 'Нет данных'} <span className="text-[10px] text-zinc-500">({item.throughputSamples})</span></td>
+                                  <td className="p-2 tabular-nums">{item.promptTokens ?? 'Нет данных'} <span className="text-[10px] text-zinc-500">({item.promptTokenSamples})</span></td>
+                                  <td className="p-2 tabular-nums">{item.completionTokens ?? 'Нет данных'} <span className="text-[10px] text-zinc-500">({item.completionTokenSamples})</span></td>
                                 </tr>
                               ))}
                             </tbody>
