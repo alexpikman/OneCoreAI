@@ -12,6 +12,10 @@ import { cn } from '../../utils/cn';
 import { getUiTokens } from '../../utils/uiStyle';
 import { QuantGuideModal } from '../models/QuantGuideModal';
 import { ProjectsContextPanel } from '../projects/ProjectsContextPanel';
+import { GENERAL_AGENT_SYSTEM_PROMPT } from '../../data/rolesAndRules';
+import { PROJECT_AGENT_INSTRUCTIONS } from '../../data/projectAgentInstructions';
+import { buildAgentSystemContext } from '../../utils/agentSystemContext';
+import { estimateTextTokens } from '../../utils/tokenEstimator';
 
 export interface PageContextAction {
   id: string;
@@ -165,6 +169,7 @@ interface PageContextSidebarProps {
 }
 
 const CONTEXT_TITLES: Record<string, string> = {
+  'starter-context': 'Стартовый контекст',
   dashboard: 'Сводка системы',
   terminal: 'Терминал проекта',
   browser: 'Веб-поиск и чтение',
@@ -230,6 +235,14 @@ export const PageContextSidebar: React.FC<PageContextSidebarProps> = ({
     setErrorRegistrySection,
     setActiveNavSubItemId,
     generalAgentConfig,
+    roles,
+    enabledRoleIds,
+    directives,
+    memoryDocs,
+    skills,
+    inferenceSettings,
+    tokenBudget,
+    projectWorkspace,
     setActiveTab,
   } = useOneCoreStore();
 
@@ -240,6 +253,43 @@ export const PageContextSidebar: React.FC<PageContextSidebarProps> = ({
 
   const tokens = getUiTokens(uiStyle);
   const activeProject = projects.find((project) => project.id === activeProjectId) ?? null;
+  const starterSystemContext = useMemo(() => buildAgentSystemContext({
+    baseSystemPrompt: GENERAL_AGENT_SYSTEM_PROMPT,
+    generalAgentConfig,
+    enabledRoles: roles.filter((role) => enabledRoleIds.includes(role.id)),
+    directives,
+    project: activeProject,
+    projectAgentInstructions: PROJECT_AGENT_INSTRUCTIONS,
+    projectWorkspace,
+    projectFiles: files,
+    memoryDocs,
+    activeSkills: skills.filter((skill) => skill.enabled),
+    useDirectGeneralChat: false,
+    useGeneralToolRuntime: Boolean(activeProject),
+  }), [
+    generalAgentConfig,
+    roles,
+    enabledRoleIds,
+    directives,
+    activeProject,
+    projectWorkspace,
+    files,
+    memoryDocs,
+    skills,
+  ]);
+  const starterSystemContextTokens = estimateTextTokens(starterSystemContext);
+  const activeSession = sessions.find((session) => session.id === activeSessionId);
+  const lastTokenUsage = [...(activeSession?.messages ?? [])].reverse().find((message) => message.tokenUsage)?.tokenUsage;
+  const hasProviderPromptUsage = lastTokenUsage?.source === 'provider' && lastTokenUsage.promptTokens !== null;
+  const observedPromptTokens = hasProviderPromptUsage
+    ? lastTokenUsage?.promptTokens ?? null
+    : lastTokenUsage?.estimatedPromptTokens ?? null;
+  const observedContextPercent = observedPromptTokens === null
+    ? null
+    : Math.round((observedPromptTokens / Math.max(1, inferenceSettings.contextSize)) * 100);
+  const remainingAfterReserve = observedPromptTokens === null
+    ? null
+    : Math.max(0, inferenceSettings.contextSize - observedPromptTokens - tokenBudget.responseReserveTokens);
 
   return (
     <>
@@ -307,6 +357,47 @@ export const PageContextSidebar: React.FC<PageContextSidebarProps> = ({
       <PageContextHeaderControls header={pageHeader} />
 
       <div className="py-3 space-y-3">
+        {activeTab === 'starter-context' && (
+          <>
+            <div className="rounded-xl border border-zinc-200 p-3 dark:border-zinc-800">
+              <div className="text-[11px] font-medium text-zinc-900 dark:text-zinc-100">Стартовый контекст · оценка</div>
+              <div className="mt-1 font-mono text-sm tabular-nums text-zinc-900 dark:text-zinc-100">{starterSystemContextTokens.toLocaleString('ru-RU')} токенов</div>
+              <p className="mt-2 text-[11px] leading-5 text-zinc-500 dark:text-zinc-400">
+                <strong>Источник:</strong> общий сборщик system context и текущие активные настройки.
+                <br />
+                <strong>Назначение:</strong> оценить размер базового контекста до отправки запроса.
+              </p>
+            </div>
+            <div className="rounded-xl border border-zinc-200 p-3 dark:border-zinc-800">
+              <div className="text-[11px] font-medium text-zinc-900 dark:text-zinc-100">Последний запрос · prompt</div>
+              <div className="mt-1 font-mono text-sm tabular-nums text-zinc-900 dark:text-zinc-100">{observedPromptTokens === null ? 'Нет данных' : `${observedPromptTokens.toLocaleString('ru-RU')} токенов`}</div>
+              <p className="mt-2 text-[11px] leading-5 text-zinc-500 dark:text-zinc-400">
+                {hasProviderPromptUsage ? 'Источник: usage, возвращённый провайдером.' : lastTokenUsage ? 'Источник: оценка prompt приложением.' : 'Источник: данные последнего завершённого запроса отсутствуют.'}
+                <br />
+                <strong>Назначение:</strong> показать объём prompt последнего запроса модели.
+              </p>
+            </div>
+            <div className="rounded-xl border border-zinc-200 p-3 dark:border-zinc-800">
+              <div className="text-[11px] font-medium text-zinc-900 dark:text-zinc-100">Окно модели</div>
+              <div className="mt-1 font-mono text-sm tabular-nums text-zinc-900 dark:text-zinc-100">{inferenceSettings.contextSize.toLocaleString('ru-RU')} токенов</div>
+              <p className="mt-2 text-[11px] leading-5 text-zinc-500 dark:text-zinc-400">
+                <strong>Источник:</strong> текущая настройка inferenceSettings.contextSize.
+                <br />
+                <strong>Назначение:</strong> показать максимальный объём контекста, доступный выбранной конфигурации модели.
+                {observedContextPercent === null ? '' : ` Последний prompt занял ${observedContextPercent}% окна.`}
+              </p>
+            </div>
+            <div className="rounded-xl border border-zinc-200 p-3 dark:border-zinc-800">
+              <div className="text-[11px] font-medium text-zinc-900 dark:text-zinc-100">Остаток после резерва ответа</div>
+              <div className="mt-1 font-mono text-sm tabular-nums text-zinc-900 dark:text-zinc-100">{remainingAfterReserve === null ? 'Нет данных' : `${remainingAfterReserve.toLocaleString('ru-RU')} токенов`}</div>
+              <p className="mt-2 text-[11px] leading-5 text-zinc-500 dark:text-zinc-400">
+                <strong>Источник:</strong> окно модели минус prompt последнего запроса и резерв {tokenBudget.responseReserveTokens.toLocaleString('ru-RU')} токенов.
+                <br />
+                <strong>Назначение:</strong> оценить пространство, остающееся после сохранения места для ответа.
+              </p>
+            </div>
+          </>
+        )}
         {activeTab === 'notes' && (
           <div className="rounded-xl border border-zinc-200 p-3 dark:border-zinc-800">
             <div className="text-[11px] text-zinc-500">Хранение заметок</div>
