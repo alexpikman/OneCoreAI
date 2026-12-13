@@ -50,7 +50,7 @@ const CAPABILITY_POLICY_TOOL_IDS: Record<string, string> = {
   run_command_proposal: 'run_project_command',
 };
 
-function isCapabilityAvailableAtAuthority(capability: string, authorityMode: GeneralAgentAuthorityMode, rootDir: string): boolean {
+export function isCapabilityAvailableAtAuthority(capability: string, authorityMode: GeneralAgentAuthorityMode, rootDir: string): boolean {
   const policyToolId = CAPABILITY_POLICY_TOOL_IDS[capability] ?? capability;
   return resolveToolAccessInMode(policyToolId, authorityMode, { rootDir }).decision !== 'deny';
 }
