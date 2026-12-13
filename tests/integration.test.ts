@@ -4357,7 +4357,7 @@ test('Team workers receive isolated task packages without the shared parent star
   assert.ok(workerCallStart > promptStart);
   const workerExecutionBlock = source.slice(promptStart, workerCallStart);
 
-  assert.match(workerExecutionBlock, /TaskContextPackage \\(JSON\\)/);
+  assert.match(workerExecutionBlock, /TaskContextPackage \(JSON\)/);
   assert.match(workerExecutionBlock, /изолированный Worker/);
   assert.doesNotMatch(workerExecutionBlock, /sharedStarterContext/);
 });
