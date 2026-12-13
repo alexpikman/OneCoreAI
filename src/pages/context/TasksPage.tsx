@@ -55,6 +55,7 @@ export const TasksPage: React.FC<TasksPageProps> = ({
   const [taskStatus, setTaskStatus] = useState<ProjectTaskStatus>('todo');
   const [formProjectId, setFormProjectId] = useState('');
   const [executingTaskIds, setExecutingTaskIds] = useState<string[]>([]);
+  const [executionNotice, setExecutionNotice] = useState<string | null>(null);
 
   const refreshTasks = useCallback(async () => {
     if (projectsLoading) return;
@@ -209,6 +210,7 @@ export const TasksPage: React.FC<TasksPageProps> = ({
   const handleExecute = async (task: TaskWithProject) => {
     if (executingTaskIds.includes(task.id)) return;
     setError(null);
+    setExecutionNotice(null);
     setExecutingTaskIds((current) => [...current, task.id]);
     setTasks((current) => current.map((item) => item.id === task.id ? { ...item, status: 'in-progress' } : item));
     let notice: string | null = null;
@@ -227,7 +229,7 @@ export const TasksPage: React.FC<TasksPageProps> = ({
         notice = `Задача «${task.title}» ожидает подтверждения критических действий. Статус оставлен «В работе».`;
       }
       await refreshTasks();
-      if (notice) setError(notice);
+      if (notice) setExecutionNotice(notice);
     } catch (err) {
       await refreshTasks();
       setError(err instanceof Error ? err.message : 'Не удалось выполнить задачу');
@@ -284,6 +286,12 @@ export const TasksPage: React.FC<TasksPageProps> = ({
                 ariaLabel: 'Создать новую задачу',
               }}
             />
+
+            {executionNotice && (
+              <div role="status" className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800 dark:border-amber-900 dark:bg-amber-950/30 dark:text-amber-200">
+                {executionNotice}
+              </div>
+            )}
 
             <div className="flex items-center justify-between text-[11px] tabular-nums text-zinc-500 dark:text-zinc-400">
               <span>{visibleTasks.length} из {tasks.length} задач</span>
@@ -360,7 +368,7 @@ export const TasksPage: React.FC<TasksPageProps> = ({
                     openAriaLabel={`Открыть задачу «${task.title}»`}
                     actions={
                       <div className="flex items-center gap-1.5">
-                        {task.status !== 'done' && (
+                        {task.status === 'todo' && (
                           <button
                             type="button"
                             onClick={() => void handleExecute(task)}
