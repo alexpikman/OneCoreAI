@@ -1318,6 +1318,7 @@ export async function executeProjectTask(input: {
       model: input.provider.model,
       temperature: input.provider.temperature,
     };
+    let fallbackAttemptsUsed = 0;
     recordAgentEvent({
       category: 'model',
       level: 'info',
@@ -1371,6 +1372,7 @@ export async function executeProjectTask(input: {
         lastAttemptStartedAt = attemptStartedAt;
         activeProvider = candidate;
         activeProviderForTrace = candidate;
+        fallbackAttemptsUsed = candidateIndex;
         const headers: Record<string, string> = { 'Content-Type': 'application/json', Accept: 'application/json' };
         if (candidate.apiKey.trim()) headers.Authorization = `Bearer ${candidate.apiKey.trim()}`;
         try {
@@ -1537,6 +1539,15 @@ export async function executeProjectTask(input: {
             stepKind: 'model-round',
             round: 1,
             modelId: activeProvider.model,
+            effectiveConfig: {
+              executionPath: 'project-agent',
+              temperature: typeof activeProvider.temperature === 'number' ? activeProvider.temperature : null,
+              contextLimit: null,
+              stream: false,
+              requestTimeoutMs: input.providerRequestTimeoutUnlimited ? null : input.providerRequestTimeoutMs ?? 25000,
+              fallbackEnabled: providerCandidates.length > 1,
+              fallbackAttempts: fallbackAttemptsUsed,
+            },
             promptTokens: typeof json.usage?.prompt_tokens === 'number' ? json.usage.prompt_tokens : null,
             completionTokens: typeof json.usage?.completion_tokens === 'number' ? json.usage.completion_tokens : null,
             totalTokens: typeof json.usage?.total_tokens === 'number' ? json.usage.total_tokens : null,
@@ -1673,7 +1684,16 @@ export async function executeProjectTask(input: {
             operationKind: 'model',
             stepKind: 'model-round',
             round: 1,
-            modelId: input.provider.model,
+            modelId: activeProvider.model,
+            effectiveConfig: {
+              executionPath: 'project-agent',
+              temperature: typeof activeProvider.temperature === 'number' ? activeProvider.temperature : null,
+              contextLimit: null,
+              stream: false,
+              requestTimeoutMs: input.providerRequestTimeoutUnlimited ? null : input.providerRequestTimeoutMs ?? 25000,
+              fallbackEnabled: providerCandidates.length > 1,
+              fallbackAttempts: fallbackAttemptsUsed,
+            },
             statusCode: resp.status,
             outputSummary: `HTTP ${resp.status}`,
           },
@@ -1709,12 +1729,12 @@ export async function executeProjectTask(input: {
           modelId: activeProviderForTrace.model,
           effectiveConfig: {
             executionPath: 'project-agent',
-            temperature: typeof input.provider.temperature === 'number' ? input.provider.temperature : null,
+            temperature: typeof activeProviderForTrace.temperature === 'number' ? activeProviderForTrace.temperature : null,
             contextLimit: null,
             stream: false,
             requestTimeoutMs: input.providerRequestTimeoutUnlimited ? null : input.providerRequestTimeoutMs ?? 25000,
             fallbackEnabled: (input.providerFallbacks?.length ?? 0) > 0,
-            fallbackAttempts: input.providerFallbacks?.length ?? 0,
+            fallbackAttempts: fallbackAttemptsUsed,
           },
           outputSummary: error instanceof Error ? error.message.slice(0, 180) : 'Ошибка запроса',
         },
