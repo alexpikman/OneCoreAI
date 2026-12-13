@@ -3610,6 +3610,8 @@ export async function executeGeneralAgentTask(input: {
   let retryCount = 0;
   let failedStage: string | null = null;
   let lastPromptTokens: number | null = null;
+  let totalPromptTokens = 0;
+  let hasPromptTokenUsage = false;
   let totalCompletionTokens = 0;
   let lastReportedSpeed: number | null = null;
   let agentExecutionClosed = false;
@@ -3691,9 +3693,9 @@ export async function executeGeneralAgentTask(input: {
         stepKind: status === 'completed' ? 'completed' : 'error',
         providerId: activeProviderId,
         modelId: model,
-        promptTokens: lastPromptTokens,
+        promptTokens: hasPromptTokenUsage ? totalPromptTokens : null,
         completionTokens: totalCompletionTokens > 0 ? totalCompletionTokens : null,
-        totalTokens: lastPromptTokens !== null ? lastPromptTokens + totalCompletionTokens : null,
+        totalTokens: hasPromptTokenUsage ? totalPromptTokens + totalCompletionTokens : null,
         tokensPerSecond: lastReportedSpeed,
         retryCount,
         outputSummary: summary,
@@ -4143,7 +4145,7 @@ export async function executeGeneralAgentTask(input: {
         ? Number(((totalCompletionTokens * 1000) / totalModelDurationMs).toFixed(2))
         : null);
     const totalTokens =
-      lastPromptTokens !== null ? lastPromptTokens + totalCompletionTokens : null;
+      hasPromptTokenUsage ? totalPromptTokens + totalCompletionTokens : null;
     const referencePrompt = lastPromptTokens ?? estimatedPromptTokens;
     const usagePct =
       configuredContextSize > 0
@@ -4151,9 +4153,14 @@ export async function executeGeneralAgentTask(input: {
         : null;
     recordTokenUsage({
       source: 'general-agent',
+      operationId: input.operationId,
+      parentOperationId: input.parentOperationId,
+      correlationId: input.correlationId ?? input.operationId,
+      sessionId: input.sessionId,
+      messageId: input.messageId,
       providerId: activeProviderId || 'unknown',
       model,
-      promptTokens: lastPromptTokens,
+      promptTokens: hasPromptTokenUsage ? totalPromptTokens : null,
       completionTokens: totalCompletionTokens > 0 ? totalCompletionTokens : null,
       totalTokens,
       estimatedPromptTokens,
@@ -4165,7 +4172,7 @@ export async function executeGeneralAgentTask(input: {
       compacted: compactedAnyRound,
     });
     return {
-      promptTokens: lastPromptTokens,
+      promptTokens: hasPromptTokenUsage ? totalPromptTokens : null,
       completionTokens: totalCompletionTokens > 0 ? totalCompletionTokens : null,
       totalTokens,
       estimatedPromptTokens,
@@ -4707,6 +4714,10 @@ export async function executeGeneralAgentTask(input: {
     } else if (typeof payload.timings?.prompt_n === 'number' && Number.isFinite(payload.timings.prompt_n)) {
       lastPromptTokens = payload.timings.prompt_n;
       roundPromptTokens = payload.timings.prompt_n;
+    }
+    if (roundPromptTokens !== null) {
+      totalPromptTokens += roundPromptTokens;
+      hasPromptTokenUsage = true;
     }
     if (typeof payload.usage?.completion_tokens === 'number' && Number.isFinite(payload.usage.completion_tokens)) {
       totalCompletionTokens += payload.usage.completion_tokens;
