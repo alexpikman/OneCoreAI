@@ -1,9 +1,13 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { BookOpen, Brain, FileText, Layers3, Save, ShieldCheck, Sparkles } from 'lucide-react';
 import { AIResourcePageLayout } from '../../components/layout/AIResourcePageLayout';
 import { PageContent } from '../../components/layout/PageContent';
 import { PageHeader } from '../../components/layout/PageHeader';
 import { useOneCoreStore } from '../../store/useOneCoreStore';
+import { GENERAL_AGENT_SYSTEM_PROMPT } from '../../data/rolesAndRules';
+import { PROJECT_AGENT_INSTRUCTIONS } from '../../data/projectAgentInstructions';
+import { buildAgentSystemContext } from '../../utils/agentSystemContext';
+import { estimateTextTokens } from '../../utils/tokenEstimator';
 
 export const StarterContextPage: React.FC = () => {
   const generalAgentConfig = useOneCoreStore((state) => state.generalAgentConfig);
@@ -20,6 +24,7 @@ export const StarterContextPage: React.FC = () => {
   const projects = useOneCoreStore((state) => state.projects);
   const activeProjectId = useOneCoreStore((state) => state.activeProjectId);
   const files = useOneCoreStore((state) => state.files);
+  const projectWorkspace = useOneCoreStore((state) => state.projectWorkspace);
   const saveSettings = useOneCoreStore((state) => state.saveSettings);
 
   const [saveStatus, setSaveStatus] = useState<string | null>(null);
@@ -27,6 +32,32 @@ export const StarterContextPage: React.FC = () => {
   const activeDirectives = directives.filter((directive) => directive.enabled).length;
   const activeSkills = skills.filter((skill) => skill.enabled).length;
   const activeRole = roles.find((role) => enabledRoleIds.includes(role.id));
+
+  const systemContext = useMemo(() => buildAgentSystemContext({
+    baseSystemPrompt: GENERAL_AGENT_SYSTEM_PROMPT,
+    generalAgentConfig,
+    enabledRoles: roles.filter((role) => enabledRoleIds.includes(role.id)),
+    directives,
+    project: activeProject,
+    projectAgentInstructions: PROJECT_AGENT_INSTRUCTIONS,
+    projectWorkspace,
+    projectFiles: files,
+    memoryDocs,
+    activeSkills: skills.filter((skill) => skill.enabled),
+    useDirectGeneralChat: false,
+    useGeneralToolRuntime: Boolean(activeProject),
+  }), [
+    generalAgentConfig,
+    roles,
+    enabledRoleIds,
+    directives,
+    activeProject,
+    projectWorkspace,
+    files,
+    memoryDocs,
+    skills,
+  ]);
+  const systemContextTokens = estimateTextTokens(systemContext);
 
   const handleSave = async () => {
     const result = await saveSettings();
@@ -240,6 +271,31 @@ export const StarterContextPage: React.FC = () => {
                 </label>
               ))}
             </div>
+          </section>
+
+          <section className="rounded-xl border border-zinc-200 bg-white p-5 dark:border-zinc-800 dark:bg-[#111114]">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div>
+                <h2 className="flex items-center gap-2 text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+                  <Layers3 className="h-4 w-4 text-blue-600 dark:text-blue-400" />
+                  Предпросмотр стартового system context
+                </h2>
+                <p className="mt-1 text-xs text-zinc-600 dark:text-zinc-400">
+                  Текст формируется общей функцией, которую вызывает реальный запуск агента. Выбран сценарий проектной задачи при наличии активного проекта.
+                </p>
+              </div>
+              <div className="shrink-0 text-right">
+                <div className="font-mono text-sm tabular-nums text-zinc-900 dark:text-zinc-100">{systemContextTokens.toLocaleString('ru-RU')} токенов</div>
+                <div className="text-[10px] text-zinc-500 dark:text-zinc-400">{systemContext.length.toLocaleString('ru-RU')} символов</div>
+              </div>
+            </div>
+            <details className="mt-3">
+              <summary className="cursor-pointer text-xs font-medium text-blue-600 dark:text-blue-400">Показать полный собранный контекст</summary>
+              <pre className="mt-3 max-h-[560px] overflow-auto whitespace-pre-wrap break-words rounded-lg border border-zinc-200 bg-zinc-50 p-3 text-[11px] leading-relaxed text-zinc-800 dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-200">{systemContext || 'Стартовый контекст пуст.'}</pre>
+            </details>
+            <p className="mt-3 text-[11px] leading-relaxed text-zinc-500 dark:text-zinc-400">
+              История диалога, динамическая инструкция под конкретный запрос и схемы инструментов добавляются отдельно во время запуска. Они не являются постоянным стартовым контекстом.
+            </p>
           </section>
 
           <section className="rounded-xl border border-zinc-200 bg-white p-5 dark:border-zinc-800 dark:bg-[#111114]">
