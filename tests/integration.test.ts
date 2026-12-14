@@ -6179,7 +6179,10 @@ test('Stage 2: Dispatcher task files and excerpts reach the Worker handoff', asy
     };
 
     res.writeHead(200, { 'Content-Type': 'application/json' });
-    if (!request.tools) {
+    const workerMessage = request.messages?.find((message) =>
+      message.role === 'user' && message.content?.includes('Handoff (JSON):'),
+    );
+    if (!workerMessage) {
       res.end(JSON.stringify({
         choices: [{
           message: {
@@ -6200,7 +6203,7 @@ test('Stage 2: Dispatcher task files and excerpts reach the Worker handoff', asy
       return;
     }
 
-    workerPrompt = request.messages?.find((message) => message.role === 'user')?.content ?? '';
+    workerPrompt = workerMessage.content ?? '';
     const handoffMatch = workerPrompt.match(/Handoff \(JSON\):\n([\s\S]*?)\n\nВЕРНИ СТРОГО/);
     assert.ok(handoffMatch, 'Worker prompt must contain the serialized handoff');
     const handoff = JSON.parse(handoffMatch[1]) as { taskId: string; operationId: string };
