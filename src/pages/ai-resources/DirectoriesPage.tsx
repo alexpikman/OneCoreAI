@@ -20,10 +20,10 @@ import {
 import { apiFetch } from '../../utils/apiFetch';
 import { requestDeleteWarning } from '../../utils/deleteWarning';
 
-type ReferenceStatus = 'unreviewed' | 'reviewed' | 'archived';
-type ReferenceSourceType = 'repository' | 'documentation' | 'article' | 'video' | 'diagram' | 'other';
+export type ReferenceStatus = 'unreviewed' | 'reviewed' | 'archived';
+export type ReferenceSourceType = 'repository' | 'documentation' | 'article' | 'video' | 'diagram' | 'other';
 
-interface ExternalReference {
+export interface ExternalReference {
   id: string;
   title: string;
   sourceUrl: string;
@@ -39,9 +39,9 @@ interface ExternalReference {
   updatedAt: string;
 }
 
-type ReferenceDraft = Omit<ExternalReference, 'id' | 'createdAt' | 'updatedAt'>;
+export type ReferenceDraft = Omit<ExternalReference, 'id' | 'createdAt' | 'updatedAt'>;
 
-const EMPTY_DRAFT: ReferenceDraft = {
+export const EMPTY_DRAFT: ReferenceDraft = {
   title: '',
   sourceUrl: '',
   sourceTitle: '',
@@ -54,7 +54,7 @@ const EMPTY_DRAFT: ReferenceDraft = {
   status: 'unreviewed',
 };
 
-const SOURCE_LABELS: Record<ReferenceSourceType, string> = {
+export const SOURCE_LABELS: Record<ReferenceSourceType, string> = {
   repository: 'Репозиторий',
   documentation: 'Документация',
   article: 'Статья',
@@ -63,20 +63,20 @@ const SOURCE_LABELS: Record<ReferenceSourceType, string> = {
   other: 'Другое',
 };
 
-const STATUS_LABELS: Record<ReferenceStatus, string> = {
+export const STATUS_LABELS: Record<ReferenceStatus, string> = {
   unreviewed: 'Не изучено',
   reviewed: 'Изучено',
   archived: 'В архиве',
 };
 
-interface ReferenceTableRow {
+export interface ReferenceTableRow {
   code: string;
   title: string;
   scope: string;
   notes: string;
 }
 
-interface ReferenceTableItem {
+export interface ReferenceTableItem {
   id: string;
   title: string;
   subtitle: string;
@@ -84,7 +84,7 @@ interface ReferenceTableItem {
   rows: ReferenceTableRow[];
 }
 
-const REFERENCE_TABLES: ReferenceTableItem[] = [
+export const REFERENCE_TABLES: ReferenceTableItem[] = [
   {
     id: 'roles-contracts',
     title: 'Роли оркестрации и уровни моделей',
@@ -120,19 +120,19 @@ const REFERENCE_TABLES: ReferenceTableItem[] = [
       { code: 'IQ4_XS', title: '~4.25 bpw', scope: 'Базовая', notes: 'Минимальный объём VRAM; подходит для 4–6 GB GPU' },
       { code: 'Q4_K_M', title: '~4.85 bpw', scope: 'Сбалансированная', notes: 'Стандарт по умолчанию для кода и рассуждений' },
       { code: 'Q5_K_M', title: '~5.68 bpw', scope: 'Высокая', notes: 'Меньше деградации на сложных длинных промптах' },
-      { code: 'Q8_0', title: '8.50 bpw', scope: 'Эталонная', notes: 'Максимальная точность локального квантивания при запасе VRAM' },
+      { code: 'Q8_0', title: '8.50 bpw', scope: 'Эталонная', notes: 'Максимальная точность локального квантования при запасе VRAM' },
     ],
   },
 ];
 
-interface TermEntry {
+export interface TermEntry {
   term: string;
   category: string;
   definition: string;
   source: string;
 }
 
-const DIRECTORY_TERMS: TermEntry[] = [
+export const DIRECTORY_TERMS: TermEntry[] = [
   {
     term: 'General Agent',
     category: 'Архитектура',
@@ -183,14 +183,14 @@ const DIRECTORY_TERMS: TermEntry[] = [
   },
 ];
 
-interface ConstantEntry {
+export interface ConstantEntry {
   key: string;
   value: string;
   unit: string;
   description: string;
 }
 
-const PROJECT_CONSTANTS: ConstantEntry[] = [
+export const PROJECT_CONSTANTS: ConstantEntry[] = [
   { key: 'DEV_SERVER_PORT', value: '3000', unit: 'TCP', description: 'Порт HTTP-сервера Express + Vite / production bundle' },
   { key: 'DEFAULT_LLAMA_SERVER_URL', value: 'http://127.0.0.1:8080/v1', unit: 'URL', description: 'Локальный OpenAI-compatible endpoint для llama-server' },
   { key: 'DEFAULT_OLLAMA_URL', value: 'http://127.0.0.1:11434', unit: 'URL', description: 'Стандартный адрес локального демона Ollama' },

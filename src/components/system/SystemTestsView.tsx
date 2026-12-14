@@ -6,7 +6,7 @@ import {
   Loader2,
   Play,
   RefreshCw,
-  Search,
+  ShieldCheck,
   Square,
   Terminal,
   XCircle,
@@ -20,6 +20,10 @@ import {
   type SystemTestResultEntry,
   type SystemTestRunSnapshot,
 } from '../../../shared/contracts/systemTestsCatalog';
+import {
+  UniversalListStateView,
+  UniversalListToolbar,
+} from '../shared/UniversalList';
 import { apiFetch } from '../../utils/apiFetch';
 import { cn } from '../../utils/cn';
 
@@ -246,224 +250,172 @@ export const SystemTestsView: React.FC = () => {
     filteredTests.length > 0 && filteredTests.every((entry) => selectedSet.has(entry.number));
 
   return (
-    <div className="space-y-5">
-      {/* Top Action Header & Summary Metrics */}
-      <div className="rounded-xl border border-zinc-200 bg-white p-5 dark:border-zinc-800 dark:bg-zinc-900">
-        <div className="flex flex-wrap items-start justify-between gap-4">
-          <div className="min-w-0 flex-1 space-y-1">
-            <h2 className="text-base font-semibold text-zinc-900 dark:text-zinc-100">
-              Проверка работоспособности системы и расшифровка тестов
-            </h2>
-            <p className="text-xs text-zinc-500 dark:text-zinc-400">
-              Полный реестр интеграционных проверок с номерами 001–{String(catalog.length).padStart(3, '0')}, описанием проверяемых механизмов и запуском прямо из приложения.
-            </p>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
-            {isRunning ? (
-              <button
-                type="button"
-                disabled={actionBusy}
-                onClick={() => void stopRun()}
-                className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-rose-600 px-3.5 text-xs font-medium text-white transition-colors hover:bg-rose-700 disabled:opacity-50 whitespace-nowrap"
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="min-w-0 flex-1 space-y-1">
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-zinc-500 dark:text-zinc-400">
+            <span>
+              В каталоге:{' '}
+              <strong className="font-semibold tabular-nums text-zinc-900 dark:text-zinc-100">
+                {catalog.length}
+              </strong>
+            </span>
+            <span>
+              Пройдено:{' '}
+              <strong className="font-semibold tabular-nums text-emerald-700 dark:text-emerald-400">
+                {run?.passedCount ?? 0}
+              </strong>
+            </span>
+            <span>
+              Сбоев:{' '}
+              <strong
+                className={cn(
+                  'font-semibold tabular-nums',
+                  (run?.failedCount ?? 0) > 0
+                    ? 'text-rose-700 dark:text-rose-400'
+                    : 'text-zinc-900 dark:text-zinc-100',
+                )}
               >
-                <Square className="h-3.5 w-3.5" />
-                <span>Остановить ({progressText})</span>
-              </button>
-            ) : (
-              <>
-                {selectedNumbers.length > 0 && (
-                  <button
-                    type="button"
-                    disabled={actionBusy || loading}
-                    onClick={() => void startRun({ scope: 'selected', numbers: selectedNumbers })}
-                    className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-blue-500/40 bg-blue-50 px-3.5 text-xs font-medium text-blue-700 transition-colors hover:bg-blue-100 dark:bg-blue-950/40 dark:text-blue-300 dark:hover:bg-blue-950/60 disabled:opacity-50 whitespace-nowrap"
-                  >
-                    <Play className="h-3.5 w-3.5" />
-                    <span>Запустить выбранные ({selectedNumbers.length})</span>
-                  </button>
-                )}
+                {run?.failedCount ?? 0}
+              </strong>
+            </span>
+            <span>
+              {isRunning ? 'Прогресс' : 'Длительность'}:{' '}
+              <strong className="font-semibold tabular-nums text-zinc-900 dark:text-zinc-100">
+                {isRunning ? progressText : formatDurationRu(run?.durationMs ?? null)}
+              </strong>
+            </span>
+          </div>
+        </div>
 
-                {selectedCategory !== 'all' && (
-                  <button
-                    type="button"
-                    disabled={actionBusy || loading}
-                    onClick={() => void startRun({ scope: 'category', categoryId: selectedCategory })}
-                    className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-3.5 text-xs font-medium text-zinc-700 transition-colors hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:bg-zinc-800 disabled:opacity-50 whitespace-nowrap"
-                  >
-                    <Play className="h-3.5 w-3.5" />
-                    <span>Запустить категорию ({categoryCounts[selectedCategory] ?? 0})</span>
-                  </button>
-                )}
-
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {isRunning ? (
+            <button
+              type="button"
+              disabled={actionBusy}
+              onClick={() => void stopRun()}
+              className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-rose-600 px-3 text-xs font-medium text-white transition-colors hover:bg-rose-700 disabled:opacity-50 whitespace-nowrap"
+            >
+              <Square className="h-3.5 w-3.5" />
+              <span>Остановить ({progressText})</span>
+            </button>
+          ) : (
+            <>
+              {selectedNumbers.length > 0 && (
                 <button
                   type="button"
-                  disabled={actionBusy || loading || catalog.length === 0}
-                  onClick={() => void startRun({ scope: 'all' })}
-                  className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-blue-600 px-4 text-xs font-medium text-white transition-colors hover:bg-blue-700 disabled:opacity-50 whitespace-nowrap"
+                  disabled={actionBusy || loading}
+                  onClick={() => void startRun({ scope: 'selected', numbers: selectedNumbers })}
+                  className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-blue-500/40 bg-blue-50 px-3 text-xs font-medium text-blue-700 transition-colors hover:bg-blue-100 dark:bg-blue-950/40 dark:text-blue-300 dark:hover:bg-blue-950/60 disabled:opacity-50 whitespace-nowrap"
                 >
                   <Play className="h-3.5 w-3.5" />
-                  <span>Запустить все тесты</span>
+                  <span>Запустить выбранные ({selectedNumbers.length})</span>
                 </button>
-              </>
-            )}
-
-            <button
-              type="button"
-              disabled={loading}
-              onClick={() => void loadSnapshot(false)}
-              title="Обновить состояние"
-              className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-zinc-200 px-3 text-xs font-medium text-zinc-600 transition-colors hover:bg-zinc-50 hover:text-zinc-900 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800 whitespace-nowrap"
-            >
-              <RefreshCw className={cn('h-3.5 w-3.5', loading && 'animate-spin')} />
-              <span>Обновить</span>
-            </button>
-          </div>
-        </div>
-
-        {/* Metrics Strip */}
-        <div className="mt-4 grid grid-cols-2 gap-3 border-t border-zinc-200 pt-4 sm:grid-cols-4 dark:border-zinc-800">
-          <div>
-            <div className="text-[11px] text-zinc-500 dark:text-zinc-400">Всего в каталоге</div>
-            <div className="mt-0.5 text-lg font-semibold tabular-nums text-zinc-900 dark:text-zinc-100">
-              {catalog.length}
-            </div>
-          </div>
-          <div>
-            <div className="text-[11px] text-zinc-500 dark:text-zinc-400">Пройдено</div>
-            <div className="mt-0.5 text-lg font-semibold tabular-nums text-emerald-700 dark:text-emerald-400">
-              {run?.passedCount ?? 0}
-            </div>
-          </div>
-          <div>
-            <div className="text-[11px] text-zinc-500 dark:text-zinc-400">Сбоев</div>
-            <div
-              className={cn(
-                'mt-0.5 text-lg font-semibold tabular-nums',
-                (run?.failedCount ?? 0) > 0
-                  ? 'text-rose-700 dark:text-rose-400'
-                  : 'text-zinc-900 dark:text-zinc-100',
               )}
-            >
-              {run?.failedCount ?? 0}
-            </div>
-          </div>
-          <div>
-            <div className="text-[11px] text-zinc-500 dark:text-zinc-400">
-              {isRunning ? 'Прогресс выполнения' : 'Время последнего прогона'}
-            </div>
-            <div className="mt-0.5 text-lg font-semibold tabular-nums text-zinc-900 dark:text-zinc-100">
-              {isRunning ? progressText : formatDurationRu(run?.durationMs ?? null)}
-            </div>
-          </div>
-        </div>
 
-        {errorMessage && (
-          <div className="mt-4 flex items-center gap-2 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-800 dark:border-rose-900/60 dark:bg-rose-950/30 dark:text-rose-200">
-            <AlertCircle className="h-4 w-4 shrink-0" />
-            <span>{errorMessage}</span>
-          </div>
-        )}
-
-        {run?.error && (
-          <div className="mt-3 flex items-center gap-2 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-800 dark:border-rose-900/60 dark:bg-rose-950/30 dark:text-rose-200">
-            <AlertCircle className="h-4 w-4 shrink-0" />
-            <span>{run.error}</span>
-          </div>
-        )}
-      </div>
-
-      {/* Category & Status Filters + Search */}
-      <div className="rounded-xl border border-zinc-200 bg-white p-4 space-y-3 dark:border-zinc-800 dark:bg-zinc-900">
-        <div className="flex flex-wrap items-center gap-1.5">
-          <button
-            type="button"
-            onClick={() => setSelectedCategory('all')}
-            className={cn(
-              'rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap',
-              selectedCategory === 'all'
-                ? 'bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900'
-                : 'bg-zinc-100 text-zinc-600 hover:bg-zinc-200/70 hover:text-zinc-900 dark:bg-zinc-800 dark:text-zinc-300 dark:hover:bg-zinc-700',
-            )}
-          >
-            Все разделы · {categoryCounts.all ?? 0}
-          </button>
-          {categories.map((cat) => (
-            <button
-              key={cat.id}
-              type="button"
-              title={cat.description}
-              onClick={() => setSelectedCategory(cat.id)}
-              className={cn(
-                'rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap',
-                selectedCategory === cat.id
-                  ? 'bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900'
-                  : 'bg-zinc-100 text-zinc-600 hover:bg-zinc-200/70 hover:text-zinc-900 dark:bg-zinc-800 dark:text-zinc-300 dark:hover:bg-zinc-700',
+              {selectedCategory !== 'all' && (
+                <button
+                  type="button"
+                  disabled={actionBusy || loading}
+                  onClick={() => void startRun({ scope: 'category', categoryId: selectedCategory })}
+                  className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-3 text-xs font-medium text-zinc-700 transition-colors hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:bg-zinc-800 disabled:opacity-50 whitespace-nowrap"
+                >
+                  <Play className="h-3.5 w-3.5" />
+                  <span>Запустить категорию ({categoryCounts[selectedCategory] ?? 0})</span>
+                </button>
               )}
-            >
-              {cat.label} · {categoryCounts[cat.id] ?? 0}
-            </button>
-          ))}
-        </div>
 
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="relative min-w-[240px] flex-1">
-            <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-zinc-400" />
-            <input
-              type="text"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Поиск по номеру (020), названию или проверяемой функции..."
-              className="h-9 w-full rounded-lg border border-zinc-200 bg-zinc-50 pl-8 pr-3 text-xs text-zinc-900 placeholder:text-zinc-400 focus:border-blue-500 focus:bg-white focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100 dark:focus:bg-zinc-900"
-            />
-          </div>
-
-          <div className="flex items-center gap-1 rounded-lg bg-zinc-100 p-1 dark:bg-zinc-800">
-            {(
-              [
-                { id: 'all', label: 'Все' },
-                { id: 'passed', label: 'Пройдены' },
-                { id: 'failed', label: 'Сбои' },
-                { id: 'pending', label: 'Ожидают' },
-              ] as const
-            ).map((item) => (
               <button
-                key={item.id}
                 type="button"
-                onClick={() => setStatusFilter(item.id)}
-                className={cn(
-                  'rounded-md px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap',
-                  statusFilter === item.id
-                    ? 'bg-white text-zinc-900 shadow-sm dark:bg-zinc-900 dark:text-zinc-100'
-                    : 'text-zinc-600 hover:text-zinc-900 dark:text-zinc-300 dark:hover:text-zinc-100',
-                )}
+                disabled={actionBusy || loading || catalog.length === 0}
+                onClick={() => void startRun({ scope: 'all' })}
+                className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-blue-600 px-3.5 text-xs font-medium text-white transition-colors hover:bg-blue-700 disabled:opacity-50 whitespace-nowrap"
               >
-                {item.label}
+                <Play className="h-3.5 w-3.5" />
+                <span>Запустить все тесты</span>
               </button>
-            ))}
-          </div>
+            </>
+          )}
 
           {run && run.logs.length > 0 && (
             <button
               type="button"
               onClick={() => setShowConsole((v) => !v)}
-              className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-zinc-200 px-3 text-xs font-medium text-zinc-600 hover:bg-zinc-50 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800 whitespace-nowrap"
+              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-zinc-200 px-3 text-xs font-medium text-zinc-600 hover:bg-zinc-50 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800 whitespace-nowrap"
             >
               <Terminal className="h-3.5 w-3.5" />
-              <span>{showConsole ? 'Скрыть лог' : 'Показать лог'}</span>
+              <span>{showConsole ? 'Скрыть лог' : 'Лог'}</span>
             </button>
           )}
-        </div>
 
-        {showConsole && run && run.logs.length > 0 && (
-          <pre className="max-h-56 overflow-auto rounded-lg border border-zinc-200 bg-zinc-950 p-3 font-mono text-[11px] leading-relaxed text-zinc-200 dark:border-zinc-800">
-            {run.logs.join('\n')}
-          </pre>
-        )}
+          <button
+            type="button"
+            disabled={loading}
+            onClick={() => void loadSnapshot(false)}
+            title="Обновить состояние"
+            className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-zinc-200 px-3 text-xs font-medium text-zinc-600 transition-colors hover:bg-zinc-50 hover:text-zinc-900 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800 whitespace-nowrap"
+          >
+            <RefreshCw className={cn('h-3.5 w-3.5', loading && 'animate-spin')} />
+            <span>Обновить</span>
+          </button>
+        </div>
       </div>
 
-      {/* Numbered Test Catalog & Live Results */}
-      <div className="overflow-hidden rounded-xl border border-zinc-200 bg-white dark:border-zinc-800 dark:bg-zinc-900">
+      {errorMessage && (
+        <div className="flex items-center gap-2 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-800 dark:border-rose-900/60 dark:bg-rose-950/30 dark:text-rose-200">
+          <AlertCircle className="h-4 w-4 shrink-0" />
+          <span>{errorMessage}</span>
+        </div>
+      )}
+
+      {run?.error && (
+        <div className="flex items-center gap-2 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-800 dark:border-rose-900/60 dark:bg-rose-950/30 dark:text-rose-200">
+          <AlertCircle className="h-4 w-4 shrink-0" />
+          <span>{run.error}</span>
+        </div>
+      )}
+
+      {showConsole && run && run.logs.length > 0 && (
+        <pre className="max-h-56 overflow-auto rounded-lg border border-zinc-200 bg-zinc-950 p-3 font-mono text-[11px] leading-relaxed text-zinc-200 dark:border-zinc-800">
+          {run.logs.join('\n')}
+        </pre>
+      )}
+
+      <UniversalListToolbar
+        searchValue={searchQuery}
+        onSearchChange={setSearchQuery}
+        searchPlaceholder="Поиск по номеру (020), названию или проверяемой функции…"
+        searchAriaLabel="Поиск по каталогу системных тестов"
+        filters={[
+          {
+            id: 'system-tests-category-filter',
+            ariaLabel: 'Категория тестов',
+            value: selectedCategory,
+            onChange: (val) => setSelectedCategory(val as typeof selectedCategory),
+            options: [
+              { value: 'all', label: `Все разделы (${categoryCounts.all ?? 0})` },
+              ...categories.map((cat) => ({
+                value: cat.id,
+                label: `${cat.label} (${categoryCounts[cat.id] ?? 0})`,
+              })),
+            ],
+          },
+          {
+            id: 'system-tests-status-filter',
+            ariaLabel: 'Статус выполнения теста',
+            value: statusFilter,
+            onChange: (val) => setStatusFilter(val as StatusFilter),
+            options: [
+              { value: 'all', label: 'Все статусы' },
+              { value: 'passed', label: 'Пройдены' },
+              { value: 'failed', label: 'Сбои' },
+              { value: 'pending', label: 'Ожидают' },
+            ],
+          },
+        ]}
+      />
+
+      <div className="overflow-hidden rounded-xl border border-zinc-200 bg-white dark:border-zinc-800 dark:bg-zinc-950">
         <div className="flex items-center justify-between gap-3 border-b border-zinc-200 px-4 py-2.5 text-xs text-zinc-500 dark:border-zinc-800 dark:text-zinc-400">
           <label className="inline-flex cursor-pointer items-center gap-2 font-medium text-zinc-700 dark:text-zinc-300">
             <input
@@ -485,29 +437,21 @@ export const SystemTestsView: React.FC = () => {
           )}
         </div>
 
-        {loading && catalog.length === 0 ? (
-          <div className="flex items-center justify-center gap-2 px-6 py-12 text-xs text-zinc-500 dark:text-zinc-400">
-            <Loader2 className="h-4 w-4 animate-spin" />
-            <span>Загрузка каталога проверок…</span>
-          </div>
-        ) : filteredTests.length === 0 ? (
-          <div className="flex flex-col items-center justify-center gap-3 px-6 py-12 text-center">
-            <p className="text-xs text-zinc-500 dark:text-zinc-400">
-              По текущим фильтрам тесты не найдены.
-            </p>
-            <button
-              type="button"
-              onClick={() => {
-                setSelectedCategory('all');
-                setStatusFilter('all');
-                setSearchQuery('');
-              }}
-              className="rounded-lg border border-zinc-200 px-3 py-1.5 text-xs font-medium text-zinc-700 hover:bg-zinc-50 dark:border-zinc-700 dark:text-zinc-200 dark:hover:bg-zinc-800"
-            >
-              Сбросить фильтры
-            </button>
-          </div>
-        ) : (
+        <UniversalListStateView
+          loading={loading}
+          loadingText="Загрузка каталога проверок…"
+          totalCount={catalog.length}
+          filteredCount={filteredTests.length}
+          hasSearch={Boolean(searchQuery.trim())}
+          hasActiveFilters={selectedCategory !== 'all' || statusFilter !== 'all'}
+          emptyIcon={<ShieldCheck className="h-8 w-8 text-zinc-400" />}
+          emptyTitle="Каталог тестов пуст"
+          onResetSearch={() => setSearchQuery('')}
+          onResetFilters={() => {
+            setSelectedCategory('all');
+            setStatusFilter('all');
+          }}
+        >
           <div className="divide-y divide-zinc-200 dark:divide-zinc-800">
             {filteredTests.map((entry) => {
               const result = run?.resultsByNumber?.[entry.number];
@@ -591,7 +535,7 @@ export const SystemTestsView: React.FC = () => {
               );
             })}
           </div>
-        )}
+        </UniversalListStateView>
       </div>
     </div>
   );

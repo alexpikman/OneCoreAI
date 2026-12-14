@@ -42,6 +42,7 @@ import { TasksHistoryPage } from './pages/logs/TasksHistoryPage';
 import { InterfaceSettingsPage } from './pages/settings/InterfaceSettingsPage';
 import { SecurityPage } from './pages/settings/SecurityPage';
 import { StorageSettingsPage } from './pages/settings/StorageSettingsPage';
+import { DiagnosticsTestsPage } from './pages/system/DiagnosticsTestsPage';
 import { ModulesPage } from './pages/system/ModulesPage';
 import { SystemPage } from './pages/settings/SystemPage';
 import { UpdatesSettingsPage } from './pages/settings/UpdatesSettingsPage';
@@ -308,6 +309,8 @@ export default function App() {
         return renderModelsTab();
       case 'one-core-construct':
         return <OneCoreConstructPage />;
+      case 'diagnostics-tests':
+        return <DiagnosticsTestsPage />;
       case 'agent-tool-access':
         return <AgentToolAccessPage />;
       case 'starter-context':

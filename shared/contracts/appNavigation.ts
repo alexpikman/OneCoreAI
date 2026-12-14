@@ -3,6 +3,7 @@ import type {
   AgentTeamSectionId,
   AiProviderCategory,
   AppTab,
+  DiagnosticsSectionId,
   DirectoriesSectionId,
   ErrorRegistrySectionId,
   GatewayPlatform,
@@ -46,6 +47,7 @@ export type NavigationSubItem = {
   systemSection?: SystemSectionId;
   modulesSection?: ModulesSectionId;
   occSubPage?: OccSubPageId;
+  diagnosticsSection?: DiagnosticsSectionId;
   errorRegistrySection?: ErrorRegistrySectionId;
 };
 
@@ -237,19 +239,6 @@ export const NAV_GROUPS: NavigationGroup[] = [
         ],
       },
       {
-        id: 'one-core-construct',
-        label: 'One Core Construct',
-        icon: 'workflow',
-        tab: 'one-core-construct',
-        subItems: [
-          { id: 'sub-occ-player', label: 'Плеер «СОЗДАЙ ФАЙЛ»', icon: 'workflow', tab: 'one-core-construct', occSubPage: 'player' },
-          { id: 'sub-occ-constructor', label: 'Конструктор прав и UI', icon: 'shield', tab: 'one-core-construct', occSubPage: 'constructor' },
-          { id: 'sub-occ-explorer', label: 'Документы и код', icon: 'files', tab: 'one-core-construct', occSubPage: 'explorer' },
-          { id: 'sub-occ-diagnostics', label: 'Диагностика и история', icon: 'history', tab: 'one-core-construct', occSubPage: 'diagnostics' },
-          { id: 'sub-occ-modules', label: 'Модульная карта ядра', icon: 'cpu', tab: 'one-core-construct', occSubPage: 'modules' },
-        ],
-      },
-      {
         id: 'agent-tool-access',
         label: 'Доступ инструментов',
         icon: 'shield',
@@ -326,54 +315,6 @@ export const NAV_GROUPS: NavigationGroup[] = [
     ],
   },
   {
-    id: 'knowledge',
-    label: 'Система OCAI',
-    icon: 'brain',
-    description: 'Интеллектуальная библиотека, регламенты, навыки и справочники платформы.',
-    items: [
-      {
-        id: 'intelligence-library',
-        label: 'Intelligence Library',
-        icon: 'workflow',
-        tab: 'instructions',
-        section: 'intelligence-library',
-        subItems: [
-          { id: 'sub-intel-fund', label: 'Фундамент', icon: 'brain', tab: 'instructions', section: 'intelligence-library', intelligenceSection: 'fundament' },
-          { id: 'sub-intel-playbook', label: 'Playbook Engine', icon: 'workflow', tab: 'instructions', section: 'intelligence-library', intelligenceSection: 'playbook' },
-          { id: 'sub-intel-exec', label: 'Исполнение', icon: 'terminal', tab: 'instructions', section: 'intelligence-library', intelligenceSection: 'execution' },
-          { id: 'sub-intel-deleg', label: 'Делегирование', icon: 'users', tab: 'instructions', section: 'intelligence-library', intelligenceSection: 'delegation' },
-          { id: 'sub-intel-ctx', label: 'Контекст', icon: 'folder', tab: 'instructions', section: 'intelligence-library', intelligenceSection: 'context' },
-          { id: 'sub-intel-rt', label: 'Runtime', icon: 'cpu', tab: 'instructions', section: 'intelligence-library', intelligenceSection: 'runtime' },
-          { id: 'sub-intel-impl', label: 'Реализация', icon: 'tool', tab: 'instructions', section: 'intelligence-library', intelligenceSection: 'implementation' },
-          { id: 'sub-intel-src', label: 'Источники', icon: 'book', tab: 'instructions', section: 'intelligence-library', intelligenceSection: 'sources' },
-        ],
-      },
-      {
-        id: 'instructions',
-        label: 'Regulations',
-        icon: 'book',
-        tab: 'instructions',
-        section: 'knowledge',
-        subItems: [
-          { id: 'sub-inst-cat', label: 'Каталог', icon: 'book', tab: 'instructions', section: 'knowledge', instructionsSection: 'catalog' },
-          { id: 'sub-inst-schemas', label: 'JSON-схемы', icon: 'clipboard', tab: 'instructions', section: 'knowledge', instructionsSection: 'schemas' },
-        ],
-      },
-      {
-        id: 'skills',
-        label: 'Skills',
-        icon: 'brain',
-        tab: 'skills',
-      },
-      {
-        id: 'directories',
-        label: 'References',
-        icon: 'clipboard',
-        tab: 'directories',
-      },
-    ],
-  },
-  {
     id: 'modules-group',
     label: 'Модули',
     icon: 'puzzle',
@@ -413,6 +354,47 @@ export const NAV_GROUPS: NavigationGroup[] = [
       { id: 'debug-flow', label: 'Отладчик запросов', icon: 'bug', tab: 'debug-flow' },
     ],
   },
+  {
+    id: 'knowledge',
+    label: 'Система',
+    icon: 'brain',
+    description: 'Вся документация, конструктор ядра One Core Construct, диагностика и системные тесты.',
+    items: [
+      {
+        id: 'intelligence-library',
+        label: 'Вся документация',
+        icon: 'book',
+        tab: 'instructions',
+        section: 'intelligence-library',
+      },
+      {
+        id: 'one-core-construct',
+        label: 'One Core Construct',
+        icon: 'workflow',
+        tab: 'one-core-construct',
+        subItems: [
+          { id: 'sub-occ-constructor', label: 'Конструктор ядра', icon: 'shield', tab: 'one-core-construct', occSubPage: 'constructor' },
+          { id: 'sub-occ-general-agent', label: 'General Agent', icon: 'robot', tab: 'one-core-construct', occSubPage: 'general-agent' },
+          { id: 'sub-occ-subagents', label: 'SUB Agents', icon: 'workflow', tab: 'one-core-construct', occSubPage: 'sub-agents' },
+          { id: 'sub-occ-tool-access', label: 'Доступ инструментов', icon: 'lock', tab: 'one-core-construct', occSubPage: 'tool-access' },
+          { id: 'sub-occ-starter-context', label: 'Стартовый контекст', icon: 'layers', tab: 'one-core-construct', occSubPage: 'starter-context' },
+        ],
+      },
+      {
+        id: 'diagnostics-tests',
+        label: 'Диагностика и тесты',
+        icon: 'shield',
+        tab: 'diagnostics-tests',
+        subItems: [
+          { id: 'sub-diag-flows', label: 'Плеер и потоки', icon: 'workflow', tab: 'diagnostics-tests', diagnosticsSection: 'flows' },
+          { id: 'sub-diag-playbook', label: 'Playbook и схемы', icon: 'brain', tab: 'diagnostics-tests', diagnosticsSection: 'playbook' },
+          { id: 'sub-diag-modules', label: 'Модульная карта', icon: 'cpu', tab: 'diagnostics-tests', diagnosticsSection: 'modules' },
+          { id: 'sub-diag-diagnostics', label: 'Диагностика и откат', icon: 'history', tab: 'diagnostics-tests', diagnosticsSection: 'diagnostics' },
+          { id: 'sub-diag-tests', label: 'Системные тесты', icon: 'shield', tab: 'diagnostics-tests', diagnosticsSection: 'tests' },
+        ],
+      },
+    ],
+  },
 ];
 
 export const BUILTIN_MODULE_NAV_BINDINGS: ReadonlyArray<{ moduleId: string; navId: string }> = [
@@ -425,13 +407,11 @@ export const BUILTIN_MODULE_NAV_BINDINGS: ReadonlyArray<{ moduleId: string; navI
   { moduleId: 'context', navId: 'files' },
   { moduleId: 'context', navId: 'project-history' },
   { moduleId: 'context', navId: 'memory' },
-  { moduleId: 'knowledge', navId: 'skills' },
-  { moduleId: 'knowledge', navId: 'instructions' },
   { moduleId: 'knowledge', navId: 'intelligence-library' },
-  { moduleId: 'knowledge', navId: 'directories' },
+  { moduleId: 'knowledge', navId: 'one-core-construct' },
+  { moduleId: 'knowledge', navId: 'diagnostics-tests' },
   { moduleId: 'agents', navId: 'agent-roles' },
   { moduleId: 'agents', navId: 'subagents-delegation' },
-  { moduleId: 'agents', navId: 'one-core-construct' },
   { moduleId: 'tool-access', navId: 'agent-tool-access' },
   { moduleId: 'logs', navId: 'operations-log' },
   { moduleId: 'logs', navId: 'tasks-history' },

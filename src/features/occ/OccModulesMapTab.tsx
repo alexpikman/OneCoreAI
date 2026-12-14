@@ -1,5 +1,10 @@
-import React from 'react';
+import React, { useMemo, useState } from 'react';
 import { Blocks, ExternalLink, Layers, ShieldAlert } from 'lucide-react';
+import {
+  UniversalListCard,
+  UniversalListStateView,
+  UniversalListToolbar,
+} from '../../components/shared/UniversalList';
 import { cn } from '../../utils/cn';
 import { OCC_CORE_MODULE_GROUPS, OCC_PLUGIN_POINTS } from './occRegistry';
 
@@ -7,119 +12,197 @@ interface OccModulesMapTabProps {
   onOpenFileInExplorer: (filePath: string) => void;
 }
 
+type ModuleMapEntry =
+  | {
+      kind: 'plugin';
+      id: string;
+      groupId: 'plugins';
+      groupTitle: string;
+      title: string;
+      subtitle: string;
+      path: string;
+      statusOrCriticality: 'active' | 'extensible';
+    }
+  | {
+      kind: 'core';
+      id: string;
+      groupId: string;
+      groupTitle: string;
+      title: string;
+      subtitle: string;
+      path: string;
+      statusOrCriticality: 'critical' | 'high' | 'medium';
+    };
+
 export const OccModulesMapTab: React.FC<OccModulesMapTabProps> = ({
   onOpenFileInExplorer,
 }) => {
-  return (
-    <div className="space-y-5">
-      {/* Extensible OCC Registries */}
-      <section className="rounded-xl border border-zinc-200 bg-white p-5 dark:border-zinc-800 dark:bg-zinc-950">
-        <div className="flex items-center gap-2 border-b border-zinc-200 pb-3 dark:border-zinc-800">
-          <Blocks className="h-4 w-4 text-blue-500" />
-          <h2 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
-            Точки расширения One Core Construct (OCC)
-          </h2>
-        </div>
-        <p className="mt-2 text-xs text-zinc-500 dark:text-zinc-400">
-          Модульные реестры позволяют подключать новые сценарии, контракты ролей, диагностические проверки и токены оформления без переписывания ядра.
-        </p>
+  const [searchQuery, setSearchQuery] = useState('');
+  const [groupFilter, setGroupFilter] = useState<string>('all');
+  const [levelFilter, setLevelFilter] = useState<string>('all');
 
-        <div className="mt-4 grid gap-3 md:grid-cols-2 lg:grid-cols-3">
-          {OCC_PLUGIN_POINTS.map((point) => (
-            <div
-              key={point.id}
-              className="flex flex-col justify-between rounded-xl border border-zinc-200 bg-zinc-50/70 p-3.5 dark:border-zinc-800 dark:bg-zinc-900/50"
-            >
-              <div>
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">
-                    {point.title}
+  const allEntries = useMemo<ModuleMapEntry[]>(() => {
+    const plugins: ModuleMapEntry[] = OCC_PLUGIN_POINTS.map((point) => ({
+      kind: 'plugin',
+      id: `plugin:${point.id}`,
+      groupId: 'plugins',
+      groupTitle: 'Точки расширения OCC',
+      title: point.title,
+      subtitle: point.description,
+      path: point.extensionFile,
+      statusOrCriticality: point.status,
+    }));
+
+    const core: ModuleMapEntry[] = OCC_CORE_MODULE_GROUPS.flatMap((group) =>
+      group.modules.map((mod) => ({
+        kind: 'core' as const,
+        id: `core:${group.id}:${mod.path}`,
+        groupId: group.id,
+        groupTitle: group.title,
+        title: mod.name,
+        subtitle: `${group.subtitle} — ${mod.role}`,
+        path: mod.path,
+        statusOrCriticality: mod.criticality,
+      })),
+    );
+
+    return [...plugins, ...core];
+  }, []);
+
+  const filteredEntries = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return allEntries.filter((entry) => {
+      if (groupFilter !== 'all' && entry.groupId !== groupFilter) return false;
+      if (levelFilter !== 'all' && entry.statusOrCriticality !== levelFilter) return false;
+      if (!q) return true;
+      return `${entry.title} ${entry.subtitle} ${entry.path} ${entry.groupTitle}`
+        .toLowerCase()
+        .includes(q);
+    });
+  }, [allEntries, groupFilter, levelFilter, searchQuery]);
+
+  return (
+    <section className="rounded-xl border border-zinc-200 bg-white p-5 space-y-4 dark:border-zinc-800 dark:bg-zinc-950">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-200 pb-3 dark:border-zinc-800">
+        <div>
+          <div className="flex items-center gap-2">
+            <Blocks className="h-4 w-4 text-blue-500" />
+            <h2 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+              Модульная карта и точки расширения ядра OneCore AI
+            </h2>
+          </div>
+          <p className="mt-1 text-xs text-zinc-500 dark:text-zinc-400">
+            Единый реестр модулей оркестратора, runtime-контрактов, политики и точек расширения. Нажмите на запись, чтобы открыть файл в разделе «Вся документация».
+          </p>
+        </div>
+        <span className="font-mono text-xs text-zinc-500 tabular-nums">
+          {filteredEntries.length} / {allEntries.length}
+        </span>
+      </div>
+
+      <UniversalListToolbar
+        searchValue={searchQuery}
+        onSearchChange={setSearchQuery}
+        searchPlaceholder="Поиск по модулю, пути файла, группе или назначению…"
+        searchAriaLabel="Поиск по модульной карте"
+        filters={[
+          {
+            id: 'occ-modules-group-filter',
+            ariaLabel: 'Группа модулей',
+            value: groupFilter,
+            onChange: setGroupFilter,
+            options: [
+              { value: 'all', label: `Все группы (${allEntries.length})` },
+              { value: 'plugins', label: `Точки расширения (${OCC_PLUGIN_POINTS.length})` },
+              ...OCC_CORE_MODULE_GROUPS.map((g) => ({
+                value: g.id,
+                label: `${g.title} (${g.modules.length})`,
+              })),
+            ],
+          },
+          {
+            id: 'occ-modules-level-filter',
+            ariaLabel: 'Критичность или статус',
+            value: levelFilter,
+            onChange: setLevelFilter,
+            options: [
+              { value: 'all', label: 'Любой уровень' },
+              { value: 'critical', label: 'critical' },
+              { value: 'high', label: 'high' },
+              { value: 'medium', label: 'medium' },
+              { value: 'active', label: 'active (plugin)' },
+              { value: 'extensible', label: 'extensible (plugin)' },
+            ],
+          },
+        ]}
+      />
+
+      <UniversalListStateView
+        totalCount={allEntries.length}
+        filteredCount={filteredEntries.length}
+        hasSearch={Boolean(searchQuery.trim())}
+        hasActiveFilters={groupFilter !== 'all' || levelFilter !== 'all'}
+        emptyIcon={<Layers className="h-8 w-8 text-zinc-400" />}
+        emptyTitle="Модули не найдены"
+        onResetSearch={() => setSearchQuery('')}
+        onResetFilters={() => {
+          setGroupFilter('all');
+          setLevelFilter('all');
+        }}
+      >
+        <div className="space-y-2">
+          {filteredEntries.map((entry) => (
+            <UniversalListCard
+              key={entry.id}
+              icon={
+                entry.kind === 'plugin' ? (
+                  <Blocks className="h-4 w-4 text-blue-500" />
+                ) : (
+                  <Layers className="h-4 w-4 text-violet-500" />
+                )
+              }
+              title={entry.title}
+              badges={
+                <>
+                  <span className="rounded bg-zinc-100 px-1.5 py-0.5 text-[10px] font-medium text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300">
+                    {entry.groupTitle}
                   </span>
                   <span
                     className={cn(
-                      'rounded px-1.5 py-0.5 font-mono text-[10px] font-medium',
-                      point.status === 'active'
-                        ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
-                        : 'bg-blue-500/15 text-blue-700 dark:text-blue-300',
+                      'inline-flex items-center gap-1 rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold',
+                      entry.statusOrCriticality === 'critical'
+                        ? 'bg-rose-500/15 text-rose-700 dark:text-rose-300'
+                        : entry.statusOrCriticality === 'high'
+                          ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                          : entry.statusOrCriticality === 'active'
+                            ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                            : entry.statusOrCriticality === 'extensible'
+                              ? 'bg-blue-500/15 text-blue-700 dark:text-blue-300'
+                              : 'bg-zinc-500/15 text-zinc-600 dark:text-zinc-300',
                     )}
                   >
-                    {point.status === 'active' ? 'активно' : 'расширяемо'}
+                    {entry.statusOrCriticality === 'critical' && <ShieldAlert className="h-3 w-3" />}
+                    {entry.statusOrCriticality === 'active'
+                      ? 'активно'
+                      : entry.statusOrCriticality === 'extensible'
+                        ? 'расширяемо'
+                        : entry.statusOrCriticality}
                   </span>
-                </div>
-                <p className="mt-1.5 text-[11.5px] leading-5 text-zinc-600 dark:text-zinc-400">
-                  {point.description}
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => onOpenFileInExplorer(point.extensionFile)}
-                className="mt-3 inline-flex items-center gap-1.5 self-start rounded-md border border-zinc-200 bg-white px-2.5 py-1 font-mono text-[11px] text-blue-600 transition hover:border-blue-400 dark:border-zinc-700 dark:bg-zinc-950 dark:text-blue-400"
-              >
-                <ExternalLink className="h-3 w-3" />
-                {point.extensionFile}
-              </button>
-            </div>
+                </>
+              }
+              subtitle={entry.subtitle}
+              meta={<code className="font-mono text-[10.5px] text-blue-600 dark:text-blue-400">{entry.path}</code>}
+              onOpen={() => onOpenFileInExplorer(entry.path)}
+              openAriaLabel={`Открыть файл ${entry.path}`}
+              actions={
+                <span className="inline-flex h-7 w-7 items-center justify-center text-zinc-400">
+                  <ExternalLink className="h-3.5 w-3.5" />
+                </span>
+              }
+            />
           ))}
         </div>
-      </section>
-
-      {/* Core Module Categorized Directory */}
-      <div className="grid gap-4 lg:grid-cols-2">
-        {OCC_CORE_MODULE_GROUPS.map((group) => (
-          <section
-            key={group.id}
-            className="rounded-xl border border-zinc-200 bg-white p-4 dark:border-zinc-800 dark:bg-zinc-950"
-          >
-            <div className="flex items-start justify-between gap-2 border-b border-zinc-200 pb-3 dark:border-zinc-800">
-              <div>
-                <div className="flex items-center gap-2">
-                  <Layers className="h-4 w-4 text-violet-500" />
-                  <h3 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">{group.title}</h3>
-                </div>
-                <p className="mt-0.5 text-xs text-zinc-500 dark:text-zinc-400">{group.subtitle}</p>
-              </div>
-              <span className="font-mono text-[11px] text-zinc-500">{group.modules.length}</span>
-            </div>
-
-            <div className="mt-3 space-y-2">
-              {group.modules.map((mod) => (
-                <button
-                  key={mod.path}
-                  type="button"
-                  onClick={() => onOpenFileInExplorer(mod.path)}
-                  className="flex w-full items-center justify-between gap-3 rounded-lg border border-zinc-200/80 bg-zinc-50/60 px-3 py-2.5 text-left transition hover:border-blue-400 hover:bg-blue-50/40 dark:border-zinc-800 dark:bg-zinc-900/40 dark:hover:border-blue-500/60 dark:hover:bg-blue-950/20"
-                >
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-2">
-                      <span className="font-mono text-xs font-semibold text-zinc-900 dark:text-zinc-100">
-                        {mod.name}
-                      </span>
-                      <span className="truncate font-mono text-[10.5px] text-zinc-400">{mod.path}</span>
-                    </div>
-                    <div className="mt-0.5 text-[11.5px] text-zinc-600 dark:text-zinc-400">{mod.role}</div>
-                  </div>
-                  <div className="flex shrink-0 items-center gap-2">
-                    <span
-                      className={cn(
-                        'inline-flex items-center gap-1 rounded px-2 py-0.5 font-mono text-[10px] font-semibold',
-                        mod.criticality === 'critical'
-                          ? 'bg-rose-500/15 text-rose-700 dark:text-rose-300'
-                          : mod.criticality === 'high'
-                            ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
-                            : 'bg-zinc-500/15 text-zinc-600 dark:text-zinc-300',
-                      )}
-                    >
-                      {mod.criticality === 'critical' && <ShieldAlert className="h-3 w-3" />}
-                      {mod.criticality}
-                    </span>
-                    <ExternalLink className="h-3.5 w-3.5 text-zinc-400" />
-                  </div>
-                </button>
-              ))}
-            </div>
-          </section>
-        ))}
-      </div>
-    </div>
+      </UniversalListStateView>
+    </section>
   );
 };

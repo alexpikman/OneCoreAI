@@ -448,23 +448,29 @@ export function validateNavigationLayout(value: unknown): NavigationLayoutValida
   return { valid: diagnostics.length === 0, diagnostics };
 }
 
-const LEGACY_REMOVED_ITEMS = new Set(['permissions', 'error-log', 'agent-history']);
+const LEGACY_REMOVED_ITEMS = new Set([
+  'permissions',
+  'error-log',
+  'agent-history',
+  'instructions',
+  'directories',
+  'skills',
+]);
 const LEGACY_GROUP_IDS = new Set(['tools', 'gguf-center']);
 const LEGACY_ITEM_DEFAULT_LABELS: Record<string, readonly { from: string; to: string }[]> = {
   voice: [{ from: 'Голос и модели', to: 'Голос' }],
   'llama-gguf': [{ from: 'Модели', to: 'Модели GGUF' }],
   'llama-models': [{ from: 'LLAMASERVER', to: 'Установленные модели' }],
-  skills: [{ from: 'Библиотека навыков', to: 'Skills' }],
-  instructions: [{ from: 'Регламенты и схемы', to: 'Regulations' }],
-  directories: [{ from: 'Справочники', to: 'References' }],
+  'intelligence-library': [{ from: 'Intelligence Library', to: 'Вся документация' }],
 };
 const LEGACY_GROUP_DEFAULT_LABELS: Record<string, readonly { from: string; to: string }[]> = {
   tools: [{ from: 'Инструменты', to: 'Интеграции' }],
   'gguf-center': [{ from: 'Центр GGUF', to: 'Модели' }],
   'ai-agents': [{ from: 'Агенты OneCore', to: 'Агенты' }],
   knowledge: [
-    { from: 'Библиотека знаний', to: 'Система OCAI' },
-    { from: 'Знания', to: 'Система OCAI' },
+    { from: 'Библиотека знаний', to: 'Система' },
+    { from: 'Знания', to: 'Система' },
+    { from: 'Система OCAI', to: 'Система' },
   ],
 };
 
@@ -580,6 +586,9 @@ export function migrateNavigationLayout(value: unknown): unknown {
         extractedMemoryItem = normalizedItem;
         continue;
       }
+      if (rawGroup.id === 'ai-agents' && rawItem.id === 'one-core-construct') {
+        continue;
+      }
       keptItems.push(normalizedItem);
     }
 
@@ -685,8 +694,8 @@ export function migrateNavigationLayout(value: unknown): unknown {
   }
 
   const legacyDefaultOrder = [
-    'chat-group', 'context', 'tools', 'providers-group', 'gguf-center',
-    'ai-agents', 'settings', 'integrations', 'knowledge', 'logs', 'modules-group',
+    'chat-group', 'context', 'tools', 'providers-group', 'gguf-center', 'models-group',
+    'ai-agents', 'settings', 'integrations', 'knowledge', 'modules-group', 'logs',
   ];
   const legacyGroupOrder = inputGroups.map((group) => group.id);
   const preservesStandardOrder = legacyGroupOrder.every((id) => legacyDefaultOrder.includes(id)) &&
@@ -857,6 +866,7 @@ export function getNavigationSubItemSectionKey(sub: {
   generalAgentTab?: string;
   subAgentsTab?: string;
   occSubPage?: string;
+  diagnosticsSection?: string;
   systemSection?: string;
   gatewayPlatform?: string;
   intelligenceSection?: string;
@@ -870,6 +880,7 @@ export function getNavigationSubItemSectionKey(sub: {
   if (sub.generalAgentTab) return sub.generalAgentTab;
   if (sub.subAgentsTab) return sub.subAgentsTab;
   if (sub.occSubPage) return sub.occSubPage;
+  if (sub.diagnosticsSection) return sub.diagnosticsSection;
   if (sub.systemSection) return sub.systemSection;
   if (sub.sshGithubSection) return sub.sshGithubSection;
   if (sub.gatewayPlatform) return sub.gatewayPlatform;

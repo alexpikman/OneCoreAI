@@ -11,6 +11,11 @@ import {
   RotateCcw,
   ShieldCheck,
 } from 'lucide-react';
+import {
+  UniversalListCard,
+  UniversalListStateView,
+  UniversalListToolbar,
+} from '../../components/shared/UniversalList';
 import { useOneCoreStore } from '../../store/useOneCoreStore';
 import type { PermissionPolicy } from '../../types/onecore';
 import { cn } from '../../utils/cn';
@@ -92,11 +97,25 @@ export const OccScenarioPlayerTab: React.FC<OccScenarioPlayerTabProps> = ({
   const { permissions, setActiveTab } = useOneCoreStore();
   const [scenarioId, setScenarioId] = useState<string>(OCC_SCENARIOS[0].id);
   const [stepIndex, setStepIndex] = useState<number>(0);
+  const [scenarioSearch, setScenarioSearch] = useState('');
+  const [scenarioFilter, setScenarioFilter] = useState<'all' | 'permissions' | 'system'>('all');
 
   const permissionsById = useMemo(
     () => new Map(permissions.map((rule) => [rule.id, rule])),
     [permissions],
   );
+
+  const filteredScenarios = useMemo(() => {
+    const q = scenarioSearch.trim().toLowerCase();
+    return OCC_SCENARIOS.filter((item) => {
+      if (scenarioFilter === 'permissions' && !item.permissionRuleId) return false;
+      if (scenarioFilter === 'system' && Boolean(item.permissionRuleId)) return false;
+      if (!q) return true;
+      return `${item.shortLabel} ${item.title} ${item.description} ${item.badge} ${item.permissionRuleId ?? ''} ${(item.toolIds ?? []).join(' ')}`
+        .toLowerCase()
+        .includes(q);
+    });
+  }, [scenarioSearch, scenarioFilter]);
 
   const scenario = useMemo(
     () => OCC_SCENARIOS.find((item) => item.id === scenarioId) ?? OCC_SCENARIOS[0],
@@ -116,15 +135,15 @@ export const OccScenarioPlayerTab: React.FC<OccScenarioPlayerTabProps> = ({
 
   return (
     <div className="space-y-5">
-      {/* Scenario switcher */}
-      <section className="rounded-xl border border-zinc-200 bg-white p-4 dark:border-zinc-800 dark:bg-zinc-950">
+      {/* Scenario Filterable List */}
+      <section className="rounded-xl border border-zinc-200 bg-white p-4 space-y-3 dark:border-zinc-800 dark:bg-zinc-950">
         <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-zinc-200 dark:border-zinc-800">
           <div>
             <h2 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
               Интерактивный плеер потоков ядра ONE CORE AI
             </h2>
             <p className="mt-0.5 text-xs text-zinc-500 dark:text-zinc-400">
-              Выберите сценарий выполнения (включая все правила Библиотеки разрешений, Git, Web и MCP) и пройдите путь от запроса до диска.
+              Выберите сценарий выполнения (включая правила Библиотеки разрешений, Git, Web и MCP) и пройдите путь от запроса до диска.
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
@@ -144,51 +163,79 @@ export const OccScenarioPlayerTab: React.FC<OccScenarioPlayerTabProps> = ({
           </div>
         </div>
 
-        <div className="mt-3 grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
-          {OCC_SCENARIOS.map((item) => {
-            const active = item.id === scenario.id;
-            const liveRule = item.permissionRuleId
-              ? permissionsById.get(item.permissionRuleId)
-              : undefined;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => handleSelectScenario(item.id)}
-                className={cn(
-                  'rounded-lg border p-3 text-left transition flex flex-col justify-between gap-1.5',
-                  active
-                    ? 'border-blue-500 bg-blue-50/70 dark:border-blue-500 dark:bg-blue-950/30'
-                    : 'border-zinc-200 bg-zinc-50/50 hover:border-zinc-300 dark:border-zinc-800 dark:bg-zinc-900/40 dark:hover:border-zinc-700',
-                )}
-              >
-                <div className="flex items-start justify-between gap-2">
-                  <span className="text-xs font-semibold leading-snug text-zinc-900 dark:text-zinc-100">
-                    {item.shortLabel}
-                  </span>
-                  <span className="shrink-0 font-mono text-[10px] text-zinc-500">
-                    {item.steps.length} шагов
-                  </span>
-                </div>
-                <p className="line-clamp-2 text-[11px] leading-4 text-zinc-500 dark:text-zinc-400">
-                  {item.description}
-                </p>
-                {liveRule && (
-                  <div className="pt-0.5">
-                    <span
-                      className={cn(
-                        'inline-flex items-center rounded border px-1.5 py-0.5 font-mono text-[10px] font-medium',
-                        POLICY_META[liveRule.policy].badgeClass,
+        <UniversalListToolbar
+          searchValue={scenarioSearch}
+          onSearchChange={setScenarioSearch}
+          searchPlaceholder="Поиск по сценариям, инструментам и правилам разрешений…"
+          searchAriaLabel="Поиск сценариев потока ядра"
+          filters={[
+            {
+              id: 'occ-scenario-kind-filter',
+              ariaLabel: 'Категория сценария',
+              value: scenarioFilter,
+              onChange: (val) => setScenarioFilter(val as typeof scenarioFilter),
+              options: [
+                { value: 'all', label: `Все сценарии (${OCC_SCENARIOS.length})` },
+                {
+                  value: 'permissions',
+                  label: `С правилами прав (${OCC_SCENARIOS.filter((s) => s.permissionRuleId).length})`,
+                },
+                {
+                  value: 'system',
+                  label: `Системные потоки (${OCC_SCENARIOS.filter((s) => !s.permissionRuleId).length})`,
+                },
+              ],
+            },
+          ]}
+        />
+
+        <UniversalListStateView
+          totalCount={OCC_SCENARIOS.length}
+          filteredCount={filteredScenarios.length}
+          hasSearch={Boolean(scenarioSearch.trim())}
+          hasActiveFilters={scenarioFilter !== 'all'}
+          emptyIcon={<Play className="h-7 w-7 text-zinc-400" />}
+          emptyTitle="Сценарии не настроены"
+          onResetSearch={() => setScenarioSearch('')}
+          onResetFilters={() => setScenarioFilter('all')}
+        >
+          <div className="space-y-2 max-h-64 overflow-y-auto pr-1">
+            {filteredScenarios.map((item) => {
+              const active = item.id === scenario.id;
+              const liveRule = item.permissionRuleId
+                ? permissionsById.get(item.permissionRuleId)
+                : undefined;
+              return (
+                <UniversalListCard
+                  key={item.id}
+                  icon={<Play className="h-3.5 w-3.5 text-blue-500" />}
+                  selected={active}
+                  title={item.shortLabel}
+                  badges={
+                    <>
+                      <span className="rounded bg-zinc-100 px-1.5 py-0.5 font-mono text-[10px] text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300">
+                        {item.steps.length} шагов
+                      </span>
+                      {liveRule && (
+                        <span
+                          className={cn(
+                            'inline-flex items-center rounded border px-1.5 py-0.5 font-mono text-[10px] font-medium',
+                            POLICY_META[liveRule.policy].badgeClass,
+                          )}
+                        >
+                          {liveRule.id} · {POLICY_META[liveRule.policy].label}
+                        </span>
                       )}
-                    >
-                      {liveRule.id} · {POLICY_META[liveRule.policy].label}
-                    </span>
-                  </div>
-                )}
-              </button>
-            );
-          })}
-        </div>
+                    </>
+                  }
+                  subtitle={item.description}
+                  onOpen={() => handleSelectScenario(item.id)}
+                  openAriaLabel={`Выбрать сценарий ${item.shortLabel}`}
+                />
+              );
+            })}
+          </div>
+        </UniversalListStateView>
       </section>
 
       {/* Interactive SVG Flow Map */}

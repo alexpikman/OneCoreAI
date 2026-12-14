@@ -61,6 +61,7 @@ import type {
   Checkpoint,
   CriticalActionConfirmationRequest,
   CustomSubagentBlueprint,
+  DiagnosticsSectionId,
   DirectoriesSectionId,
   ErrorRegistryEntry,
   ErrorRegistrySectionId,
@@ -242,6 +243,7 @@ interface OneCoreStore {
   systemSection: SystemSectionId;
   modulesSection: ModulesSectionId;
   occSubPage: OccSubPageId;
+  diagnosticsSection: DiagnosticsSectionId;
   occState: OccWorkspaceState | null;
   occPresentation: OccPresentationConfig;
   errorRegistrySection: ErrorRegistrySectionId;
@@ -451,6 +453,7 @@ interface OneCoreStore {
   setSystemSection: (section: SystemSectionId) => void;
   setModulesSection: (section: ModulesSectionId) => void;
   setOccSubPage: (subPage: OccSubPageId) => void;
+  setDiagnosticsSection: (section: DiagnosticsSectionId) => void;
   setOccState: (occState: OccWorkspaceState | null) => void;
   refreshOccState: () => Promise<void>;
   setErrorRegistrySection: (section: ErrorRegistrySectionId) => void;
@@ -1016,7 +1019,8 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
   toolsHooksSection: 'all',
   systemSection: 'installation',
   modulesSection: 'builtin',
-  occSubPage: 'player',
+  occSubPage: 'constructor',
+  diagnosticsSection: 'flows',
   occState: null,
   occPresentation: DEFAULT_OCC_PRESENTATION,
   errorRegistrySection: 'errors',
@@ -1837,6 +1841,7 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
   setSystemSection: (section) => set({ systemSection: section }),
   setModulesSection: (section) => set({ modulesSection: section }),
   setOccSubPage: (subPage) => set({ occSubPage: subPage }),
+  setDiagnosticsSection: (section) => set({ diagnosticsSection: section }),
   setOccState: (occState) =>
     set((s) => ({
       occState,
@@ -4465,7 +4470,7 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
       activeTab: 'workstation',
       activeNavSubItemId: null,
       centerPaneMode: 'chat',
-      agentMode: 'chat',
+      agentMode: 'act',
       ...(matchedProject
         ? {
             activeProjectId: matchedProject.id,
@@ -6732,6 +6737,31 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
   launchSubagent: async ({ title, prompt, roleId, providerId }) => {
     const state = get();
     if (!state.subagentConfig.enabled) return;
+    if (state.agentMode === 'chat') {
+      const normalized = prompt.trim();
+      const blockedTitle = title?.trim() || normalized.slice(0, 44) || 'Субагент';
+      set((s) => ({
+        sessions: s.sessions.map((sess) =>
+          sess.id === s.activeSessionId
+            ? {
+                ...sess,
+                messages: [
+                  ...sess.messages,
+                  {
+                    id: `msg-sub-chat-${Date.now()}`,
+                    role: 'assistant',
+                    mode: 'chat',
+                    roleName: 'Политика режима CHAT',
+                    timestamp: nowTime(),
+                    content: `Запуск субагента **${blockedTitle}** отключён политикой режима **CHAT**. Переключите режим на **PLAN** (анализ) или **ACT** (выполнение).`,
+                  },
+                ],
+              }
+            : sess,
+        ),
+      }));
+      return;
+    }
     const role =
       state.roles.find((r) => r.id === (roleId ?? state.subagentConfig.defaultRoleId)) ??
       state.roles[0];

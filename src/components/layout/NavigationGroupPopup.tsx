@@ -36,6 +36,7 @@ interface NavigationGroupPopupProps {
   systemSection: string;
   modulesSection?: string;
   occSubPage?: string;
+  diagnosticsSection?: string;
   errorRegistrySection?: string;
 }
 
@@ -64,7 +65,8 @@ export const NavigationGroupPopup: React.FC<NavigationGroupPopupProps> = ({
   gatewayPlatform,
   systemSection,
   modulesSection = 'builtin',
-  occSubPage = 'player',
+  occSubPage = 'constructor',
+  diagnosticsSection = 'flows',
   errorRegistrySection = 'errors',
 }) => {
   const panelRef = useRef<HTMLDivElement>(null);
@@ -121,6 +123,8 @@ export const NavigationGroupPopup: React.FC<NavigationGroupPopupProps> = ({
 
   if (!group || (items.length === 0 && group.kind !== 'custom')) return null;
 
+  const suppressSubTree = group.id === 'knowledge';
+
   const renderItemBlock = ({ item, active, showIcon, showLabel }: VisibleNavPopupItem) => {
     const hasSubItems = item.subItems && item.subItems.length > 0;
     return (
@@ -129,7 +133,7 @@ export const NavigationGroupPopup: React.FC<NavigationGroupPopupProps> = ({
           type="button"
           onClick={() => {
             onSelectItem(item);
-            if (!hasSubItems) onClose();
+            if (!hasSubItems || suppressSubTree) onClose();
           }}
           aria-current={active ? 'page' : undefined}
           className={cn(
@@ -154,14 +158,16 @@ export const NavigationGroupPopup: React.FC<NavigationGroupPopupProps> = ({
           {showLabel && <span className="min-w-0 flex-1 truncate">{item.label}</span>}
         </button>
 
-        {hasSubItems && (
+        {hasSubItems && !suppressSubTree && (
           <div className="ml-5 pl-3 border-l border-zinc-200 dark:border-zinc-800 space-y-1 my-1">
             {item.subItems!.map((sub) => {
               const subActive =
                 sub.errorRegistrySection
                   ? active && errorRegistrySection === sub.errorRegistrySection
-                  : sub.occSubPage
-                    ? active && occSubPage === sub.occSubPage
+                  : sub.diagnosticsSection
+                    ? active && diagnosticsSection === sub.diagnosticsSection
+                    : sub.occSubPage
+                      ? active && occSubPage === sub.occSubPage
                   : sub.generalAgentTab
                     ? active && generalAgentTab === sub.generalAgentTab
                     : sub.subAgentsTab

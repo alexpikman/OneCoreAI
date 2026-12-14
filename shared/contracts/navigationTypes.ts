@@ -27,6 +27,7 @@ export type AppTab =
   | 'security'
   | 'debug-flow'
   | 'one-core-construct'
+  | 'diagnostics-tests'
   | 'agent-tool-access'
   | 'starter-context'
   | 'modules'
@@ -103,5 +104,15 @@ export type IntelligenceSectionId =
 export type DirectoriesSectionId = 'data';
 export type ProjectsSectionId = 'list' | 'allowed-tools';
 export type ToolsHooksSectionId = 'all' | 'tools' | 'hooks';
-export type OccSubPageId = 'player' | 'constructor' | 'explorer' | 'diagnostics' | 'modules';
+export type OccSubPageId =
+  | 'player'
+  | 'constructor'
+  | 'explorer'
+  | 'diagnostics'
+  | 'modules'
+  | 'general-agent'
+  | 'sub-agents'
+  | 'tool-access'
+  | 'starter-context';
+export type DiagnosticsSectionId = 'flows' | 'playbook' | 'modules' | 'diagnostics' | 'tests';
 export type GatewayPlatform = 'telegram' | 'discord' | 'slack';

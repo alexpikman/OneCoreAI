@@ -1,8 +1,7 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   AlertCircle,
   AlertTriangle,
-  CheckCircle2,
   FileCode2,
   History,
   Info,
@@ -10,6 +9,11 @@ import {
   Sparkles,
   Wrench,
 } from 'lucide-react';
+import {
+  UniversalListCard,
+  UniversalListStateView,
+  UniversalListToolbar,
+} from '../../components/shared/UniversalList';
 import type { OccChangeHistoryEntry, OccRecommendation, OccWorkspaceState } from '../../types/onecore';
 import { apiFetch } from '../../utils/apiFetch';
 import { cn } from '../../utils/cn';
@@ -52,6 +56,9 @@ const SEVERITY_META: Record<
   },
 };
 
+type KindFilter = 'all' | 'recommendations' | 'autofix' | 'history' | 'rollbackable';
+type SeverityFilter = 'all' | OccRecommendation['severity'];
+
 export const OccDiagnosticsTab: React.FC<OccDiagnosticsTabProps> = ({
   occState,
   onStateUpdated,
@@ -64,11 +71,44 @@ export const OccDiagnosticsTab: React.FC<OccDiagnosticsTabProps> = ({
   const [actionError, setActionError] = useState<string | null>(null);
   const [actionSuccess, setActionSuccess] = useState<string | null>(null);
 
+  const [searchQuery, setSearchQuery] = useState('');
+  const [kindFilter, setKindFilter] = useState<KindFilter>('all');
+  const [severityFilter, setSeverityFilter] = useState<SeverityFilter>('all');
+
   const togglePreview = (id: string) => {
     setExpandedPreviewIds((prev) =>
       prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id],
     );
   };
+
+  const filteredRecommendations = useMemo(() => {
+    if (kindFilter === 'history' || kindFilter === 'rollbackable') return [];
+    const q = searchQuery.trim().toLowerCase();
+    return occState.recommendations.filter((rec) => {
+      if (kindFilter === 'autofix' && !rec.canAutoFix) return false;
+      if (severityFilter !== 'all' && rec.severity !== severityFilter) return false;
+      if (!q) return true;
+      return `${rec.title} ${rec.category} ${rec.whatsWrong} ${rec.whyItMatters} ${rec.howToFix} ${rec.affectedFiles.join(' ')}`
+        .toLowerCase()
+        .includes(q);
+    });
+  }, [occState.recommendations, kindFilter, severityFilter, searchQuery]);
+
+  const filteredHistory = useMemo(() => {
+    if (kindFilter === 'recommendations' || kindFilter === 'autofix' || severityFilter !== 'all') return [];
+    const q = searchQuery.trim().toLowerCase();
+    return occState.history.filter((entry) => {
+      const canRollback = !entry.rolledBack && Boolean(entry.beforeSnapshot || entry.fileBackup);
+      if (kindFilter === 'rollbackable' && !canRollback) return false;
+      if (!q) return true;
+      return `${entry.title} ${entry.summary} ${entry.target} ${entry.kind} ${entry.id}`
+        .toLowerCase()
+        .includes(q);
+    });
+  }, [occState.history, kindFilter, severityFilter, searchQuery]);
+
+  const totalCount = occState.recommendations.length + occState.history.length;
+  const filteredCount = filteredRecommendations.length + filteredHistory.length;
 
   const handleConfirmApplyRecommendation = async () => {
     if (!pendingRecommendation) return;
@@ -137,7 +177,7 @@ export const OccDiagnosticsTab: React.FC<OccDiagnosticsTabProps> = ({
   };
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-4">
       {actionError && (
         <div className="rounded-xl border border-rose-300 bg-rose-50 px-4 py-3 text-xs text-rose-800 dark:border-rose-900 dark:bg-rose-950/40 dark:text-rose-200">
           {actionError}
@@ -149,197 +189,206 @@ export const OccDiagnosticsTab: React.FC<OccDiagnosticsTabProps> = ({
         </div>
       )}
 
-      {/* Diagnostics & Semi-Auto Recommendations */}
-      <section className="rounded-xl border border-zinc-200 bg-white p-5 dark:border-zinc-800 dark:bg-zinc-950">
+      <section className="rounded-xl border border-zinc-200 bg-white p-5 space-y-4 dark:border-zinc-800 dark:bg-zinc-950">
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-200 pb-3 dark:border-zinc-800">
           <div>
             <div className="flex items-center gap-2">
               <Wrench className="h-4 w-4 text-blue-500" />
               <h2 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
-                Живая диагностика расхождений и рекомендации (полуавто)
+                Живая диагностика расхождений и история отката
               </h2>
             </div>
             <p className="mt-0.5 text-xs text-zinc-500 dark:text-zinc-400">
-              Реальные проверки состояния репозитория, контрактов ролей, битых ссылок и оркестратора без выдуманных заглушек.
+              Реальные проверки состояния репозитория, контрактов ролей, битых ссылок, а также история изменений с точным откатом.
             </p>
           </div>
           <span className="font-mono text-xs text-zinc-500 tabular-nums">
-            Найдено: {occState.recommendations.length}
+            Находок: {occState.recommendations.length} · Истории: {occState.history.length}
           </span>
         </div>
 
-        {occState.recommendations.length === 0 ? (
-          <div className="mt-4 flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50/70 p-4 text-xs text-emerald-800 dark:border-emerald-900 dark:bg-emerald-950/30 dark:text-emerald-200">
-            <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-500" />
-            <span>Критических и предупреждающих расхождений не обнаружено.</span>
-          </div>
-        ) : (
-          <div className="mt-4 space-y-3">
-            {occState.recommendations.map((rec) => {
+        <UniversalListToolbar
+          searchValue={searchQuery}
+          onSearchChange={setSearchQuery}
+          searchPlaceholder="Поиск по диагностическим находкам, файлам, категориям и истории…"
+          searchAriaLabel="Поиск в диагностике и истории отката"
+          filters={[
+            {
+              id: 'occ-diag-kind-filter',
+              ariaLabel: 'Тип записи',
+              value: kindFilter,
+              onChange: (val) => setKindFilter(val as KindFilter),
+              options: [
+                { value: 'all', label: `Все записи (${totalCount})` },
+                { value: 'recommendations', label: `Диагностика (${occState.recommendations.length})` },
+                { value: 'autofix', label: `С автоисправлением (${occState.recommendations.filter((r) => r.canAutoFix).length})` },
+                { value: 'history', label: `История изменений (${occState.history.length})` },
+                {
+                  value: 'rollbackable',
+                  label: `Доступные к откату (${occState.history.filter((h) => !h.rolledBack && (h.beforeSnapshot || h.fileBackup)).length})`,
+                },
+              ],
+            },
+            {
+              id: 'occ-diag-severity-filter',
+              ariaLabel: 'Приоритет находки',
+              value: severityFilter,
+              onChange: (val) => setSeverityFilter(val as SeverityFilter),
+              options: [
+                { value: 'all', label: 'Любой приоритет' },
+                { value: 'critical', label: 'Критично' },
+                { value: 'high', label: 'Высокий' },
+                { value: 'medium', label: 'Средний' },
+                { value: 'info', label: 'Информация' },
+              ],
+            },
+          ]}
+        />
+
+        <UniversalListStateView
+          totalCount={totalCount}
+          filteredCount={filteredCount}
+          hasSearch={Boolean(searchQuery.trim())}
+          hasActiveFilters={kindFilter !== 'all' || severityFilter !== 'all'}
+          emptyIcon={<Wrench className="h-8 w-8 text-zinc-400" />}
+          emptyTitle="Расхождений и записей изменений нет"
+          emptyDescription="Критических расхождений не обнаружено, история правок пуста."
+          onResetSearch={() => setSearchQuery('')}
+          onResetFilters={() => {
+            setKindFilter('all');
+            setSeverityFilter('all');
+          }}
+        >
+          <div className="space-y-2.5">
+            {filteredRecommendations.map((rec) => {
               const sev = SEVERITY_META[rec.severity];
               const previewOpen = expandedPreviewIds.includes(rec.id);
               return (
-                <article
+                <UniversalListCard
                   key={rec.id}
-                  className={cn(
-                    'rounded-xl border bg-zinc-50/50 p-4 dark:bg-zinc-900/40',
-                    sev.border,
-                  )}
-                >
-                  <div className="flex flex-wrap items-start justify-between gap-3">
-                    <div className="flex items-start gap-2.5">
-                      <span className="mt-0.5 shrink-0">{sev.icon}</span>
+                  icon={sev.icon}
+                  className={sev.border}
+                  title={rec.title}
+                  badges={
+                    <>
+                      <span className={cn('rounded px-1.5 py-0.5 text-[10px] font-semibold', sev.badge)}>
+                        {sev.label}
+                      </span>
+                      <span className="rounded bg-zinc-100 px-1.5 py-0.5 font-mono text-[10px] uppercase text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300">
+                        {rec.category}
+                      </span>
+                    </>
+                  }
+                  subtitle={
+                    <div className="space-y-1.5 pt-0.5">
                       <div>
-                        <div className="flex flex-wrap items-center gap-2">
-                          <span className={cn('rounded px-2 py-0.5 text-[10px] font-semibold', sev.badge)}>
-                            {sev.label}
-                          </span>
-                          <span className="font-mono text-[10px] text-zinc-500 uppercase">
-                            {rec.category}
-                          </span>
-                        </div>
-                        <h3 className="mt-1 text-sm font-semibold text-zinc-900 dark:text-zinc-100">
-                          {rec.title}
-                        </h3>
+                        <span className="font-semibold text-zinc-700 dark:text-zinc-200">Что не так: </span>
+                        {rec.whatsWrong}
                       </div>
+                      <div>
+                        <span className="font-semibold text-zinc-700 dark:text-zinc-200">Почему важно: </span>
+                        {rec.whyItMatters}
+                      </div>
+                      <div>
+                        <span className="font-semibold text-zinc-700 dark:text-zinc-200">Как исправить: </span>
+                        {rec.howToFix}
+                      </div>
+                      {previewOpen && rec.autoFixPreview && (
+                        <pre className="mt-2 max-h-52 overflow-auto rounded-lg border border-zinc-200 bg-zinc-950 p-3 font-mono text-[11px] leading-5 text-zinc-200 dark:border-zinc-800">
+                          {rec.autoFixPreview}
+                        </pre>
+                      )}
                     </div>
-
-                    {rec.canAutoFix && (
-                      <div className="flex items-center gap-2">
+                  }
+                  meta={
+                    rec.affectedFiles.length > 0 ? (
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {rec.affectedFiles.map((filePath) => (
+                          <button
+                            key={filePath}
+                            type="button"
+                            onClick={() => onOpenFileInExplorer(filePath)}
+                            className="inline-flex items-center gap-1 rounded border border-zinc-200 bg-white px-2 py-0.5 font-mono text-[10.5px] text-blue-600 hover:border-blue-400 dark:border-zinc-700 dark:bg-zinc-950 dark:text-blue-400"
+                          >
+                            <FileCode2 className="h-3 w-3" />
+                            {filePath}
+                          </button>
+                        ))}
+                      </div>
+                    ) : undefined
+                  }
+                  actions={
+                    rec.canAutoFix ? (
+                      <div className="flex items-center gap-1.5">
                         {rec.autoFixPreview && (
                           <button
                             type="button"
                             onClick={() => togglePreview(rec.id)}
-                            className="h-8 rounded-lg border border-zinc-200 bg-white px-3 text-xs font-medium text-zinc-700 transition hover:bg-zinc-100 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:bg-zinc-800"
+                            className="h-7 rounded-md border border-zinc-200 bg-white px-2.5 text-[11px] font-medium text-zinc-700 transition hover:bg-zinc-100 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:bg-zinc-800 whitespace-nowrap"
                           >
-                            {previewOpen ? 'Скрыть патч' : 'Показать патч'}
+                            {previewOpen ? 'Скрыть патч' : 'Патч'}
                           </button>
                         )}
                         <button
                           type="button"
                           onClick={() => setPendingRecommendation(rec)}
-                          className="h-8 rounded-lg bg-blue-600 px-3 text-xs font-semibold text-white transition hover:bg-blue-500"
+                          className="h-7 rounded-md bg-blue-600 px-2.5 text-[11px] font-semibold text-white transition hover:bg-blue-500 whitespace-nowrap"
                         >
-                          {rec.autoFixLabel || 'Применить исправление'}
+                          {rec.autoFixLabel || 'Исправить'}
                         </button>
                       </div>
-                    )}
-                  </div>
-
-                  <div className="mt-3 grid gap-2.5 text-xs md:grid-cols-3">
-                    <div className="rounded-lg border border-zinc-200/80 bg-white p-2.5 dark:border-zinc-800 dark:bg-zinc-950">
-                      <div className="text-[10px] font-semibold uppercase text-zinc-500">Что не так</div>
-                      <p className="mt-1 leading-5 text-zinc-700 dark:text-zinc-300">{rec.whatsWrong}</p>
-                    </div>
-                    <div className="rounded-lg border border-zinc-200/80 bg-white p-2.5 dark:border-zinc-800 dark:bg-zinc-950">
-                      <div className="text-[10px] font-semibold uppercase text-zinc-500">Почему важно</div>
-                      <p className="mt-1 leading-5 text-zinc-700 dark:text-zinc-300">{rec.whyItMatters}</p>
-                    </div>
-                    <div className="rounded-lg border border-zinc-200/80 bg-white p-2.5 dark:border-zinc-800 dark:bg-zinc-950">
-                      <div className="text-[10px] font-semibold uppercase text-zinc-500">Как исправить</div>
-                      <p className="mt-1 leading-5 text-zinc-700 dark:text-zinc-300">{rec.howToFix}</p>
-                    </div>
-                  </div>
-
-                  {rec.affectedFiles.length > 0 && (
-                    <div className="mt-3 flex flex-wrap items-center gap-1.5">
-                      <span className="text-[11px] text-zinc-500">Файлы:</span>
-                      {rec.affectedFiles.map((filePath) => (
-                        <button
-                          key={filePath}
-                          type="button"
-                          onClick={() => onOpenFileInExplorer(filePath)}
-                          className="inline-flex items-center gap-1 rounded border border-zinc-200 bg-white px-2 py-0.5 font-mono text-[11px] text-blue-600 hover:border-blue-400 dark:border-zinc-700 dark:bg-zinc-950 dark:text-blue-400"
-                        >
-                          <FileCode2 className="h-3 w-3" />
-                          {filePath}
-                        </button>
-                      ))}
-                    </div>
-                  )}
-
-                  {previewOpen && rec.autoFixPreview && (
-                    <pre className="mt-3 max-h-52 overflow-auto rounded-lg border border-zinc-200 bg-zinc-950 p-3 font-mono text-[11px] leading-5 text-zinc-200 dark:border-zinc-800">
-                      {rec.autoFixPreview}
-                    </pre>
-                  )}
-                </article>
+                    ) : undefined
+                  }
+                />
               );
             })}
-          </div>
-        )}
-      </section>
 
-      {/* Change History & Real Rollback */}
-      <section className="rounded-xl border border-zinc-200 bg-white p-5 dark:border-zinc-800 dark:bg-zinc-950">
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-200 pb-3 dark:border-zinc-800">
-          <div className="flex items-center gap-2">
-            <History className="h-4 w-4 text-violet-500" />
-            <h2 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
-              История изменений OCC и точный откат
-            </h2>
-          </div>
-          <span className="font-mono text-xs text-zinc-500 tabular-nums">
-            Записей: {occState.history.length}
-          </span>
-        </div>
-
-        {occState.history.length === 0 ? (
-          <p className="mt-4 text-xs text-zinc-500">
-            Изменений конфигурации или файлов через One Core Construct ещё не выполнялось.
-          </p>
-        ) : (
-          <div className="mt-4 space-y-2.5">
-            {occState.history.map((entry) => {
+            {filteredHistory.map((entry) => {
               const canRollback =
                 !entry.rolledBack && Boolean(entry.beforeSnapshot || entry.fileBackup);
               return (
-                <div
+                <UniversalListCard
                   key={entry.id}
-                  className={cn(
-                    'flex flex-wrap items-center justify-between gap-3 rounded-xl border p-3.5',
-                    entry.rolledBack
-                      ? 'border-zinc-200 bg-zinc-50/50 opacity-75 dark:border-zinc-800 dark:bg-zinc-900/30'
-                      : 'border-zinc-200 bg-white dark:border-zinc-800 dark:bg-zinc-950',
-                  )}
-                >
-                  <div className="min-w-0 flex-1">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="rounded bg-zinc-100 px-2 py-0.5 font-mono text-[10px] font-semibold uppercase text-zinc-700 dark:bg-zinc-800 dark:text-zinc-300">
+                  icon={<History className="h-4 w-4 text-violet-500" />}
+                  className={entry.rolledBack ? 'opacity-75' : undefined}
+                  title={entry.title}
+                  badges={
+                    <>
+                      <span className="rounded bg-zinc-100 px-1.5 py-0.5 font-mono text-[10px] font-semibold uppercase text-zinc-700 dark:bg-zinc-800 dark:text-zinc-300">
                         {entry.kind}
                       </span>
-                      <span className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">
-                        {entry.title}
-                      </span>
                       {entry.rolledBack && (
-                        <span className="rounded bg-emerald-500/15 px-2 py-0.5 text-[10px] font-semibold text-emerald-700 dark:text-emerald-300">
+                        <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700 dark:text-emerald-300">
                           Откат выполнен
                         </span>
                       )}
-                    </div>
-                    <p className="mt-1 text-xs text-zinc-600 dark:text-zinc-400">{entry.summary}</p>
-                    <div className="mt-1 flex flex-wrap items-center gap-3 font-mono text-[10.5px] text-zinc-400">
+                    </>
+                  }
+                  subtitle={entry.summary}
+                  meta={
+                    <div className="flex flex-wrap items-center gap-3 font-mono text-[10.5px] text-zinc-400">
                       <span>{new Date(entry.timestamp).toLocaleString('ru-RU')}</span>
                       <span>Объект: {entry.target}</span>
                       <span>ID: {entry.id}</span>
                     </div>
-                  </div>
-
-                  {canRollback && (
-                    <button
-                      type="button"
-                      onClick={() => setPendingRollback(entry)}
-                      className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg border border-amber-300 bg-amber-50 px-3 text-xs font-medium text-amber-800 transition hover:bg-amber-100 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-300 dark:hover:bg-amber-950/70"
-                    >
-                      <RotateCcw className="h-3.5 w-3.5" />
-                      Откатить
-                    </button>
-                  )}
-                </div>
+                  }
+                  actions={
+                    canRollback ? (
+                      <button
+                        type="button"
+                        onClick={() => setPendingRollback(entry)}
+                        className="inline-flex h-7 shrink-0 items-center gap-1 rounded-md border border-amber-300 bg-amber-50 px-2.5 text-[11px] font-medium text-amber-800 transition hover:bg-amber-100 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-300 dark:hover:bg-amber-950/70 whitespace-nowrap"
+                      >
+                        <RotateCcw className="h-3 w-3" />
+                        Откатить
+                      </button>
+                    ) : undefined
+                  }
+                />
               );
             })}
           </div>
-        )}
+        </UniversalListStateView>
       </section>
 
       {/* Importance Confirmation for Semi-Auto Fix */}

@@ -32,9 +32,27 @@
           "visible": true
         },
         {
+          "id": "processes",
+          "label": "Процессы",
+          "icon": "workflow",
+          "visible": true
+        },
+        {
           "id": "files",
           "label": "Файлы",
           "icon": "files",
+          "visible": true
+        },
+        {
+          "id": "project-history",
+          "label": "История проекта",
+          "icon": "history",
+          "visible": true
+        },
+        {
+          "id": "memory",
+          "label": "Память",
+          "icon": "brain",
           "visible": true
         }
       ]
@@ -130,12 +148,6 @@
               "visible": false
             }
           ]
-        },
-        {
-          "id": "memory",
-          "label": "Память",
-          "icon": "brain",
-          "visible": true
         },
         {
           "id": "agent-tool-access",
@@ -264,83 +276,6 @@
       ]
     },
     {
-      "id": "knowledge",
-      "label": "Система",
-      "icon": "brain",
-      "items": [
-        {
-          "id": "intelligence-library",
-          "label": "Intelligence Library",
-          "icon": "workflow",
-          "visible": true,
-          "subItems": [
-            {
-              "id": "sub-intel-playbook",
-              "visible": true
-            },
-            {
-              "id": "sub-intel-rt",
-              "visible": true
-            },
-            {
-              "id": "sub-intel-fund",
-              "visible": true
-            },
-            {
-              "id": "sub-intel-exec",
-              "visible": true
-            },
-            {
-              "id": "sub-intel-deleg",
-              "visible": true
-            },
-            {
-              "id": "sub-intel-ctx",
-              "visible": true
-            },
-            {
-              "id": "sub-intel-impl",
-              "visible": true
-            },
-            {
-              "id": "sub-intel-src",
-              "visible": true
-            }
-          ]
-        },
-        {
-          "id": "one-core-construct",
-          "label": "One Core Construct",
-          "icon": "workflow",
-          "visible": true
-        },
-        {
-          "id": "instructions",
-          "label": "Regulations",
-          "icon": "book",
-          "visible": true
-        },
-        {
-          "id": "skills",
-          "label": "Skills",
-          "icon": "brain",
-          "visible": true
-        },
-        {
-          "id": "directories",
-          "label": "References",
-          "icon": "clipboard",
-          "visible": true
-        },
-        {
-          "id": "processes",
-          "label": "Процессы",
-          "icon": "workflow",
-          "visible": true
-        }
-      ]
-    },
-    {
       "id": "modules-group",
       "label": "Модули",
       "icon": "puzzle",
@@ -365,21 +300,15 @@
           "visible": true
         },
         {
-          "id": "error-registry",
-          "label": "Реестр ошибок",
-          "icon": "alert",
-          "visible": true
-        },
-        {
-          "id": "project-history",
-          "label": "История проекта",
-          "icon": "history",
-          "visible": true
-        },
-        {
           "id": "tasks-history",
           "label": "История задач",
           "icon": "clipboard",
+          "visible": true
+        },
+        {
+          "id": "error-registry",
+          "label": "Реестр ошибок",
+          "icon": "alert",
           "visible": true
         },
         {
@@ -387,6 +316,75 @@
           "label": "Отладчик запросов",
           "icon": "bug",
           "visible": true
+        }
+      ]
+    },
+    {
+      "id": "knowledge",
+      "label": "Система",
+      "icon": "brain",
+      "items": [
+        {
+          "id": "intelligence-library",
+          "label": "Вся документация",
+          "icon": "book",
+          "visible": true
+        },
+        {
+          "id": "one-core-construct",
+          "label": "One Core Construct",
+          "icon": "workflow",
+          "visible": true,
+          "subItems": [
+            {
+              "id": "sub-occ-constructor",
+              "visible": true
+            },
+            {
+              "id": "sub-occ-general-agent",
+              "visible": true
+            },
+            {
+              "id": "sub-occ-subagents",
+              "visible": true
+            },
+            {
+              "id": "sub-occ-tool-access",
+              "visible": true
+            },
+            {
+              "id": "sub-occ-starter-context",
+              "visible": true
+            }
+          ]
+        },
+        {
+          "id": "diagnostics-tests",
+          "label": "Диагностика и тесты",
+          "icon": "shield",
+          "visible": true,
+          "subItems": [
+            {
+              "id": "sub-diag-flows",
+              "visible": true
+            },
+            {
+              "id": "sub-diag-playbook",
+              "visible": true
+            },
+            {
+              "id": "sub-diag-modules",
+              "visible": true
+            },
+            {
+              "id": "sub-diag-diagnostics",
+              "visible": true
+            },
+            {
+              "id": "sub-diag-tests",
+              "visible": true
+            }
+          ]
         }
       ]
     }

@@ -1,19 +1,50 @@
 import React, { useMemo, useState } from 'react';
-import { FileText, Layers3, Save, ShieldCheck, Sparkles, X } from 'lucide-react';
+import {
+  Bot,
+  FileText,
+  Layers3,
+  Save,
+  ShieldCheck,
+  Sparkles,
+  UserCheck,
+  X,
+} from 'lucide-react';
 import { AIResourcePageLayout } from '../../components/layout/AIResourcePageLayout';
 import { PageContent } from '../../components/layout/PageContent';
 import { PageHeader } from '../../components/layout/PageHeader';
-import { useOneCoreStore } from '../../store/useOneCoreStore';
+import {
+  UniversalListCard,
+  UniversalListStateView,
+  UniversalListToolbar,
+} from '../../components/shared/UniversalList';
 import { GENERAL_AGENT_SYSTEM_PROMPT } from '../../data/rolesAndRules';
 import { PROJECT_AGENT_INSTRUCTIONS } from '../../data/projectAgentInstructions';
+import { useOneCoreStore } from '../../store/useOneCoreStore';
 import { buildAgentSystemContext } from '../../utils/agentSystemContext';
+import { cn } from '../../utils/cn';
 import { estimateTextTokens } from '../../utils/tokenEstimator';
 
 type EditorState =
   | { kind: 'general'; field: 'systemPrompt' | 'instructions' | 'behaviorSchema'; title: string }
   | { kind: 'memory'; key: string; title: string };
 
-export const StarterContextPage: React.FC = () => {
+type StarterGroupFilter = 'all' | 'role' | 'instructions' | 'memory' | 'directives' | 'skills';
+type StarterStatusFilter = 'all' | 'active' | 'inactive';
+
+interface StarterListEntry {
+  id: string;
+  group: Exclude<StarterGroupFilter, 'all'>;
+  groupLabel: string;
+  title: string;
+  description: string;
+  active: boolean;
+  metaText: string;
+  badgeText?: string;
+  onAction: () => void;
+  actionKind: 'radio' | 'checkbox' | 'edit';
+}
+
+export const StarterContextPage: React.FC<{ embedded?: boolean }> = ({ embedded = false }) => {
   const generalAgentConfig = useOneCoreStore((state) => state.generalAgentConfig);
   const updateGeneralAgentConfig = useOneCoreStore((state) => state.updateGeneralAgentConfig);
   const roles = useOneCoreStore((state) => state.roles);
@@ -39,51 +70,71 @@ export const StarterContextPage: React.FC = () => {
   const [editor, setEditor] = useState<EditorState | null>(null);
   const [editorDraft, setEditorDraft] = useState('');
   const [isSavingEditor, setIsSavingEditor] = useState(false);
+
+  const [searchQuery, setSearchQuery] = useState('');
+  const [groupFilter, setGroupFilter] = useState<StarterGroupFilter>('all');
+  const [statusFilter, setStatusFilter] = useState<StarterStatusFilter>('all');
+
   const activeProject = projects.find((project) => project.id === activeProjectId);
   const activeDirectives = directives.filter((directive) => directive.enabled).length;
   const activeSkills = skills.filter((skill) => skill.enabled).length;
   const activeRole = roles.find((role) => enabledRoleIds.includes(role.id));
 
-  const systemContext = useMemo(() => buildAgentSystemContext({
-    baseSystemPrompt: GENERAL_AGENT_SYSTEM_PROMPT,
-    generalAgentConfig,
-    enabledRoles: roles.filter((role) => enabledRoleIds.includes(role.id)),
-    directives,
-    project: activeProject,
-    projectAgentInstructions: PROJECT_AGENT_INSTRUCTIONS,
-    projectWorkspace,
-    projectFiles: files,
-    memoryDocs,
-    activeSkills: skills.filter((skill) => skill.enabled),
-    useDirectGeneralChat: false,
-    useGeneralToolRuntime: Boolean(activeProject),
-  }), [
-    generalAgentConfig,
-    roles,
-    enabledRoleIds,
-    directives,
-    activeProject,
-    projectWorkspace,
-    files,
-    memoryDocs,
-    skills,
-  ]);
+  const systemContext = useMemo(
+    () =>
+      buildAgentSystemContext({
+        baseSystemPrompt: GENERAL_AGENT_SYSTEM_PROMPT,
+        generalAgentConfig,
+        enabledRoles: roles.filter((role) => enabledRoleIds.includes(role.id)),
+        directives,
+        project: activeProject,
+        projectAgentInstructions: PROJECT_AGENT_INSTRUCTIONS,
+        projectWorkspace,
+        projectFiles: files,
+        memoryDocs,
+        activeSkills: skills.filter((skill) => skill.enabled),
+        useDirectGeneralChat: false,
+        useGeneralToolRuntime: Boolean(activeProject),
+      }),
+    [
+      generalAgentConfig,
+      roles,
+      enabledRoleIds,
+      directives,
+      activeProject,
+      projectWorkspace,
+      files,
+      memoryDocs,
+      skills,
+    ],
+  );
   const systemContextTokens = estimateTextTokens(systemContext);
 
   const activeSession = sessions.find((session) => session.id === activeSessionId);
-  const lastTokenUsage = [...(activeSession?.messages ?? [])].reverse().find((message) => message.tokenUsage)?.tokenUsage;
-  const hasProviderPromptUsage = lastTokenUsage?.source === 'provider' && lastTokenUsage.promptTokens !== null;
+  const lastTokenUsage = [...(activeSession?.messages ?? [])]
+    .reverse()
+    .find((message) => message.tokenUsage)?.tokenUsage;
+  const hasProviderPromptUsage =
+    lastTokenUsage?.source === 'provider' && lastTokenUsage.promptTokens !== null;
   const observedPromptTokens = hasProviderPromptUsage
-    ? lastTokenUsage?.promptTokens ?? null
-    : lastTokenUsage?.estimatedPromptTokens ?? null;
-  const observedContextPercent = observedPromptTokens === null
-    ? null
-    : Math.round((observedPromptTokens / Math.max(1, inferenceSettings.contextSize)) * 100);
-  const remainingAfterReserve = observedPromptTokens === null
-    ? null
-    : Math.max(0, inferenceSettings.contextSize - observedPromptTokens - tokenBudget.responseReserveTokens);
+    ? (lastTokenUsage?.promptTokens ?? null)
+    : (lastTokenUsage?.estimatedPromptTokens ?? null);
+  const observedContextPercent =
+    observedPromptTokens === null
+      ? null
+      : Math.round((observedPromptTokens / Math.max(1, inferenceSettings.contextSize)) * 100);
+  const remainingAfterReserve =
+    observedPromptTokens === null
+      ? null
+      : Math.max(
+          0,
+          inferenceSettings.contextSize - observedPromptTokens - tokenBudget.responseReserveTokens,
+        );
 
-  const openGeneralEditor = (field: 'systemPrompt' | 'instructions' | 'behaviorSchema', title: string) => {
+  const openGeneralEditor = (
+    field: 'systemPrompt' | 'instructions' | 'behaviorSchema',
+    title: string,
+  ) => {
     setEditor({ kind: 'general', field, title });
     setEditorDraft(generalAgentConfig[field]);
   };
@@ -109,7 +160,9 @@ export const StarterContextPage: React.FC = () => {
     }
     const result = await saveSettings();
     setIsSavingEditor(false);
-    setSaveStatus(result.ok ? 'Изменения сохранены.' : result.error || 'Не удалось сохранить изменения.');
+    setSaveStatus(
+      result.ok ? 'Изменения сохранены.' : result.error || 'Не удалось сохранить изменения.',
+    );
     if (result.ok) setEditor(null);
   };
 
@@ -119,259 +172,324 @@ export const StarterContextPage: React.FC = () => {
     void saveSettings();
   };
 
+  const handleToggleSkill = (skillId: string) => {
+    toggleSkill(skillId);
+    setSaveStatus(null);
+    void saveSettings();
+  };
+
+  const allEntries = useMemo<StarterListEntry[]>(() => {
+    const items: StarterListEntry[] = [
+      {
+        id: 'role-default-general',
+        group: 'role',
+        groupLabel: 'Роль запуска',
+        title: 'Основной агент',
+        description: 'Без узкой роли · свободный режим запуска General Agent',
+        active: enabledRoleIds.length === 0,
+        metaText: enabledRoleIds.length === 0 ? 'Активна' : 'Не выбрана',
+        badgeText: 'По умолчанию',
+        actionKind: 'radio',
+        onAction: () => {
+          if (enabledRoleIds.length > 0) toggleAgentRole(enabledRoleIds[0]);
+        },
+      },
+      ...roles.map((role) => ({
+        id: `role-${role.id}`,
+        group: 'role' as const,
+        groupLabel: 'Роль запуска',
+        title: role.name,
+        description: role.tagline,
+        active: enabledRoleIds.includes(role.id),
+        metaText: `${role.defaultMode.toUpperCase()} · temp ${role.recommendedTemp.toFixed(2)}`,
+        badgeText: enabledRoleIds.includes(role.id) ? 'Выбрана' : undefined,
+        actionKind: 'radio' as const,
+        onAction: () => toggleAgentRole(role.id),
+      })),
+      ...(
+        [
+          {
+            field: 'systemPrompt',
+            title: 'Системный промпт',
+            description: 'Базовая установка агента.',
+          },
+          {
+            field: 'instructions',
+            title: 'Инструкции',
+            description: 'Правила выполнения задач.',
+          },
+          {
+            field: 'behaviorSchema',
+            title: 'Схема поведения',
+            description: 'Структура и ограничения поведения.',
+          },
+        ] as const
+      ).map((item) => ({
+        id: `instr-${item.field}`,
+        group: 'instructions' as const,
+        groupLabel: 'Базовая инструкция',
+        title: item.title,
+        description: item.description,
+        active: true,
+        metaText: `${estimateTextTokens(generalAgentConfig[item.field]).toLocaleString('ru-RU')} токенов`,
+        badgeText: 'Редактор',
+        actionKind: 'edit' as const,
+        onAction: () => openGeneralEditor(item.field, item.title),
+      })),
+      ...memoryDocs.map((doc) => ({
+        id: `mem-${doc.key}`,
+        group: 'memory' as const,
+        groupLabel: 'Глобальная память',
+        title: `${doc.filename} · ${doc.title}`,
+        description: doc.content.slice(0, 140) || 'Документ глобальной памяти',
+        active: Boolean(doc.content.trim()),
+        metaText: `${estimateTextTokens(doc.content).toLocaleString('ru-RU')} токенов`,
+        badgeText: 'Редактор',
+        actionKind: 'edit' as const,
+        onAction: () => openMemoryEditor(doc),
+      })),
+      ...directives.map((directive) => ({
+        id: `dir-${directive.id}`,
+        group: 'directives' as const,
+        groupLabel: 'Системное указание',
+        title: directive.title,
+        description: directive.instruction,
+        active: directive.enabled,
+        metaText: directive.category,
+        badgeText: directive.enabled ? 'Включено' : 'Отключено',
+        actionKind: 'checkbox' as const,
+        onAction: () => handleToggleDirective(directive.id),
+      })),
+      ...skills.map((skill) => ({
+        id: `skill-${skill.id}`,
+        group: 'skills' as const,
+        groupLabel: 'Навык',
+        title: skill.title,
+        description: skill.triggerHint,
+        active: skill.enabled,
+        metaText: `Skill Registry`,
+        badgeText: skill.enabled ? 'Активен' : 'Выкл.',
+        actionKind: 'checkbox' as const,
+        onAction: () => handleToggleSkill(skill.id),
+      })),
+    ];
+    return items;
+  }, [roles, enabledRoleIds, generalAgentConfig, memoryDocs, directives, skills]);
+
+  const filteredEntries = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return allEntries.filter((entry) => {
+      if (groupFilter !== 'all' && entry.group !== groupFilter) return false;
+      if (statusFilter === 'active' && !entry.active) return false;
+      if (statusFilter === 'inactive' && entry.active) return false;
+      if (!q) return true;
+      return `${entry.title} ${entry.description} ${entry.groupLabel} ${entry.metaText}`
+        .toLowerCase()
+        .includes(q);
+    });
+  }, [allEntries, groupFilter, statusFilter, searchQuery]);
+
   const editorTokens = estimateTextTokens(editorDraft);
 
-  return (
-    <AIResourcePageLayout>
-      <PageHeader showSave={false}>
-        <div className="flex items-center gap-2 text-zinc-900 dark:text-zinc-100">
-          <Layers3 className="h-5 w-5 text-blue-600 dark:text-blue-400" />
-          <h1 className="text-xl font-semibold">Стартовый контекст</h1>
+  const renderGroupIcon = (group: StarterListEntry['group']) => {
+    switch (group) {
+      case 'role':
+        return <UserCheck className="h-4 w-4 text-blue-500" />;
+      case 'instructions':
+        return <Bot className="h-4 w-4 text-violet-500" />;
+      case 'memory':
+        return <FileText className="h-4 w-4 text-emerald-500" />;
+      case 'directives':
+        return <ShieldCheck className="h-4 w-4 text-amber-500" />;
+      case 'skills':
+        return <Sparkles className="h-4 w-4 text-cyan-500" />;
+    }
+  };
+
+  const body = (
+    <div className="space-y-4 pb-6">
+      <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-zinc-500 dark:text-zinc-400">
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+          <span>
+            Роль:{' '}
+            <strong className="font-medium text-zinc-800 dark:text-zinc-200">
+              {activeRole?.name ?? 'Основной агент'}
+            </strong>
+          </span>
+          <span>
+            Указаний:{' '}
+            <strong className="font-medium tabular-nums text-zinc-800 dark:text-zinc-200">
+              {activeDirectives} / {directives.length}
+            </strong>
+          </span>
+          <span>
+            Навыков:{' '}
+            <strong className="font-medium tabular-nums text-zinc-800 dark:text-zinc-200">
+              {activeSkills} / {skills.length}
+            </strong>
+          </span>
+          <span>
+            Проект:{' '}
+            <strong className="font-medium text-zinc-800 dark:text-zinc-200">
+              {activeProject
+                ? `${activeProject.name} (${files.filter((f) => f.inContext).length} файлов)`
+                : 'не выбран'}
+            </strong>
+          </span>
         </div>
-      </PageHeader>
+        <span className="font-mono text-xs tabular-nums text-zinc-700 dark:text-zinc-200">
+          {systemContextTokens.toLocaleString('ru-RU')} токенов ({systemContext.length.toLocaleString('ru-RU')} симв.)
+        </span>
+      </div>
 
-      <PageContent>
-        <div className="space-y-4 pb-6">
-          <section className="rounded-xl border border-zinc-200 bg-white p-5 dark:border-zinc-800 dark:bg-[#111114]">
-            <div className="flex flex-wrap items-start justify-between gap-2">
-              <div>
-                <h2 className="flex items-center gap-2 text-sm font-semibold text-zinc-900 dark:text-zinc-100">
-                  <Layers3 className="h-4 w-4 text-blue-600 dark:text-blue-400" />
-                  Роль запуска
-                </h2>
-                <p className="mt-1 text-xs text-zinc-600 dark:text-zinc-400">
-                  Выбор использует существующий механизм переключения роли. Одновременно активна одна роль либо основной агент.
-                </p>
-              </div>
-              <span className="font-mono text-xs text-zinc-500 dark:text-zinc-400">{activeRole?.name ?? 'Основной агент'}</span>
-            </div>
-            <div className="mt-3 grid grid-cols-1 gap-2 md:grid-cols-2 xl:grid-cols-3">
-              <label className="flex cursor-pointer items-start gap-2 rounded-lg border border-zinc-200 p-3 text-xs dark:border-zinc-800">
-                <input
-                  type="radio"
-                  name="starter-context-role"
-                  checked={enabledRoleIds.length === 0}
-                  onChange={() => {
-                    if (enabledRoleIds.length > 0) toggleAgentRole(enabledRoleIds[0]);
-                  }}
-                  className="mt-0.5 accent-blue-600"
-                />
-                <span><strong className="block text-zinc-900 dark:text-zinc-100">Основной агент</strong><span className="text-zinc-500 dark:text-zinc-400">Без узкой роли</span></span>
-              </label>
-              {roles.map((role) => (
-                <label key={role.id} className="flex cursor-pointer items-start gap-2 rounded-lg border border-zinc-200 p-3 text-xs dark:border-zinc-800">
-                  <input
-                    type="radio"
-                    name="starter-context-role"
-                    checked={enabledRoleIds.includes(role.id)}
-                    onChange={() => toggleAgentRole(role.id)}
-                    className="mt-0.5 accent-blue-600"
-                  />
-                  <span className="min-w-0">
-                    <strong className="block text-zinc-900 dark:text-zinc-100">{role.name}</strong>
-                    <span className="block text-zinc-500 dark:text-zinc-400">{role.tagline}</span>
+      {saveStatus && (
+        <p role="status" className="text-xs text-zinc-500 dark:text-zinc-400">
+          {saveStatus}
+        </p>
+      )}
+
+      <UniversalListToolbar
+        searchValue={searchQuery}
+        onSearchChange={setSearchQuery}
+        searchPlaceholder="Поиск по ролям, инструкциям, памяти, директивам и навыкам…"
+        searchAriaLabel="Поиск по элементам стартового контекста"
+        filters={[
+          {
+            id: 'starter-context-group-filter',
+            ariaLabel: 'Категория стартового контекста',
+            value: groupFilter,
+            onChange: (value) => setGroupFilter(value as StarterGroupFilter),
+            options: [
+              { value: 'all', label: `Все слои (${allEntries.length})` },
+              { value: 'role', label: `Роль запуска (${roles.length + 1})` },
+              { value: 'instructions', label: 'Инструкции ядра (3)' },
+              { value: 'memory', label: `Глобальная память (${memoryDocs.length})` },
+              { value: 'directives', label: `Указания (${directives.length})` },
+              { value: 'skills', label: `Навыки (${skills.length})` },
+            ],
+          },
+          {
+            id: 'starter-context-status-filter',
+            ariaLabel: 'Состояние элемента',
+            value: statusFilter,
+            onChange: (value) => setStatusFilter(value as StarterStatusFilter),
+            options: [
+              { value: 'all', label: 'Любое состояние' },
+              { value: 'active', label: 'Активные' },
+              { value: 'inactive', label: 'Неактивные' },
+            ],
+          },
+        ]}
+      />
+
+      <UniversalListStateView
+        totalCount={allEntries.length}
+        filteredCount={filteredEntries.length}
+        hasSearch={Boolean(searchQuery.trim())}
+        hasActiveFilters={groupFilter !== 'all' || statusFilter !== 'all'}
+        emptyIcon={<Layers3 className="h-8 w-8 text-zinc-400" />}
+        emptyTitle="Слои стартового контекста отсутствуют"
+        onResetSearch={() => setSearchQuery('')}
+        onResetFilters={() => {
+          setGroupFilter('all');
+          setStatusFilter('all');
+        }}
+      >
+        <div className="space-y-2">
+          {filteredEntries.map((entry) => (
+            <UniversalListCard
+              key={entry.id}
+              icon={renderGroupIcon(entry.group)}
+              selected={entry.active && entry.actionKind !== 'edit'}
+              title={entry.title}
+              badges={
+                <>
+                  <span className="rounded bg-zinc-100 px-1.5 py-0.5 text-[10px] font-medium text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300">
+                    {entry.groupLabel}
                   </span>
-                </label>
-              ))}
-            </div>
-          </section>
-
-          <section className="rounded-xl border border-zinc-200 bg-white p-5 dark:border-zinc-800 dark:bg-[#111114]">
-            <div className="flex items-start gap-3">
-              <Layers3 className="mt-0.5 h-5 w-5 shrink-0 text-blue-600 dark:text-blue-400" />
-              <div>
-                <h2 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">Базовые инструкции General Agent и глобальная память</h2>
-                <p className="mt-1 text-xs leading-relaxed text-zinc-600 dark:text-zinc-400">
-                  Единый блок стартового контекста. Нажмите любой элемент, чтобы открыть его редактор. Для каждого элемента показана оценка количества токенов.
-                </p>
-              </div>
-            </div>
-
-            <div className="mt-4 space-y-4">
-              <div>
-                <h3 className="mb-2 text-xs font-semibold text-zinc-800 dark:text-zinc-200">Базовые инструкции General Agent</h3>
-                <div className="flex flex-wrap gap-3">
-                  {([
-                    { field: 'systemPrompt', title: 'Системный промпт', description: 'Базовая установка агента.' },
-                    { field: 'instructions', title: 'Инструкции', description: 'Правила выполнения задач.' },
-                    { field: 'behaviorSchema', title: 'Схема поведения', description: 'Структура и ограничения поведения.' },
-                  ] as const).map((item) => (
-                    <button
-                      key={item.field}
-                      type="button"
-                      onClick={() => openGeneralEditor(item.field, item.title)}
-                      className="flex min-w-[220px] max-w-[280px] flex-1 flex-col rounded-lg border border-zinc-200 p-3 text-left transition hover:border-blue-400 hover:bg-blue-50/50 dark:border-zinc-800 dark:hover:border-blue-700 dark:hover:bg-blue-950/20"
+                  {entry.badgeText && (
+                    <span
+                      className={cn(
+                        'rounded px-1.5 py-0.5 font-mono text-[10px]',
+                        entry.active
+                          ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                          : 'bg-zinc-100 text-zinc-500 dark:bg-zinc-800 dark:text-zinc-400',
+                      )}
                     >
-                      <span className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">{item.title}</span>
-                      <span className="mt-1 min-h-8 text-[11px] leading-relaxed text-zinc-500 dark:text-zinc-400">{item.description}</span>
-                      <span className="mt-3 font-mono text-xs tabular-nums text-zinc-700 dark:text-zinc-300">
-                        {estimateTextTokens(generalAgentConfig[item.field]).toLocaleString('ru-RU')} токенов
-                      </span>
-                      <span className="mt-1 text-[10px] text-blue-600 dark:text-blue-400">Открыть редактор</span>
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              <div>
-                <h3 className="mb-2 text-xs font-semibold text-zinc-800 dark:text-zinc-200">Глобальная память</h3>
-                <div className="flex flex-wrap gap-3">
-                  {memoryDocs.length > 0 ? memoryDocs.map((doc) => (
-                    <button
-                      key={doc.key}
-                      type="button"
-                      onClick={() => openMemoryEditor(doc)}
-                      className="flex min-w-[220px] max-w-[280px] flex-1 flex-col rounded-lg border border-zinc-200 p-3 text-left transition hover:border-blue-400 hover:bg-blue-50/50 dark:border-zinc-800 dark:hover:border-blue-700 dark:hover:bg-blue-950/20"
-                    >
-                      <span className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">{doc.filename}</span>
-                      <span className="mt-1 min-h-8 text-[11px] leading-relaxed text-zinc-500 dark:text-zinc-400">{doc.title}</span>
-                      <span className="mt-3 font-mono text-xs tabular-nums text-zinc-700 dark:text-zinc-300">
-                        {estimateTextTokens(doc.content).toLocaleString('ru-RU')} токенов
-                      </span>
-                      <span className="mt-1 text-[10px] text-blue-600 dark:text-blue-400">Открыть редактор</span>
-                    </button>
-                  )) : (
-                    <p className="text-xs text-zinc-500 dark:text-zinc-400">Документы глобальной памяти пока не добавлены.</p>
+                      {entry.badgeText}
+                    </span>
                   )}
-                </div>
-              </div>
-            </div>
-          </section>
-
-          <section className="rounded-xl border border-zinc-200 bg-white p-5 dark:border-zinc-800 dark:bg-[#111114]">
-            <div className="flex items-center justify-between gap-2">
-              <div>
-                <h2 className="flex items-center gap-2 text-sm font-semibold text-zinc-900 dark:text-zinc-100">
-                  <ShieldCheck className="h-4 w-4 text-blue-600 dark:text-blue-400" />
-                  Системные указания
-                </h2>
-                <p className="mt-1 text-xs text-zinc-600 dark:text-zinc-400">Включённые правила добавляются к системному контексту.</p>
-              </div>
-              <span className="font-mono text-xs text-zinc-500 dark:text-zinc-400">{activeDirectives} / {directives.length}</span>
-            </div>
-            <div className="mt-3 space-y-2">
-              {directives.map((directive) => (
-                <label key={directive.id} className="flex cursor-pointer items-start gap-2 rounded-lg border border-zinc-200 p-3 text-xs dark:border-zinc-800">
+                </>
+              }
+              subtitle={entry.description}
+              meta={<span>{entry.metaText}</span>}
+              onOpen={entry.onAction}
+              openAriaLabel={`${entry.actionKind === 'edit' ? 'Редактировать' : 'Выбрать'}: ${entry.title}`}
+              actions={
+                entry.actionKind === 'edit' ? (
+                  <button
+                    type="button"
+                    onClick={entry.onAction}
+                    className="h-7 rounded-md border border-zinc-200 bg-white px-2.5 text-[11px] font-medium text-blue-600 hover:bg-blue-50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-blue-400 dark:hover:bg-zinc-800 whitespace-nowrap"
+                  >
+                    Открыть редактор
+                  </button>
+                ) : (
                   <input
-                    type="checkbox"
-                    checked={directive.enabled}
-                    onChange={() => handleToggleDirective(directive.id)}
-                    className="mt-0.5 accent-blue-600"
+                    type={entry.actionKind}
+                    name={entry.actionKind === 'radio' ? 'starter-context-role' : undefined}
+                    checked={entry.active}
+                    onChange={entry.onAction}
+                    aria-label={entry.title}
+                    className="h-4 w-4 cursor-pointer accent-blue-600"
                   />
-                  <span className="min-w-0 flex-1">
-                    <strong className="block text-zinc-900 dark:text-zinc-100">{directive.title}</strong>
-                    <span className="mt-0.5 block text-zinc-500 dark:text-zinc-400">{directive.instruction}</span>
-                  </span>
-                  <span className="shrink-0 text-[10px] text-zinc-500">{directive.category}</span>
-                </label>
-              ))}
-            </div>
-          </section>
-
-          <section className="rounded-xl border border-zinc-200 bg-white p-5 dark:border-zinc-800 dark:bg-[#111114]">
-            <div className="flex items-center justify-between gap-2">
-              <div>
-                <h2 className="flex items-center gap-2 text-sm font-semibold text-zinc-900 dark:text-zinc-100">
-                  <Sparkles className="h-4 w-4 text-blue-600 dark:text-blue-400" />
-                  Активные навыки
-                </h2>
-                <p className="mt-1 text-xs text-zinc-600 dark:text-zinc-400">Переключатели используют существующий Skill Registry.</p>
-              </div>
-              <span className="font-mono text-xs text-zinc-500 dark:text-zinc-400">{activeSkills} / {skills.length}</span>
-            </div>
-            <div className="mt-3 flex gap-2 overflow-x-auto pb-2">
-              {skills.map((skill) => (
-                <label key={skill.id} className="flex min-w-[220px] max-w-[280px] flex-1 cursor-pointer items-start gap-2 rounded-lg border border-zinc-200 p-3 text-xs dark:border-zinc-800">
-                  <input type="checkbox" checked={skill.enabled} onChange={() => toggleSkill(skill.id)} className="mt-0.5 accent-blue-600" />
-                  <span className="min-w-0">
-                    <strong className="block text-zinc-900 dark:text-zinc-100">{skill.title}</strong>
-                    <span className="mt-1 block text-zinc-500 dark:text-zinc-400">{skill.triggerHint}</span>
-                  </span>
-                </label>
-              ))}
-            </div>
-          </section>
-
-          {saveStatus && <p role="status" className="text-xs text-zinc-500 dark:text-zinc-400">{saveStatus}</p>}
-
-          <section className="rounded-xl border border-zinc-200 bg-white p-5 dark:border-zinc-800 dark:bg-[#111114]">
-            <div className="flex flex-wrap items-start justify-between gap-3">
-              <div>
-                <h2 className="flex items-center gap-2 text-sm font-semibold text-zinc-900 dark:text-zinc-100">
-                  <Layers3 className="h-4 w-4 text-blue-600 dark:text-blue-400" />
-                  Предпросмотр клиентского system context
-                </h2>
-                <p className="mt-1 text-xs text-zinc-600 dark:text-zinc-400">
-                  Это точная строка systemContext из общей функции, которую вызывает реальный запуск агента. Выбран сценарий проектной задачи при наличии активного проекта.
-                </p>
-              </div>
-              <div className="shrink-0 text-right">
-                <div className="font-mono text-sm tabular-nums text-zinc-900 dark:text-zinc-100">{systemContextTokens.toLocaleString('ru-RU')} токенов</div>
-                <div className="text-[10px] text-zinc-500 dark:text-zinc-400">{systemContext.length.toLocaleString('ru-RU')} символов</div>
-              </div>
-            </div>
-            <details className="mt-3">
-              <summary className="cursor-pointer text-xs font-medium text-blue-600 dark:text-blue-400">Показать полный собранный контекст</summary>
-              <pre className="mt-3 max-h-[560px] overflow-auto whitespace-pre-wrap break-words rounded-lg border border-zinc-200 bg-zinc-50 p-3 text-[11px] leading-relaxed text-zinc-800 dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-200">{systemContext || 'Стартовый контекст пуст.'}</pre>
-            </details>
-            <div className="mt-4 grid grid-cols-1 gap-2 sm:grid-cols-2 xl:grid-cols-4">
-              <div className="rounded-lg border border-zinc-200 p-3 dark:border-zinc-800">
-                <div className="text-[10px] text-zinc-500 dark:text-zinc-400">Стартовый контекст · оценка</div>
-                <div className="mt-1 font-mono text-sm tabular-nums text-zinc-900 dark:text-zinc-100">{systemContextTokens.toLocaleString('ru-RU')} токенов</div>
-              </div>
-              <div className="rounded-lg border border-zinc-200 p-3 dark:border-zinc-800">
-                <div className="text-[10px] text-zinc-500 dark:text-zinc-400">Последний запрос · prompt</div>
-                <div className="mt-1 font-mono text-sm tabular-nums text-zinc-900 dark:text-zinc-100">{observedPromptTokens === null ? 'Нет данных' : `${observedPromptTokens.toLocaleString('ru-RU')} токенов`}</div>
-                <div className="mt-1 text-[10px] text-zinc-500 dark:text-zinc-400">{hasProviderPromptUsage ? 'Фактическое значение провайдера' : lastTokenUsage ? 'Оценка приложения' : 'Нет завершённого запроса с usage'}</div>
-              </div>
-              <div className="rounded-lg border border-zinc-200 p-3 dark:border-zinc-800">
-                <div className="text-[10px] text-zinc-500 dark:text-zinc-400">Окно модели</div>
-                <div className="mt-1 font-mono text-sm tabular-nums text-zinc-900 dark:text-zinc-100">{inferenceSettings.contextSize.toLocaleString('ru-RU')} токенов</div>
-                <div className="mt-1 text-[10px] text-zinc-500 dark:text-zinc-400">{observedContextPercent === null ? 'Загрузка не рассчитана' : `Последний запрос: ${observedContextPercent}%`}</div>
-              </div>
-              <div className="rounded-lg border border-zinc-200 p-3 dark:border-zinc-800">
-                <div className="text-[10px] text-zinc-500 dark:text-zinc-400">Остаток после резерва ответа</div>
-                <div className="mt-1 font-mono text-sm tabular-nums text-zinc-900 dark:text-zinc-100">{remainingAfterReserve === null ? 'Нет данных' : `${remainingAfterReserve.toLocaleString('ru-RU')} токенов`}</div>
-                <div className="mt-1 text-[10px] text-zinc-500 dark:text-zinc-400">Резерв: {tokenBudget.responseReserveTokens.toLocaleString('ru-RU')}</div>
-              </div>
-            </div>
-            <p className="mt-3 text-[11px] leading-relaxed text-zinc-500 dark:text-zinc-400">
-              История диалога, динамическая инструкция под конкретный запрос и схемы инструментов добавляются отдельно.
-              При проектном запуске сервер также дополняет system message проверенным инвентарём файлов проекта,
-              каталогом утверждённых знаний и инструкциями полномочий/безопасности. Эти динамические серверные слои здесь не имитируются.
-            </p>
-          </section>
-
-          <section className="rounded-xl border border-dashed border-zinc-300 bg-zinc-50/70 p-4 dark:border-zinc-700 dark:bg-zinc-900/30">
-            <h2 className="text-xs font-semibold text-zinc-800 dark:text-zinc-200">Командная оркестрация</h2>
-            <p className="mt-1 text-xs leading-relaxed text-zinc-600 dark:text-zinc-400">
-              Командный runtime получает базовые инструкции General Agent и включённые системные указания.
-              Специалисты дополнительно получают собственные ролевые контракты и изолированный контекст задачи.
-              Глобальная память и список включённых здесь UI-навыков автоматически всем Worker не копируются.
-            </p>
-          </section>
-
-          <section className="rounded-xl border border-zinc-200 bg-white p-5 dark:border-zinc-800 dark:bg-[#111114]">
-            <div className="flex items-start gap-3">
-              <FileText className="mt-0.5 h-4 w-4 text-blue-600 dark:text-blue-400" />
-              <div className="min-w-0">
-                <div className="flex flex-wrap items-baseline justify-between gap-2">
-                  <h2 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">Контекст проекта</h2>
-                  <span className="font-mono text-xs text-zinc-500 dark:text-zinc-400">{activeProject ? `${files.filter((file) => file.inContext).length} файлов отмечено` : 'Проект не выбран'}</span>
-                </div>
-                <p className="mt-1 text-xs text-zinc-600 dark:text-zinc-400">
-                  {activeProject ? `Активный проект: ${activeProject.name}. Проектные сведения и файлы добавляются существующим runtime в зависимости от маршрута выполнения.` : 'Проектные сведения и файлы подключаются только при соответствующем сценарии.'}
-                </p>
-              </div>
-            </div>
-          </section>
+                )
+              }
+            />
+          ))}
         </div>
-      </PageContent>
+      </UniversalListStateView>
+
+      {/* Live Assembled System Context & Token Budget */}
+      <section className="rounded-xl border border-zinc-200 bg-white p-4 dark:border-zinc-800 dark:bg-[#111114]">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <h2 className="flex items-center gap-2 text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+              <Layers3 className="h-4 w-4 text-blue-600 dark:text-blue-400" />
+              Предпросмотр клиентского system context
+            </h2>
+            <p className="mt-1 text-xs text-zinc-600 dark:text-zinc-400">
+              Точная строка systemContext из общей функции запуска агента и актуальный баланс окна модели.
+            </p>
+          </div>
+          <div className="shrink-0 text-right font-mono text-xs tabular-nums text-zinc-600 dark:text-zinc-300">
+            <div>Окно: {inferenceSettings.contextSize.toLocaleString('ru-RU')} ток.</div>
+            <div className="text-[10px] text-zinc-500">
+              {observedPromptTokens === null
+                ? 'Последний запрос: нет данных'
+                : `Последний запрос: ${observedPromptTokens.toLocaleString('ru-RU')} (${observedContextPercent}%) · остаток ${remainingAfterReserve?.toLocaleString('ru-RU')}`}
+            </div>
+          </div>
+        </div>
+
+        <details className="mt-3">
+          <summary className="cursor-pointer text-xs font-medium text-blue-600 dark:text-blue-400">
+            Показать полный собранный контекст ({systemContextTokens.toLocaleString('ru-RU')} токенов)
+          </summary>
+          <pre className="mt-3 max-h-[520px] overflow-auto whitespace-pre-wrap break-words rounded-lg border border-zinc-200 bg-zinc-50 p-3 text-[11px] leading-relaxed text-zinc-800 dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-200">
+            {systemContext || 'Стартовый контекст пуст.'}
+          </pre>
+        </details>
+      </section>
 
       {editor && (
-        <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/50 p-4" role="presentation" onMouseDown={(event) => {
-          if (event.target === event.currentTarget && !isSavingEditor) setEditor(null);
-        }}>
+        <div
+          className="fixed inset-0 z-[100] flex items-center justify-center bg-black/50 p-4"
+          role="presentation"
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget && !isSavingEditor) setEditor(null);
+          }}
+        >
           <section
             role="dialog"
             aria-modal="true"
@@ -379,8 +497,19 @@ export const StarterContextPage: React.FC = () => {
             className="flex max-h-[85vh] w-full max-w-3xl flex-col rounded-xl border border-zinc-200 bg-white p-5 shadow-2xl dark:border-zinc-700 dark:bg-[#111114]"
           >
             <div className="flex items-center justify-between gap-3">
-              <h2 id="starter-context-editor-title" className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">{editor.title}</h2>
-              <button type="button" onClick={() => setEditor(null)} disabled={isSavingEditor} aria-label="Закрыть редактор" className="rounded-lg p-1.5 text-zinc-500 hover:bg-zinc-100 disabled:opacity-50 dark:hover:bg-zinc-800">
+              <h2
+                id="starter-context-editor-title"
+                className="text-sm font-semibold text-zinc-900 dark:text-zinc-100"
+              >
+                {editor.title}
+              </h2>
+              <button
+                type="button"
+                onClick={() => setEditor(null)}
+                disabled={isSavingEditor}
+                aria-label="Закрыть редактор"
+                className="rounded-lg p-1.5 text-zinc-500 hover:bg-zinc-100 disabled:opacity-50 dark:hover:bg-zinc-800"
+              >
                 <X className="h-4 w-4" />
               </button>
             </div>
@@ -391,10 +520,24 @@ export const StarterContextPage: React.FC = () => {
               className="mt-4 min-h-[280px] flex-1 resize-y rounded-lg border border-zinc-200 bg-zinc-50 p-3 text-xs leading-relaxed text-zinc-900 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-100"
             />
             <div className="mt-3 flex flex-wrap items-center justify-between gap-3">
-              <span className="font-mono text-xs tabular-nums text-zinc-500 dark:text-zinc-400">{editorTokens.toLocaleString('ru-RU')} токенов · оценка</span>
+              <span className="font-mono text-xs tabular-nums text-zinc-500 dark:text-zinc-400">
+                {editorTokens.toLocaleString('ru-RU')} токенов · оценка
+              </span>
               <div className="flex items-center gap-2">
-                <button type="button" onClick={() => setEditor(null)} disabled={isSavingEditor} className="h-8 rounded-lg border border-zinc-200 px-3 text-xs font-medium text-zinc-700 hover:bg-zinc-50 disabled:opacity-50 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-900">Отмена</button>
-                <button type="button" onClick={() => void handleSaveEditor()} disabled={isSavingEditor} className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-blue-600 px-3 text-xs font-medium text-white hover:bg-blue-500 disabled:opacity-60">
+                <button
+                  type="button"
+                  onClick={() => setEditor(null)}
+                  disabled={isSavingEditor}
+                  className="h-8 rounded-lg border border-zinc-200 px-3 text-xs font-medium text-zinc-700 hover:bg-zinc-50 disabled:opacity-50 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-900"
+                >
+                  Отмена
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleSaveEditor()}
+                  disabled={isSavingEditor}
+                  className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-blue-600 px-3 text-xs font-medium text-white hover:bg-blue-500 disabled:opacity-60"
+                >
                   <Save className="h-3.5 w-3.5" />
                   {isSavingEditor ? 'Сохранение…' : 'Сохранить'}
                 </button>
@@ -403,6 +546,22 @@ export const StarterContextPage: React.FC = () => {
           </section>
         </div>
       )}
+    </div>
+  );
+
+  if (embedded) {
+    return body;
+  }
+
+  return (
+    <AIResourcePageLayout>
+      <PageHeader showSave={false}>
+        <div className="flex items-center gap-2 text-zinc-900 dark:text-zinc-100">
+          <Layers3 className="h-5 w-5 text-blue-600 dark:text-blue-400" />
+          <h1 className="text-xl font-semibold">Стартовый контекст</h1>
+        </div>
+      </PageHeader>
+      <PageContent>{body}</PageContent>
     </AIResourcePageLayout>
   );
 };

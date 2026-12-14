@@ -61,6 +61,7 @@ import {
   parseContextExceededError,
 } from '../src/utils/tokenEstimator';
 import type {
+  AgentMode,
   CriticalActionConfirmationRequest,
   CustomSubagentBlueprint,
   DiagnosticError,
@@ -265,7 +266,7 @@ const WORKER_TOOL_CAPABILITY: Record<string, string> = {
 function buildTools(options: {
   projectId: string;
   knowledgeRoot?: string;
-  mode: 'plan' | 'act';
+  mode: 'chat' | 'plan' | 'act';
   authorityMode: GeneralAgentAuthorityMode;
   permissions: EffectivePermissionPolicies;
   canRunTeamExecution?: boolean;
@@ -275,6 +276,7 @@ function buildTools(options: {
   workerContextOnly?: boolean;
 }): AgentTool[] {
   const { projectId, knowledgeRoot, mode, authorityMode, permissions, canRunTeamExecution } = options;
+  if (mode === 'chat') return [];
   const policy = options.policy ?? readAgentToolPolicy();
   const tools: AgentTool[] = [];
   const contextModuleActive = isBuiltinModuleActive('builtin.context');
@@ -2306,7 +2308,7 @@ async function executeTool(options: {
   contextBudget?: { remainingChars: number };
   taskId?: string;
   signal?: AbortSignal;
-  mode: 'plan' | 'act';
+  mode: AgentMode;
   authorityMode: GeneralAgentAuthorityMode;
   permissions: EffectivePermissionPolicies;
   provider: AgentProvider;
@@ -2360,6 +2362,9 @@ async function executeTool(options: {
   } = options;
 
   if (signal?.aborted) throw new Error('Запрос отменён.');
+  if (mode === 'chat') {
+    throw new Error(`Инструмент «${name}» недоступен в режиме CHAT: разрешено только общение и браузер.`);
+  }
   if (mode === 'plan' && !PLAN_READ_ONLY_TOOL_IDS.has(name)) {
     throw new Error(`Инструмент «${name}» недоступен в режиме PLAN: разрешены только операции чтения.`);
   }
@@ -3573,7 +3578,7 @@ export async function executeGeneralAgentTask(input: {
   credentialScope?: 'primary' | 'subagent';
   roleId?: string;
   messages: ChatMessage[];
-  mode?: 'plan' | 'act';
+  mode?: 'chat' | 'plan' | 'act';
   authorityMode?: GeneralAgentAuthorityMode;
   customSubagents?: CustomSubagentBlueprint[];
   contextSize?: number;
@@ -3628,7 +3633,7 @@ export async function executeGeneralAgentTask(input: {
 }> {
   const projectId = input.projectId.trim();
   const authorityMode: GeneralAgentAuthorityMode = input.authorityMode ?? 'standard';
-  const mode: 'plan' | 'act' = input.mode ?? 'plan';
+  const mode: 'chat' | 'plan' | 'act' = input.mode ?? 'plan';
   const bypassProjectGate = authorityMode === 'god' || authorityMode === 'profi';
   const taskStartedAt = Date.now();
   let taskContextLimit = typeof input.contextSize === 'number' && Number.isInteger(input.contextSize) && input.contextSize >= 512
@@ -3641,7 +3646,7 @@ export async function executeGeneralAgentTask(input: {
   const hasUnlockedHostTool = PROFI_HOST_SUBTOOL_IDS.some(
     (id) => resolveToolAccessInMode(id, authorityMode, { policy: policyDoc }).decision !== 'deny',
   );
-  if (!projectId && authorityMode !== 'profi' && !hasUnlockedHostTool) {
+  if (mode !== 'chat' && !projectId && authorityMode !== 'profi' && !hasUnlockedHostTool) {
     throw new Error('Для анализа кода необходимо подключить проект.');
   }
   let baseUrl = input.provider.baseUrl.trim().replace(/\/+$/, '');
@@ -4026,14 +4031,16 @@ export async function executeGeneralAgentTask(input: {
         tokenBudget.maxInitialContextChars,
         Math.max(1500, Math.floor((configuredContextSize - effectiveReserveForContext) * 1.3)),
       );
-  const initialContext = input.provisionedContext
-    ? { context: input.provisionedContext.context, readFiles: [] as string[] }
-    : contextModuleActive
-      ? readInitialProjectContext(projectId, input.signal, bypassProjectGate, initialContextMaxChars, projectListedFiles, {
-          maxListedFiles: systemConfig.unlimited.maxInitialListedFiles ? Number.POSITIVE_INFINITY : systemConfig.maxInitialListedFiles,
-          unlimitedChars: systemConfig.unlimited.maxInitialContextChars,
-        })
-      : { context: 'Модуль контекста проектов (builtin.context) отключён.', readFiles: [] as string[] };
+  const initialContext = mode === 'chat'
+    ? { context: 'Режим CHAT: только текстовый диалог без доступа к файлам и инструментам проекта.', readFiles: [] as string[] }
+    : input.provisionedContext
+      ? { context: input.provisionedContext.context, readFiles: [] as string[] }
+      : contextModuleActive
+        ? readInitialProjectContext(projectId, input.signal, bypassProjectGate, initialContextMaxChars, projectListedFiles, {
+            maxListedFiles: systemConfig.unlimited.maxInitialListedFiles ? Number.POSITIVE_INFINITY : systemConfig.maxInitialListedFiles,
+            unlimitedChars: systemConfig.unlimited.maxInitialContextChars,
+          })
+        : { context: 'Модуль контекста проектов (builtin.context) отключён.', readFiles: [] as string[] };
   const contextBudget = input.provisionedContext
     ? {
         remainingChars: systemConfig.unlimited.workerMaxTotalChars
@@ -4098,15 +4105,17 @@ export async function executeGeneralAgentTask(input: {
       : '';
 
   const authorityInstructions =
-    input.workerContextOnly
-      ? `\n\n## Граница полномочий Worker\nНесмотря на общий уровень полномочий сессии, доступны только capabilities этой делегированной задачи: ${(input.allowedCapabilities ?? []).join(', ') || 'none'}. Не используй инструменты вне этого списка и не делегируй работу.`
-      : authorityMode === 'profi'
-      ? `\n\n## Режим полномочий: PROFI (Максимум без ограничений)\nТебе открыт полный системный доступ (${projectId ? 'включая текущий проект и ' : ''}любые пути на диске и команды ОС). Все операции выполняются напрямую без остановок на подтверждение.${subagentExecutionGuidance}`
-      : authorityMode === 'god'
-        ? `\n\n## Режим полномочий: EXPERT (Опасный с подтверждением)\nУ тебя нет жёсткой узкой роли — ты главный оркестратор. Ты можешь свободно открывать и читать файлы (open_project_file, read_project_file, list_project_files, search_project_code), создавать кастомных субагентов с точными правами и инструкциями (create_custom_subagent) и делегировать им задачи (delegate_subagent_task), а в ACT — сохранять файлы через write_project_file или через субагента с правом write_file.\nКРИТИЧЕСКОЕ ПРАВИЛО БЕЗОПАСНОСТИ EXPERT: при попытке любого действия с риском краха или необратимых изменений (удаление файлов, команды терминала, изменение .env/секретов/package.json/settings.json/server.ts, git commit/push/fetch/reset, выход за пределы папки проекта) инструмент поставит действие на паузу (requiresConfirmation: true) и будет ждать явного подтверждения пользователя. В этом случае НЕ пытайся обойти запрет — чётко сообщи пользователю, какое действие ждёт его подтверждения.${subagentExecutionGuidance}`
-        : mode === 'act'
-          ? `\n\n## Режим: STANDARD ACT (Безопасный)\nУчитывается Библиотека разрешений (чтение: ${permissions.fsRead}, запись: ${permissions.fsWrite}, субагенты: ${permissions.subagentExec}, терминал: ${permissions.shellExec}, секреты: ${permissions.secEnv}).${subagentExecutionGuidance}`
-          : '\n\n## Режим: STANDARD PLAN (Безопасный)\nДоступны только инструменты чтения и исследования (read-only). Не утверждай о внесении изменений.';
+    mode === 'chat'
+      ? '\n\n## Режим: CHAT (Текстовый диалог)\nИнструменты проекта, терминал, субагенты и редактирование файлов отключены политикой режима CHAT. Отвечай текстом и не заявляй о чтении или изменении файлов проекта.'
+      : input.workerContextOnly
+        ? `\n\n## Граница полномочий Worker\nНесмотря на общий уровень полномочий сессии, доступны только capabilities этой делегированной задачи: ${(input.allowedCapabilities ?? []).join(', ') || 'none'}. Не используй инструменты вне этого списка и не делегируй работу.`
+        : authorityMode === 'profi'
+          ? `\n\n## Режим полномочий: PROFI (Максимум без ограничений)\nТебе открыт полный системный доступ (${projectId ? 'включая текущий проект и ' : ''}любые пути на диске и команды ОС). Все операции выполняются напрямую без остановок на подтверждение.${subagentExecutionGuidance}`
+          : authorityMode === 'god'
+            ? `\n\n## Режим полномочий: EXPERT (Опасный с подтверждением)\nУ тебя нет жёсткой узкой роли — ты главный оркестратор. Ты можешь свободно открывать и читать файлы (open_project_file, read_project_file, list_project_files, search_project_code), создавать кастомных субагентов с точными правами и инструкциями (create_custom_subagent) и делегировать им задачи (delegate_subagent_task), а в ACT — сохранять файлы через write_project_file или через субагента с правом write_file.\nКРИТИЧЕСКОЕ ПРАВИЛО БЕЗОПАСНОСТИ EXPERT: при попытке любого действия с риском краха или необратимых изменений (удаление файлов, команды терминала, изменение .env/секретов/package.json/settings.json/server.ts, git commit/push/fetch/reset, выход за пределы папки проекта) инструмент поставит действие на паузу (requiresConfirmation: true) и будет ждать явного подтверждения пользователя. В этом случае НЕ пытайся обойти запрет — чётко сообщи пользователю, какое действие ждёт его подтверждения.${subagentExecutionGuidance}`
+            : mode === 'act'
+              ? `\n\n## Режим: STANDARD ACT (Безопасный)\nУчитывается Библиотека разрешений (чтение: ${permissions.fsRead}, запись: ${permissions.fsWrite}, субагенты: ${permissions.subagentExec}, терминал: ${permissions.shellExec}, секреты: ${permissions.secEnv}).${subagentExecutionGuidance}`
+              : '\n\n## Режим: STANDARD PLAN (Безопасный)\nДоступны только инструменты чтения и исследования (read-only). Не утверждай о внесении изменений.';
 
   const customSubagentsNotice =
     !input.workerContextOnly && agentsModuleActive && subagentsPool.length > 0
@@ -4165,7 +4174,7 @@ export async function executeGeneralAgentTask(input: {
     enforceCapabilityScope: input.enforceCapabilityScope,
     workerContextOnly: input.workerContextOnly,
   });
-  if (tools.length === 0) {
+  if (mode !== 'chat' && tools.length === 0) {
     throw new Error('В разрешениях проекта или Библиотеке разрешений отключены доступные инструменты.');
   }
 

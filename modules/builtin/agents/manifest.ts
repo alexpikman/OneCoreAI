@@ -5,7 +5,7 @@ export const agentsModuleManifest: ModuleManifest = {
   name: 'Агенты и оркестрация',
   version: '1.0.0',
   kind: 'builtin',
-  description: 'Стандартный модуль настройки General Agent, SUB Agents и конструктора One Core Construct.',
+  description: 'Стандартный модуль настройки General Agent и SUB Agents.',
   compatibility: {
     runtimeApiVersion: '1.0.0',
     minAppVersion: '1.0.0',
@@ -19,7 +19,6 @@ export const agentsModuleManifest: ModuleManifest = {
     ui: [
       { id: 'general-agent-page', navId: 'agent-roles', route: '/agents/general', title: 'General Agent', sectionId: 'ai-agents', order: 30 },
       { id: 'subagents-page', navId: 'subagents-delegation', route: '/agents/subagents', title: 'SUB Agents', sectionId: 'ai-agents', order: 31 },
-      { id: 'one-core-construct-page', navId: 'one-core-construct', route: '/agents/one-core-construct', title: 'One Core Construct', sectionId: 'ai-agents', order: 32 },
     ],
     agent: [
       {

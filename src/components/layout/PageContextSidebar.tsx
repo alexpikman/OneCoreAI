@@ -197,6 +197,7 @@ const CONTEXT_TITLES: Record<string, string> = {
   'error-registry': 'Реестр ошибок',
   'agent-journal': 'История диалогов',
   'one-core-construct': 'One Core Construct',
+  'diagnostics-tests': 'Диагностика и тесты',
   'agent-tool-access': 'Доступ инструментов',
   'debug-flow': 'Отладчик запросов (Debug Flow)',
 };
@@ -719,11 +720,11 @@ export const PageContextSidebar: React.FC<PageContextSidebarProps> = ({
               <div className="grid grid-cols-2 gap-1.5">
                 {(
                   [
-                    { id: 'player', label: 'Плеер потоков' },
                     { id: 'constructor', label: 'Конструктор' },
-                    { id: 'explorer', label: 'Документы' },
-                    { id: 'diagnostics', label: 'Диагностика' },
-                    { id: 'modules', label: 'Модули' },
+                    { id: 'general-agent', label: 'General Agent' },
+                    { id: 'sub-agents', label: 'SUB Agents' },
+                    { id: 'tool-access', label: 'Доступ' },
+                    { id: 'starter-context', label: 'Контекст' },
                   ] as const
                 ).map((item) => (
                   <button

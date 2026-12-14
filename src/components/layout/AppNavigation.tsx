@@ -33,7 +33,29 @@ import { NavigationGroupPopup } from './NavigationGroupPopup';
 import { WorkspaceControlsModal, type WorkspaceModalSection } from './WorkspaceControlsModal';
 import { LlamaStartupControl } from './LlamaStartupControl';
 import { CheckpointHistoryControl } from './CheckpointHistoryControl';
-import type { GeneralAgentAuthorityMode } from '../../types/onecore';
+import type { AgentMode, GeneralAgentAuthorityMode } from '../../types/onecore';
+
+const AGENT_WORK_MODES: Array<{
+  id: AgentMode;
+  label: string;
+  title: string;
+}> = [
+  {
+    id: 'chat',
+    label: 'CHAT',
+    title: 'CHAT — текстовый диалог и веб-поиск (/web, /browse) без проектных инструментов',
+  },
+  {
+    id: 'plan',
+    label: 'PLAN',
+    title: 'PLAN — анализ, исследование и планирование без изменения файлов',
+  },
+  {
+    id: 'act',
+    label: 'ACT',
+    title: 'ACT — полное выполнение задач с разрешёнными инструментами и субагентами',
+  },
+];
 
 const USER_AUTHORITY_MODES: Array<{
   id: GeneralAgentAuthorityMode;
@@ -105,6 +127,8 @@ export const AppNavigation: React.FC = () => {
     setModulesSection,
     occSubPage,
     setOccSubPage,
+    diagnosticsSection,
+    setDiagnosticsSection,
     errorRegistrySection,
     setErrorRegistrySection,
     setErrorRegistryTaskFilterErrorId,
@@ -231,7 +255,10 @@ export const AppNavigation: React.FC = () => {
       setAgentTeamFocus('pipeline');
     }
     if (item.id === 'one-core-construct') {
-      setOccSubPage('player');
+      setOccSubPage('constructor');
+    }
+    if (item.id === 'diagnostics-tests') {
+      setDiagnosticsSection('flows');
     }
     if (item.id === 'error-registry') {
       setErrorRegistrySection('errors');
@@ -283,6 +310,7 @@ export const AppNavigation: React.FC = () => {
     if (sub.systemSection) setSystemSection(sub.systemSection);
     if (sub.modulesSection) setModulesSection(sub.modulesSection);
     if (sub.occSubPage) setOccSubPage(sub.occSubPage);
+    if (sub.diagnosticsSection) setDiagnosticsSection(sub.diagnosticsSection);
     if (sub.errorRegistrySection) {
       setErrorRegistrySection(sub.errorRegistrySection);
       if (sub.errorRegistrySection === 'tasks') setErrorRegistryTaskFilterErrorId(null);
@@ -481,6 +509,57 @@ export const AppNavigation: React.FC = () => {
           );
         })()}
 
+        {/* Compact Triple Mode Switch: CHAT / PLAN / ACT */}
+        {showNav('nav.mode-switch') && (
+          <div className={cn('shrink-0 px-2 pt-2 pb-1', !mobileExpanded && 'hidden lg:block')}>
+            <div
+              role="radiogroup"
+              aria-label="Режим работы чата"
+              className={cn(
+                'relative grid h-7 w-full grid-cols-3 items-center rounded-full border transition-colors',
+                agentMode === 'act'
+                  ? 'border-blue-500/40 bg-blue-500/10'
+                  : agentMode === 'plan'
+                    ? 'border-amber-500/40 bg-amber-500/10'
+                    : 'border-emerald-500/40 bg-emerald-500/10',
+              )}
+            >
+              <span
+                aria-hidden="true"
+                className={cn(
+                  'pointer-events-none absolute h-5 w-[calc(33.333%-4px)] rounded-full shadow-sm transition-transform duration-200',
+                  agentMode === 'chat'
+                    ? 'translate-x-[2px] bg-emerald-600'
+                    : agentMode === 'plan'
+                      ? 'translate-x-[calc(100%+6px)] bg-amber-500'
+                      : 'translate-x-[calc(200%+10px)] bg-blue-600',
+                )}
+              />
+              {AGENT_WORK_MODES.map((item) => {
+                const activeMode = agentMode === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    role="radio"
+                    aria-checked={activeMode}
+                    title={item.title}
+                    onClick={() => setAgentMode(item.id)}
+                    className={cn(
+                      'relative z-10 h-full w-full rounded-full px-1 text-[8px] font-bold tracking-wide text-center transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/70',
+                      activeMode
+                        ? 'text-white'
+                        : 'text-zinc-500 hover:text-zinc-800 dark:text-zinc-400 dark:hover:text-zinc-200',
+                    )}
+                  >
+                    {item.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
         {/* Primary Sections (<=10 groups, <=5 subsections each in NavigationGroupPopup) + Compact Workspace Launcher */}
         <div className="min-h-0 flex-1 overflow-y-auto flex flex-col gap-2.5 pt-1 pb-2 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
           <nav aria-label="Основные разделы" className="shrink-0 flex flex-col gap-1.5">
@@ -503,7 +582,14 @@ export const AppNavigation: React.FC = () => {
                   const popupOpen = popupGroupId === group.id;
 
                   return (
-                    <div key={group.id} className="flex items-center gap-1">
+                    <React.Fragment key={group.id}>
+                      {group.id === 'knowledge' && (
+                        <div
+                          className="my-1 mx-[10px] h-px bg-zinc-200 dark:bg-zinc-800"
+                          aria-hidden="true"
+                        />
+                      )}
+                      <div className="flex items-center gap-1">
                       <button
                         type="button"
                         data-nav-group-trigger="true"
@@ -548,6 +634,7 @@ export const AppNavigation: React.FC = () => {
                         />
                       </button>
                     </div>
+                    </React.Fragment>
                   );
                 })}
               </div>
@@ -683,36 +770,7 @@ export const AppNavigation: React.FC = () => {
             </div>
           </div>
 
-          <div className="border-t border-zinc-200 pt-2.5 px-2 pb-2 dark:border-zinc-800 space-y-2">
-            <div className="grid grid-cols-2 gap-1.5">
-              {/* PLAN / ACT Switch */}
-              {showNav('nav.mode-switch') && (
-              <button
-                type="button"
-                onClick={() => setAgentMode(agentMode === 'act' ? 'plan' : 'act')}
-                aria-label={`Режим ${agentMode.toUpperCase()}. Переключить ACT / PLAN`}
-                aria-pressed={agentMode === 'act'}
-                title="Переключить режим ACT / PLAN"
-                className={cn(
-                  'relative inline-flex h-8 min-w-0 w-full items-center rounded-full border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/70',
-                  agentMode === 'act' ? 'border-blue-500/40 bg-blue-500/10' : 'border-amber-500/40 bg-amber-500/10',
-                )}
-              >
-                <span
-                  className={cn(
-                    'absolute h-5 w-[calc(50%-3px)] rounded-full shadow-sm transition-transform',
-                    agentMode === 'act' ? 'translate-x-[calc(100%+2px)] bg-blue-600' : 'translate-x-0.5 bg-amber-500',
-                  )}
-                />
-                <span className={cn('relative z-10 w-1/2 text-[8px] font-bold text-center', agentMode === 'plan' ? 'text-white' : 'text-zinc-500')}>
-                  PLAN
-                </span>
-                <span className={cn('relative z-10 w-1/2 text-[8px] font-bold text-center', agentMode === 'act' ? 'text-white' : 'text-zinc-500')}>
-                  ACT
-                </span>
-              </button>
-            )}
-
+          <div className="border-t border-zinc-200 pt-2.5 px-2 pb-2 dark:border-zinc-800">
             {/* DEBUG / PROD Switch */}
             <button
               type="button"
@@ -744,8 +802,7 @@ export const AppNavigation: React.FC = () => {
               <span className={cn('relative z-10 w-1/2 text-[8px] font-bold text-center', debugMode ? 'text-white' : 'text-zinc-500')}>
                 DEBUG
               </span>
-              </button>
-            </div>
+            </button>
           </div>
         </div>
       </aside>
@@ -776,6 +833,7 @@ export const AppNavigation: React.FC = () => {
         systemSection={systemSection}
         modulesSection={modulesSection}
         occSubPage={occSubPage}
+        diagnosticsSection={diagnosticsSection}
         errorRegistrySection={errorRegistrySection}
       />
 

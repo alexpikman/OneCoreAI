@@ -26,7 +26,7 @@ function isAgentMessage(value: unknown, maxMessageChars: number): value is Agent
   return (
     typeof value.id === 'string' &&
     (value.role === 'user' || value.role === 'assistant') &&
-    (value.mode === 'plan' || value.mode === 'act') &&
+    (value.mode === 'chat' || value.mode === 'plan' || value.mode === 'act') &&
     typeof value.timestamp === 'string' &&
     typeof value.content === 'string' &&
     (!Number.isFinite(maxMessageChars) || value.content.length <= maxMessageChars)
@@ -52,7 +52,7 @@ function normalizeSessions(
       typeof entry.title !== 'string' ||
       entry.title.length > 240 ||
       typeof entry.updatedAt !== 'string' ||
-      (entry.mode !== 'plan' && entry.mode !== 'act') ||
+      (entry.mode !== 'chat' && entry.mode !== 'plan' && entry.mode !== 'act') ||
       !Array.isArray(entry.messages) ||
       (Number.isFinite(limits.maxMessagesPerSession) && entry.messages.length > limits.maxMessagesPerSession) ||
       !entry.messages.every((item) => isAgentMessage(item, limits.maxMessageChars))

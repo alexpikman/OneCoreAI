@@ -14,6 +14,10 @@ import {
 } from 'lucide-react';
 import { ModelMascot } from '../../components/agent/ModelMascot';
 import { TerminalBlock } from '../../components/agent/TerminalBlock';
+import {
+  UniversalListStateView,
+  UniversalListToolbar,
+} from '../../components/shared/UniversalList';
 import { DEFAULT_OCC_CONFIG } from '../../data/occDefaults';
 import { useOneCoreStore } from '../../store/useOneCoreStore';
 import type {
@@ -70,6 +74,16 @@ const AUTHORITIES_SHORT: Record<GeneralAgentAuthorityMode, string> = {
   profi: 'PROFI',
 };
 
+const ORCHESTRATION_LIMIT_FIELDS = [
+  { key: 'teamMaxCycles' as const, label: 'Макс. циклов команды', min: 1, max: 20 },
+  { key: 'teamMaxTasksPerCycle' as const, label: 'Макс. задач на цикл', min: 1, max: 50 },
+  { key: 'teamMaxContextRetries' as const, label: 'Повторов needs_more_context', min: 0, max: 10 },
+  { key: 'playbookDefaultMaxPhases' as const, label: 'Playbook: макс. фаз', min: 1, max: 100 },
+  { key: 'playbookDefaultMaxToolCalls' as const, label: 'Playbook: макс. tool calls', min: 1, max: 200 },
+  { key: 'playbookDefaultMaxDurationMs' as const, label: 'Playbook: тайм-аут (мс)', min: 5000, max: 600000 },
+  { key: 'godModeConfirmTtlMs' as const, label: 'Тайм-аут подтверждения EXPERT (мс)', min: 5000, max: 3600000 },
+];
+
 export const OccConstructorTab: React.FC<OccConstructorTabProps> = ({
   occState,
   onStateUpdated,
@@ -89,6 +103,12 @@ export const OccConstructorTab: React.FC<OccConstructorTabProps> = ({
   const [authorityBusy, setAuthorityBusy] = useState(false);
   const [saveBusy, setSaveBusy] = useState(false);
   const [statusMessage, setStatusMessage] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
+
+  const [roleSearch, setRoleSearch] = useState('');
+  const [roleFilter, setRoleFilter] = useState<'all' | 'overridden' | 'readonly' | 'writable'>('all');
+  const [limitSearch, setLimitSearch] = useState('');
+  const [presSearch, setPresSearch] = useState('');
+  const [presGroup, setPresGroup] = useState<'all' | 'actionStatus' | 'chatInfo' | 'avatarColors' | 'templates'>('all');
 
   useEffect(() => {
     setDraft(structuredClone(occState.config));
@@ -119,6 +139,31 @@ export const OccConstructorTab: React.FC<OccConstructorTabProps> = ({
       hasDraftOverride: Boolean(ov),
     };
   };
+
+  const filteredRoles = useMemo(() => {
+    const q = roleSearch.trim().toLowerCase();
+    return occState.effectiveRoles.filter((baseRole) => {
+      const ov = draft.roleOverrides[baseRole.roleKey];
+      const readOnly = typeof ov?.readOnly === 'boolean' ? ov.readOnly : baseRole.readOnly;
+      const title = ov?.title ?? baseRole.title;
+      const caps = ov?.allowedCapabilities ?? baseRole.allowedCapabilities;
+      if (roleFilter === 'overridden' && !ov) return false;
+      if (roleFilter === 'readonly' && !readOnly) return false;
+      if (roleFilter === 'writable' && readOnly) return false;
+      if (!q) return true;
+      return `${baseRole.roleKey} ${title} ${baseRole.knowledgeDocId} ${caps.join(' ')}`
+        .toLowerCase()
+        .includes(q);
+    });
+  }, [occState.effectiveRoles, draft.roleOverrides, roleSearch, roleFilter]);
+
+  const filteredLimitFields = useMemo(() => {
+    const q = limitSearch.trim().toLowerCase();
+    if (!q) return ORCHESTRATION_LIMIT_FIELDS;
+    return ORCHESTRATION_LIMIT_FIELDS.filter(
+      (f) => f.label.toLowerCase().includes(q) || f.key.toLowerCase().includes(q),
+    );
+  }, [limitSearch]);
 
   const updateRoleOverride = (
     baseRole: OccWorkspaceState['effectiveRoles'][number],
@@ -275,6 +320,25 @@ export const OccConstructorTab: React.FC<OccConstructorTabProps> = ({
     [draft],
   );
 
+  const presQ = presSearch.trim().toLowerCase();
+  const actionStatusKeys = (
+    Object.keys(draft.presentation.actionStatusTexts) as Array<
+      keyof OccRuntimeConfig['presentation']['actionStatusTexts']
+    >
+  ).filter((k) => !presQ || k.toLowerCase().includes(presQ) || draft.presentation.actionStatusTexts[k].toLowerCase().includes(presQ));
+
+  const chatInfoKeys = (
+    Object.keys(draft.presentation.chatInfoMessages) as Array<
+      keyof OccRuntimeConfig['presentation']['chatInfoMessages']
+    >
+  ).filter((k) => !presQ || k.toLowerCase().includes(presQ) || draft.presentation.chatInfoMessages[k].toLowerCase().includes(presQ));
+
+  const avatarColorKeys = (
+    Object.keys(draft.presentation.avatarColors) as Array<
+      keyof OccRuntimeConfig['presentation']['avatarColors']
+    >
+  ).filter((k) => !presQ || k.toLowerCase().includes(presQ) || draft.presentation.avatarColors[k].toLowerCase().includes(presQ));
+
   return (
     <div className="space-y-5">
       {statusMessage && (
@@ -290,7 +354,7 @@ export const OccConstructorTab: React.FC<OccConstructorTabProps> = ({
         </div>
       )}
 
-      {/* Authority Mode Bar */}
+      {/* Authority Mode List */}
       <section className="rounded-xl border border-zinc-200 bg-white p-5 dark:border-zinc-800 dark:bg-zinc-950">
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-200 pb-3 dark:border-zinc-800">
           <div className="flex items-center gap-2">
@@ -305,7 +369,7 @@ export const OccConstructorTab: React.FC<OccConstructorTabProps> = ({
           </span>
         </div>
 
-        <div className="mt-3 grid gap-2.5 md:grid-cols-3">
+        <div className="mt-3 space-y-2">
           {AUTHORITY_MODES.map((mode) => {
             const active = authorityMode === mode.id;
             return (
@@ -315,7 +379,7 @@ export const OccConstructorTab: React.FC<OccConstructorTabProps> = ({
                 disabled={authorityBusy}
                 onClick={() => void handleAuthorityClick(mode.id)}
                 className={cn(
-                  'rounded-xl border p-3.5 text-left transition',
+                  'flex w-full items-center justify-between gap-3 rounded-xl border p-3 text-left transition',
                   active
                     ? mode.id === 'profi'
                       ? 'border-rose-500 bg-rose-50/70 dark:border-rose-500 dark:bg-rose-950/30'
@@ -323,20 +387,23 @@ export const OccConstructorTab: React.FC<OccConstructorTabProps> = ({
                     : 'border-zinc-200 bg-zinc-50/50 hover:border-zinc-300 dark:border-zinc-800 dark:bg-zinc-900/40',
                 )}
               >
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-bold text-zinc-900 dark:text-zinc-100">{mode.label}</span>
-                  {active && <CheckCircle2 className="h-4 w-4 text-blue-500" />}
-                  {!active && mode.id === 'profi' && <Lock className="h-3.5 w-3.5 text-rose-500" />}
+                <div className="min-w-0">
+                  <div className="text-xs font-bold text-zinc-900 dark:text-zinc-100">{mode.label}</div>
+                  <p className="mt-0.5 text-[11.5px] text-zinc-600 dark:text-zinc-400">{mode.desc}</p>
                 </div>
-                <p className="mt-1 text-[11.5px] text-zinc-600 dark:text-zinc-400">{mode.desc}</p>
+                {active ? (
+                  <CheckCircle2 className="h-4 w-4 shrink-0 text-blue-500" />
+                ) : mode.id === 'profi' ? (
+                  <Lock className="h-3.5 w-3.5 shrink-0 text-rose-500" />
+                ) : null}
               </button>
             );
           })}
         </div>
       </section>
 
-      {/* Role Contracts Matrix */}
-      <section className="rounded-xl border border-zinc-200 bg-white p-5 dark:border-zinc-800 dark:bg-zinc-950">
+      {/* Role Contracts List */}
+      <section className="rounded-xl border border-zinc-200 bg-white p-5 space-y-4 dark:border-zinc-800 dark:bg-zinc-950">
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-200 pb-3 dark:border-zinc-800">
           <div>
             <h2 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
@@ -351,118 +418,150 @@ export const OccConstructorTab: React.FC<OccConstructorTabProps> = ({
           </span>
         </div>
 
-        <div className="mt-4 grid gap-3 lg:grid-cols-2">
-          {occState.effectiveRoles.map((baseRole) => {
-            const role = getDraftRole(baseRole);
-            const contradictory =
-              role.readOnly && role.allowedCapabilities.includes('write_file_proposal');
-            return (
-              <div
-                key={baseRole.roleKey}
-                className={cn(
-                  'rounded-xl border p-3.5 space-y-3',
-                  contradictory
-                    ? 'border-rose-300 bg-rose-50/40 dark:border-rose-800 dark:bg-rose-950/20'
-                    : role.hasDraftOverride
-                      ? 'border-blue-300 bg-blue-50/30 dark:border-blue-800 dark:bg-blue-950/15'
-                      : 'border-zinc-200 bg-zinc-50/50 dark:border-zinc-800 dark:bg-zinc-900/40',
-                )}
-              >
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-2 min-w-0">
-                    <span className="rounded bg-zinc-200/80 px-2 py-0.5 font-mono text-[11px] font-semibold text-zinc-800 dark:bg-zinc-800 dark:text-zinc-200">
-                      {baseRole.roleKey}
-                    </span>
-                    <input
-                      type="text"
-                      value={role.title}
-                      onChange={(e) => updateRoleOverride(baseRole, { title: e.target.value })}
-                      aria-label={`Название роли ${baseRole.roleKey}`}
-                      className="h-7 rounded border border-zinc-200 bg-white px-2 text-xs font-medium text-zinc-900 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
-                    />
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs text-zinc-700 dark:text-zinc-300">
+        <UniversalListToolbar
+          searchValue={roleSearch}
+          onSearchChange={setRoleSearch}
+          searchPlaceholder="Поиск роли, документа или capability…"
+          searchAriaLabel="Поиск контрактов ролей"
+          filters={[
+            {
+              id: 'occ-role-filter',
+              ariaLabel: 'Фильтр контрактов ролей',
+              value: roleFilter,
+              onChange: (val) => setRoleFilter(val as typeof roleFilter),
+              options: [
+                { value: 'all', label: 'Все роли' },
+                { value: 'overridden', label: 'Переопределённые' },
+                { value: 'readonly', label: 'Только readOnly' },
+                { value: 'writable', label: 'С записью' },
+              ],
+            },
+          ]}
+        />
+
+        <UniversalListStateView
+          totalCount={occState.effectiveRoles.length}
+          filteredCount={filteredRoles.length}
+          hasSearch={Boolean(roleSearch.trim())}
+          hasActiveFilters={roleFilter !== 'all'}
+          emptyIcon={<Sliders className="h-7 w-7 text-zinc-400" />}
+          emptyTitle="Контракты ролей не загружены"
+          onResetSearch={() => setRoleSearch('')}
+          onResetFilters={() => setRoleFilter('all')}
+        >
+          <div className="space-y-2.5">
+            {filteredRoles.map((baseRole) => {
+              const role = getDraftRole(baseRole);
+              const contradictory =
+                role.readOnly && role.allowedCapabilities.includes('write_file_proposal');
+              return (
+                <div
+                  key={baseRole.roleKey}
+                  className={cn(
+                    'rounded-xl border p-3.5 space-y-3',
+                    contradictory
+                      ? 'border-rose-300 bg-rose-50/40 dark:border-rose-800 dark:bg-rose-950/20'
+                      : role.hasDraftOverride
+                        ? 'border-blue-300 bg-blue-50/30 dark:border-blue-800 dark:bg-blue-950/15'
+                        : 'border-zinc-200 bg-zinc-50/50 dark:border-zinc-800 dark:bg-zinc-900/40',
+                  )}
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span className="rounded bg-zinc-200/80 px-2 py-0.5 font-mono text-[11px] font-semibold text-zinc-800 dark:bg-zinc-800 dark:text-zinc-200">
+                        {baseRole.roleKey}
+                      </span>
                       <input
-                        type="checkbox"
-                        checked={role.readOnly}
-                        onChange={(e) => updateRoleOverride(baseRole, { readOnly: e.target.checked })}
-                        className="h-3.5 w-3.5 accent-blue-600"
+                        type="text"
+                        value={role.title}
+                        onChange={(e) => updateRoleOverride(baseRole, { title: e.target.value })}
+                        aria-label={`Название роли ${baseRole.roleKey}`}
+                        className="h-7 rounded border border-zinc-200 bg-white px-2 text-xs font-medium text-zinc-900 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
                       />
-                      <span>readOnly</span>
-                    </label>
-                    {role.hasDraftOverride && (
-                      <button
-                        type="button"
-                        onClick={() => resetRoleOverride(baseRole.roleKey)}
-                        className="rounded border border-zinc-200 bg-white px-2 py-0.5 text-[11px] text-zinc-600 hover:bg-zinc-100 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-300"
-                      >
-                        Сброс
-                      </button>
-                    )}
-                  </div>
-                </div>
-
-                <div className="flex flex-wrap items-center gap-2 text-xs">
-                  <span className="text-[11px] text-zinc-500">Класс модели:</span>
-                  <select
-                    value={role.modelTier}
-                    onChange={(e) =>
-                      updateRoleOverride(baseRole, { modelTier: e.target.value as OccModelTier })
-                    }
-                    className="h-7 rounded border border-zinc-200 bg-white px-2 text-xs text-zinc-800 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-200"
-                  >
-                    {MODEL_TIERS.map((tier) => (
-                      <option key={tier.value} value={tier.value}>
-                        {tier.label}
-                      </option>
-                    ))}
-                  </select>
-                  <span className="font-mono text-[10.5px] text-zinc-400">
-                    doc: {baseRole.knowledgeDocId}
-                  </span>
-                </div>
-
-                <div>
-                  <div className="text-[10.5px] font-medium text-zinc-500 mb-1.5">
-                    Разрешённые возможности (capabilities):
-                  </div>
-                  <div className="flex flex-wrap gap-1.5">
-                    {ALL_CAPABILITIES.map((cap) => {
-                      const active = role.allowedCapabilities.includes(cap);
-                      return (
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs text-zinc-700 dark:text-zinc-300">
+                        <input
+                          type="checkbox"
+                          checked={role.readOnly}
+                          onChange={(e) => updateRoleOverride(baseRole, { readOnly: e.target.checked })}
+                          className="h-3.5 w-3.5 accent-blue-600"
+                        />
+                        <span>readOnly</span>
+                      </label>
+                      {role.hasDraftOverride && (
                         <button
-                          key={cap}
                           type="button"
-                          onClick={() => toggleCapability(baseRole, cap)}
-                          className={cn(
-                            'rounded-md border px-2 py-0.5 font-mono text-[10.5px] transition',
-                            active
-                              ? 'border-blue-500 bg-blue-600 text-white'
-                              : 'border-zinc-200 bg-white text-zinc-500 hover:border-zinc-300 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-400',
-                          )}
+                          onClick={() => resetRoleOverride(baseRole.roleKey)}
+                          className="rounded border border-zinc-200 bg-white px-2 py-0.5 text-[11px] text-zinc-600 hover:bg-zinc-100 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-300"
                         >
-                          {cap}
+                          Сброс
                         </button>
-                      );
-                    })}
+                      )}
+                    </div>
                   </div>
-                </div>
 
-                {contradictory && (
-                  <div className="flex items-center gap-1.5 text-[11px] font-medium text-rose-700 dark:text-rose-300">
-                    <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
-                    Конфликт: readOnly=true заблокирует write_file_proposal при выполнении.
+                  <div className="flex flex-wrap items-center gap-2 text-xs">
+                    <span className="text-[11px] text-zinc-500">Класс модели:</span>
+                    <select
+                      value={role.modelTier}
+                      onChange={(e) =>
+                        updateRoleOverride(baseRole, { modelTier: e.target.value as OccModelTier })
+                      }
+                      className="h-7 rounded border border-zinc-200 bg-white px-2 text-xs text-zinc-800 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-200"
+                    >
+                      {MODEL_TIERS.map((tier) => (
+                        <option key={tier.value} value={tier.value}>
+                          {tier.label}
+                        </option>
+                      ))}
+                    </select>
+                    <span className="font-mono text-[10.5px] text-zinc-400">
+                      doc: {baseRole.knowledgeDocId}
+                    </span>
                   </div>
-                )}
-              </div>
-            );
-          })}
-        </div>
+
+                  <div>
+                    <div className="mb-1.5 text-[10.5px] font-medium text-zinc-500">
+                      Разрешённые возможности (capabilities):
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {ALL_CAPABILITIES.map((cap) => {
+                        const active = role.allowedCapabilities.includes(cap);
+                        return (
+                          <button
+                            key={cap}
+                            type="button"
+                            onClick={() => toggleCapability(baseRole, cap)}
+                            className={cn(
+                              'rounded-md border px-2 py-0.5 font-mono text-[10.5px] transition',
+                              active
+                                ? 'border-blue-500 bg-blue-600 text-white'
+                                : 'border-zinc-200 bg-white text-zinc-500 hover:border-zinc-300 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-400',
+                            )}
+                          >
+                            {cap}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {contradictory && (
+                    <div className="flex items-center gap-1.5 text-[11px] font-medium text-rose-700 dark:text-rose-300">
+                      <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                      Конфликт: readOnly=true заблокирует write_file_proposal при выполнении.
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </UniversalListStateView>
       </section>
 
-      {/* Orchestration & GOD TTL Limits */}
-      <section className="rounded-xl border border-zinc-200 bg-white p-5 dark:border-zinc-800 dark:bg-zinc-950">
+      {/* Orchestration & EXPERT TTL Limits List */}
+      <section className="rounded-xl border border-zinc-200 bg-white p-5 space-y-3 dark:border-zinc-800 dark:bg-zinc-950">
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-200 pb-3 dark:border-zinc-800">
           <div className="flex items-center gap-2">
             <Sliders className="h-4 w-4 text-violet-500" />
@@ -475,30 +574,34 @@ export const OccConstructorTab: React.FC<OccConstructorTabProps> = ({
           </span>
         </div>
 
-        <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-          {[
-            { key: 'teamMaxCycles' as const, label: 'Макс. циклов команды', min: 1, max: 20 },
-            { key: 'teamMaxTasksPerCycle' as const, label: 'Макс. задач на цикл', min: 1, max: 50 },
-            { key: 'teamMaxContextRetries' as const, label: 'Повторов needs_more_context', min: 0, max: 10 },
-            { key: 'playbookDefaultMaxPhases' as const, label: 'Playbook: макс. фаз', min: 1, max: 100 },
-            { key: 'playbookDefaultMaxToolCalls' as const, label: 'Playbook: макс. tool calls', min: 1, max: 200 },
-            { key: 'playbookDefaultMaxDurationMs' as const, label: 'Playbook: тайм-аут (мс)', min: 5000, max: 600000 },
-            { key: 'godModeConfirmTtlMs' as const, label: 'Тайм-аут подтверждения EXPERT (мс)', min: 5000, max: 3600000 },
-          ].map((field) => (
+        <UniversalListToolbar
+          searchValue={limitSearch}
+          onSearchChange={setLimitSearch}
+          searchPlaceholder="Поиск параметра лимитов оркестрации…"
+          searchAriaLabel="Поиск по лимитам оркестрации"
+        />
+
+        <div className="space-y-2">
+          {filteredLimitFields.map((field) => (
             <label
               key={field.key}
-              className="rounded-xl border border-zinc-200 bg-zinc-50/60 p-3 dark:border-zinc-800 dark:bg-zinc-900/40"
+              className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-zinc-200 bg-zinc-50/60 px-3.5 py-2.5 dark:border-zinc-800 dark:bg-zinc-900/40"
             >
-              <span className="block text-xs font-medium text-zinc-700 dark:text-zinc-300">
-                {field.label}
-              </span>
+              <div className="min-w-0">
+                <span className="block text-xs font-medium text-zinc-800 dark:text-zinc-200">
+                  {field.label}
+                </span>
+                <span className="font-mono text-[10px] text-zinc-400">
+                  {field.key} · диапазон {field.min}–{field.max}
+                </span>
+              </div>
               <input
                 type="number"
                 min={field.min}
                 max={field.max}
                 value={draft.orchestrationLimits[field.key]}
                 onChange={(e) => updateLimit(field.key, Number(e.target.value))}
-                className="mt-1.5 h-8 w-full rounded-lg border border-zinc-200 bg-white px-2.5 font-mono text-xs text-zinc-900 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+                className="h-8 w-36 rounded-lg border border-zinc-200 bg-white px-2.5 font-mono text-xs text-zinc-900 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
               />
             </label>
           ))}
@@ -507,7 +610,7 @@ export const OccConstructorTab: React.FC<OccConstructorTabProps> = ({
 
       {/* Presentation Editor + Live Interactive Preview */}
       <div className="grid gap-5 xl:grid-cols-12">
-        {/* Left: Controls */}
+        {/* Left: Filterable Controls List */}
         <section className="space-y-4 rounded-xl border border-zinc-200 bg-white p-5 dark:border-zinc-800 dark:bg-zinc-950 xl:col-span-7">
           <div className="flex items-center gap-2 border-b border-zinc-200 pb-3 dark:border-zinc-800">
             <Palette className="h-4 w-4 text-emerald-500" />
@@ -516,236 +619,255 @@ export const OccConstructorTab: React.FC<OccConstructorTabProps> = ({
             </h2>
           </div>
 
-          {/* Action Status Texts */}
-          <div className="space-y-2">
-            <h3 className="text-xs font-semibold text-zinc-800 dark:text-zinc-200">
-              Тексты состояний маскота и навигации
-            </h3>
-            <div className="grid gap-2.5 sm:grid-cols-2">
-              {(Object.keys(draft.presentation.actionStatusTexts) as Array<
-                keyof OccRuntimeConfig['presentation']['actionStatusTexts']
-              >).map((key) => (
-                <label key={key} className="text-xs">
-                  <span className="block font-mono text-[10.5px] text-zinc-500">{key}</span>
-                  <input
-                    type="text"
-                    value={draft.presentation.actionStatusTexts[key]}
-                    onChange={(e) =>
-                      setDraft((prev) => ({
-                        ...prev,
-                        presentation: {
-                          ...prev.presentation,
-                          actionStatusTexts: {
-                            ...prev.presentation.actionStatusTexts,
-                            [key]: e.target.value,
-                          },
-                        },
-                      }))
-                    }
-                    className="mt-1 h-8 w-full rounded-lg border border-zinc-200 bg-white px-2.5 text-xs text-zinc-900 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
-                  />
-                </label>
-              ))}
-            </div>
-          </div>
+          <UniversalListToolbar
+            searchValue={presSearch}
+            onSearchChange={setPresSearch}
+            searchPlaceholder="Поиск по ключам текстов, цветов и шаблонов…"
+            searchAriaLabel="Поиск параметров отображения"
+            filters={[
+              {
+                id: 'occ-pres-group-filter',
+                ariaLabel: 'Группа параметров отображения',
+                value: presGroup,
+                onChange: (val) => setPresGroup(val as typeof presGroup),
+                options: [
+                  { value: 'all', label: 'Все группы' },
+                  { value: 'actionStatus', label: 'Статусы маскота' },
+                  { value: 'chatInfo', label: 'Инфо чата' },
+                  { value: 'avatarColors', label: 'Цвета аватара' },
+                  { value: 'templates', label: 'Терминал и журнал' },
+                ],
+              },
+            ]}
+          />
 
-          {/* Chat Info Messages */}
-          <div className="space-y-2 border-t border-zinc-200 pt-3 dark:border-zinc-800">
-            <h3 className="text-xs font-semibold text-zinc-800 dark:text-zinc-200">
-              Информационные статусы в карточках чата
-            </h3>
-            <div className="grid gap-2.5 sm:grid-cols-2">
-              {(Object.keys(draft.presentation.chatInfoMessages) as Array<
-                keyof OccRuntimeConfig['presentation']['chatInfoMessages']
-              >).map((key) => (
-                <label key={key} className="text-xs">
-                  <span className="block font-mono text-[10.5px] text-zinc-500">chat.{key}</span>
-                  <input
-                    type="text"
-                    value={draft.presentation.chatInfoMessages[key]}
-                    onChange={(e) =>
-                      setDraft((prev) => ({
-                        ...prev,
-                        presentation: {
-                          ...prev.presentation,
-                          chatInfoMessages: {
-                            ...prev.presentation.chatInfoMessages,
-                            [key]: e.target.value,
-                          },
-                        },
-                      }))
-                    }
-                    className="mt-1 h-8 w-full rounded-lg border border-zinc-200 bg-white px-2.5 text-xs text-zinc-900 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
-                  />
-                </label>
-              ))}
-            </div>
-          </div>
-
-          {/* Avatar Colors */}
-          <div className="space-y-2 border-t border-zinc-200 pt-3 dark:border-zinc-800">
-            <h3 className="text-xs font-semibold text-zinc-800 dark:text-zinc-200">
-              Цвета аватара (ModelMascot) по ролям и состояниям
-            </h3>
-            <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
-              {(Object.keys(draft.presentation.avatarColors) as Array<
-                keyof OccRuntimeConfig['presentation']['avatarColors']
-              >).map((key) => (
-                <label key={key} className="flex items-center gap-2 rounded-lg border border-zinc-200 p-2 dark:border-zinc-800">
-                  <input
-                    type="color"
-                    value={draft.presentation.avatarColors[key]}
-                    onChange={(e) =>
-                      setDraft((prev) => ({
-                        ...prev,
-                        presentation: {
-                          ...prev.presentation,
-                          avatarColors: {
-                            ...prev.presentation.avatarColors,
-                            [key]: e.target.value,
-                          },
-                        },
-                      }))
-                    }
-                    className="h-7 w-8 cursor-pointer rounded border-0 bg-transparent p-0"
-                  />
-                  <div className="min-w-0 flex-1">
-                    <span className="block font-mono text-[10.5px] text-zinc-500">{key}</span>
+          {(presGroup === 'all' || presGroup === 'actionStatus') && actionStatusKeys.length > 0 && (
+            <div className="space-y-2">
+              <h3 className="text-xs font-semibold text-zinc-800 dark:text-zinc-200">
+                Тексты состояний маскота и навигации
+              </h3>
+              <div className="space-y-2">
+                {actionStatusKeys.map((key) => (
+                  <label key={key} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-zinc-200 px-3 py-2 text-xs dark:border-zinc-800">
+                    <span className="font-mono text-[10.5px] text-zinc-500">{key}</span>
                     <input
                       type="text"
-                      value={draft.presentation.avatarColors[key]}
+                      value={draft.presentation.actionStatusTexts[key]}
                       onChange={(e) =>
                         setDraft((prev) => ({
                           ...prev,
                           presentation: {
                             ...prev.presentation,
-                            avatarColors: {
-                              ...prev.presentation.avatarColors,
+                            actionStatusTexts: {
+                              ...prev.presentation.actionStatusTexts,
                               [key]: e.target.value,
                             },
                           },
                         }))
                       }
-                      className="w-full bg-transparent font-mono text-xs text-zinc-900 outline-none dark:text-zinc-100"
+                      className="h-8 w-full max-w-xs rounded-lg border border-zinc-200 bg-white px-2.5 text-xs text-zinc-900 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
                     />
-                  </div>
-                </label>
-              ))}
+                  </label>
+                ))}
+              </div>
             </div>
-          </div>
+          )}
 
-          {/* Terminal & Journal Templates */}
-          <div className="space-y-3 border-t border-zinc-200 pt-3 dark:border-zinc-800">
-            <h3 className="flex items-center gap-1.5 text-xs font-semibold text-zinc-800 dark:text-zinc-200">
-              <Terminal className="h-3.5 w-3.5 text-zinc-500" />
-              Шаблоны TerminalBlock и Журнала операций
-            </h3>
-            <div className="grid gap-2.5 sm:grid-cols-2">
-              <label className="text-xs">
-                <span className="block text-[11px] text-zinc-500">Префикс шапки терминала</span>
-                <input
-                  type="text"
-                  placeholder="Напр.: [OCC-SHELL]"
-                  value={draft.presentation.terminalTemplate.prefix}
-                  onChange={(e) =>
-                    setDraft((prev) => ({
-                      ...prev,
-                      presentation: {
-                        ...prev.presentation,
-                        terminalTemplate: {
-                          ...prev.presentation.terminalTemplate,
-                          prefix: e.target.value,
+          {(presGroup === 'all' || presGroup === 'chatInfo') && chatInfoKeys.length > 0 && (
+            <div className="space-y-2 border-t border-zinc-200 pt-3 dark:border-zinc-800">
+              <h3 className="text-xs font-semibold text-zinc-800 dark:text-zinc-200">
+                Информационные статусы в карточках чата
+              </h3>
+              <div className="space-y-2">
+                {chatInfoKeys.map((key) => (
+                  <label key={key} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-zinc-200 px-3 py-2 text-xs dark:border-zinc-800">
+                    <span className="font-mono text-[10.5px] text-zinc-500">chat.{key}</span>
+                    <input
+                      type="text"
+                      value={draft.presentation.chatInfoMessages[key]}
+                      onChange={(e) =>
+                        setDraft((prev) => ({
+                          ...prev,
+                          presentation: {
+                            ...prev.presentation,
+                            chatInfoMessages: {
+                              ...prev.presentation.chatInfoMessages,
+                              [key]: e.target.value,
+                            },
+                          },
+                        }))
+                      }
+                      className="h-8 w-full max-w-xs rounded-lg border border-zinc-200 bg-white px-2.5 text-xs text-zinc-900 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
+                    />
+                  </label>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {(presGroup === 'all' || presGroup === 'avatarColors') && avatarColorKeys.length > 0 && (
+            <div className="space-y-2 border-t border-zinc-200 pt-3 dark:border-zinc-800">
+              <h3 className="text-xs font-semibold text-zinc-800 dark:text-zinc-200">
+                Цвета аватара (ModelMascot) по ролям и состояниям
+              </h3>
+              <div className="space-y-2">
+                {avatarColorKeys.map((key) => (
+                  <label key={key} className="flex items-center justify-between gap-3 rounded-lg border border-zinc-200 px-3 py-2 dark:border-zinc-800">
+                    <span className="font-mono text-[10.5px] text-zinc-500">{key}</span>
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="text"
+                        value={draft.presentation.avatarColors[key]}
+                        onChange={(e) =>
+                          setDraft((prev) => ({
+                            ...prev,
+                            presentation: {
+                              ...prev.presentation,
+                              avatarColors: {
+                                ...prev.presentation.avatarColors,
+                                [key]: e.target.value,
+                              },
+                            },
+                          }))
+                        }
+                        className="w-24 rounded border border-zinc-200 bg-transparent px-2 py-1 font-mono text-xs text-zinc-900 outline-none dark:border-zinc-700 dark:text-zinc-100"
+                      />
+                      <input
+                        type="color"
+                        value={draft.presentation.avatarColors[key]}
+                        onChange={(e) =>
+                          setDraft((prev) => ({
+                            ...prev,
+                            presentation: {
+                              ...prev.presentation,
+                              avatarColors: {
+                                ...prev.presentation.avatarColors,
+                                [key]: e.target.value,
+                              },
+                            },
+                          }))
+                        }
+                        className="h-7 w-8 cursor-pointer rounded border-0 bg-transparent p-0"
+                      />
+                    </div>
+                  </label>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {(presGroup === 'all' || presGroup === 'templates') && (
+            <div className="space-y-2 border-t border-zinc-200 pt-3 dark:border-zinc-800">
+              <h3 className="flex items-center gap-1.5 text-xs font-semibold text-zinc-800 dark:text-zinc-200">
+                <Terminal className="h-3.5 w-3.5 text-zinc-500" />
+                Шаблоны TerminalBlock и Журнала операций
+              </h3>
+              <div className="space-y-2">
+                <label className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-zinc-200 px-3 py-2 text-xs dark:border-zinc-800">
+                  <span className="text-[11px] text-zinc-500">Префикс шапки терминала</span>
+                  <input
+                    type="text"
+                    placeholder="Напр.: [OCC-SHELL]"
+                    value={draft.presentation.terminalTemplate.prefix}
+                    onChange={(e) =>
+                      setDraft((prev) => ({
+                        ...prev,
+                        presentation: {
+                          ...prev.presentation,
+                          terminalTemplate: {
+                            ...prev.presentation.terminalTemplate,
+                            prefix: e.target.value,
+                          },
                         },
-                      },
-                    }))
-                  }
-                  className="mt-1 h-8 w-full rounded-lg border border-zinc-200 bg-white px-2.5 text-xs dark:border-zinc-700 dark:bg-zinc-900"
-                />
-              </label>
-              <label className="text-xs">
-                <span className="block text-[11px] text-zinc-500">Префикс строк вывода</span>
-                <input
-                  type="text"
-                  placeholder="Напр.: ›"
-                  value={draft.presentation.terminalTemplate.logLinePrefix}
-                  onChange={(e) =>
-                    setDraft((prev) => ({
-                      ...prev,
-                      presentation: {
-                        ...prev.presentation,
-                        terminalTemplate: {
-                          ...prev.presentation.terminalTemplate,
-                          logLinePrefix: e.target.value,
+                      }))
+                    }
+                    className="h-8 w-full max-w-xs rounded-lg border border-zinc-200 bg-white px-2.5 text-xs dark:border-zinc-700 dark:bg-zinc-900"
+                  />
+                </label>
+                <label className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-zinc-200 px-3 py-2 text-xs dark:border-zinc-800">
+                  <span className="text-[11px] text-zinc-500">Префикс строк вывода</span>
+                  <input
+                    type="text"
+                    placeholder="Напр.: ›"
+                    value={draft.presentation.terminalTemplate.logLinePrefix}
+                    onChange={(e) =>
+                      setDraft((prev) => ({
+                        ...prev,
+                        presentation: {
+                          ...prev.presentation,
+                          terminalTemplate: {
+                            ...prev.presentation.terminalTemplate,
+                            logLinePrefix: e.target.value,
+                          },
                         },
-                      },
-                    }))
-                  }
-                  className="mt-1 h-8 w-full rounded-lg border border-zinc-200 bg-white px-2.5 text-xs dark:border-zinc-700 dark:bg-zinc-900"
-                />
-              </label>
-              <label className="text-xs">
-                <span className="block text-[11px] text-zinc-500">Метка статуса: выполнение</span>
-                <input
-                  type="text"
-                  value={draft.presentation.terminalTemplate.statusRunningLabel}
-                  onChange={(e) =>
-                    setDraft((prev) => ({
-                      ...prev,
-                      presentation: {
-                        ...prev.presentation,
-                        terminalTemplate: {
-                          ...prev.presentation.terminalTemplate,
-                          statusRunningLabel: e.target.value,
+                      }))
+                    }
+                    className="h-8 w-full max-w-xs rounded-lg border border-zinc-200 bg-white px-2.5 text-xs dark:border-zinc-700 dark:bg-zinc-900"
+                  />
+                </label>
+                <label className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-zinc-200 px-3 py-2 text-xs dark:border-zinc-800">
+                  <span className="text-[11px] text-zinc-500">Метка статуса: выполнение</span>
+                  <input
+                    type="text"
+                    value={draft.presentation.terminalTemplate.statusRunningLabel}
+                    onChange={(e) =>
+                      setDraft((prev) => ({
+                        ...prev,
+                        presentation: {
+                          ...prev.presentation,
+                          terminalTemplate: {
+                            ...prev.presentation.terminalTemplate,
+                            statusRunningLabel: e.target.value,
+                          },
                         },
-                      },
-                    }))
-                  }
-                  className="mt-1 h-8 w-full rounded-lg border border-zinc-200 bg-white px-2.5 text-xs dark:border-zinc-700 dark:bg-zinc-900"
-                />
-              </label>
-              <label className="text-xs">
-                <span className="block text-[11px] text-zinc-500">Метка статуса: успех</span>
-                <input
-                  type="text"
-                  value={draft.presentation.terminalTemplate.statusSuccessLabel}
-                  onChange={(e) =>
-                    setDraft((prev) => ({
-                      ...prev,
-                      presentation: {
-                        ...prev.presentation,
-                        terminalTemplate: {
-                          ...prev.presentation.terminalTemplate,
-                          statusSuccessLabel: e.target.value,
+                      }))
+                    }
+                    className="h-8 w-full max-w-xs rounded-lg border border-zinc-200 bg-white px-2.5 text-xs dark:border-zinc-700 dark:bg-zinc-900"
+                  />
+                </label>
+                <label className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-zinc-200 px-3 py-2 text-xs dark:border-zinc-800">
+                  <span className="text-[11px] text-zinc-500">Метка статуса: успех</span>
+                  <input
+                    type="text"
+                    value={draft.presentation.terminalTemplate.statusSuccessLabel}
+                    onChange={(e) =>
+                      setDraft((prev) => ({
+                        ...prev,
+                        presentation: {
+                          ...prev.presentation,
+                          terminalTemplate: {
+                            ...prev.presentation.terminalTemplate,
+                            statusSuccessLabel: e.target.value,
+                          },
                         },
-                      },
-                    }))
-                  }
-                  className="mt-1 h-8 w-full rounded-lg border border-zinc-200 bg-white px-2.5 text-xs dark:border-zinc-700 dark:bg-zinc-900"
-                />
-              </label>
-              <label className="text-xs">
-                <span className="block text-[11px] text-zinc-500">Префикс записей журнала</span>
-                <input
-                  type="text"
-                  placeholder="Напр.: [CORE]"
-                  value={draft.presentation.journalTemplate.defaultPrefix}
-                  onChange={(e) =>
-                    setDraft((prev) => ({
-                      ...prev,
-                      presentation: {
-                        ...prev.presentation,
-                        journalTemplate: {
-                          ...prev.presentation.journalTemplate,
-                          defaultPrefix: e.target.value,
+                      }))
+                    }
+                    className="h-8 w-full max-w-xs rounded-lg border border-zinc-200 bg-white px-2.5 text-xs dark:border-zinc-700 dark:bg-zinc-900"
+                  />
+                </label>
+                <label className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-zinc-200 px-3 py-2 text-xs dark:border-zinc-800">
+                  <span className="text-[11px] text-zinc-500">Префикс записей журнала</span>
+                  <input
+                    type="text"
+                    placeholder="Напр.: [CORE]"
+                    value={draft.presentation.journalTemplate.defaultPrefix}
+                    onChange={(e) =>
+                      setDraft((prev) => ({
+                        ...prev,
+                        presentation: {
+                          ...prev.presentation,
+                          journalTemplate: {
+                            ...prev.presentation.journalTemplate,
+                            defaultPrefix: e.target.value,
+                          },
                         },
-                      },
-                    }))
-                  }
-                  className="mt-1 h-8 w-full rounded-lg border border-zinc-200 bg-white px-2.5 text-xs dark:border-zinc-700 dark:bg-zinc-900"
-                />
-              </label>
-              <div className="flex flex-col justify-center gap-2 pt-3 text-xs">
-                <label className="inline-flex cursor-pointer items-center gap-2">
+                      }))
+                    }
+                    className="h-8 w-full max-w-xs rounded-lg border border-zinc-200 bg-white px-2.5 text-xs dark:border-zinc-700 dark:bg-zinc-900"
+                  />
+                </label>
+                <label className="flex cursor-pointer items-center justify-between gap-2 rounded-lg border border-zinc-200 px-3 py-2 text-xs dark:border-zinc-800">
+                  <span>Показывать время в TerminalBlock</span>
                   <input
                     type="checkbox"
                     checked={draft.presentation.terminalTemplate.showTimestamp}
@@ -763,9 +885,9 @@ export const OccConstructorTab: React.FC<OccConstructorTabProps> = ({
                     }
                     className="h-3.5 w-3.5 accent-blue-600"
                   />
-                  <span>Показывать время в TerminalBlock</span>
                 </label>
-                <label className="inline-flex cursor-pointer items-center gap-2">
+                <label className="flex cursor-pointer items-center justify-between gap-2 rounded-lg border border-zinc-200 px-3 py-2 text-xs dark:border-zinc-800">
+                  <span>Показывать бейдж роли / категории в журнале</span>
                   <input
                     type="checkbox"
                     checked={draft.presentation.journalTemplate.showRoleBadge}
@@ -783,11 +905,10 @@ export const OccConstructorTab: React.FC<OccConstructorTabProps> = ({
                     }
                     className="h-3.5 w-3.5 accent-blue-600"
                   />
-                  <span>Показывать бейдж роли / категории в журнале</span>
                 </label>
               </div>
             </div>
-          </div>
+          )}
         </section>
 
         {/* Right: Live Interactive Preview */}
@@ -909,7 +1030,7 @@ export const OccConstructorTab: React.FC<OccConstructorTabProps> = ({
       <section className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-zinc-200 bg-white p-4 dark:border-zinc-800 dark:bg-zinc-950">
         <div className="flex items-center gap-2 text-xs text-zinc-600 dark:text-zinc-400">
           {touchesCriticalPolicy && (
-            <ShieldAlert className="h-4 w-4 text-amber-500 shrink-0" />
+            <ShieldAlert className="h-4 w-4 shrink-0 text-amber-500" />
           )}
           <span>
             {isDirty

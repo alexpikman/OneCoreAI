@@ -43,8 +43,7 @@ export const InstructionsCatalogPage: FC<{ defaultTab?: CatalogTab }> = ({ defau
     instructionsSection,
     setInstructionsSection,
     setActiveTab,
-    setSettingsSection,
-    setIntelligenceSection,
+    setDiagnosticsSection,
     setActiveNavSubItemId,
   } = useOneCoreStore();
 
@@ -339,10 +338,9 @@ export const InstructionsCatalogPage: FC<{ defaultTab?: CatalogTab }> = ({ defau
                     <button
                       type="button"
                       onClick={() => {
-                        setActiveTab('instructions');
-                        setSettingsSection('intelligence-library');
-                        setIntelligenceSection('playbook');
-                        setActiveNavSubItemId('sub-intel-playbook');
+                        setActiveTab('diagnostics-tests');
+                        setDiagnosticsSection('playbook');
+                        setActiveNavSubItemId('sub-diag-playbook');
                       }}
                       className="inline-flex h-8 shrink-0 items-center rounded-lg border border-amber-400 bg-white/90 px-3 text-xs font-semibold text-amber-900 hover:bg-white dark:border-amber-700 dark:bg-zinc-900 dark:text-amber-200 whitespace-nowrap"
                     >

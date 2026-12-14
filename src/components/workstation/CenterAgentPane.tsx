@@ -286,7 +286,6 @@ export const CenterAgentPane: React.FC<CenterAgentPaneProps> = ({ onToggleInspec
     centerPaneMode,
     setCenterPaneMode,
     agentMode,
-    setAgentMode,
     generalAgentConfig,
     confirmCriticalAction,
     rejectCriticalAction,
@@ -1976,30 +1975,6 @@ export const CenterAgentPane: React.FC<CenterAgentPaneProps> = ({ onToggleInspec
           )}
 
           <div className={cn('border border-zinc-200 bg-white p-2 transition-colors focus-within:border-blue-500 dark:border-zinc-700/80 dark:bg-zinc-950', tokens.cardRadius)}>
-            <div className="mb-2 flex items-center gap-1 px-1" role="group" aria-label="Режим работы агента">
-              {([
-                { id: 'chat', label: 'Chat', title: 'Текстовое общение и браузерный поиск' },
-                { id: 'plan', label: 'Plan', title: 'Анализ и планирование без исполнения' },
-                { id: 'act', label: 'Act', title: 'Выполнение задачи с разрешёнными инструментами' },
-              ] as const).map((item) => (
-                <button
-                  key={item.id}
-                  type="button"
-                  disabled={serverStatus === 'generating'}
-                  onClick={() => setAgentMode(item.id)}
-                  aria-pressed={agentMode === item.id}
-                  title={item.title}
-                  className={cn(
-                    'rounded-md px-2.5 py-1 text-[11px] font-medium transition-colors disabled:opacity-50',
-                    agentMode === item.id
-                      ? 'bg-blue-600 text-white'
-                      : 'text-zinc-500 hover:bg-zinc-100 hover:text-zinc-800 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-200',
-                  )}
-                >
-                  {item.label}
-                </button>
-              ))}
-            </div>
             {attachments.length > 0 && (
               <div className="mb-2 flex flex-wrap items-center gap-1.5 px-1">
                 {attachments.map((att) => (
@@ -2131,9 +2106,15 @@ export const CenterAgentPane: React.FC<CenterAgentPaneProps> = ({ onToggleInspec
                   }
                 }}
                 placeholder={
-                  activeProject
-                    ? 'Спросите что угодно или поручите задачу проекту...'
-                    : 'Напишите сообщение или задачу — проект нужен только для работы с файлами...'
+                  agentMode === 'chat'
+                    ? 'Режим CHAT: текстовый диалог и веб-поиск (/web, /browse)...'
+                    : agentMode === 'plan'
+                      ? activeProject
+                        ? 'Режим PLAN: анализ и исследование проекта без изменений...'
+                        : 'Режим PLAN: обсуждение архитектуры и планирование...'
+                      : activeProject
+                        ? 'Режим ACT: спросите что угодно или поручите задачу проекту...'
+                        : 'Напишите сообщение или задачу — проект нужен только для работы с файлами...'
                 }
                 className="flex-1 resize-none bg-transparent text-sm text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 focus:outline-none px-1.5 py-1"
               />

@@ -5,7 +5,11 @@ import { AIResourcePageLayout as PageLayout } from '../../components/layout/AIRe
 import { PageContent } from '../../components/layout/PageContent';
 import { PageHeader } from '../../components/layout/PageHeader';
 
-export const AgentToolAccessPage: React.FC = () => {
+export const AgentToolAccessPage: React.FC<{ embedded?: boolean }> = ({ embedded = false }) => {
+  if (embedded) {
+    return <AgentToolAccessManager />;
+  }
+
   return (
     <PageLayout>
       <PageHeader showSave={false}>

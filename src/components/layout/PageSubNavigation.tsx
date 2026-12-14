@@ -54,6 +54,7 @@ export const PageSubNavigation: React.FC = () => {
     activeCustomPageId,
     setActiveCustomPageId,
     setOccSubPage,
+    setDiagnosticsSection,
     setErrorRegistrySection,
     setErrorRegistryTaskFilterErrorId,
   } = useOneCoreStore();
@@ -123,7 +124,10 @@ export const PageSubNavigation: React.FC = () => {
             setAgentTeamFocus('pipeline');
           }
           if (item.id === 'one-core-construct') {
-            setOccSubPage('player');
+            setOccSubPage('constructor');
+          }
+          if (item.id === 'diagnostics-tests') {
+            setDiagnosticsSection('flows');
           }
           if (item.id === 'error-registry') {
             setErrorRegistrySection('errors');
@@ -155,6 +159,7 @@ export const PageSubNavigation: React.FC = () => {
             if (firstSub.systemSection) setSystemSection(firstSub.systemSection);
             if (firstSub.modulesSection) setModulesSection(firstSub.modulesSection);
             if (firstSub.occSubPage) setOccSubPage(firstSub.occSubPage);
+            if (firstSub.diagnosticsSection) setDiagnosticsSection(firstSub.diagnosticsSection);
             if (firstSub.errorRegistrySection) {
               setErrorRegistrySection(firstSub.errorRegistrySection);
               if (firstSub.errorRegistrySection === 'tasks') setErrorRegistryTaskFilterErrorId(null);

@@ -44,7 +44,6 @@ export const LEFT_MENU_VISIBILITY: VisibilityGroup[] = [
     { id: 'group.ai-agents', label: 'Агенты', children: [
       { id: 'item.agent-roles', label: 'General Agent' },
       { id: 'item.subagents-delegation', label: 'SUB Agents' },
-      { id: 'item.one-core-construct', label: 'One Core Construct' },
       { id: 'item.agent-tool-access', label: 'Доступ инструментов' },
       { id: 'item.starter-context', label: 'Стартовый контекст' },
     ]},
@@ -66,12 +65,6 @@ export const LEFT_MENU_VISIBILITY: VisibilityGroup[] = [
       { id: 'item.hooks-item', label: 'Hooks' },
       { id: 'item.mcp', label: 'MCP' },
     ]},
-    { id: 'group.knowledge', label: 'Система OCAI', children: [
-      { id: 'item.intelligence-library', label: 'Intelligence Library' },
-      { id: 'item.instructions', label: 'Regulations' },
-      { id: 'item.skills', label: 'Skills' },
-      { id: 'item.directories', label: 'References' },
-    ]},
     { id: 'group.modules-group', label: 'Модули', children: [
       { id: 'item.modules', label: 'Модули' },
     ]},
@@ -80,6 +73,11 @@ export const LEFT_MENU_VISIBILITY: VisibilityGroup[] = [
       { id: 'item.tasks-history', label: 'История задач' },
       { id: 'item.error-registry', label: 'Реестр ошибок' },
       { id: 'item.debug-flow', label: 'Отладчик запросов' },
+    ]},
+    { id: 'group.knowledge', label: 'Система', children: [
+      { id: 'item.intelligence-library', label: 'Вся документация' },
+      { id: 'item.one-core-construct', label: 'One Core Construct' },
+      { id: 'item.diagnostics-tests', label: 'Диагностика и тесты' },
     ]},
   ]},
   { id: 'workspace-sidebar', label: 'Рабочая область левого меню', elements: [
@@ -103,7 +101,7 @@ export const LEFT_MENU_VISIBILITY: VisibilityGroup[] = [
   ]},
   { id: 'navigation-controls', label: 'Управление меню', elements: [
     { id: 'nav.mobile-toggle', label: 'Кнопка раскрытия подменю' },
-    { id: 'nav.mode-switch', label: 'Переключатель PLAN / ACT' },
+    { id: 'nav.mode-switch', label: 'Переключатель CHAT / PLAN / ACT' },
     { id: 'nav.ai-settings', label: 'Кнопка настроек ИИ' },
     { id: 'nav.context-pane', label: 'Вложенная панель рабочего пространства' },
   ]},

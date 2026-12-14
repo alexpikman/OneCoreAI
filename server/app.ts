@@ -5081,6 +5081,13 @@ export function createApiApp(
     if (prompt === '/undo' && !requireSideEffectApproval(req, res, 'project.undo', req.params.id)) return;
     try {
       const prompt = typeof req.body?.prompt === 'string' ? req.body.prompt : '';
+      if (req.body?.mode === 'chat') {
+        res.status(403).json({
+          ok: false,
+          error: 'В режиме CHAT выполнение проектных задач и инструментов отключено. Переключите режим на PLAN или ACT.',
+        });
+        return;
+      }
       const mode = req.body?.mode === 'plan' ? 'plan' : 'act';
       const provider = req.body?.provider;
       const providerConnection = provider && typeof provider.providerId === 'string'
@@ -6059,14 +6066,14 @@ export function createApiApp(
     const settingsManifest = await readAppSettings();
     const systemConfig = normalizeSystemConfig(settingsManifest?.settings.systemConfig);
     const authorityMode = resolveVerifiedAuthorityMode(req.body?.authorityMode, settingsManifest?.settings);
-    const mode = req.body?.mode === 'act' ? 'act' : 'plan';
+    const mode = req.body?.mode === 'act' ? 'act' : req.body?.mode === 'chat' ? 'chat' : 'plan';
     const rawMessages = Array.isArray(req.body?.messages) ? req.body.messages : [];
     const customSubagents = Array.isArray(req.body?.customSubagents)
       ? (req.body.customSubagents as CustomSubagentBlueprint[])
       : [];
     const streamResponse = req.body?.stream === true;
 
-    if ((!projectId && authorityMode !== 'profi') || !provider || !providerConnection || typeof provider.model !== 'string' || rawMessages.length === 0) {
+    if ((mode !== 'chat' && !projectId && authorityMode !== 'profi') || !provider || !providerConnection || typeof provider.model !== 'string' || rawMessages.length === 0) {
       res.status(400).json({ ok: false, error: 'Не заданы projectId, provider или messages' });
       return;
     }

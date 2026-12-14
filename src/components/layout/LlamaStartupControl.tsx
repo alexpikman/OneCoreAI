@@ -75,7 +75,7 @@ export const LlamaStartupControl: React.FC = () => {
       const requestedModel = result.modelId || provider?.selectedModel || '';
       const model = current.localModels.find((item) => modelMatches(item, requestedModel));
       const role = current.roles.find((item) => item.id === current.activeRoleId);
-      const modeLabel = current.agentMode === 'act' ? 'ACT' : 'PLAN';
+      const modeLabel = current.agentMode.toUpperCase();
       const agentLabel = role?.name ?? 'Основной агент';
       const modelLabel = model?.name || model?.filename || requestedModel || 'модель из настроек llama-server';
       useOneCoreStore.setState({ serverStatus: 'ready', llamaServerError: null });

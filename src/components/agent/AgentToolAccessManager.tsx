@@ -642,6 +642,8 @@ export const AgentToolAccessManager: React.FC<{
   const [activeTab, setActiveTab] = useState<'matrix' | 'roles'>('matrix');
   const [searchQuery, setSearchQuery] = useState('');
   const [scopeFilter, setScopeFilter] = useState<'all' | 'sys' | 'host' | 'overridden'>('all');
+  const [roleSearchQuery, setRoleSearchQuery] = useState('');
+  const [roleFilter, setRoleFilter] = useState<'all' | 'sys' | 'readonly' | 'overridden'>('all');
 
   const filteredTools = useMemo(() => {
     const query = searchQuery.trim().toLowerCase();
@@ -661,6 +663,24 @@ export const AgentToolAccessManager: React.FC<{
       );
     });
   }, [controller.tools, controller.draftPolicy.toolOverrides, searchQuery, scopeFilter]);
+
+  const filteredRoles = useMemo(() => {
+    const q = roleSearchQuery.trim().toLowerCase();
+    return controller.effectiveRoles.filter((role) => {
+      const override = controller.draftPolicy.roleOverrides[role.roleKey];
+      const effectiveCaps = override?.allowedCapabilities ?? role.allowedCapabilities;
+      const effectiveReadOnly =
+        typeof override?.readOnly === 'boolean' ? override.readOnly : role.readOnly;
+      const hasSysCap = effectiveCaps.includes('approve_graph') || effectiveCaps.includes('decompose_tasks');
+      if (roleFilter === 'sys' && !hasSysCap) return false;
+      if (roleFilter === 'readonly' && !effectiveReadOnly) return false;
+      if (roleFilter === 'overridden' && !override) return false;
+      if (!q) return true;
+      return `${role.title} ${role.roleKey} ${role.knowledgeDocId} ${effectiveCaps.join(' ')}`
+        .toLowerCase()
+        .includes(q);
+    });
+  }, [controller.effectiveRoles, controller.draftPolicy.roleOverrides, roleSearchQuery, roleFilter]);
 
   return (
     <div className="space-y-4">
@@ -696,7 +716,7 @@ export const AgentToolAccessManager: React.FC<{
           </button>
         </div>
 
-        {activeTab === 'matrix' && (
+        {activeTab === 'matrix' ? (
           <div className="flex flex-wrap items-center gap-2">
             <div className="relative">
               <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-zinc-400" />
@@ -717,6 +737,30 @@ export const AgentToolAccessManager: React.FC<{
               <option value="all">Все инструменты</option>
               <option value="sys">Системные (SYS)</option>
               <option value="host">Хост ОС (PROFI)</option>
+              <option value="overridden">Только изменённые</option>
+            </select>
+          </div>
+        ) : (
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="relative">
+              <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-zinc-400" />
+              <input
+                type="text"
+                value={roleSearchQuery}
+                onChange={(e) => setRoleSearchQuery(e.target.value)}
+                placeholder="Поиск роли или capability…"
+                className="w-56 rounded-lg border border-zinc-200 bg-white py-1.5 pl-8 pr-3 text-xs text-zinc-900 placeholder:text-zinc-400 focus:border-blue-500 focus:outline-none dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-100"
+              />
+            </div>
+            <select
+              aria-label="Фильтр ролей и SYS"
+              value={roleFilter}
+              onChange={(e) => setRoleFilter(e.target.value as typeof roleFilter)}
+              className="rounded-lg border border-zinc-200 bg-white px-2.5 py-1.5 text-xs text-zinc-800 focus:border-blue-500 focus:outline-none dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-200"
+            >
+              <option value="all">Все роли</option>
+              <option value="sys">С правами (SYS)</option>
+              <option value="readonly">Только чтение (readOnly)</option>
               <option value="overridden">Только изменённые</option>
             </select>
           </div>
@@ -878,8 +922,8 @@ export const AgentToolAccessManager: React.FC<{
             </span>
           </div>
 
-          <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
-            {controller.effectiveRoles.map((role) => {
+          <div className="space-y-2.5">
+            {filteredRoles.map((role) => {
               const override = controller.draftPolicy.roleOverrides[role.roleKey];
               const effectiveCaps = override?.allowedCapabilities ?? role.allowedCapabilities;
               const effectiveReadOnly =
@@ -961,6 +1005,11 @@ export const AgentToolAccessManager: React.FC<{
                 </div>
               );
             })}
+            {filteredRoles.length === 0 && (
+              <div className="rounded-xl border border-dashed border-zinc-300 p-6 text-center text-xs text-zinc-500 dark:border-zinc-700">
+                По выбранным условиям роли не найдены.
+              </div>
+            )}
           </div>
         </div>
       )}

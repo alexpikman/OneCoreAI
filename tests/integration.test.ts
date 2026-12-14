@@ -703,12 +703,12 @@ test('page-level navigation shares the primary catalog and resolves active desti
       'Агенты',
       'Настройки',
       'Интеграции',
-      'Система OCAI',
       'Модули',
       'Журналы',
+      'Система',
     ],
   );
-  assert.deepEqual(NAV_GROUPS.map((group) => group.items.length), [1, 6, 4, 3, 5, 6, 8, 4, 1, 4]);
+  assert.deepEqual(NAV_GROUPS.map((group) => group.items.length), [1, 6, 4, 3, 4, 6, 8, 1, 4, 3]);
   for (const group of NAV_GROUPS) {
     assert.ok(group.items.length <= 8, `Group ${group.id} exceeds 8 items`);
   }
@@ -724,7 +724,8 @@ test('page-level navigation shares the primary catalog and resolves active desti
   );
   assert.equal(getActiveNavigationGroup('error-registry', 'ui-chat'), 'Журналы');
   assert.equal(getActiveNavigationGroup('modules', 'ui-chat'), 'Модули');
-  assert.equal(getActiveNavigationGroup('directories', 'ui-chat'), 'Система OCAI');
+  assert.equal(getActiveNavigationGroup('one-core-construct', 'ui-chat'), 'Система');
+  assert.equal(getActiveNavigationGroup('diagnostics-tests', 'ui-chat'), 'Система');
   assert.equal(getActiveNavigationGroup('models', 'roles-pipeline'), 'Агенты');
   assert.equal(getActiveNavigationGroup('models', 'subagents-delegation'), 'Агенты');
   assert.equal(getActiveNavigationGroup('models', 'llama-gguf'), 'Модели');
@@ -734,7 +735,7 @@ test('page-level navigation shares the primary catalog and resolves active desti
   assert.equal(getActiveNavigationGroup('models', 'voice-providers'), 'Провайдеры');
   assert.equal(getActiveNavigationGroup('models', 'fallbacks'), 'Провайдеры');
   assert.equal(getActiveNavigationGroup('models', 'llama-launch'), 'Провайдеры');
-  assert.equal(getActiveNavigationGroup('instructions', 'intelligence-library'), 'Система OCAI');
+  assert.equal(getActiveNavigationGroup('instructions', 'intelligence-library'), 'Система');
   assert.equal(getActiveNavigationGroup('settings', 'voice'), 'Настройки');
   assert.equal(getActiveNavigationGroup('settings', 'gateway'), 'Интеграции');
   assert.equal(getActiveNavigationGroup('settings', 'execution-env'), 'Интеграции');
@@ -759,11 +760,22 @@ test('page-level navigation shares the primary catalog and resolves active desti
   const aiAgentsGroup = NAV_GROUPS.find((group) => group.id === 'ai-agents');
   assert.deepEqual(
     aiAgentsGroup?.items.map((item) => item.id),
-    ['agent-roles', 'subagents-delegation', 'one-core-construct', 'agent-tool-access', 'starter-context'],
+    ['agent-roles', 'subagents-delegation', 'agent-tool-access', 'starter-context'],
   );
   assert.deepEqual(
     aiAgentsGroup?.items.map((item) => item.label),
-    ['General Agent', 'SUB Agents', 'One Core Construct', 'Доступ инструментов', 'Стартовый контекст'],
+    ['General Agent', 'SUB Agents', 'Доступ инструментов', 'Стартовый контекст'],
+  );
+
+  const knowledgeGroup = NAV_GROUPS.find((group) => group.id === 'knowledge');
+  assert.equal(knowledgeGroup?.label, 'Система');
+  assert.deepEqual(
+    knowledgeGroup?.items.map((item) => item.id),
+    ['intelligence-library', 'one-core-construct', 'diagnostics-tests'],
+  );
+  assert.deepEqual(
+    knowledgeGroup?.items.map((item) => item.label),
+    ['Вся документация', 'One Core Construct', 'Диагностика и тесты'],
   );
 
   const modelsGroup = NAV_GROUPS.find((group) => group.id === 'models-group');
@@ -790,6 +802,7 @@ test('page-level navigation shares the primary catalog and resolves active desti
   assert.match(appSourceForRoutes, /case 'voice':[\s\S]*<VoiceSettingsPage view="settings" \/>/);
   assert.match(appSourceForRoutes, /case 'subagents-delegation':[\s\S]*<SubAgentsPage \/>/);
   assert.match(appSourceForRoutes, /case 'one-core-construct':[\s\S]*<OneCoreConstructPage \/>/);
+  assert.match(appSourceForRoutes, /case 'diagnostics-tests':[\s\S]*<DiagnosticsTestsPage \/>/);
   assert.match(appSourceForRoutes, /case 'starter-context':[\s\S]*<StarterContextPage \/>/);
   assert.match(appSourceForRoutes, /case 'execution-env':[\s\S]*<ExecutionEnvPage \/>/);
   assert.match(appSourceForRoutes, /case 'directories':[\s\S]*<DirectoriesPage \/>/);
@@ -959,7 +972,7 @@ test('remaining non-chat pages use the shared layout and explicit scroll ownersh
     'src/pages/ai-resources/AgentTeamPage.tsx',
     'src/pages/ai-resources/SubAgentsPage.tsx',
     'src/pages/ai-resources/InstructionsCatalogPage.tsx',
-    'src/pages/ai-resources/IntelligenceLibraryPage.tsx',
+    'src/pages/system/DiagnosticsTestsPage.tsx',
     'src/pages/context/ProjectsPage.tsx',
     'src/pages/integrations/SshGithubPage.tsx',
     'src/pages/integrations/ToolsHooksPage.tsx',
@@ -970,6 +983,10 @@ test('remaining non-chat pages use the shared layout and explicit scroll ownersh
     assert.match(src, /<PageContent scrollable=\{false\}/);
     assert.doesNotMatch(src, /PageTransition|<main\b|className="px-5 pt-4"|overflow-y-auto px-6/);
   }
+  const intelLibSrc = readSource('src/pages/ai-resources/IntelligenceLibraryPage.tsx');
+  assert.match(intelLibSrc, /UniversalListToolbar/);
+  assert.match(intelLibSrc, /UniversalListStateView/);
+  assert.match(intelLibSrc, /UniversalListCard/);
 
   const teamExecutionSource = readSource('src/pages/ai-resources/TeamExecutionPage.tsx');
   assert.match(teamExecutionSource, /runTeamExecution/);
@@ -998,8 +1015,9 @@ test('remaining non-chat pages use the shared layout and explicit scroll ownersh
   assert.match(appNavigationSource, /setActiveTab\(item\.tab\)/);
   assert.doesNotMatch(appNavigationSource, /openAiSettingsModal/);
   assert.ok(
-    appNavigationSource.indexOf("openWorkspaceModal('project')") < appNavigationSource.indexOf('setAgentMode('),
-    'Проект launcher should appear before PLAN/ACT switch',
+    appNavigationSource.indexOf('setAgentMode(') < appNavigationSource.indexOf('<nav') &&
+      appNavigationSource.indexOf('<nav') < appNavigationSource.indexOf("openWorkspaceModal('project')"),
+    'CHAT/PLAN/ACT triple switch should appear above primary nav, and Проект launcher after nav',
   );
 
   const groupPopupSource = readSource('src/components/layout/NavigationGroupPopup.tsx');
@@ -1067,7 +1085,7 @@ test('remaining non-chat pages use the shared layout and explicit scroll ownersh
   assert.match(navigationSource, /label: 'Провайдеры'/);
   assert.match(navigationSource, /label: 'Агенты'/);
   assert.match(navigationSource, /label: 'Модели'/);
-  assert.match(navigationSource, /label: 'Система OCAI'/);
+  assert.match(navigationSource, /label: 'Система'/);
   assert.match(navigationSource, /label: 'LlamaServer'/);
   assert.match(navigationSource, /label: 'Голосовой сервер'/);
   assert.match(navigationSource, /label: 'General Agent'/);
@@ -1076,7 +1094,7 @@ test('remaining non-chat pages use the shared layout and explicit scroll ownersh
   assert.match(navigationVisibilitySource, /group\.providers-group', label: 'Провайдеры'/);
   assert.match(navigationVisibilitySource, /group\.ai-agents', label: 'Агенты'/);
   assert.match(navigationVisibilitySource, /group\.models-group', label: 'Модели'/);
-  assert.match(navigationVisibilitySource, /group\.knowledge', label: 'Система OCAI'/);
+  assert.match(navigationVisibilitySource, /group\.knowledge', label: 'Система'/);
   assert.match(navigationVisibilitySource, /item\.provider-local', label: 'Провайдеры'/);
   assert.match(navigationVisibilitySource, /item\.llama-settings', label: 'LlamaServer'/);
   assert.match(navigationVisibilitySource, /item\.voice-providers', label: 'Голосовой сервер'/);
@@ -1085,6 +1103,9 @@ test('remaining non-chat pages use the shared layout and explicit scroll ownersh
   assert.match(navigationVisibilitySource, /item\.llama-gguf', label: 'Модели GGUF'/);
   assert.match(navigationVisibilitySource, /item\.llama-models', label: 'Установленные модели'/);
   assert.match(navigationVisibilitySource, /item\.voice-models', label: 'Голосовые модели'/);
+  assert.match(navigationVisibilitySource, /item\.intelligence-library', label: 'Вся документация'/);
+  assert.match(navigationVisibilitySource, /item\.one-core-construct', label: 'One Core Construct'/);
+  assert.match(navigationVisibilitySource, /item\.diagnostics-tests', label: 'Диагностика и тесты'/);
 
   const modelSearchSource = readSource('src/components/models/ModelHubView.tsx');
   assert.match(modelSearchSource, /Папка сохранения моделей/);
@@ -1184,11 +1205,12 @@ test('shared navigation ribbon uses a single-row neutral track and pages share u
     'src/pages/ai-resources/ProvidersPage.tsx',
     'src/pages/ai-resources/LlamaServerSettingsPage.tsx',
     'src/pages/ai-resources/LlamaServerModelsPage.tsx',
+    'src/components/models/ModelHubView.tsx',
     'src/pages/ai-resources/AgentTeamPage.tsx',
-    'src/pages/ai-resources/OneCoreConstructPage.tsx',
     'src/pages/ai-resources/SubAgentsPage.tsx',
     'src/pages/ai-resources/InstructionsCatalogPage.tsx',
-    'src/pages/ai-resources/IntelligenceLibraryPage.tsx',
+    'src/pages/ai-resources/OneCoreConstructPage.tsx',
+    'src/pages/system/DiagnosticsTestsPage.tsx',
     'src/pages/logs/OperationsLogPage.tsx',
     'src/pages/logs/ErrorRegistryPage.tsx',
     'src/pages/settings/VoiceSettingsPage.tsx',
@@ -1218,6 +1240,7 @@ test('shared navigation ribbon uses a single-row neutral track and pages share u
     'src/pages/ai-resources/AgentTeamPage.tsx',
     'src/pages/ai-resources/SubAgentsPage.tsx',
     'src/pages/ai-resources/OneCoreConstructPage.tsx',
+    'src/pages/system/DiagnosticsTestsPage.tsx',
     'src/pages/ai-resources/SkillsDirectoryPage.tsx',
     'src/pages/ai-resources/InstructionsCatalogPage.tsx',
     'src/pages/ai-resources/IntelligenceLibraryPage.tsx',
@@ -4367,6 +4390,12 @@ test('Chat mode routes only to conversation or browser, while Plan and Act retai
   );
   assert.deepEqual(restrictAgentRouteForMode({ kind: 'project' }, 'plan'), { kind: 'project' });
   assert.deepEqual(restrictAgentRouteForMode({ kind: 'project' }, 'act'), { kind: 'project' });
+
+  const orchestratorSrc = readRepoSource('server/agentOrchestrator.ts');
+  assert.ok(orchestratorSrc.includes("if (mode === 'chat') return [];"));
+  assert.ok(orchestratorSrc.includes("if (mode === 'chat') {\n    throw new Error"));
+  const serverAppSrc = readRepoSource('server/app.ts');
+  assert.ok(serverAppSrc.includes("if (req.body?.mode === 'chat')"));
 });
 
 test('Plan mode cannot expose or execute subagent and team delegation tools', () => {
@@ -9032,7 +9061,7 @@ test('navigation restructuring migration upgrades saved 10-group layouts safely 
   assert.equal(migrated.groups.length, 10);
   assert.deepEqual(migrated.groups.map((group) => group.id), [
     'chat-group', 'context', 'providers-group', 'models-group', 'ai-agents',
-    'settings', 'integrations', 'knowledge', 'modules-group', 'logs',
+    'settings', 'integrations', 'modules-group', 'logs', 'knowledge',
   ]);
   assert.equal(migrated.groups.find((group) => group.id === 'logs')?.items.some((item) => item.id === 'agent-history'), false);
 
@@ -10329,20 +10358,20 @@ test('P0: execSystemCommandDirect strips secret env vars and terminates full pro
 });
 
 test('One Core Construct (OCC): navigation migration, registry refs, path sandbox, Class C config/file/rollback, and GOD TTL', async () => {
-  // 1. Navigation & component registry checks + legacy 9-group migration adds one-core-construct
-  assert.equal(getActiveNavigationGroup('one-core-construct', 'ui-chat'), 'Агенты');
+  // 1. Navigation & component registry checks + legacy layout migration keeps one-core-construct in Sistema (knowledge)
+  assert.equal(getActiveNavigationGroup('one-core-construct', 'ui-chat'), 'Система');
   assert.ok(BUILTIN_COMPONENT_REGISTRY.some((entry) => entry.id === 'page.one-core-construct'));
-  const occNavItem = NAV_GROUPS.find((g) => g.id === 'ai-agents')?.items.find((i) => i.id === 'one-core-construct');
+  const occNavItem = NAV_GROUPS.find((g) => g.id === 'knowledge')?.items.find((i) => i.id === 'one-core-construct');
   assert.ok(occNavItem);
   assert.equal(occNavItem.subItems?.length, 5);
 
   const layoutWithoutOcc = createDefaultNavigationLayout();
-  const aiGroupWithoutOcc = layoutWithoutOcc.groups.find((g) => g.id === 'ai-agents');
-  assert.ok(aiGroupWithoutOcc);
-  aiGroupWithoutOcc.items = aiGroupWithoutOcc.items.filter((i) => i.id !== 'one-core-construct');
+  const knowledgeWithoutOcc = layoutWithoutOcc.groups.find((g) => g.id === 'knowledge');
+  assert.ok(knowledgeWithoutOcc);
+  knowledgeWithoutOcc.items = knowledgeWithoutOcc.items.filter((i) => i.id !== 'one-core-construct');
   const migratedOccLayout = migrateNavigationLayout(layoutWithoutOcc) as NavigationLayoutConfig;
-  const migratedAiGroup = migratedOccLayout.groups.find((g) => g.id === 'ai-agents');
-  assert.ok(migratedAiGroup?.items.some((i) => i.id === 'one-core-construct'));
+  const migratedKnowledgeGroup = migratedOccLayout.groups.find((g) => g.id === 'knowledge');
+  assert.ok(migratedKnowledgeGroup?.items.some((i) => i.id === 'one-core-construct'));
 
   // 2. Verify every referenced file in OCC_SCENARIOS and OCC_CORE_MODULE_GROUPS exists in repo
   const occRegSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/features/occ/occRegistry.ts'), 'utf-8');
@@ -15447,25 +15476,24 @@ test('Structure Editor supports reordering and hiding internal subItems and rend
   });
   assert.deepEqual(filteredPageTabs.map((t) => t.id), ['tokens', 'ai-config', 'tests']);
 
-  // Unmapped summary tab (like "all" in Intelligence Library) remains preserved alongside reordered/hidden tabs
-  const intelTabs = [
-    { id: 'all', label: 'Все разделы' },
-    { id: 'fundament', label: 'Фундамент' },
-    { id: 'playbook', label: 'Playbook Engine' },
-    { id: 'execution', label: 'Исполнение' },
+  // Custom diagnostics-tests tabs reorder/hide cleanly via subItems layout while keeping unmapped extras
+  const diagTabs = [
+    { id: 'flows', label: 'Плеер и потоки' },
+    { id: 'playbook', label: 'Playbook и схемы' },
+    { id: 'modules', label: 'Модульная карта' },
+    { id: 'diagnostics', label: 'Диагностика и откат' },
+    { id: 'tests', label: 'Системные тесты' },
   ];
-  const filteredIntelTabs = applySubItemLayoutToPageTabs(intelTabs, 'intelligence-library', {
-    'intelligence-library': [
-      { id: 'sub-intel-exec', visible: true },
-      { id: 'sub-intel-fund', visible: false },
-      { id: 'sub-intel-playbook', visible: true },
+  const filteredDiagTabs = applySubItemLayoutToPageTabs(diagTabs, 'diagnostics-tests', {
+    'diagnostics-tests': [
+      { id: 'sub-diag-tests', visible: true },
+      { id: 'sub-diag-modules', visible: false },
+      { id: 'sub-diag-flows', visible: true },
     ],
   });
   assert.deepEqual(
-    filteredIntelTabs.map((t) => t.id),
-    ['all', 'execution', 'playbook', 'delegation', 'context', 'runtime', 'implementation', 'sources'].filter((id) =>
-      intelTabs.some((t) => t.id === id),
-    ),
+    filteredDiagTabs.map((t) => t.id),
+    ['tests', 'flows', 'playbook', 'diagnostics'],
   );
 
   // Verify lock-only SystemBadge and interactive subItems controls in TemporaryNavigationEditor.tsx
@@ -15488,13 +15516,22 @@ test('User authority 3-mode switch (LITE/STANDARD/PROFI) moved from CenterAgentP
     path.join(process.cwd(), 'src', 'components', 'layout', 'AppNavigation.tsx'),
     'utf-8',
   );
+  const popupSrc = fs.readFileSync(
+    path.join(process.cwd(), 'src', 'components', 'layout', 'NavigationGroupPopup.tsx'),
+    'utf-8',
+  );
 
-  // CenterAgentPane header must no longer contain the authority switcher button or openProfiModal trigger
+  // CenterAgentPane header & composer must not contain authority switcher or duplicate mode switcher
   assert.doesNotMatch(centerPaneSrc, /openProfiModal/);
   assert.doesNotMatch(centerPaneSrc, /setGeneralAgentAuthorityMode/);
+  assert.doesNotMatch(centerPaneSrc, /setAgentMode/);
   assert.doesNotMatch(centerPaneSrc, /3-этапную активацию PROFI/);
 
-  // AppNavigation renders the 3-mode LITE / STANDARD / PROFI radiogroup above the divider and PLAN/ACT + PROD/DEBUG grid
+  // Compact triple CHAT / PLAN / ACT radiogroup lives above main nav, and LITE/STANDARD/PROFI sits above PROD/DEBUG at bottom
+  assert.match(appNavSrc, /AGENT_WORK_MODES/);
+  assert.match(appNavSrc, /role="radiogroup"[\s\S]*?aria-label="Режим работы чата"/);
+  assert.match(appNavSrc, /mx-\[10px\] h-px/);
+  assert.match(popupSrc, /const suppressSubTree = group\.id === 'knowledge'/);
   assert.match(appNavSrc, /USER_AUTHORITY_MODES/);
   assert.match(appNavSrc, /label:\s*'LITE'/);
   assert.match(appNavSrc, /label:\s*'STANDARD'/);
@@ -15503,10 +15540,13 @@ test('User authority 3-mode switch (LITE/STANDARD/PROFI) moved from CenterAgentP
   assert.match(appNavSrc, /openProfiModal\(\)/);
   assert.match(appNavSrc, /setGeneralAgentAuthorityMode\(nextMode\)/);
 
+  const chatModeIdx = appNavSrc.indexOf('aria-label="Режим работы чата"');
+  const mainNavIdx = appNavSrc.indexOf('aria-label="Основные разделы"');
   const authoritySwitchIdx = appNavSrc.indexOf('aria-label="Режим пользователя"');
   const dividerIdx = appNavSrc.indexOf('border-t', authoritySwitchIdx);
-  const planActIdx = appNavSrc.indexOf('PLAN / ACT', authoritySwitchIdx);
-  assert.ok(authoritySwitchIdx > 0 && dividerIdx > authoritySwitchIdx && planActIdx > dividerIdx);
+  const debugSwitchIdx = appNavSrc.indexOf('DEBUG / PROD', authoritySwitchIdx);
+  assert.ok(chatModeIdx > 0 && mainNavIdx > chatModeIdx);
+  assert.ok(authoritySwitchIdx > mainNavIdx && dividerIdx > authoritySwitchIdx && debugSwitchIdx > dividerIdx);
 });
 
 test('System tests catalog, numbered breakdown, runner API validation, and SystemPage tests tab work together', async () => {
