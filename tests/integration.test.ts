@@ -6170,7 +6170,6 @@ test('Stage 2: Dispatcher task files and excerpts reach the Worker handoff', asy
   }
 
   let workerPrompt = '';
-  const providerRequests: Array<{ roles: string[]; userPrompts: string[] }> = [];
   const providerServer = http.createServer(async (req, res) => {
     let raw = '';
     for await (const chunk of req) raw += chunk;
@@ -6179,10 +6178,6 @@ test('Stage 2: Dispatcher task files and excerpts reach the Worker handoff', asy
       messages?: Array<{ role: string; content?: string }>;
     };
 
-    providerRequests.push({
-      roles: request.messages?.map((message) => message.role) ?? [],
-      userPrompts: request.messages?.filter((message) => message.role === 'user').map((message) => message.content ?? '') ?? [],
-    });
     res.writeHead(200, { 'Content-Type': 'application/json' });
     const workerMessage = request.messages?.find((message) =>
       message.role === 'user' && message.content?.includes('Handoff (JSON):'),
@@ -6256,9 +6251,8 @@ test('Stage 2: Dispatcher task files and excerpts reach the Worker handoff', asy
       status?: string;
       limitations?: string[];
       tasks: Array<{
-        roleId?: string;
         handoff: { files: Array<{ path: string; excerpts?: Array<{ content: string }> }> };
-        result: { status: string; summary: string; limitations: string[]; filesInspected: string[] };
+        result: { filesInspected: string[] };
         validationOk: boolean;
       }>;
     }>('/api/agents/team-run', 'agent.team-run', projectId, {
@@ -6281,16 +6275,7 @@ test('Stage 2: Dispatcher task files and excerpts reach the Worker handoff', asy
       true,
       `Handoff excerpt missing: ${JSON.stringify(runRes.data.tasks[0].handoff.files[0])}`,
     );
-    assert.match(workerPrompt, /stage2 excerpt content/, `Worker prompt omitted excerpt: ${JSON.stringify({
-    providerRequestCount: providerRequests.length,
-    task: {
-      roleId: runRes.data.tasks[0]?.roleId,
-      status: runRes.data.tasks[0]?.result.status,
-      summary: runRes.data.tasks[0]?.result.summary,
-      limitations: runRes.data.tasks[0]?.result.limitations,
-      validationOk: runRes.data.tasks[0]?.validationOk,
-    },
-  })}`);
+    assert.match(workerPrompt, /stage2 excerpt content/, `Worker prompt omitted excerpt: ${workerPrompt.slice(0, 2500)}`);
     assert.equal(runRes.data.tasks[0].validationOk, false);
     assert.equal(runRes.data.tasks[0].result.filesInspected.includes('src/e.ts'), false);
   } finally {

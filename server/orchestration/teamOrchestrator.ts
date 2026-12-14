@@ -127,7 +127,9 @@ export interface TeamRoleCandidate {
 
 export function selectTeamRoleCandidate(candidates: readonly TeamRoleCandidate[], proposedRoleKey?: string): TeamRoleCandidate | null {
   if (candidates.length === 0) return null;
-  const ordered = [...candidates].sort((a, b) => b.score - a.score || a.roleKey.localeCompare(b.roleKey));
+  const ordered = [...candidates].sort((a, b) =>
+    b.score - a.score || (a.roleKey < b.roleKey ? -1 : a.roleKey > b.roleKey ? 1 : 0),
+  );
   if (ordered[0].score <= 0) return null;
   const best = ordered.filter((candidate) => candidate.score === ordered[0].score);
   return best.find((candidate) => candidate.roleKey === proposedRoleKey) ?? best[0];
@@ -1243,7 +1245,6 @@ export async function runTeamExecution(input: {
               allowedCapabilities: handoff.allowedCapabilities,
               dependencyFindings: handoff.findings,
               unresolvedQuestions: handoff.unresolvedQuestions,
-              files: provisionedContext.files,
             })}`,
             `ВЕРНИ СТРОГО ОДИН JSON-ОБЪЕКТ по схеме worker-result.v1.schema.json:\n` +
             `{"schemaVersion":1,"taskId":"${handoff.taskId}","operationId":"${handoff.operationId}","status":"completed|blocked|needs_more_context|failed","summary":"...","findings":[{"severity":"info|low|medium|high|critical","statement":"...","evidence":["path"],"impact":"...","recommendation":"..."}],"filesInspected":["только реально прочитанные пути"],"checks":[],"unresolvedQuestions":[],"limitations":[]}`,
