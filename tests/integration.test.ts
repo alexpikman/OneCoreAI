@@ -6170,6 +6170,7 @@ test('Stage 2: Dispatcher task files and excerpts reach the Worker handoff', asy
   }
 
   let workerPrompt = '';
+  const providerRequests: Array<{ roles: string[]; userPrompts: string[] }> = [];
   const providerServer = http.createServer(async (req, res) => {
     let raw = '';
     for await (const chunk of req) raw += chunk;
@@ -6178,6 +6179,10 @@ test('Stage 2: Dispatcher task files and excerpts reach the Worker handoff', asy
       messages?: Array<{ role: string; content?: string }>;
     };
 
+    providerRequests.push({
+      roles: request.messages?.map((message) => message.role) ?? [],
+      userPrompts: request.messages?.filter((message) => message.role === 'user').map((message) => message.content ?? '') ?? [],
+    });
     res.writeHead(200, { 'Content-Type': 'application/json' });
     const workerMessage = request.messages?.find((message) =>
       message.role === 'user' && message.content?.includes('Handoff (JSON):'),
@@ -6275,7 +6280,7 @@ test('Stage 2: Dispatcher task files and excerpts reach the Worker handoff', asy
       true,
       `Handoff excerpt missing: ${JSON.stringify(runRes.data.tasks[0].handoff.files[0])}`,
     );
-    assert.match(workerPrompt, /stage2 excerpt content/, `Worker prompt omitted excerpt: ${workerPrompt.slice(0, 2500)}`);
+    assert.match(workerPrompt, /stage2 excerpt content/, `Worker prompt omitted excerpt: ${JSON.stringify({ workerPrompt: workerPrompt.slice(0, 1800), providerRequests, task: runRes.data.tasks[0] }).slice(0, 5000)}`);
     assert.equal(runRes.data.tasks[0].validationOk, false);
     assert.equal(runRes.data.tasks[0].result.filesInspected.includes('src/e.ts'), false);
   } finally {
