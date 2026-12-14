@@ -1247,7 +1247,7 @@ export async function runTeamExecution(input: {
             roleId: provider.roleId,
             mode: 'act',
             authorityMode,
-            contextSize: workerContextBuild.package.token_budget.total_limit,
+            contextSize: settingsManifest?.settings.inferenceSettings?.contextSize ?? 16384,
             allowedCapabilities,
             enforceCapabilityScope: true,
             workerContextOnly: true,
