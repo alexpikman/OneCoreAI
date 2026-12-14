@@ -588,6 +588,11 @@ export const SYSTEM_TEST_DESCRIPTIONS: Record<string, SystemTestDescriptor> = {
     descriptionRu: 'Проверяет целостность структуры меню и блокировку некорректных макетов.',
     category: 'navigation-ui',
   },
+  'global configuration sync migrates newly required navigation items and persists the migrated revision': {
+    titleRu: 'Синхронизация конфигурации переносит новые обязательные пункты навигации',
+    descriptionRu: 'Проверяет миграцию устаревшей глобальной конфигурации, сохранение новых обязательных пунктов и перенос пользовательской видимости.',
+    category: 'modules-config',
+  },
   'configuration manager refuses to persist invalid appearance tokens': {
     titleRu: 'Менеджер конфигурации не сохраняет некорректные параметры темы оформления',
     descriptionRu: 'Проверяет отказ записи невалидных токенов внешнего вида.',

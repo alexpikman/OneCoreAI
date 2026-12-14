@@ -4406,6 +4406,10 @@ test('Role document triggers resolve overlapping specialist assignments determin
   ];
   assert.equal(selectTeamRoleCandidate(tied, 'developer')?.roleKey, 'developer');
   assert.equal(selectTeamRoleCandidate(tied)?.roleKey, 'coder');
+  assert.equal(selectTeamRoleCandidate([
+    { roleKey: 'coder', score: 0, matchedTriggers: [], matchedSkillIds: [], selectionReason: '' },
+    { roleKey: 'developer', score: 0, matchedTriggers: [], matchedSkillIds: [], selectionReason: '' },
+  ], 'developer'), null);
 });
 
 test('Worker context resolves role-compatible skills directly from Skill Registry', () => {

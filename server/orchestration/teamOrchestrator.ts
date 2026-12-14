@@ -128,7 +128,7 @@ export interface TeamRoleCandidate {
 export function selectTeamRoleCandidate(candidates: readonly TeamRoleCandidate[], proposedRoleKey?: string): TeamRoleCandidate | null {
   if (candidates.length === 0) return null;
   const ordered = [...candidates].sort((a, b) => b.score - a.score || a.roleKey.localeCompare(b.roleKey));
-  if (ordered[0].score <= 0) return ordered.find((candidate) => candidate.roleKey === proposedRoleKey) ?? ordered[0];
+  if (ordered[0].score <= 0) return null;
   const best = ordered.filter((candidate) => candidate.score === ordered[0].score);
   return best.find((candidate) => candidate.roleKey === proposedRoleKey) ?? best[0];
 }
@@ -587,12 +587,43 @@ export async function runTeamExecution(input: {
       return [];
     }
   })();
-  const preferredRoleOrder = ['researcher', 'architect', 'qa'];
-  const defaultRoles = [
-    ...preferredRoleOrder.filter((roleKey) => allowedRoleKeys.includes(roleKey)),
-    ...allowedRoleKeys.filter((roleKey) => !preferredRoleOrder.includes(roleKey)),
-  ].slice(0, maxTasksPerCycleLimit);
   const allowedRoleSet = new Set(allowedRoleKeys);
+  const selectRoleForObjective = (taskObjective: string, proposedRoleKey?: string): TeamRoleCandidate | null => {
+    const candidates: TeamRoleCandidate[] = allowedRoleKeys.flatMap((candidateRoleKey) => {
+      const candidateContract = resolveRoleContract(candidateRoleKey);
+      const candidateDoc = roleTriggerDocuments.find((document) => document.id === candidateContract.knowledgeDocId);
+      const candidateScope = computeDelegatedPermissionScope({
+        sessionAllowedTools: project.allowedTools,
+        phaseReadOnly: candidateContract.readOnly,
+        workerContract: candidateContract,
+      });
+      const availableCapabilities = candidateScope.allowedCapabilities.filter((capability) =>
+        isCapabilityAvailableAtAuthority(capability, authorityMode, input.rootDir));
+      if (availableCapabilities.length === 0) return [];
+      const triggerMatch = matchRoleDocumentTriggers(taskObjective, candidateDoc?.triggers ?? []);
+      const skillMatch = matchSkillsForTask({
+        objective: taskObjective,
+        roleId: candidateContract.knowledgeDocId,
+        allowedTools: project.allowedTools,
+        maxSkills: 6,
+        rootDir: input.rootDir,
+      });
+      const roleSkillMatches = skillMatch.selected.filter((skill) =>
+        skill.entry.compatible_roles.includes(candidateContract.knowledgeDocId));
+      const skillScore = Math.min(40, roleSkillMatches.reduce((total, skill) => total + Math.min(10, skill.score), 0));
+      return [{
+        roleKey: candidateRoleKey,
+        score: triggerMatch.score * 10 + skillScore,
+        matchedTriggers: triggerMatch.matchedTriggers,
+        matchedSkillIds: roleSkillMatches.map((skill) => skill.entry.skill_id),
+        selectionReason: [
+          ...(triggerMatch.matchedTriggers.length ? [`триггеры: ${triggerMatch.matchedTriggers.join(', ')}`] : []),
+          ...(roleSkillMatches.length ? [`совместимые навыки: ${roleSkillMatches.map((skill) => skill.entry.skill_id).join(', ')}`] : []),
+        ].join('; '),
+      }];
+    });
+    return selectTeamRoleCandidate(candidates, proposedRoleKey);
+  };
 
   let riskLevel: 'low' | 'medium' | 'high' = 'medium';
   let acceptanceCriteria: string[] = [
@@ -773,32 +804,12 @@ export async function runTeamExecution(input: {
                 if (typeof task.objective !== 'string' || !task.objective.trim()) return [];
                 const rawProposedRoleKey = typeof task.role === 'string' && task.role.trim()
                   ? normalizeTeamRoleKey(task.role)
-                  : defaultRoles[idx % defaultRoles.length];
-                const proposedRoleKey = allowedRoleSet.has(rawProposedRoleKey)
+                  : undefined;
+                const proposedRoleKey = rawProposedRoleKey && allowedRoleSet.has(rawProposedRoleKey)
                   ? rawProposedRoleKey
-                  : defaultRoles[idx % defaultRoles.length];
-                const roleCandidates: TeamRoleCandidate[] = allowedRoleKeys.flatMap((candidateRoleKey) => {
-                  const candidateContract = resolveRoleContract(candidateRoleKey);
-                  const candidateDoc = roleTriggerDocuments.find((document) => document.id === candidateContract.knowledgeDocId);
-                  const candidateScope = computeDelegatedPermissionScope({ sessionAllowedTools: project.allowedTools, phaseReadOnly: candidateContract.readOnly, workerContract: candidateContract });
-                  const availableCapabilities = candidateScope.allowedCapabilities.filter((capability) =>
-                    isCapabilityAvailableAtAuthority(capability, authorityMode, input.rootDir));
-                  if (availableCapabilities.length === 0) return [];
-                  const triggerMatch = matchRoleDocumentTriggers(task.objective!, candidateDoc?.triggers ?? []);
-                  const skillMatch = matchSkillsForTask({ objective: task.objective!, roleId: candidateContract.knowledgeDocId, allowedTools: project.allowedTools, maxSkills: 6, rootDir: input.rootDir });
-                  const roleSkillMatches = skillMatch.selected.filter((skill) => skill.entry.compatible_roles.includes(candidateContract.knowledgeDocId));
-                  const skillScore = Math.min(40, roleSkillMatches.reduce((total, skill) => total + Math.min(10, skill.score), 0));
-                  const score = triggerMatch.score * 10 + skillScore;
-                  return [{ roleKey: candidateRoleKey, score, matchedTriggers: triggerMatch.matchedTriggers,
-                    matchedSkillIds: roleSkillMatches.map((skill) => skill.entry.skill_id),
-                    selectionReason: [
-                      ...(triggerMatch.matchedTriggers.length ? [`триггеры: ${triggerMatch.matchedTriggers.join(', ')}`] : []),
-                      ...(roleSkillMatches.length ? [`совместимые навыки: ${roleSkillMatches.map((skill) => skill.entry.skill_id).join(', ')}`] : []),
-                    ].join('; '),
-                  }];
-                });
-                const selectedRole = selectTeamRoleCandidate(roleCandidates, proposedRoleKey);
-                const roleKey = selectedRole?.roleKey;
+                  : undefined;
+                const selectedRole = selectRoleForObjective(task.objective!, proposedRoleKey);
+                                const roleKey = selectedRole?.roleKey;
                 if (!roleKey) {
                   globalLimitations.add(`Подзадача ${task.taskId ?? idx + 1} пропущена: нет включённого специалиста с подходящими триггерами, навыками и разрешёнными полномочиями.`);
                   return [];
@@ -904,13 +915,21 @@ export async function runTeamExecution(input: {
     }
 
     if (plannedSubtasks.length === 0) {
-      plannedSubtasks = defaultRoles.slice(0, maxTasksPerCycleLimit).map((roleKey, idx) => ({
-        taskId: `c${cycle}-t${idx + 1}`,
-        roleKey,
-        objective: `[${resolveRoleContract(roleKey).title}] ${objective}`,
-        acceptanceCriteria,
-        files: initialFilesManifest.map((f) => f.path),
-      }));
+      const fallbackRole = selectRoleForObjective(objective);
+      if (fallbackRole) {
+        plannedSubtasks = [{
+          taskId: `c${cycle}-t1`,
+          roleKey: fallbackRole.roleKey,
+          objective,
+          acceptanceCriteria,
+          files: initialFilesManifest.map((f) => f.path),
+          roleSelectionReason: fallbackRole.selectionReason || 'Детерминированный выбор по совместимым навыкам.',
+          matchedRoleTriggers: fallbackRole.matchedTriggers,
+          matchedSkillIds: fallbackRole.matchedSkillIds,
+        }];
+      } else {
+        globalLimitations.add('Детерминированная декомпозиция не нашла включённого специалиста с совпадающими ролевыми триггерами или навыками и доступными полномочиями.');
+      }
     }
 
     plannedSubtasks = prioritizePendingContextRetries(plannedSubtasks, pendingContextRetries, maxTasksPerCycleLimit);
@@ -1224,6 +1243,7 @@ export async function runTeamExecution(input: {
               allowedCapabilities: handoff.allowedCapabilities,
               dependencyFindings: handoff.findings,
               unresolvedQuestions: handoff.unresolvedQuestions,
+              files: provisionedContext.files,
             })}`,
             `ВЕРНИ СТРОГО ОДИН JSON-ОБЪЕКТ по схеме worker-result.v1.schema.json:\n` +
             `{"schemaVersion":1,"taskId":"${handoff.taskId}","operationId":"${handoff.operationId}","status":"completed|blocked|needs_more_context|failed","summary":"...","findings":[{"severity":"info|low|medium|high|critical","statement":"...","evidence":["path"],"impact":"...","recommendation":"..."}],"filesInspected":["только реально прочитанные пути"],"checks":[],"unresolvedQuestions":[],"limitations":[]}`,
@@ -1531,7 +1551,21 @@ export async function runTeamExecution(input: {
     ...[...globalLimitations],
   ].join('\n'));
   const multiAgentMainContextTokens = mainAgentResultTokens + managerReportEstimateTokens;
-  const singleAgentContextBaselineTokens = sharedStarterContextTokens + rootContextBuild.package.token_budget.used + workerEstimatedPromptTokens + workerResultTokens;
+  const singleAgentTaskBriefTokens = estimateTextTokens(JSON.stringify(executedTasks.map((task) => ({
+    taskId: task.taskId,
+    objective: task.handoff.objective,
+    acceptanceCriteria: task.handoff.acceptanceCriteria,
+    files: task.handoff.files.map((file) => ({
+      path: file.path,
+      excerpts: file.excerpts?.map((excerpt) => excerpt.content) ?? [],
+    })),
+    findings: task.handoff.findings,
+    completedSteps: task.handoff.completedSteps,
+    unresolvedQuestions: task.handoff.unresolvedQuestions,
+    allowedCapabilities: task.handoff.allowedCapabilities,
+  }))));
+  const singleAgentContextBaselineTokens =
+    sharedStarterContextTokens + rootContextBuild.package.token_budget.used + singleAgentTaskBriefTokens + workerResultTokens;
   const estimatedTokensSavedInMainContext = singleAgentContextBaselineTokens - multiAgentMainContextTokens;
   const teamActualPromptTokens = dispatcherTokenUsage.promptTokens + workerActualPromptTokens;
   const teamActualCompletionTokens = dispatcherTokenUsage.completionTokens + workerCompletionTokens;
@@ -1562,6 +1596,7 @@ export async function runTeamExecution(input: {
     teamEstimatedCompletionTokens,
     teamEstimatedTotalTokens: teamEstimatedPromptTokens + teamEstimatedCompletionTokens,
     singleAgentContextBaselineTokens,
+    singleAgentContextBaselineIsEstimate: true,
     multiAgentMainContextTokens,
     estimatedTokensSavedInMainContext,
     repeatedParentContextTokensAvoided,
