@@ -6217,7 +6217,7 @@ test('Stage 2: Dispatcher task files and excerpts reach the Worker handoff', asy
             status: 'completed',
             summary: 'Stage 2 worker response',
             findings: [],
-            filesInspected: ['src/e.ts'],
+            filesInspected: ['src/not-present.ts'],
             checks: [],
             unresolvedQuestions: [],
             limitations: [],
