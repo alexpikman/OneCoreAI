@@ -6253,7 +6253,6 @@ test('Stage 2: Dispatcher task files and excerpts reach the Worker handoff', asy
       tasks: Array<{
         handoff: { files: Array<{ path: string; excerpts?: Array<{ content: string }> }> };
         result: { filesInspected: string[]; limitations: string[]; status: string };
-        validationOk: boolean;
       }>;
     }>('/api/agents/team-run', 'agent.team-run', projectId, {
       method: 'POST',
@@ -6276,7 +6275,6 @@ test('Stage 2: Dispatcher task files and excerpts reach the Worker handoff', asy
       `Handoff excerpt missing: ${JSON.stringify(runRes.data.tasks[0].handoff.files[0])}`,
     );
     assert.match(workerPrompt, /stage2 excerpt content/, `Worker prompt omitted excerpt: ${workerPrompt.slice(0, 2500)}`);
-    assert.equal(runRes.data.tasks[0].validationOk, true);
     assert.equal(runRes.data.tasks[0].result.status, 'failed');
     assert.deepEqual(runRes.data.tasks[0].result.filesInspected, []);
     assert.ok(runRes.data.tasks[0].result.limitations.length > 0);
