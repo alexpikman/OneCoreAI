@@ -6254,6 +6254,7 @@ test('Stage 2: Dispatcher task files and excerpts reach the Worker handoff', asy
         handoff: { files: Array<{ path: string; excerpts?: Array<{ content: string }> }> };
         result: { filesInspected: string[]; limitations: string[]; status: string };
         validationOk: boolean;
+        validationErrors: string[];
       }>;
     }>('/api/agents/team-run', 'agent.team-run', projectId, {
       method: 'POST',
@@ -6266,7 +6267,7 @@ test('Stage 2: Dispatcher task files and excerpts reach the Worker handoff', asy
     });
 
     assert.equal(runRes.status, 200, JSON.stringify(runRes.data));
-    assert.equal(runRes.data.ok, false, 'Manager must reject a Worker result that claims files outside its verified evidence.');
+    assert.equal(runRes.data.ok, false, `Manager must reject unverified Worker results: status=${runRes.data.status}; validationOk=${runRes.data.tasks[0]?.validationOk}; validationErrors=${JSON.stringify(runRes.data.tasks[0]?.validationErrors)}; result=${JSON.stringify(runRes.data.tasks[0]?.result)}`);
     assert.equal(runRes.data.status, 'failed');
     assert.equal(runRes.data.tasks.length, 1, JSON.stringify(runRes.data.tasks));
     assert.deepEqual(runRes.data.tasks[0].handoff.files.map((file) => file.path), ['src/stage2-target.ts']);
@@ -6276,7 +6277,7 @@ test('Stage 2: Dispatcher task files and excerpts reach the Worker handoff', asy
       `Handoff excerpt missing: ${JSON.stringify(runRes.data.tasks[0].handoff.files[0])}`,
     );
     assert.match(workerPrompt, /stage2 excerpt content/, `Worker prompt omitted excerpt: ${workerPrompt.slice(0, 2500)}`);
-    assert.equal(runRes.data.tasks[0].validationOk, false);
+    assert.equal(runRes.data.tasks[0].validationOk, false, `Worker validation should reject unverified paths: ${JSON.stringify({ errors: runRes.data.tasks[0].validationErrors, result: runRes.data.tasks[0].result })}`);
     assert.equal(runRes.data.tasks[0].result.status, 'failed');
     assert.deepEqual(runRes.data.tasks[0].result.filesInspected, []);
     assert.ok(runRes.data.tasks[0].result.limitations.some((item) => item.includes('src/not-present.ts')));
