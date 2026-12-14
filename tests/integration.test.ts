@@ -6256,8 +6256,9 @@ test('Stage 2: Dispatcher task files and excerpts reach the Worker handoff', asy
       status?: string;
       limitations?: string[];
       tasks: Array<{
+        roleId?: string;
         handoff: { files: Array<{ path: string; excerpts?: Array<{ content: string }> }> };
-        result: { filesInspected: string[] };
+        result: { status: string; summary: string; limitations: string[]; filesInspected: string[] };
         validationOk: boolean;
       }>;
     }>('/api/agents/team-run', 'agent.team-run', projectId, {
@@ -6280,7 +6281,16 @@ test('Stage 2: Dispatcher task files and excerpts reach the Worker handoff', asy
       true,
       `Handoff excerpt missing: ${JSON.stringify(runRes.data.tasks[0].handoff.files[0])}`,
     );
-    assert.match(workerPrompt, /stage2 excerpt content/, `Worker prompt omitted excerpt: ${JSON.stringify({ workerPrompt: workerPrompt.slice(0, 1800), providerRequests, task: runRes.data.tasks[0] }).slice(0, 5000)}`);
+    assert.match(workerPrompt, /stage2 excerpt content/, `Worker prompt omitted excerpt: ${JSON.stringify({
+    providerRequestCount: providerRequests.length,
+    task: {
+      roleId: runRes.data.tasks[0]?.roleId,
+      status: runRes.data.tasks[0]?.result.status,
+      summary: runRes.data.tasks[0]?.result.summary,
+      limitations: runRes.data.tasks[0]?.result.limitations,
+      validationOk: runRes.data.tasks[0]?.validationOk,
+    },
+  })}`);
     assert.equal(runRes.data.tasks[0].validationOk, false);
     assert.equal(runRes.data.tasks[0].result.filesInspected.includes('src/e.ts'), false);
   } finally {
