@@ -809,7 +809,7 @@ export async function runTeamExecution(input: {
                   ? rawProposedRoleKey
                   : undefined;
                 const selectedRole = selectRoleForObjective(task.objective!, proposedRoleKey);
-                                const roleKey = selectedRole?.roleKey;
+                const roleKey = selectedRole?.roleKey;
                 if (!roleKey) {
                   globalLimitations.add(`Подзадача ${task.taskId ?? idx + 1} пропущена: нет включённого специалиста с подходящими триггерами, навыками и разрешёнными полномочиями.`);
                   return [];

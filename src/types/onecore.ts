@@ -1393,7 +1393,6 @@ export interface TeamExecutionResult {
     teamEstimatedCompletionTokens: number;
     teamEstimatedTotalTokens: number;
     singleAgentContextBaselineTokens: number;
-    singleAgentContextBaselineIsEstimate: boolean;
     multiAgentMainContextTokens: number;
     estimatedTokensSavedInMainContext: number;
     repeatedParentContextTokensAvoided: number;
