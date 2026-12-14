@@ -6252,7 +6252,7 @@ test('Stage 2: Dispatcher task files and excerpts reach the Worker handoff', asy
       limitations?: string[];
       tasks: Array<{
         handoff: { files: Array<{ path: string; excerpts?: Array<{ content: string }> }> };
-        result: { filesInspected: string[] };
+        result: { filesInspected: string[]; limitations: string[]; status: string };
         validationOk: boolean;
       }>;
     }>('/api/agents/team-run', 'agent.team-run', projectId, {
@@ -6277,7 +6277,9 @@ test('Stage 2: Dispatcher task files and excerpts reach the Worker handoff', asy
     );
     assert.match(workerPrompt, /stage2 excerpt content/, `Worker prompt omitted excerpt: ${workerPrompt.slice(0, 2500)}`);
     assert.equal(runRes.data.tasks[0].validationOk, false);
-    assert.equal(runRes.data.tasks[0].result.filesInspected.includes('src/e.ts'), false);
+    assert.equal(runRes.data.tasks[0].result.status, 'failed');
+    assert.deepEqual(runRes.data.tasks[0].result.filesInspected, []);
+    assert.ok(runRes.data.tasks[0].result.limitations.some((item) => item.includes('src/not-present.ts')));
   } finally {
     if (projectId) {
       await jsonReqApproved(

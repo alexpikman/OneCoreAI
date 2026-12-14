@@ -1350,10 +1350,23 @@ export async function runTeamExecution(input: {
       let finalWorkerResult: WorkerResultContract = validation.ok
         ? validation.value!
         : {
-            ...workerResultRaw,
-            filesInspected: (Array.isArray(workerResultRaw.filesInspected) ? workerResultRaw.filesInspected : []).filter((p) => confirmedReadForWorker.has(p)),
+            schemaVersion: 1,
+            taskId: handoff.taskId,
+            operationId: handoff.operationId,
+            status: 'failed',
+            summary: `Результат Worker отклонён проверкой контракта: ${validation.errors.join('; ')}`.slice(0, 1500),
+            findings: [],
+            filesInspected: [],
             checks: [],
-            limitations: [...(Array.isArray(workerResultRaw.limitations) ? workerResultRaw.limitations : []), ...validation.errors],
+            unresolvedQuestions: Array.isArray(workerResultRaw.unresolvedQuestions)
+              ? workerResultRaw.unresolvedQuestions.filter((item): item is string => typeof item === 'string' && Boolean(item.trim()))
+              : [],
+            limitations: [
+              ...(Array.isArray(workerResultRaw.limitations)
+                ? workerResultRaw.limitations.filter((item): item is string => typeof item === 'string' && Boolean(item.trim()))
+                : []),
+              ...validation.errors,
+            ],
           };
 
       if (finalWorkerResult.status === 'needs_more_context') {
