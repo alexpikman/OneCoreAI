@@ -1224,12 +1224,6 @@ export async function runTeamExecution(input: {
             const includeContent = skillRef.inclusion_mode !== 'metadata_only';
             return [{
               skillId: skill.skill_id,
-              name: skill.name,
-              version: skill.version,
-              selectionReason: skillRef.selection_reason,
-              supportedTasks: skill.supported_tasks,
-              declaredTools: skill.declared_tools,
-              requiredToolOperations: skill.required_tool_operations,
               instructions: includeContent ? (skill.content_markdown ?? '').slice(0, Math.min(1200, Math.max(0, skillRef.tokens * 4))) : '',
             }];
           });
@@ -1240,11 +1234,6 @@ export async function runTeamExecution(input: {
             `Handoff (JSON):\n${JSON.stringify({
               taskId: handoff.taskId,
               operationId: handoff.operationId,
-              objective: handoff.objective,
-              acceptanceCriteria: handoff.acceptanceCriteria,
-              allowedCapabilities: handoff.allowedCapabilities,
-              dependencyFindings: handoff.findings,
-              unresolvedQuestions: handoff.unresolvedQuestions,
             })}`,
             `ВЕРНИ СТРОГО ОДИН JSON-ОБЪЕКТ по схеме worker-result.v1.schema.json:\n` +
             `{"schemaVersion":1,"taskId":"${handoff.taskId}","operationId":"${handoff.operationId}","status":"completed|blocked|needs_more_context|failed","summary":"...","findings":[{"severity":"info|low|medium|high|critical","statement":"...","evidence":["path"],"impact":"...","recommendation":"..."}],"filesInspected":["только реально прочитанные пути"],"checks":[],"unresolvedQuestions":[],"limitations":[]}`,
@@ -1268,7 +1257,7 @@ export async function runTeamExecution(input: {
                 content: [
                   `Ты — изолированный Worker роли ${contract.title} (${contract.knowledgeDocId} v${roleKnowledge?.version ?? '1.0.0'}).`,
                   roleKnowledge?.content ?? '',
-                  `Контекст ограничен TaskContextPackage и назначенной задачей. Не используй и не запрашивай историю основного агента. Доступные capabilities: ${allowedCapabilities.join(', ')}. Не делегируй задачу другим агентам.`,
+                  `Контекст ограничен TaskContextPackage и назначенной задачей. Не используй и не запрашивай историю основного агента. Не делегируй задачу другим агентам.`,
                 ].filter(Boolean).join('\n\n'),
               },
               { role: 'user', content: workerPrompt },
