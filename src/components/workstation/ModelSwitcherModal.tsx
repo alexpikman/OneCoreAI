@@ -1,9 +1,10 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AlertCircle, Check, CheckCircle2, Cloud, Cpu, Download, Loader2, PackageCheck, PlayCircle, Server, X } from 'lucide-react';
+import { AlertCircle, Check, CheckCircle2, Cloud, Cpu, Download, Loader2, PackageCheck, Play, PlayCircle, Save, Server, X } from 'lucide-react';
 import { useOneCoreStore } from '../../store/useOneCoreStore';
 import type { FreeProviderProfile, LocalModel } from '../../types/onecore';
 import { apiFetch } from '../../utils/apiFetch';
 import { NavigationRibbon } from '../layout/NavigationRibbon';
+import { STARTUP_DELAY_MAX_SECONDS, useLlamaStartupState } from '../layout/LlamaStartupControl';
 
 type LlamaCheckState = 'pending' | 'checking' | 'success' | 'error';
 
@@ -32,6 +33,8 @@ type ModelChoice =
 const isGguf = (model: LocalModel) =>
   model.status === 'ready' && model.sourceType !== 'ollama' && model.filename.toLowerCase().endsWith('.gguf');
 
+type ModalPage = 'llama' | 'startup' | 'ollama' | 'lmstudio' | 'cloud';
+
 export const ModelSwitcherModal: React.FC = () => {
   const {
     localModels,
@@ -40,6 +43,8 @@ export const ModelSwitcherModal: React.FC = () => {
     activeProviderId,
     activeModelId,
     serverStatus,
+    appSettings,
+    updateAppSettings,
     fetchProviderModels,
     updateFreeProvider,
     setActiveProvider,
@@ -51,8 +56,14 @@ export const ModelSwitcherModal: React.FC = () => {
     enabledRoleIds,
     setActiveRole,
   } = useOneCoreStore();
+  const { countdown, launching, scheduleLaunch, cancelScheduledLaunch } = useLlamaStartupState();
   const [open, setOpen] = useState(false);
-  const [page, setPage] = useState<'llama' | 'ollama' | 'lmstudio' | 'cloud'>('llama');
+  const [page, setPage] = useState<ModalPage>('llama');
+  const [autoStart, setAutoStart] = useState(appSettings.autoStartLlamaServer);
+  const [delaySeconds, setDelaySeconds] = useState(appSettings.llamaServerStartupDelaySeconds);
+  const [startupSaving, setStartupSaving] = useState(false);
+  const [startupSavedNotice, setStartupSavedNotice] = useState(false);
+  const [startupError, setStartupError] = useState('');
   const [selectedKey, setSelectedKey] = useState('');
   const [connectingKey, setConnectingKey] = useState<string | null>(null);
   const [connectedKey, setConnectedKey] = useState<string | null>(null);
@@ -209,13 +220,23 @@ export const ModelSwitcherModal: React.FC = () => {
   }, [installerBusy]);
 
   useEffect(() => {
-    const show = () => {
+    const show = (event: Event) => {
+      const detail = (event as CustomEvent<{ page?: ModalPage }>).detail;
+      const requestedPage = detail?.page;
+      const current = useOneCoreStore.getState();
       setOpen(true);
       setError('');
-      setPage('llama');
+      setStartupError('');
+      setStartupSavedNotice(false);
+      setAutoStart(current.appSettings.autoStartLlamaServer);
+      setDelaySeconds(current.appSettings.llamaServerStartupDelaySeconds);
+      setPage(
+        requestedPage && ['llama', 'startup', 'ollama', 'lmstudio', 'cloud'].includes(requestedPage)
+          ? requestedPage
+          : 'llama',
+      );
       selectionLocked.current = false;
       setConnectedKey(null);
-      const current = useOneCoreStore.getState();
       const providersToCheck = current.freeProviders.filter(
         (provider) => provider.kind !== 'llama-cpp' && provider.enabled !== false
           && (provider.isLocal || provider.status === 'connected'),
@@ -300,10 +321,54 @@ export const ModelSwitcherModal: React.FC = () => {
     setExpandedProviderId(activeGroup?.id ?? providerGroups[0].id);
   }, [open, providerGroups, activeModelId, activeProviderId, freeProviders]);
 
-  const close = () => {
-    if (busy) return;
+  const close = useCallback(() => {
+    if (busy || startupSaving) return;
     setOpen(false);
     setError('');
+    setStartupError('');
+    setStartupSavedNotice(false);
+  }, [busy, startupSaving]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') close();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [open, close]);
+
+  const saveStartupSettings = async () => {
+    const boundedDelay = Math.max(0, Math.min(STARTUP_DELAY_MAX_SECONDS, Math.round(delaySeconds)));
+    updateAppSettings({
+      autoStartLlamaServer: autoStart,
+      llamaServerStartupDelaySeconds: boundedDelay,
+    });
+    setStartupSaving(true);
+    setStartupError('');
+    setStartupSavedNotice(false);
+    const result = await saveSettings();
+    setStartupSaving(false);
+    if (!result.ok) {
+      setStartupError(result.error || 'Не удалось сохранить настройки автозапуска.');
+      return null;
+    }
+    setDelaySeconds(boundedDelay);
+    return boundedDelay;
+  };
+
+  const handleSaveStartup = async () => {
+    const savedDelay = await saveStartupSettings();
+    if (savedDelay !== null) {
+      setStartupSavedNotice(true);
+    }
+  };
+
+  const handleSaveAndScheduleStartup = async () => {
+    const savedDelay = await saveStartupSettings();
+    if (savedDelay === null) return;
+    setOpen(false);
+    scheduleLaunch(savedDelay);
   };
 
   const notify = (title: string, detail: string) => {
@@ -543,27 +608,68 @@ export const ModelSwitcherModal: React.FC = () => {
     <div className="fixed inset-0 z-[300] flex items-center justify-center bg-black/55 p-4 backdrop-blur-sm" onMouseDown={(event) => { if (event.target === event.currentTarget) close(); }}>
       <section role="dialog" aria-modal="true" aria-labelledby="model-switcher-title" className="flex h-[min(680px,calc(100vh-32px))] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-zinc-200 bg-white shadow-2xl dark:border-zinc-700 dark:bg-[#12161d]">
         <header className="border-b border-zinc-200 dark:border-zinc-800">
-          <div className="flex items-center justify-between gap-3 px-5 py-3">
+          <div className="flex items-start justify-between gap-3 px-5 py-3">
             <div className="min-w-0 flex-1">
-              <h2 id="model-switcher-title" className="mb-2 text-sm font-semibold text-zinc-900 dark:text-zinc-100">Параметры основного Агента «OneCoreAI»</h2>
-              <select aria-label="Роль агента" value={enabledRoleIds.length === 0 ? "general-agent" : activeRoleId} onChange={(event) => setActiveRole(event.target.value)} className="w-full max-w-xs rounded-lg border border-zinc-200 bg-white px-3 py-1.5 text-xs text-zinc-900 outline-none focus:border-blue-500 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100">
-                <option value="general-agent">Основной агент</option>
-                {roles.map((role) => <option key={role.id} value={role.id}>{role.name}</option>)}
-              </select>
+              <h2 id="model-switcher-title" className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+                Параметры основного Агента «OneCoreAI»
+              </h2>
+              <div className="mt-2 flex flex-wrap items-center gap-2">
+                <label htmlFor="model-switcher-role-select" className="text-[11px] font-medium text-zinc-500 dark:text-zinc-400">
+                  Роль агента
+                </label>
+                <select
+                  id="model-switcher-role-select"
+                  aria-label="Роль агента"
+                  value={enabledRoleIds.length === 0 ? 'general-agent' : activeRoleId}
+                  onChange={(event) => setActiveRole(event.target.value)}
+                  className="w-full max-w-xs rounded-lg border border-zinc-200 bg-white px-3 py-1.5 text-xs text-zinc-900 outline-none focus:border-blue-500 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
+                >
+                  <option value="general-agent">Основной агент</option>
+                  {roles.map((role) => <option key={role.id} value={role.id}>{role.name}</option>)}
+                </select>
+              </div>
             </div>
-            <button type="button" onClick={close} disabled={busy} aria-label="Закрыть" className="rounded-lg p-1.5 text-zinc-500 hover:bg-zinc-100 disabled:opacity-40 dark:hover:bg-zinc-800"><X className="h-4 w-4" /></button>
+            <button type="button" onClick={close} disabled={busy || startupSaving} aria-label="Закрыть" className="rounded-lg p-1.5 text-zinc-500 hover:bg-zinc-100 disabled:opacity-40 dark:hover:bg-zinc-800">
+              <X className="h-4 w-4" />
+            </button>
           </div>
           <div className="border-t border-zinc-200 px-4 py-2.5 dark:border-zinc-800">
-            <NavigationRibbon ariaLabel="Разделы выбора модели" items={[
-              { id: "llama", label: "Локальный сервер", icon: <Server className={`h-3.5 w-3.5 ${llamaChecks?.running ? "text-emerald-500" : checksFinished ? "text-rose-500" : "animate-pulse text-amber-500"}`} /> },
-              { id: "ollama", label: "Ollama", icon: <Cpu className={`h-3.5 w-3.5 ${localAiAppsChecking ? "animate-pulse text-amber-500" : localAiAppsChecks?.ollama.running ? "text-emerald-500" : localAiAppsChecks?.ollama.installed ? "text-amber-500" : "text-rose-500"}`} /> },
-              { id: "lmstudio", label: "LM Studio", icon: <Cpu className={`h-3.5 w-3.5 ${localAiAppsChecking ? "animate-pulse text-amber-500" : localAiAppsChecks?.lmstudio.running ? "text-emerald-500" : localAiAppsChecks?.lmstudio.installed ? "text-amber-500" : "text-rose-500"}`} /> },
-              { id: "cloud", label: "Облачные модели", icon: <Cloud className={`h-3.5 w-3.5 ${statusIconClass(cloudStatus)}`} /> },
-            ]} selectedId={page} onSelect={(id) => setPage(id as typeof page)} />
+            <NavigationRibbon
+              ariaLabel="Разделы параметров агента и моделей"
+              items={[
+                { id: 'llama', label: 'Локальный сервер', icon: <Server className={`h-3.5 w-3.5 ${llamaChecks?.running ? 'text-emerald-500' : checksFinished ? 'text-rose-500' : 'animate-pulse text-amber-500'}`} /> },
+                {
+                  id: 'startup',
+                  label: 'Запуск',
+                  ariaLabel: 'Запуск llama-server',
+                  icon: (
+                    <Play
+                      className={`h-3.5 w-3.5 ${
+                        launching
+                          ? 'animate-pulse text-amber-500'
+                          : countdown !== null || serverStatus === 'ready' || serverStatus === 'generating'
+                            ? 'text-emerald-500'
+                            : appSettings.autoStartLlamaServer
+                              ? 'text-blue-500'
+                              : 'text-zinc-400'
+                      }`}
+                    />
+                  ),
+                },
+                { id: 'ollama', label: 'Ollama', icon: <Cpu className={`h-3.5 w-3.5 ${localAiAppsChecking ? 'animate-pulse text-amber-500' : localAiAppsChecks?.ollama.running ? 'text-emerald-500' : localAiAppsChecks?.ollama.installed ? 'text-amber-500' : 'text-rose-500'}`} /> },
+                { id: 'lmstudio', label: 'LM Studio', icon: <Cpu className={`h-3.5 w-3.5 ${localAiAppsChecking ? 'animate-pulse text-amber-500' : localAiAppsChecks?.lmstudio.running ? 'text-emerald-500' : localAiAppsChecks?.lmstudio.installed ? 'text-amber-500' : 'text-rose-500'}`} /> },
+                { id: 'cloud', label: 'Облачные модели', icon: <Cloud className={`h-3.5 w-3.5 ${statusIconClass(cloudStatus)}`} /> },
+              ]}
+              selectedId={page}
+              onSelect={(id) => {
+                setPage(id as ModalPage);
+                setStartupSavedNotice(false);
+              }}
+            />
           </div>
         </header>
         {page === 'llama' && <div className="border-b border-zinc-200 px-4 py-3 dark:border-zinc-800">
-                    <div className="mb-3 flex min-h-5 items-center justify-between gap-2 text-[10px]" role="status" aria-live="polite">
+          <div className="mb-3 flex min-h-5 items-center justify-between gap-2 text-[10px]" role="status" aria-live="polite">
             {!checksFinished ? (
               <>
                 <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-amber-500" />
@@ -609,19 +715,133 @@ export const ModelSwitcherModal: React.FC = () => {
               );
             })}
           </div>
-
         </div>}
-        {page === "llama" && <div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-3">{!checksFinished ? <div className="flex items-center justify-center gap-2 px-3 py-8 text-xs text-zinc-500 dark:text-zinc-400"><Loader2 className="h-4 w-4 animate-spin" />Определение доступных моделей…</div> : renderFlatChoices(llamaGroups)}</div>}
-        {page === "ollama" && <><div className="shrink-0">{renderLocalAiAppStatus('ollama', 'Ollama')}</div><div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-3">{renderProviderGroups(ollamaGroups)}</div></>}
-        {page === "lmstudio" && <><div className="shrink-0">{renderLocalAiAppStatus('lmstudio', 'LM Studio')}</div><div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-3">{renderProviderGroups(lmStudioGroups)}</div></>}
-        {page === "cloud" && <div className="min-h-0 flex-1 space-y-2 overflow-y-auto p-3">{renderProviderGroups(cloudGroups)}</div>}
-        {error && <p role="alert" className="border-t border-rose-200 px-5 py-3 text-xs text-rose-600 dark:border-rose-900/60 dark:text-rose-400">{error}</p>}
-        <footer className="flex items-center justify-between gap-3 border-t border-zinc-200 px-5 py-4 dark:border-zinc-800">
-          <span className="min-w-0 truncate text-[11px] text-zinc-500 dark:text-zinc-400">{busy ? stage : 'Выберите модель из доступного списка'}</span>
-          <button type="button" onClick={() => void connect()} disabled={busy || !selectedKey || !pageGroups.some((group) => group.choices.some((choice) => choice.key === selectedKey))} className="inline-flex shrink-0 items-center justify-center gap-2 rounded-xl bg-blue-600 px-4 py-2.5 text-[10px] font-bold tracking-[0.12em] text-white transition hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-55">
-            {busy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}{busy ? 'ПОДКЛЮЧЕНИЕ…' : 'ПОДКЛЮЧИТЬ МОДЕЛЬ'}
-          </button>
-        </footer>
+        {page === 'llama' && <div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-3">{!checksFinished ? <div className="flex items-center justify-center gap-2 px-3 py-8 text-xs text-zinc-500 dark:text-zinc-400"><Loader2 className="h-4 w-4 animate-spin" />Определение доступных моделей…</div> : renderFlatChoices(llamaGroups)}</div>}
+        {page === 'startup' && (
+          <div className="min-h-0 flex-1 space-y-4 overflow-y-auto p-5">
+            <div className="flex items-start justify-between gap-3 rounded-xl border border-zinc-200 bg-zinc-50/70 px-4 py-3 dark:border-zinc-800 dark:bg-zinc-900/60">
+              <div className="min-w-0">
+                <h3 className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">Запуск llama-server</h3>
+                <p className="mt-1 text-[11px] leading-4 text-zinc-500 dark:text-zinc-400">
+                  Настройте автоматический запуск после полной загрузки приложения или выполните ручной старт сервера.
+                </p>
+              </div>
+              <span
+                className={`shrink-0 rounded-md px-2 py-1 text-[10px] font-semibold ${
+                  launching
+                    ? 'bg-amber-500/10 text-amber-600 dark:text-amber-400'
+                    : countdown !== null
+                      ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                      : serverStatus === 'ready' || serverStatus === 'generating'
+                        ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                        : 'bg-zinc-200/70 text-zinc-600 dark:bg-zinc-800 dark:text-zinc-400'
+                }`}
+              >
+                {launching
+                  ? 'Запуск…'
+                  : countdown !== null
+                    ? `Через ${countdown} сек.`
+                    : serverStatus === 'ready' || serverStatus === 'generating'
+                      ? 'Запущен'
+                      : 'Остановлен'}
+              </span>
+            </div>
+
+            <label className="flex cursor-pointer items-start gap-3 rounded-xl border border-zinc-200 px-4 py-3.5 transition-colors hover:bg-zinc-50/70 dark:border-zinc-800 dark:hover:bg-zinc-900/40">
+              <input
+                type="checkbox"
+                checked={autoStart}
+                onChange={(event) => {
+                  setAutoStart(event.target.checked);
+                  setStartupSavedNotice(false);
+                }}
+                className="mt-0.5 accent-emerald-600"
+              />
+              <span className="min-w-0">
+                <span className="block text-xs font-semibold text-zinc-800 dark:text-zinc-200">
+                  Автозапуск после загрузки приложения
+                </span>
+                <span className="mt-1 block text-[11px] leading-4 text-zinc-500 dark:text-zinc-400">
+                  Отсчёт начинается после загрузки настроек и списка моделей.
+                </span>
+              </span>
+            </label>
+
+            <label className="block rounded-xl border border-zinc-200 px-4 py-3.5 dark:border-zinc-800">
+              <span className="flex items-center justify-between text-xs font-semibold text-zinc-800 dark:text-zinc-200">
+                Задержка запуска
+                <span className="font-mono text-xs tabular-nums text-zinc-700 dark:text-zinc-300">{delaySeconds} сек.</span>
+              </span>
+              <input
+                type="range"
+                min={0}
+                max={STARTUP_DELAY_MAX_SECONDS}
+                step={1}
+                value={delaySeconds}
+                onChange={(event) => {
+                  setDelaySeconds(Number(event.target.value));
+                  setStartupSavedNotice(false);
+                }}
+                className="mt-3 w-full accent-emerald-600"
+              />
+              <span className="mt-1 flex justify-between text-[10px] text-zinc-400">
+                <span>Сразу</span>
+                <span>5 минут</span>
+              </span>
+            </label>
+
+            {countdown !== null && (
+              <div className="flex items-center justify-between rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-4 py-2.5 text-xs text-emerald-700 dark:text-emerald-300">
+                <span>Запуск через {countdown} сек.</span>
+                <button type="button" onClick={cancelScheduledLaunch} className="font-semibold hover:underline">
+                  Отменить
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+        {page === 'ollama' && <><div className="shrink-0">{renderLocalAiAppStatus('ollama', 'Ollama')}</div><div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-3">{renderProviderGroups(ollamaGroups)}</div></>}
+        {page === 'lmstudio' && <><div className="shrink-0">{renderLocalAiAppStatus('lmstudio', 'LM Studio')}</div><div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-3">{renderProviderGroups(lmStudioGroups)}</div></>}
+        {page === 'cloud' && <div className="min-h-0 flex-1 space-y-2 overflow-y-auto p-3">{renderProviderGroups(cloudGroups)}</div>}
+        {(page === 'startup' ? startupError : error) && (
+          <p role="alert" className="border-t border-rose-200 px-5 py-3 text-xs text-rose-600 dark:border-rose-900/60 dark:text-rose-400">
+            {page === 'startup' ? startupError : error}
+          </p>
+        )}
+        {page === 'startup' ? (
+          <footer className="flex flex-wrap items-center justify-between gap-3 border-t border-zinc-200 px-5 py-4 dark:border-zinc-800">
+            <span className={`min-w-0 truncate text-[11px] ${startupSavedNotice ? 'font-medium text-emerald-600 dark:text-emerald-400' : 'text-zinc-500 dark:text-zinc-400'}`}>
+              {startupSavedNotice ? 'Настройки запуска сохранены' : 'Параметры автозапуска локального сервера'}
+            </span>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => void handleSaveStartup()}
+                disabled={startupSaving || busy}
+                className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-zinc-200 px-3 text-xs font-medium text-zinc-700 hover:bg-zinc-100 disabled:opacity-50 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800"
+              >
+                {startupSaving ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Save className="h-3.5 w-3.5" />}
+                Сохранить
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleSaveAndScheduleStartup()}
+                disabled={startupSaving || launching || busy}
+                className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-emerald-600 px-3 text-xs font-semibold text-white hover:bg-emerald-500 disabled:opacity-50"
+              >
+                <Play className="h-3.5 w-3.5 fill-current" />
+                Сохранить и запустить
+              </button>
+            </div>
+          </footer>
+        ) : (
+          <footer className="flex items-center justify-between gap-3 border-t border-zinc-200 px-5 py-4 dark:border-zinc-800">
+            <span className="min-w-0 truncate text-[11px] text-zinc-500 dark:text-zinc-400">{busy ? stage : 'Выберите модель из доступного списка'}</span>
+            <button type="button" onClick={() => void connect()} disabled={busy || !selectedKey || !pageGroups.some((group) => group.choices.some((choice) => choice.key === selectedKey))} className="inline-flex shrink-0 items-center justify-center gap-2 rounded-xl bg-blue-600 px-4 py-2.5 text-[10px] font-bold tracking-[0.12em] text-white transition hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-55">
+              {busy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}{busy ? 'ПОДКЛЮЧЕНИЕ…' : 'ПОДКЛЮЧИТЬ МОДЕЛЬ'}
+            </button>
+          </footer>
+        )}
       </section>
     </div>
   );
