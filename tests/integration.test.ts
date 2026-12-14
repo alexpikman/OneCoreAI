@@ -6636,7 +6636,7 @@ test('Project file listing and search scan beyond the former 2000-file ceiling',
       await jsonReqApproved(`/api/projects/${encodeURIComponent(projectId)}`, 'project.delete', projectId, {
         method: 'DELETE',
         body: JSON.stringify({}),
-      });
+      }).catch(() => undefined);
     }
     fs.rmSync(projectDir, { recursive: true, force: true });
   }
