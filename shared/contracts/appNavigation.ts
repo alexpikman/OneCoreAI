@@ -366,6 +366,16 @@ export const NAV_GROUPS: NavigationGroup[] = [
         icon: 'book',
         tab: 'instructions',
         section: 'intelligence-library',
+        subItems: [
+          { id: 'sub-intel-playbook', label: 'Playbook', icon: 'book', tab: 'instructions', section: 'intelligence-library', intelligenceSection: 'playbook' },
+          { id: 'sub-intel-rt', label: 'Runtime', icon: 'cpu', tab: 'instructions', section: 'intelligence-library', intelligenceSection: 'runtime' },
+          { id: 'sub-intel-fund', label: 'Fundament', icon: 'shield', tab: 'instructions', section: 'intelligence-library', intelligenceSection: 'fundament' },
+          { id: 'sub-intel-exec', label: 'Execution', icon: 'workflow', tab: 'instructions', section: 'intelligence-library', intelligenceSection: 'execution' },
+          { id: 'sub-intel-deleg', label: 'Delegation', icon: 'users', tab: 'instructions', section: 'intelligence-library', intelligenceSection: 'delegation' },
+          { id: 'sub-intel-ctx', label: 'Context', icon: 'layers', tab: 'instructions', section: 'intelligence-library', intelligenceSection: 'context' },
+          { id: 'sub-intel-impl', label: 'Implementation', icon: 'code', tab: 'instructions', section: 'intelligence-library', intelligenceSection: 'implementation' },
+          { id: 'sub-intel-src', label: 'Sources', icon: 'files', tab: 'instructions', section: 'intelligence-library', intelligenceSection: 'sources' },
+        ],
       },
       {
         id: 'one-core-construct',

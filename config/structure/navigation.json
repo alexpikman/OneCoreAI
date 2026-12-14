@@ -328,7 +328,17 @@
           "id": "intelligence-library",
           "label": "Вся документация",
           "icon": "book",
-          "visible": true
+          "visible": true,
+          "subItems": [
+            { "id": "sub-intel-playbook", "visible": true },
+            { "id": "sub-intel-rt", "visible": true },
+            { "id": "sub-intel-fund", "visible": true },
+            { "id": "sub-intel-exec", "visible": true },
+            { "id": "sub-intel-deleg", "visible": true },
+            { "id": "sub-intel-ctx", "visible": true },
+            { "id": "sub-intel-impl", "visible": true },
+            { "id": "sub-intel-src", "visible": true }
+          ]
         },
         {
           "id": "one-core-construct",
