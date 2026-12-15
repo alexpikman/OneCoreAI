@@ -6343,7 +6343,7 @@ export function createApiApp(
             console.error('[HUB] Не удалось зафиксировать ошибку задачи:', hubError);
           }
         }
-        persistHubEvent('execution-error', { message: err instanceof Error ? err.message : String(err) });
+        persistHubEvent(requestSignal.aborted ? 'execution-cancelled' : 'execution-error', { message: err instanceof Error ? err.message : String(err) });
       }
       if (res.destroyed) return;
       const durationMs = Math.max(0, Date.now() - operationStartedAt);
