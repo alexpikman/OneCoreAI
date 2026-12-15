@@ -15657,8 +15657,12 @@ test('PROFI end-to-end SSE multi-round streaming, retry, mid-stream error, cance
       await disconnectReader.cancel().catch(() => undefined);
     }
     assert.equal(sawFirstDisconnectDelta, true);
-    await new Promise((resolve) => setTimeout(resolve, 750));
-    assert.equal(findOpByHeaderId(opDisconnect)?.status, 'completed');
+    let disconnectOperation = findOpByHeaderId(opDisconnect);
+    for (let attempt = 0; attempt < 100 && disconnectOperation?.status !== 'completed'; attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      disconnectOperation = findOpByHeaderId(opDisconnect);
+    }
+    assert.equal(disconnectOperation?.status, 'completed');
     const hubDisconnect = await jsonReq<{ ok: boolean; task?: { status: string } }>(
       `/api/hub/tasks/${encodeURIComponent(opDisconnect)}`,
     );
