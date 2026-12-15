@@ -321,10 +321,34 @@ export async function clearVoiceRuntimeSecret(kind: 'stt' | 'tts'): Promise<void
   await deleteSecret(kind === 'stt' ? VOICE_STT_KEY : VOICE_TTS_KEY);
 }
 
-export async function getProviderConnection(providerId: string, scope: 'primary' | 'subagent' = 'primary', roleId?: string): Promise<{ baseUrl: string; apiKey: string | null } | null> {
-  if (!/^[a-zA-Z0-9._:-]{1,128}$/.test(providerId)) return null;
+export interface ProviderConnectionResolutionEvent {
+  stage: 'provider-profile' | 'provider-credentials';
+  status: 'completed' | 'failed';
+  scope: 'primary' | 'subagent';
+  providerFound?: boolean;
+  baseUrlConfigured?: boolean;
+  credentialConfigured?: boolean;
+  reason?: 'invalid-provider-id' | 'settings-manifest-unavailable' | 'provider-profile-not-found' | 'provider-base-url-missing' | 'secret-missing' | 'secret-read-failed';
+}
+
+export async function getProviderConnection(
+  providerId: string,
+  scope: 'primary' | 'subagent' = 'primary',
+  roleId?: string,
+  onResolution?: (event: ProviderConnectionResolutionEvent) => void,
+): Promise<{ baseUrl: string; apiKey: string | null } | null> {
+  const reportResolution = (event: ProviderConnectionResolutionEvent) => {
+    try { onResolution?.(event); } catch { /* Diagnostics must never change provider behavior. */ }
+  };
+  if (!/^[a-zA-Z0-9._:-]{1,128}$/.test(providerId)) {
+    reportResolution({ stage: 'provider-profile', status: 'failed', scope, providerFound: false, baseUrlConfigured: false, reason: 'invalid-provider-id' });
+    return null;
+  }
   const manifest = readSettingsManifest();
-  if (!manifest) return null;
+  if (!manifest) {
+    reportResolution({ stage: 'provider-profile', status: 'failed', scope, providerFound: false, baseUrlConfigured: false, reason: 'settings-manifest-unavailable' });
+    return null;
+  }
   let provider: { id: string; baseUrl: string } | undefined;
   let secretRef = '';
   if (scope === 'primary') {
@@ -340,8 +364,31 @@ export async function getProviderConnection(providerId: string, scope: 'primary'
       secretRef = `settings:subagent-provider:${providerId}`;
     }
   }
-  if (!provider || typeof provider.baseUrl !== 'string' || !provider.baseUrl.trim()) return null;
-  return { baseUrl: provider.baseUrl.trim().replace(/\/+$/, ''), apiKey: await getSecret(secretRef) };
+  if (!provider) {
+    reportResolution({ stage: 'provider-profile', status: 'failed', scope, providerFound: false, baseUrlConfigured: false, reason: 'provider-profile-not-found' });
+    return null;
+  }
+  if (typeof provider.baseUrl !== 'string' || !provider.baseUrl.trim()) {
+    reportResolution({ stage: 'provider-profile', status: 'failed', scope, providerFound: true, baseUrlConfigured: false, reason: 'provider-base-url-missing' });
+    return null;
+  }
+  reportResolution({ stage: 'provider-profile', status: 'completed', scope, providerFound: true, baseUrlConfigured: true });
+  let apiKey: string | null;
+  try {
+    apiKey = await getSecret(secretRef);
+  } catch (error) {
+    reportResolution({ stage: 'provider-credentials', status: 'failed', scope, credentialConfigured: false, reason: 'secret-read-failed' });
+    throw error;
+  }
+  const credentialConfigured = Boolean(apiKey?.trim());
+  reportResolution({
+    stage: 'provider-credentials',
+    status: credentialConfigured ? 'completed' : 'failed',
+    scope,
+    credentialConfigured,
+    ...(!credentialConfigured ? { reason: 'secret-missing' as const } : {}),
+  });
+  return { baseUrl: provider.baseUrl.trim().replace(/\/+$/, ''), apiKey };
 }
 export async function getProviderSecret(providerId: string, scope: 'primary' | 'subagent' = 'primary', roleId?: string): Promise<string | null> {
   if (!/^[a-zA-Z0-9._:-]{1,128}$/.test(providerId)) return null;
