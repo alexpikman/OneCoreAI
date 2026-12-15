@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "updatedAt": "2026-12-13T08:43:30.747Z",
+  "updatedAt": "2026-12-15T20:35:46.238Z",
   "updatedBy": "tool-access-module",
   "toolOverrides": {
     "exec_project_command": {
@@ -53,6 +53,30 @@
         "run_command_proposal",
         "delete_file"
       ]
+    },
+    "tester": {
+      "allowedCapabilities": [
+        "read_file",
+        "search_code",
+        "list_files",
+        "read_knowledge",
+        "run_command_proposal",
+        "write_file_proposal",
+        "run_lifecycle_hooks",
+        "manage_tasks",
+        "project_memory",
+        "web_search",
+        "web_read",
+        "mcp_inspect",
+        "exec_project_command",
+        "decompose_tasks",
+        "approve_graph",
+        "create_custom_subagent",
+        "delegate_subagent_task",
+        "knowledge_read",
+        "run_project_git"
+      ],
+      "readOnly": false
     }
   }
 }

@@ -416,6 +416,59 @@ export const AppNavigation: React.FC = () => {
           </div>
         </div>
 
+
+        {/* Compact Triple Mode Switch: CHAT / PLAN / ACT */}
+        {showNav('nav.mode-switch') && (
+          <div className={cn('-mt-4 shrink-0 px-2 pt-0 pb-4', !mobileExpanded && 'hidden lg:block')}>
+            <div
+              role="radiogroup"
+              aria-label="Режим работы чата"
+              className={cn(
+                'relative grid h-4 w-full grid-cols-3 items-center rounded-full border-т transition-colors',
+                agentMode === 'act'
+                  ? 'border-blue-500/40 bg-blue-500/10'
+                  : agentMode === 'plan'
+                    ? 'border-amber-500/40 bg-amber-500/10'
+                    : 'border-emerald-500/40 bg-emerald-500/10',
+              )}
+            >
+              <span
+                aria-hidden="true"
+                className={cn(
+                  'pointer-events-none absolute h-3 w-[calc(33.333%-4px)] rounded-full shadow-sm transition-transform duration-200',
+                  agentMode === 'chat'
+                    ? 'translate-x-[2px] bg-emerald-600'
+                    : agentMode === 'plan'
+                      ? 'translate-x-[calc(100%+6px)] bg-amber-500'
+                      : 'translate-x-[calc(200%+10px)] bg-blue-600',
+                )}
+              />
+              {AGENT_WORK_MODES.map((item) => {
+                const activeMode = agentMode === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    role="radio"
+                    aria-checked={activeMode}
+                    title={item.title}
+                    onClick={() => setAgentMode(item.id)}
+                    className={cn(
+                      'relative z-10 h-full w-full rounded-full px-1 text-[8px] font-bold tracking-wide text-center transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/70',
+                      activeMode
+                        ? 'text-white'
+                        : 'text-zinc-500 hover:text-zinc-800 dark:text-zinc-400 dark:hover:text-zinc-200',
+                    )}
+                  >
+                    {item.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+
         {chatNavigationGroup && (() => {
           const group = chatNavigationGroup;
           const directChatItem = group.items[0];
@@ -497,56 +550,7 @@ export const AppNavigation: React.FC = () => {
           );
         })()}
 
-        {/* Compact Triple Mode Switch: CHAT / PLAN / ACT */}
-        {showNav('nav.mode-switch') && (
-          <div className={cn('shrink-0 px-2 pt-2 pb-1', !mobileExpanded && 'hidden lg:block')}>
-            <div
-              role="radiogroup"
-              aria-label="Режим работы чата"
-              className={cn(
-                'relative grid h-7 w-full grid-cols-3 items-center rounded-full border transition-colors',
-                agentMode === 'act'
-                  ? 'border-blue-500/40 bg-blue-500/10'
-                  : agentMode === 'plan'
-                    ? 'border-amber-500/40 bg-amber-500/10'
-                    : 'border-emerald-500/40 bg-emerald-500/10',
-              )}
-            >
-              <span
-                aria-hidden="true"
-                className={cn(
-                  'pointer-events-none absolute h-5 w-[calc(33.333%-4px)] rounded-full shadow-sm transition-transform duration-200',
-                  agentMode === 'chat'
-                    ? 'translate-x-[2px] bg-emerald-600'
-                    : agentMode === 'plan'
-                      ? 'translate-x-[calc(100%+6px)] bg-amber-500'
-                      : 'translate-x-[calc(200%+10px)] bg-blue-600',
-                )}
-              />
-              {AGENT_WORK_MODES.map((item) => {
-                const activeMode = agentMode === item.id;
-                return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    role="radio"
-                    aria-checked={activeMode}
-                    title={item.title}
-                    onClick={() => setAgentMode(item.id)}
-                    className={cn(
-                      'relative z-10 h-full w-full rounded-full px-1 text-[8px] font-bold tracking-wide text-center transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/70',
-                      activeMode
-                        ? 'text-white'
-                        : 'text-zinc-500 hover:text-zinc-800 dark:text-zinc-400 dark:hover:text-zinc-200',
-                    )}
-                  >
-                    {item.label}
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-        )}
+
 
         {/* Primary Sections (<=10 groups, <=5 subsections each in NavigationGroupPopup) + Compact Workspace Launcher */}
         <div className="min-h-0 flex-1 overflow-y-auto flex flex-col gap-2.5 pt-1 pb-2 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
