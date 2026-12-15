@@ -154,6 +154,10 @@ function isSafeAgentResumeCheckpoint(value: unknown): boolean {
       || typeof entry.toolName !== 'string'
       || expectedToolNames.get(entry.toolCallId) !== entry.toolName
       || entry.status !== 'completed'
+      || typeof entry.startedAt !== 'string'
+      || !Number.isFinite(Date.parse(entry.startedAt))
+      || typeof entry.completedAt !== 'string'
+      || !Number.isFinite(Date.parse(entry.completedAt))
       || typeof entry.result !== 'string') return false;
     journalIds.add(entry.toolCallId);
     return true;
