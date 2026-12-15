@@ -7,7 +7,7 @@
     "dev": "tsx server.ts",
     "start": "node dist/backend.cjs --production",
     "build": "vite build && npm run build:backend",
-    "build:backend": "esbuild server.ts --bundle --platform=node --format=cjs --target=node22 --external:vite --outfile=dist/backend.cjs",
+    "build:backend": "esbuild server.ts --bundle --platform=node --format=cjs --target=node22 --external:vite --outfile=dist/backend.cjs && esbuild server/hubWorker.ts --bundle --platform=node --format=cjs --target=node22 --outfile=dist/hub-worker.cjs",
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
