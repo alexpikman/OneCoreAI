@@ -13,6 +13,12 @@ if (token.length < 32 || !Number.isInteger(port) || port < 1 || port > 65535) {
 const recovery = initializeHubRuntime();
 const runtime = getHubRuntime();
 
+const leaseRecoveryTimer = setInterval(() => {
+  try { runtime.recoverExpiredLeases(); }
+  catch (error) { console.error('[HUB] Lease recovery failed:', error); }
+}, 5_000);
+leaseRecoveryTimer.unref();
+
 function authorized(request: http.IncomingMessage): boolean {
   const supplied = request.headers['x-onecore-hub-token'];
   if (typeof supplied !== 'string') return false;
