@@ -6234,6 +6234,7 @@ export function createApiApp(
     const hubRuntime = hubService;
     const hubWorkerId = `core-${process.pid}`;
     let hubTaskClaimed = false;
+    let hubResumeCheckpoint: unknown;
     let hubHeartbeat: NodeJS.Timeout | undefined;
     const persistHubEvent = (type: string, payload?: unknown) => {
       if (!hubTaskClaimed || !effectiveAgentOpId) return;
@@ -6251,9 +6252,15 @@ export function createApiApp(
             ...(sessionId ? { sessionId } : {}),
             ...(messageId ? { messageId } : {}),
           });
+        } else if (existingHubTask.status === 'waiting-core') {
+          if (existingHubTask.sessionId !== sessionId || existingHubTask.messageId !== messageId) {
+            throw new Error('Идентификаторы сессии или сообщения не совпадают с незавершённой задачей HUB; продолжение запрещено.');
+          }
+          hubResumeCheckpoint = existingHubTask.checkpoint;
         }
-        hubTaskClaimed = Boolean(await hubRuntime.claim(effectiveAgentOpId, hubWorkerId));
-        if (!hubTaskClaimed) throw new Error('HUB не смог закрепить задачу: операция уже выполняется или завершена.');
+        const claimedTask = await hubRuntime.claim(effectiveAgentOpId, hubWorkerId);
+        hubTaskClaimed = Boolean(claimedTask);
+        if (!hubTaskClaimed) throw new Error('HUB не смог закрепить задачу: операция уже выполняется, прервана или завершена.');
       }
       if (hubTaskClaimed && effectiveAgentOpId) {
         hubHeartbeat = setInterval(() => {
@@ -6302,6 +6309,13 @@ export function createApiApp(
         contextSize: requestedContextSize,
         tokenBudget: requestedTokenBudget,
         operationId: effectiveAgentOpId,
+        resumeCheckpoint: hubResumeCheckpoint,
+        onCheckpoint: async (checkpoint) => {
+          if (!hubTaskClaimed || !effectiveAgentOpId) {
+            throw new Error('Нельзя сохранить состояние агента без действующей задачи HUB.');
+          }
+          await hubRuntime.checkpoint(effectiveAgentOpId, hubWorkerId, checkpoint);
+        },
         diagnosticOperationId: httpOpId,
         parentOperationId: undefined,
         correlationId,
