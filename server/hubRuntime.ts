@@ -300,6 +300,7 @@ export function createHubRuntime(options: HubRuntimeOptions = {}) {
   }
 
   function claimNext(workerId: string): HubTask | undefined {
+    if (!fs.existsSync(tasksDirectory)) return undefined;
     const candidates = fs.readdirSync(tasksDirectory)
       .filter((name) => /^[a-f0-9]{64}\.json$/i.test(name))
       .map((name) => JSON.parse(fs.readFileSync(path.join(tasksDirectory, name), 'utf8')) as HubTask)
@@ -374,6 +375,7 @@ export function createHubRuntime(options: HubRuntimeOptions = {}) {
   }
 
   function list(limit = 500): HubTask[] {
+    if (!fs.existsSync(tasksDirectory)) return [];
     return fs.readdirSync(tasksDirectory)
       .filter((name) => /^[a-f0-9]{64}\.json$/i.test(name))
       .map((name) => JSON.parse(fs.readFileSync(path.join(tasksDirectory, name), 'utf8')) as HubTask)
