@@ -15393,6 +15393,12 @@ test('PROFI end-to-end SSE multi-round streaming, retry, mid-stream error, cance
         buf3 = events.pop() ?? '';
         for (const ev of events) collector3.consumeEvent(ev);
         if (collector3.messages[0].content.includes('Второй раунд прерван')) {
+          const cancellation = await jsonReq<{ ok: boolean; cancelled: boolean }>(
+            `/api/hub/tasks/${encodeURIComponent(op3)}/cancel`,
+            { method: 'POST' },
+          );
+          assert.equal(cancellation.status, 200);
+          assert.equal(cancellation.data.ok, true);
           abortController.abort();
           break;
         }
