@@ -6560,10 +6560,7 @@ export function createApiApp(
       });
       if (hubTaskClaimed && hubOperationId) {
         try {
-          await hubService.complete(hubOperationId, hubWorkerId, {
-            workerCount: result.workers?.length ?? 0,
-            completed: true,
-          });
+          await hubService.complete(hubOperationId, hubWorkerId, { completed: true });
         } catch (hubError) {
           console.error('[HUB] Не удалось зафиксировать завершение командной задачи:', hubError);
         }
