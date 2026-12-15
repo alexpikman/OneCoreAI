@@ -15431,6 +15431,7 @@ test('PROFI end-to-end SSE multi-round streaming, retry, mid-stream error, cance
       providerBaseUrl: `http://127.0.0.1:${address.port}/v1`,
       providerId: 'profi-sse-e2e-provider',
       model: 'mock-profi-sse',
+      temperature: 0.2,
       mode: 'act',
       authorityMode: 'profi',
       credentialScope: 'primary',
