@@ -98,6 +98,17 @@ function isHubTask(value: unknown): value is HubTask {
     && (value.parentOperationId === undefined || typeof value.parentOperationId === 'string');
 }
 
+let sharedHubRuntime: ReturnType<typeof createHubRuntime> | undefined;
+
+export function getHubRuntime(): ReturnType<typeof createHubRuntime> {
+  if (!sharedHubRuntime) sharedHubRuntime = createHubRuntime();
+  return sharedHubRuntime;
+}
+
+export function initializeHubRuntime(): { recovered: number; waitingForCore: number } {
+  return getHubRuntime().initialize();
+}
+
 export function createHubRuntime(options: HubRuntimeOptions = {}) {
   const directory = path.resolve(options.directory || path.join(getOneCoreHome(), 'HUB'));
   const tasksDirectory = path.join(directory, 'tasks');
