@@ -95,7 +95,7 @@ import {
   type AgentTraceMetadata,
 } from './agentJournal';
 import { cancelOperation, finishOperation, getOperation, getOperationSignal, listOperations, startOperation } from './operationRegistry';
-import { getHubRuntime } from './hubRuntime';
+import { hubService } from './hubService';
 import { ContextSizeExceededError, executeGeneralAgentTask, ToolLoopLimitError } from './agentOrchestrator';
 import { createDiagnosticError } from './errorDiagnostics';
 import {
@@ -2405,14 +2405,14 @@ export function createApiApp(
     res.json({ ok: cancelled, operation: getOperation(req.params.id) });
   });
 
-  app.get('/api/hub/tasks', (req, res) => {
+  app.get('/api/hub/tasks', async (req, res) => {
     const rawLimit = Number(req.query.limit);
     const limit = Number.isInteger(rawLimit) && rawLimit > 0 ? Math.min(rawLimit, 1000) : 200;
-    res.json({ ok: true, tasks: getHubRuntime().list(limit) });
+    res.json({ ok: true, tasks: await hubService.list(limit) });
   });
 
-  app.get('/api/hub/tasks/:id', (req, res) => {
-    const task = getHubRuntime().get(req.params.id);
+  app.get('/api/hub/tasks/:id', async (req, res) => {
+    const task = await hubService.get(req.params.id);
     if (!task) {
       res.status(404).json({ ok: false, error: 'Задача HUB не найдена.' });
       return;
@@ -2420,21 +2420,20 @@ export function createApiApp(
     res.json({ ok: true, task });
   });
 
-  app.get('/api/hub/tasks/:id/events', (req, res) => {
-    const hub = getHubRuntime();
-    if (!hub.get(req.params.id)) {
+  app.get('/api/hub/tasks/:id/events', async (req, res) => {
+    const task = await hubService.get(req.params.id);
+    if (!task) {
       res.status(404).json({ ok: false, error: 'Задача HUB не найдена.' });
       return;
     }
     const rawAfter = Number(req.query.after ?? 0);
     const after = Number.isInteger(rawAfter) && rawAfter >= 0 ? rawAfter : 0;
-    res.json({ ok: true, events: hub.readEvents(req.params.id, after) });
+    res.json({ ok: true, events: await hubService.readEvents(req.params.id, after) });
   });
 
-  app.post('/api/hub/tasks/:id/cancel', (req, res) => {
-    const hub = getHubRuntime();
+  app.post('/api/hub/tasks/:id/cancel', async (req, res) => {
     const operationId = req.params.id;
-    const task = hub.get(operationId);
+    const task = await hubService.get(operationId);
     if (task && (task.status === 'completed' || task.status === 'failed' || task.status === 'cancelled' || task.status === 'interrupted')) {
       res.status(409).json({ ok: false, error: 'Задача HUB уже завершена.', task });
       return;
@@ -2443,8 +2442,7 @@ export function createApiApp(
       operation.status === 'running' &&
       (operation.id === operationId || operation.parentOperationId === operationId),
     );
-    let cancelledTask = task;
-    if (task) cancelledTask = hub.cancel(operationId);
+    const cancelledTask = task ? await hubService.cancel(operationId) : null;
     const cancelledOperations = matchingOperations.filter((operation) =>
       cancelOperation(operation.id, 'Отмена запрошена пользователем через HUB.'),
     );
@@ -2455,7 +2453,7 @@ export function createApiApp(
     res.json({
       ok: true,
       cancelled: Boolean(cancelledTask?.status === 'cancelled' || cancelledOperations.length > 0),
-      task: cancelledTask ?? null,
+      task: cancelledTask,
       cancelledOperationIds: cancelledOperations.map((operation) => operation.id),
     });
   });
@@ -6203,27 +6201,25 @@ export function createApiApp(
     const httpOpId = String(res.locals.operationId ?? '') || undefined;
     const correlationId = String(res.locals.correlationId ?? effectiveAgentOpId ?? '') || undefined;
     const messageId = typeof res.locals.messageId === 'string' ? res.locals.messageId : undefined;
-    const hubRuntime = getHubRuntime();
+    const hubRuntime = hubService;
     const hubWorkerId = `core-${process.pid}`;
     let hubTaskClaimed = false;
     if (effectiveAgentOpId) {
-      const existingHubTask = hubRuntime.get(effectiveAgentOpId);
+      const existingHubTask = await hubRuntime.get(effectiveAgentOpId);
       if (!existingHubTask) {
-        hubRuntime.submit({
+        await hubRuntime.submit({
           operationId: effectiveAgentOpId,
           ...(sessionId ? { sessionId } : {}),
           ...(messageId ? { messageId } : {}),
         });
       }
-      hubTaskClaimed = Boolean(hubRuntime.claim(effectiveAgentOpId, hubWorkerId));
+      hubTaskClaimed = Boolean(await hubRuntime.claim(effectiveAgentOpId, hubWorkerId));
     }
     const persistHubEvent = (type: string, payload?: unknown) => {
       if (!hubTaskClaimed || !effectiveAgentOpId) return;
-      try {
-        hubRuntime.appendEvent(effectiveAgentOpId, type, payload);
-      } catch (error) {
+      void hubRuntime.appendEvent(effectiveAgentOpId, type, payload).catch((error) => {
         console.error('[HUB] Не удалось сохранить событие задачи:', error);
-      }
+      });
     };
 
     try {
@@ -6320,7 +6316,7 @@ export function createApiApp(
       });
       res.locals.httpOutputSummary = `toolCalls=${result.toolCalls}, duration=${Date.now() - operationStartedAt}мс`;
       if (hubTaskClaimed && effectiveAgentOpId) {
-        try { hubRuntime.complete(effectiveAgentOpId, hubWorkerId, { toolCalls: result.toolCalls, contentLength: result.content.length }); }
+        try { await hubRuntime.complete(effectiveAgentOpId, hubWorkerId, { toolCalls: result.toolCalls, contentLength: result.content.length }); }
         catch (hubError) { console.error('[HUB] Не удалось зафиксировать завершение задачи:', hubError); }
       }
       if (!res.destroyed) {
@@ -6334,11 +6330,11 @@ export function createApiApp(
     } catch (err) {
       executionStatus = requestSignal.aborted ? 'cancelled' : 'failed';
       if (hubTaskClaimed && effectiveAgentOpId) {
-        const hubTask = hubRuntime.get(effectiveAgentOpId);
+        const hubTask = await hubRuntime.get(effectiveAgentOpId);
         if (hubTask?.status === 'running') {
           try {
-            if (requestSignal.aborted) hubRuntime.cancel(effectiveAgentOpId);
-            else hubRuntime.fail(effectiveAgentOpId, hubWorkerId, err instanceof Error ? err.message : String(err));
+            if (requestSignal.aborted) await hubRuntime.cancel(effectiveAgentOpId);
+            else await hubRuntime.fail(effectiveAgentOpId, hubWorkerId, err instanceof Error ? err.message : String(err));
           } catch (hubError) {
             console.error('[HUB] Не удалось зафиксировать ошибку задачи:', hubError);
           }
