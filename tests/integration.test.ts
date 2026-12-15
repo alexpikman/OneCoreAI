@@ -15090,6 +15090,12 @@ test('PROFI end-to-end SSE multi-round streaming, retry, mid-stream error, cance
   assert.equal(createProjectRes.status, 201);
   const projectId = createProjectRes.data.project.id;
 
+  const hubStatus = await jsonReq<{ ok: boolean; service: string; hubPid: number; corePid: number }>('/api/hub/status');
+  assert.equal(hubStatus.status, 200);
+  assert.equal(hubStatus.data.ok, true);
+  assert.equal(hubStatus.data.service, 'onecore-hub');
+  assert.notEqual(hubStatus.data.hubPid, hubStatus.data.corePid, 'HUB must run in a separate OS process');
+
   const okActivate = await jsonReqApproved<{ ok: boolean; authorityMode: string }>(
     '/api/agents/profi/activate',
     'agent.profi',
