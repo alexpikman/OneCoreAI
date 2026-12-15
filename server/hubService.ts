@@ -34,6 +34,7 @@ function configureServicePaths(): void {
 }
 let startupPromise: Promise<HubServiceStatus> | undefined;
 let requestQueue: Promise<unknown> = Promise.resolve();
+let supervisorTimer: NodeJS.Timeout | undefined;
 
 function readOrCreateToken(): string {
   configureServicePaths();
@@ -103,16 +104,37 @@ async function startService(token: string): Promise<void> {
   child.unref();
 }
 
+function startServiceSupervisor(): void {
+  if (supervisorTimer) return;
+  supervisorTimer = setInterval(() => {
+    if (!serviceToken) return;
+    void healthCheck(serviceToken).then(async (status) => {
+      if (status) return;
+      startupPromise = undefined;
+      await initializeHubService();
+    }).catch((error) => {
+      console.error('[HUB] Не удалось восстановить независимый процесс:', error);
+    });
+  }, 5_000);
+  supervisorTimer.unref();
+}
+
 export async function initializeHubService(): Promise<HubServiceStatus> {
   if (startupPromise) return startupPromise;
   startupPromise = (async () => {
     serviceToken = readOrCreateToken();
     const existing = await healthCheck(serviceToken);
-    if (existing) return existing;
+    if (existing) {
+      startServiceSupervisor();
+      return existing;
+    }
     await startService(serviceToken);
     for (let attempt = 0; attempt < 60; attempt += 1) {
       const status = await healthCheck(serviceToken);
-      if (status) return status;
+      if (status) {
+        startServiceSupervisor();
+        return status;
+      }
       await delay(250);
     }
     throw new Error('HUB independent process did not become healthy within 15 seconds.');
@@ -172,6 +194,8 @@ export const hubService = {
 };
 
 export async function stopHubService(): Promise<void> {
+  if (supervisorTimer) clearInterval(supervisorTimer);
+  supervisorTimer = undefined;
   if (!serviceToken) return;
   try {
     await queuedRpc<boolean>('shutdown');
