@@ -6310,12 +6310,11 @@ export function createApiApp(
         tokenBudget: requestedTokenBudget,
         operationId: effectiveAgentOpId,
         resumeCheckpoint: hubResumeCheckpoint,
-        onCheckpoint: async (checkpoint) => {
-          if (!hubTaskClaimed || !effectiveAgentOpId) {
-            throw new Error('Нельзя сохранить состояние агента без действующей задачи HUB.');
-          }
-          await hubRuntime.checkpoint(effectiveAgentOpId, hubWorkerId, checkpoint);
-        },
+        onCheckpoint: hubTaskClaimed && effectiveAgentOpId
+          ? async (checkpoint) => {
+              await hubRuntime.checkpoint(effectiveAgentOpId, hubWorkerId, checkpoint);
+            }
+          : undefined,
         diagnosticOperationId: httpOpId,
         parentOperationId: undefined,
         correlationId,
