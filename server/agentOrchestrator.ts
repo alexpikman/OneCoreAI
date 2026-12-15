@@ -4281,16 +4281,18 @@ export async function executeGeneralAgentTask(input: {
         tokenBudget.maxInitialContextChars,
         Math.max(1500, Math.floor((configuredContextSize - effectiveReserveForContext) * 1.3)),
       );
-  const initialContext = mode === 'chat'
-    ? { context: 'Режим CHAT: только текстовый диалог без доступа к файлам и инструментам проекта.', readFiles: [] as string[] }
-    : input.provisionedContext
-      ? { context: input.provisionedContext.context, readFiles: [] as string[] }
-      : contextModuleActive
-        ? readInitialProjectContext(projectId, input.signal, bypassProjectGate, initialContextMaxChars, projectListedFiles, {
-            maxListedFiles: systemConfig.unlimited.maxInitialListedFiles ? Number.POSITIVE_INFINITY : systemConfig.maxInitialListedFiles,
-            unlimitedChars: systemConfig.unlimited.maxInitialContextChars,
-          })
-        : { context: 'Модуль контекста проектов (builtin.context) отключён.', readFiles: [] as string[] };
+  const initialContext = resumeCheckpoint
+    ? { context: 'Контекст проекта восстановлен из сохранённого состояния.', readFiles: [] as string[] }
+    : mode === 'chat'
+      ? { context: 'Режим CHAT: только текстовый диалог без доступа к файлам и инструментам проекта.', readFiles: [] as string[] }
+      : input.provisionedContext
+        ? { context: input.provisionedContext.context, readFiles: [] as string[] }
+        : contextModuleActive
+          ? readInitialProjectContext(projectId, input.signal, bypassProjectGate, initialContextMaxChars, projectListedFiles, {
+              maxListedFiles: systemConfig.unlimited.maxInitialListedFiles ? Number.POSITIVE_INFINITY : systemConfig.maxInitialListedFiles,
+              unlimitedChars: systemConfig.unlimited.maxInitialContextChars,
+            })
+          : { context: 'Модуль контекста проектов (builtin.context) отключён.', readFiles: [] as string[] };
   const contextBudget = input.provisionedContext
     ? {
         remainingChars: systemConfig.unlimited.workerMaxTotalChars
