@@ -70,7 +70,7 @@ import { recommendModelForHardware, type HardwareProfile } from '../server/hardw
 import { flushAgentJournal, readAgentJournal, recordAgentEvent, recoverAgentJournal, runWithAgentOperationContext } from '../server/agentJournal';
 import { cancelOperation, finishOperation, getOperation, getOperationSignal, initializeOperationRegistry, listOperations, startOperation } from '../server/operationRegistry';
 import { createHubRuntime } from '../server/hubRuntime';
-import { initializeHubService, stopHubService } from '../server/hubService';
+import { hubService, initializeHubService, stopHubService } from '../server/hubService';
 import { ensureOneCoreDirs, expandUserPath, getDefaultModelsDir, getOneCoreHome, getStructureConfigDir, getVaultPath, saveStorageConfiguration } from '../server/paths';
 import {
   createPinnedDnsLookup,
@@ -15102,6 +15102,18 @@ test('PROFI end-to-end SSE multi-round streaming, retry, mid-stream error, cance
   assert.equal(hubStatus.data.ok, true);
   assert.equal(hubStatus.data.service, 'onecore-hub');
   assert.notEqual(hubStatus.data.hubPid, hubStatus.data.corePid, 'HUB must run in a separate OS process');
+
+  const recoveryOperationId = `hub-process-recovery-${Date.now()}`;
+  await hubService.submit({ operationId: recoveryOperationId, sessionId: 'hub-recovery-test' });
+  assert.ok(await hubService.claim(recoveryOperationId, 'integration-test-worker'));
+  await hubService.appendEvent(recoveryOperationId, 'checkpoint-test', { persisted: true });
+  await stopHubService();
+  const restartedHub = await initializeHubService();
+  assert.equal(restartedHub.service, 'onecore-hub');
+  const recoveredHubTask = await hubService.get(recoveryOperationId);
+  assert.equal(recoveredHubTask?.status, 'waiting-core');
+  const recoveredHubEvents = await hubService.readEvents(recoveryOperationId);
+  assert.ok(recoveredHubEvents.some((event) => event.type === 'checkpoint-test'));
 
   const okActivate = await jsonReqApproved<{ ok: boolean; authorityMode: string }>(
     '/api/agents/profi/activate',
