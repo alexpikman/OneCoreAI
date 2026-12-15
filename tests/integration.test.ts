@@ -1455,7 +1455,7 @@ test('HUB persists task checkpoints and event sequence across runtime restart', 
     });
 
     const replay = recoveredRuntime.readEvents(operationId, 1);
-    assert.deepEqual(replay.map((event) => event.sequence), [2, 3, 4, 5]);
+    assert.deepEqual(replay.map((event) => event.sequence), [2, 3, 4, 5, 6]);
     const secondLease = recoveredRuntime.claimNext('core-worker-2');
     assert.equal(secondLease?.operationId, operationId);
     assert.equal(secondLease?.status, 'running');
