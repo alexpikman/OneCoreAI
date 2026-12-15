@@ -99,6 +99,21 @@ function isSafeAgentResumeCheckpoint(value: unknown): boolean {
     || !isObject(value.state)
     || !Array.isArray(value.toolJournal)) return false;
 
+  const state = value.state;
+  const stateArrays = [
+    'readFiles', 'openedFiles', 'searchedFiles', 'writtenFiles', 'fileWriteFailures',
+    'unresolvedWriteFailures', 'pendingConfirmations', 'createdSubagents', 'subagentsPool', 'seenReadCalls',
+  ];
+  if (stateArrays.some((key) => !Array.isArray(state[key]))
+    || !Number.isFinite(state.totalToolCalls)
+    || !Number.isFinite(state.roundsExecuted)
+    || !Number.isFinite(state.retryCount)
+    || !Number.isFinite(state.totalModelDurationMs)
+    || !Number.isFinite(state.toolsTotalMs)
+    || !Number.isFinite(state.subagentTotalMs)
+    || !Number.isFinite(state.totalPromptTokens)
+    || !Number.isFinite(state.totalCompletionTokens)) return false;
+
   const expectedToolCalls = new Set<string>();
   const expectedToolNames = new Map<string, string>();
   const completedToolMessages = new Map<string, string>();
