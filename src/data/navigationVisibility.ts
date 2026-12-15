@@ -78,6 +78,7 @@ export const LEFT_MENU_VISIBILITY: VisibilityGroup[] = [
       { id: 'item.intelligence-library', label: 'Вся документация' },
       { id: 'item.one-core-construct', label: 'One Core Construct' },
       { id: 'item.diagnostics-tests', label: 'Диагностика и тесты' },
+      { id: 'item.agent-scripts', label: 'Скрипты агентов' },
     ]},
   ]},
   { id: 'workspace-sidebar', label: 'Рабочая область левого меню', elements: [

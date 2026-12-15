@@ -17,6 +17,7 @@ import type {
   ProjectsSectionId,
   SettingsSectionId,
   SkillsSectionId,
+  ScriptSectionId,
   SshGithubSectionId,
   SubAgentsTabId,
   SystemSectionId,
@@ -48,6 +49,7 @@ export type NavigationSubItem = {
   modulesSection?: ModulesSectionId;
   occSubPage?: OccSubPageId;
   diagnosticsSection?: DiagnosticsSectionId;
+  scriptSection?: ScriptSectionId;
   errorRegistrySection?: ErrorRegistrySectionId;
 };
 
@@ -401,6 +403,16 @@ export const NAV_GROUPS: NavigationGroup[] = [
           { id: 'sub-diag-modules', label: 'Модульная карта', icon: 'cpu', tab: 'diagnostics-tests', diagnosticsSection: 'modules' },
           { id: 'sub-diag-diagnostics', label: 'Диагностика и откат', icon: 'history', tab: 'diagnostics-tests', diagnosticsSection: 'diagnostics' },
           { id: 'sub-diag-tests', label: 'Системные тесты', icon: 'shield', tab: 'diagnostics-tests', diagnosticsSection: 'tests' },
+        ],
+      },
+      {
+        id: 'agent-scripts',
+        label: 'Скрипты агентов',
+        icon: 'terminal',
+        tab: 'agent-scripts',
+        subItems: [
+          { id: 'sub-scripts-list', label: 'Список скриптов', icon: 'file-text', tab: 'agent-scripts', scriptSection: 'list' },
+          { id: 'sub-scripts-settings', label: 'Настройки скриптов', icon: 'settings', tab: 'agent-scripts', scriptSection: 'settings' },
         ],
       },
     ],

@@ -810,6 +810,32 @@ export const BUILTIN_PAGE_STRUCTURE_CATALOG: readonly PageStructureMeta[] = [
     ],
   },
   {
+    pageId: 'page.agent-scripts',
+    navItemId: 'agent-scripts',
+    title: 'Скрипты агентов',
+    renderer: 'AgentScriptsPage',
+    supportsModularBlocks: false,
+    protectedTarget: false,
+    systemLock: { locked: true, reason: 'Страница автоматизации рутинных скриптов и делегирования субагенту-исследователю.' },
+    blocks: [
+      {
+        id: 'agent-scripts.sections',
+        title: 'Список скриптов и настройки делегирования',
+        kind: 'builtin-section',
+        systemLocked: true,
+        systemReason: 'Привязано к автоматизации задач и триггеров исследователя.',
+        allowedOperations: ['Просмотр', 'Запуск', 'Настройка'],
+        elements: lockedTabs(
+          [
+            { id: 'list', label: 'Список скриптов' },
+            { id: 'settings', label: 'Настройки скриптов' },
+          ],
+          'Вкладки AgentScriptsPage.',
+        ),
+      },
+    ],
+  },
+  {
     pageId: 'page.agent-tool-access',
     navItemId: 'agent-tool-access',
     title: 'Доступ инструментов',

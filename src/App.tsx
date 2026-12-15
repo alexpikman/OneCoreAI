@@ -43,6 +43,7 @@ import { InterfaceSettingsPage } from './pages/settings/InterfaceSettingsPage';
 import { SecurityPage } from './pages/settings/SecurityPage';
 import { StorageSettingsPage } from './pages/settings/StorageSettingsPage';
 import { DiagnosticsTestsPage } from './pages/system/DiagnosticsTestsPage';
+import { AgentScriptsPage } from './pages/system/AgentScriptsPage';
 import { ModulesPage } from './pages/system/ModulesPage';
 import { SystemPage } from './pages/settings/SystemPage';
 import { UpdatesSettingsPage } from './pages/settings/UpdatesSettingsPage';
@@ -311,6 +312,8 @@ export default function App() {
         return <OneCoreConstructPage />;
       case 'diagnostics-tests':
         return <DiagnosticsTestsPage />;
+      case 'agent-scripts':
+        return <AgentScriptsPage />;
       case 'agent-tool-access':
         return <AgentToolAccessPage />;
       case 'starter-context':

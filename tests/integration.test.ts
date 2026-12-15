@@ -708,7 +708,7 @@ test('page-level navigation shares the primary catalog and resolves active desti
       'Система',
     ],
   );
-  assert.deepEqual(NAV_GROUPS.map((group) => group.items.length), [1, 6, 4, 3, 4, 6, 8, 1, 4, 3]);
+  assert.deepEqual(NAV_GROUPS.map((group) => group.items.length), [1, 6, 4, 3, 4, 6, 8, 1, 4, 4]);
   for (const group of NAV_GROUPS) {
     assert.ok(group.items.length <= 8, `Group ${group.id} exceeds 8 items`);
   }
@@ -771,11 +771,11 @@ test('page-level navigation shares the primary catalog and resolves active desti
   assert.equal(knowledgeGroup?.label, 'Система');
   assert.deepEqual(
     knowledgeGroup?.items.map((item) => item.id),
-    ['intelligence-library', 'one-core-construct', 'diagnostics-tests'],
+    ['intelligence-library', 'one-core-construct', 'diagnostics-tests', 'agent-scripts'],
   );
   assert.deepEqual(
     knowledgeGroup?.items.map((item) => item.label),
-    ['Вся документация', 'One Core Construct', 'Диагностика и тесты'],
+    ['Вся документация', 'One Core Construct', 'Диагностика и тесты', 'Скрипты агентов'],
   );
 
   const modelsGroup = NAV_GROUPS.find((group) => group.id === 'models-group');

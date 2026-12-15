@@ -395,6 +395,22 @@
               "visible": true
             }
           ]
+        },
+        {
+          "id": "agent-scripts",
+          "label": "Скрипты агентов",
+          "icon": "terminal",
+          "visible": true,
+          "subItems": [
+            {
+              "id": "sub-scripts-list",
+              "visible": true
+            },
+            {
+              "id": "sub-scripts-settings",
+              "visible": true
+            }
+          ]
         }
       ]
     }

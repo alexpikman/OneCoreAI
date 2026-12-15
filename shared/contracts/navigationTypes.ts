@@ -31,6 +31,7 @@ export type AppTab =
   | 'agent-tool-access'
   | 'starter-context'
   | 'modules'
+  | 'agent-scripts'
   | 'custom-page';
 
 export type AiProviderCategory = 'local' | 'cloud' | 'compatible' | 'llama-server';
@@ -115,4 +116,5 @@ export type OccSubPageId =
   | 'tool-access'
   | 'starter-context';
 export type DiagnosticsSectionId = 'flows' | 'playbook' | 'modules' | 'diagnostics' | 'tests';
+export type ScriptSectionId = 'list' | 'settings';
 export type GatewayPlatform = 'telegram' | 'discord' | 'slack';

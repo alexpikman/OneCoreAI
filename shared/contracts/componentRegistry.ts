@@ -99,6 +99,7 @@ const NAVIGATION_COMPONENT_IDS: Record<string, string> = {
   'error-registry': 'page.error-registry',
   'debug-flow': 'page.debug-flow',
   modules: 'page.modules',
+  'agent-scripts': 'page.agent-scripts',
 };
 
 export const BUILTIN_NAVIGATION_ICON_IDS: readonly string[] = Array.from(new Set(
@@ -132,6 +133,7 @@ export const BUILTIN_COMPONENT_REGISTRY: readonly BuiltinPageComponent[] = [
   { id: 'page.subagents-delegation', kind: 'page', label: 'SUB Agents', renderer: 'SubAgentsPage', category: 'agents', variant: 'initialSection:subagents', protected: false, constraints: ['settings-section:subagents-delegation'], supportsNavigationPlacement: true, supportsPageBlockReorder: false },
   { id: 'page.one-core-construct', kind: 'page', label: 'One Core Construct', renderer: 'OneCoreConstructPage', category: 'knowledge', protected: false, constraints: [], supportsNavigationPlacement: true, supportsPageBlockReorder: false },
   { id: 'page.diagnostics-tests', kind: 'page', label: 'Диагностика и тесты', renderer: 'DiagnosticsTestsPage', category: 'knowledge', protected: false, constraints: [], supportsNavigationPlacement: true, supportsPageBlockReorder: false },
+  { id: 'page.agent-scripts', kind: 'page', label: 'Скрипты агентов', renderer: 'AgentScriptsPage', category: 'knowledge', protected: false, constraints: [], supportsNavigationPlacement: true, supportsPageBlockReorder: false },
   { id: 'page.agent-tool-access', kind: 'page', label: 'Доступ инструментов', renderer: 'AgentToolAccessPage', category: 'agents', protected: false, constraints: [], supportsNavigationPlacement: true, supportsPageBlockReorder: false },
   { id: 'page.starter-context', kind: 'page', label: 'Стартовый контекст', renderer: 'StarterContextPage', category: 'agents', protected: false, constraints: [], supportsNavigationPlacement: true, supportsPageBlockReorder: false },
   { id: 'page.skills', kind: 'page', label: 'Skills', renderer: 'SkillsDirectoryPage', category: 'knowledge', protected: false, constraints: [], supportsNavigationPlacement: true, supportsPageBlockReorder: false },
