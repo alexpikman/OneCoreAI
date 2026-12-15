@@ -57,6 +57,7 @@ import {
   clearVoiceRuntimeSecret,
   getIntegrationSecret,
   getProviderConnection,
+  type ProviderConnectionResolutionEvent,
   readAppSettings,
   readCurrentSystemConfig,
   readVoiceSettingsSnapshot,
@@ -6154,9 +6155,62 @@ export function createApiApp(
       ? sessionIdHeader
       : undefined;
     const provider = req.body?.provider;
-    const providerConnection = provider && typeof provider.providerId === 'string'
-      ? await getProviderConnection(provider.providerId, provider.credentialScope === 'subagent' ? 'subagent' : 'primary', typeof provider.roleId === 'string' ? provider.roleId : undefined)
-      : null;
+    const providerScope = provider?.credentialScope === 'subagent' ? 'subagent' : 'primary';
+    const providerRoleId = typeof provider?.roleId === 'string' ? provider.roleId : undefined;
+    const providerOperationId = String(res.locals.operationId ?? '') || undefined;
+    const providerCorrelationId = String(res.locals.correlationId ?? providerOperationId ?? '') || undefined;
+    let providerResolutionEventCount = 0;
+    const recordProviderResolution = (resolution: ProviderConnectionResolutionEvent) => {
+      providerResolutionEventCount += 1;
+      const credentialStage = resolution.stage === 'provider-credentials';
+      const configured = resolution.credentialConfigured === true;
+      const title = credentialStage ? 'Разрешение учётных данных провайдера' : 'Разрешение профиля провайдера';
+      const summary = credentialStage
+        ? configured ? 'Секрет провайдера доступен.' : 'Секрет провайдера отсутствует или недоступен.'
+        : resolution.status === 'completed' ? 'Профиль провайдера найден.' : 'Профиль провайдера не найден или не настроен.';
+      recordAgentEvent({
+        category: 'api',
+        level: resolution.status === 'failed' ? 'warning' : 'info',
+        status: resolution.status,
+        title,
+        summary,
+        source: 'provider-settings',
+        operationId: providerOperationId,
+        correlationId: providerCorrelationId,
+        sessionId,
+        messageId: typeof res.locals.messageId === 'string' ? res.locals.messageId : undefined,
+        details: {
+          providerId: typeof provider?.providerId === 'string' ? provider.providerId : 'unknown',
+          credentialScope: providerScope,
+          roleId: providerRoleId ?? null,
+          ...(resolution.providerFound !== undefined ? { providerFound: resolution.providerFound } : {}),
+          ...(resolution.baseUrlConfigured !== undefined ? { baseUrlConfigured: resolution.baseUrlConfigured } : {}),
+          ...(resolution.credentialConfigured !== undefined ? { credentialConfigured: resolution.credentialConfigured } : {}),
+          reason: resolution.reason ?? null,
+        },
+        trace: {
+          stageId: credentialStage ? 'provider-credentials-resolution' : 'provider-profile-resolution',
+          stageLabel: title,
+          actorType: 'runtime',
+          actorId: 'provider-settings',
+          providerId: typeof provider?.providerId === 'string' ? provider.providerId : undefined,
+          operationKind: 'model',
+          stepKind: 'provider-select',
+          outputSummary: summary,
+        },
+      });
+    };
+    let providerConnection: Awaited<ReturnType<typeof getProviderConnection>> = null;
+    if (provider && typeof provider.providerId === 'string') {
+      try {
+        providerConnection = await getProviderConnection(provider.providerId, providerScope, providerRoleId, recordProviderResolution);
+      } catch (error) {
+        if (providerResolutionEventCount === 0) {
+          recordProviderResolution({ stage: 'provider-profile', status: 'failed', scope: providerScope, providerFound: false, baseUrlConfigured: false, reason: 'settings-manifest-unavailable' });
+        }
+        throw error;
+      }
+    }
     const settingsManifest = await readAppSettings();
     const systemConfig = normalizeSystemConfig(settingsManifest?.settings.systemConfig);
     const authorityMode = resolveVerifiedAuthorityMode(req.body?.authorityMode, settingsManifest?.settings);
@@ -6386,6 +6440,35 @@ export function createApiApp(
         },
       });
       res.locals.httpOutputSummary = `toolCalls=${result.toolCalls}, duration=${Date.now() - operationStartedAt}мс`;
+      recordAgentEvent({
+        category: 'agent',
+        level: 'info',
+        status: 'completed',
+        title: 'Результат агента сформирован',
+        summary: `Ответ сформирован (${result.content.length} символов; вызовов инструментов: ${result.toolCalls}).`,
+        source: 'general-agent-api',
+        projectId: projectId || undefined,
+        operationId: effectiveAgentOpId ?? httpOpId,
+        parentOperationId: effectiveAgentOpId ? httpOpId : undefined,
+        correlationId,
+        sessionId,
+        messageId,
+        details: {
+          contentLength: result.content.length,
+          toolCalls: result.toolCalls,
+          pendingConfirmations: result.pendingConfirmations.length,
+          deliveryMode: streamResponse ? 'sse' : 'json',
+        },
+        trace: {
+          stageId: 'agent-result',
+          stageLabel: 'Результат агента',
+          actorType: 'agent',
+          actorId: 'general-agent',
+          operationKind: 'agent',
+          stepKind: 'completed',
+          outputSummary: `contentLength=${result.content.length}; toolCalls=${result.toolCalls}`,
+        },
+      });
       if (hubTaskClaimed && effectiveAgentOpId) {
         try { await hubRuntime.complete(effectiveAgentOpId, hubWorkerId, { content: result.content, toolCalls: result.toolCalls, contentLength: result.content.length }); }
         catch (hubError) { console.error('[HUB] Не удалось зафиксировать завершение задачи:', hubError); }
