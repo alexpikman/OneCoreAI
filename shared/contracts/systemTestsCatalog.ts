@@ -128,6 +128,11 @@ export const SYSTEM_TEST_DESCRIPTIONS: Record<string, SystemTestDescriptor> = {
     descriptionRu: 'Проверяет совместимость новых полей trace/correlation с обычными событиями журнала без потерь.',
     category: 'agent-streaming',
   },
+  'general agent journal traces provider credentials and HTTP responses without secrets': {
+    titleRu: 'Трассировка агента фиксирует авторизацию и ответы провайдера без секретов',
+    descriptionRu: 'Проверяет цепочку разрешения профиля и учётных данных провайдера, HTTP-запрос и ответ, а также отсутствие утечки секретов.',
+    category: 'agent-streaming',
+  },
   'GGUF model directory follows the active profile and expands user paths': {
     titleRu: 'Каталог GGUF-моделей учитывает профиль и раскрывает пути',
     descriptionRu: 'Проверяет корректное раскрытие пользовательских путей (~ и переменные окружения) для хранения моделей.',
