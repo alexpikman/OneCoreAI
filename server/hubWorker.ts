@@ -61,7 +61,7 @@ function requiredString(args: Record<string, unknown>, key: string): string {
 async function dispatch(action: string, args: Record<string, unknown>): Promise<unknown> {
   switch (action) {
     case 'status':
-      return { pid: process.pid, recovery };
+      return { ok: true, service: 'onecore-hub', pid: process.pid, recovery };
     case 'submit':
       return runtime.submit(args as Parameters<typeof runtime.submit>[0]);
     case 'get':
