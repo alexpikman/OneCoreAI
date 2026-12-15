@@ -493,7 +493,7 @@ export const AppNavigation: React.FC = () => {
 
           return (
                       <div className="-mt-2 shrink-0 pb-0">
-                        <div className={cn("border-t border-gray-200 flex items-center justify-center gap-1.5 rounded-x0 border-zinc-200/80 bg-white/70 p-2.5 dark:border-zinc-800 dark:bg-zinc-900/60 lg:justify-start", !mobileExpanded && "p-0 py-2.5 lg:p-2.5")}>
+                        <div className={cn("border-t border-gray-200 flex items-center justify-center gap-6.5 rounded-x0 border-zinc-200/80 bg-white/70 p-2.5 dark:border-zinc-800 dark:bg-zinc-900/60 lg:justify-start", !mobileExpanded && "p-0 py-2.5 lg:p-2.5")}>
                           <button
                             type="button"
                             data-nav-group-trigger="true"
@@ -524,7 +524,7 @@ export const AppNavigation: React.FC = () => {
                               )}
                             </span>
                           </button>
-                <div className={cn('flex shrink-0 items-center gap-1', !mobileExpanded && 'hidden lg:flex')}>
+                <div className={cn('flex shrink-0 items-center gap-2', !mobileExpanded && 'hidden lg:flex')}>
                   <CheckpointHistoryControl
                     className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-zinc-200 text-zinc-600 transition-colors hover:bg-zinc-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/70 dark:border-zinc-800 dark:text-zinc-300 dark:hover:bg-zinc-800/70"
                   />
