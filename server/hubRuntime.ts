@@ -170,7 +170,7 @@ export function createHubRuntime(options: HubRuntimeOptions = {}) {
     }
     lastSequenceByOperation.set(operationId, event.sequence);
     const events = readEvents(operationId, Math.max(0, event.sequence - maxEventsPerTask));
-    if (events.length > maxEventsPerTask) {
+    if (event.sequence > maxEventsPerTask) {
       const retained = [...events, event].slice(-maxEventsPerTask);
       atomicWrite(eventPath(operationId), retained.map((item) => JSON.stringify(item)).join('\n') + '\n');
     }
