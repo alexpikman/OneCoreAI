@@ -6525,6 +6525,9 @@ export function createApiApp(
             operationId: hubOperationId,
             ...(typeof res.locals.sessionId === 'string' ? { sessionId: res.locals.sessionId } : {}),
             ...(typeof res.locals.messageId === 'string' ? { messageId: res.locals.messageId } : {}),
+            ...(typeof res.locals.parentOperationId === 'string' && res.locals.parentOperationId !== hubOperationId
+              ? { parentOperationId: res.locals.parentOperationId }
+              : {}),
           });
         }
         hubTaskClaimed = Boolean(await hubService.claim(hubOperationId, hubWorkerId));
