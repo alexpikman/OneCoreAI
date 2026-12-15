@@ -263,6 +263,10 @@ function isAgentResumeCheckpoint(value: unknown): value is AgentResumeCheckpoint
       || typeof item.toolName !== 'string'
       || expectedToolNames.get(item.toolCallId) !== item.toolName
       || item.status !== 'completed'
+      || typeof item.startedAt !== 'string'
+      || !Number.isFinite(Date.parse(item.startedAt))
+      || typeof item.completedAt !== 'string'
+      || !Number.isFinite(Date.parse(item.completedAt))
       || typeof item.result !== 'string') return false;
     journalIds.add(item.toolCallId);
     return true;
@@ -5515,6 +5519,7 @@ export async function executeGeneralAgentTask(input: {
           messages.push({ role: 'tool', tool_call_id: call.id, content: limitResult });
           const limitJournalEntry = toolJournal.find((entry) => entry.toolCallId === call.id)!;
           limitJournalEntry.status = 'completed';
+          limitJournalEntry.startedAt = new Date().toISOString();
           limitJournalEntry.completedAt = new Date().toISOString();
           limitJournalEntry.result = limitResult;
           await persistResumeCheckpoint(round, false);
