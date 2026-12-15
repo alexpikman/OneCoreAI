@@ -15144,7 +15144,7 @@ test('PROFI end-to-end SSE multi-round streaming, retry, mid-stream error, cance
   const restartedHub = await initializeHubService();
   assert.equal(restartedHub.service, 'onecore-hub');
   const recoveredHubTask = await hubService.get(recoveryOperationId);
-  assert.equal(recoveredHubTask?.status, 'waiting-core');
+  assert.equal(recoveredHubTask?.status, 'interrupted');
   const recoveredHubEvents = await hubService.readEvents(recoveryOperationId);
   assert.ok(recoveredHubEvents.some((event) => event.type === 'checkpoint-test'));
 
