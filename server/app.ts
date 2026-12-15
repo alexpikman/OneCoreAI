@@ -1361,8 +1361,9 @@ export function createApiApp(
     });
     res.locals.operationSignal = getOperationSignal(operationId);
     let operationFinalized = false;
+    const requestPath = req.originalUrl.split('?')[0];
     const preserveOperationOnDisconnect =
-      req.path === '/api/agents/chat' || req.path === '/api/agents/team-run';
+      requestPath === '/api/agents/chat' || requestPath === '/api/agents/team-run';
     const finalizeHttpTrace = (cancelled: boolean, failed: boolean, durationMs: number) => {
       const correlationId = String(res.locals.correlationId ?? operationId);
       const hasChildStages =
