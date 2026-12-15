@@ -92,6 +92,7 @@ function isSafeAgentResumeCheckpoint(value: unknown): boolean {
     || value.version !== 1
     || value.phase !== 'model-ready'
     || value.safeToResume !== true
+    || typeof value.requestFingerprint !== 'string'
     || !Number.isInteger(value.nextRound)
     || (value.nextRound as number) < 0
     || !Array.isArray(value.messages)
@@ -99,6 +100,7 @@ function isSafeAgentResumeCheckpoint(value: unknown): boolean {
     || !Array.isArray(value.toolJournal)) return false;
 
   const expectedToolCalls = new Set<string>();
+  const expectedToolNames = new Map<string, string>();
   const completedToolMessages = new Map<string, string>();
   for (const message of value.messages as unknown[]) {
     if (!isObject(message)
@@ -118,6 +120,7 @@ function isSafeAgentResumeCheckpoint(value: unknown): boolean {
           || typeof call.function.name !== 'string'
           || typeof call.function.arguments !== 'string') return false;
         expectedToolCalls.add(call.id);
+        expectedToolNames.set(call.id, call.function.name);
       }
     }
   }
@@ -133,6 +136,8 @@ function isSafeAgentResumeCheckpoint(value: unknown): boolean {
       || typeof entry.toolCallId !== 'string'
       || !expectedToolCalls.has(entry.toolCallId)
       || journalIds.has(entry.toolCallId)
+      || typeof entry.toolName !== 'string'
+      || expectedToolNames.get(entry.toolCallId) !== entry.toolName
       || entry.status !== 'completed'
       || typeof entry.result !== 'string'
       || completedToolMessages.get(entry.toolCallId) !== entry.result) return false;
