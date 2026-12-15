@@ -95,6 +95,7 @@ import {
   type AgentTraceMetadata,
 } from './agentJournal';
 import { cancelOperation, finishOperation, getOperation, getOperationSignal, listOperations, startOperation } from './operationRegistry';
+import { getHubRuntime } from './hubRuntime';
 import { ContextSizeExceededError, executeGeneralAgentTask, ToolLoopLimitError } from './agentOrchestrator';
 import { createDiagnosticError } from './errorDiagnostics';
 import {
@@ -2402,6 +2403,48 @@ export function createApiApp(
     }
     const cancelled = cancelOperation(req.params.id, 'Отмена запрошена через API.');
     res.json({ ok: cancelled, operation: getOperation(req.params.id) });
+  });
+
+  app.get('/api/hub/tasks', (req, res) => {
+    const rawLimit = Number(req.query.limit);
+    const limit = Number.isInteger(rawLimit) && rawLimit > 0 ? Math.min(rawLimit, 1000) : 200;
+    res.json({ ok: true, tasks: getHubRuntime().list(limit) });
+  });
+
+  app.get('/api/hub/tasks/:id', (req, res) => {
+    const task = getHubRuntime().get(req.params.id);
+    if (!task) {
+      res.status(404).json({ ok: false, error: 'Задача HUB не найдена.' });
+      return;
+    }
+    res.json({ ok: true, task });
+  });
+
+  app.get('/api/hub/tasks/:id/events', (req, res) => {
+    const hub = getHubRuntime();
+    if (!hub.get(req.params.id)) {
+      res.status(404).json({ ok: false, error: 'Задача HUB не найдена.' });
+      return;
+    }
+    const rawAfter = Number(req.query.after ?? 0);
+    const after = Number.isInteger(rawAfter) && rawAfter >= 0 ? rawAfter : 0;
+    res.json({ ok: true, events: hub.readEvents(req.params.id, after) });
+  });
+
+  app.post('/api/hub/tasks/:id/cancel', (req, res) => {
+    const hub = getHubRuntime();
+    const task = hub.get(req.params.id);
+    if (!task) {
+      res.status(404).json({ ok: false, error: 'Задача HUB не найдена.' });
+      return;
+    }
+    if (task.status === 'completed' || task.status === 'failed' || task.status === 'cancelled' || task.status === 'interrupted') {
+      res.status(409).json({ ok: false, error: 'Задача HUB уже завершена.', task });
+      return;
+    }
+    const cancelled = hub.cancel(req.params.id);
+    cancelOperation(req.params.id, 'Отмена запрошена через HUB API.');
+    res.json({ ok: true, cancelled: cancelled.status === 'cancelled', task: cancelled });
   });
 
   app.get('/api/agent-journal', (_req, res) => {
