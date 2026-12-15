@@ -301,6 +301,13 @@ export function createHubRuntime(options: HubRuntimeOptions = {}) {
         });
         if (updated.status === 'waiting-core') waitingForCore += 1;
         recovered += 1;
+      } else if (parsed.status === 'waiting-core' && !isSafeAgentResumeCheckpoint(parsed.checkpoint)) {
+        transition(parsed.operationId, 'interrupted', {
+          workerId: undefined,
+          leaseExpiresAt: undefined,
+          error: 'Старая задача waiting-core не содержит подтверждённого безопасного checkpoint; автоматическое повторное выполнение запрещено.',
+        });
+        recovered += 1;
       }
     }
     return { recovered, waitingForCore };
