@@ -219,6 +219,7 @@ function isAgentResumeCheckpoint(value: unknown): value is AgentResumeCheckpoint
     || !Array.isArray(checkpoint.toolJournal)) return false;
 
   const expectedToolCalls = new Set<string>();
+  const expectedToolNames = new Map<string, string>();
   const completedToolMessages = new Map<string, string>();
   for (const message of checkpoint.messages as unknown[]) {
     if (!message || typeof message !== 'object' || Array.isArray(message)) return false;
@@ -240,6 +241,7 @@ function isAgentResumeCheckpoint(value: unknown): value is AgentResumeCheckpoint
           || typeof (fn as Record<string, unknown>).name !== 'string'
           || typeof (fn as Record<string, unknown>).arguments !== 'string') return false;
         expectedToolCalls.add(toolCall.id);
+        expectedToolNames.set(toolCall.id, (fn as Record<string, unknown>).name as string);
       }
     }
   }
@@ -255,6 +257,8 @@ function isAgentResumeCheckpoint(value: unknown): value is AgentResumeCheckpoint
     if (typeof item.toolCallId !== 'string'
       || !expectedToolCalls.has(item.toolCallId)
       || journalIds.has(item.toolCallId)
+      || typeof item.toolName !== 'string'
+      || expectedToolNames.get(item.toolCallId) !== item.toolName
       || item.status !== 'completed'
       || typeof item.result !== 'string'
       || completedToolMessages.get(item.toolCallId) !== item.result) return false;
@@ -3898,7 +3902,7 @@ export async function executeGeneralAgentTask(input: {
   let messages: ChatMessage[] = resumeCheckpoint
     ? resumeCheckpoint.messages.map((message) => ({ ...message, tool_calls: message.tool_calls?.map((call) => ({ ...call, function: { ...call.function } })) }))
     : initialMessages;
-  const rawUserPrompt = [...messages].reverse().find((message) => message.role === 'user')?.content ?? '';
+  const rawUserPrompt = [...initialMessages].reverse().find((message) => message.role === 'user')?.content ?? '';
   let totalModelDurationMs = 0;
   let toolsTotalMs = 0;
   let subagentTotalMs = 0;
@@ -4079,7 +4083,7 @@ export async function executeGeneralAgentTask(input: {
   const createdSubagents: CustomSubagentBlueprint[] = [];
   const subagentsPool: CustomSubagentBlueprint[] = [...(input.customSubagents ?? []).map((item) => ({ ...item }))];
 
-  const prompt = [...messages].reverse().find((message) => message.role === 'user')?.content ?? '';
+  const prompt = [...initialMessages].reverse().find((message) => message.role === 'user')?.content ?? '';
   const filePathPattern = /(?:^|[\s("'`«“])((?:\.{1,2}[\\/])?(?:[\w@.-]+[\\/])*[\w@.-]+\.[a-z][a-z0-9]{0,9})(?=$|[\s"'`»”),;:.!?])/gi;
   const isPlausibleFilePath = (candidate: string): boolean => {
     const normalized = candidate.trim().replace(/\\/g, '/').replace(/^\.\//, '');
@@ -4520,7 +4524,12 @@ export async function executeGeneralAgentTask(input: {
     if (requiredArrays.some((key) => !Array.isArray(state[key]))
       || !Number.isFinite(state.totalToolCalls)
       || !Number.isFinite(state.roundsExecuted)
-      || !Number.isFinite(state.retryCount)) {
+      || !Number.isFinite(state.retryCount)
+      || !Number.isFinite(state.totalModelDurationMs)
+      || !Number.isFinite(state.toolsTotalMs)
+      || !Number.isFinite(state.subagentTotalMs)
+      || !Number.isFinite(state.totalPromptTokens)
+      || !Number.isFinite(state.totalCompletionTokens)) {
       throw new Error('Сохранённое состояние агента неполное; автоматическое продолжение запрещено.');
     }
     totalModelDurationMs = Number(state.totalModelDurationMs) || 0;
