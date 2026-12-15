@@ -2405,6 +2405,11 @@ export function createApiApp(
     res.json({ ok: cancelled, operation: getOperation(req.params.id) });
   });
 
+  app.get('/api/hub/status', async (_req, res) => {
+    const status = await hubService.status();
+    res.json({ ok: true, service: status.service, hubPid: status.pid, corePid: process.pid });
+  });
+
   app.get('/api/hub/tasks', async (req, res) => {
     const rawLimit = Number(req.query.limit);
     const limit = Number.isInteger(rawLimit) && rawLimit > 0 ? Math.min(rawLimit, 1000) : 200;
@@ -6221,6 +6226,13 @@ export function createApiApp(
         console.error('[HUB] Не удалось сохранить событие задачи:', error);
       });
     };
+    const hubHeartbeat = hubTaskClaimed && effectiveAgentOpId
+      ? setInterval(() => {
+          void hubRuntime.heartbeat(effectiveAgentOpId, hubWorkerId).catch((error) => {
+            console.error('[HUB] Не удалось обновить lease задачи:', error);
+          });
+        }, 10_000)
+      : undefined;
 
     try {
       let automaticTeamRunStarted = false;
@@ -6434,6 +6446,7 @@ export function createApiApp(
       const finalizeOperation = res.locals.finalizeOperation as ((status: 'completed' | 'failed' | 'cancelled') => void) | undefined;
       finalizeOperation?.(executionStatus);
       if (timeout) clearTimeout(timeout);
+      if (hubHeartbeat) clearInterval(hubHeartbeat);
     }
   });
 
