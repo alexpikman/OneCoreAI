@@ -15183,7 +15183,7 @@ test('PROFI end-to-end SSE multi-round streaming, retry, mid-stream error, cance
   );
   assert.equal(okActivate.status, 200);
 
-  let scenario: 'multi-round-retry' | 'mid-stream-error' | 'client-abort' | 'client-disconnect' | 'rerun-clean' = 'multi-round-retry';
+  let scenario: 'multi-round-retry' | 'resume-check' | 'mid-stream-error' | 'client-abort' | 'client-disconnect' | 'rerun-clean' = 'multi-round-retry';
   let roundCall = 0;
 
   const mockProvider = http.createServer((req, res) => {
@@ -15191,8 +15191,22 @@ test('PROFI end-to-end SSE multi-round streaming, retry, mid-stream error, cance
     req.setEncoding('utf8');
     req.on('data', (chunk) => { body += chunk; });
     req.on('end', () => {
-      void body;
       roundCall += 1;
+
+      if (scenario === 'resume-check') {
+        const requestBody = JSON.parse(body) as { messages?: Array<{ role?: string }> };
+        const hasRestoredToolHistory = requestBody.messages?.some((item) => item.role === 'tool') === true;
+        res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8' });
+        if (hasRestoredToolHistory) {
+          res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: 'Продолжено из сохранённого состояния.' } }] })}\n\n`);
+          res.write(`data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: 'stop' }] })}\n\n`);
+        } else {
+          res.write(`data: ${JSON.stringify({ choices: [{ delta: { tool_calls: [{ index: 0, id: 'call-resume-duplicate', type: 'function', function: { name: 'write_project_file', arguments: JSON.stringify({ path: 'resume-duplicate.txt', content: 'SHOULD_NOT_WRITE' }) } }] } }] })}\n\n`);
+          res.write(`data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: 'tool_calls' }] })}\n\n`);
+        }
+        res.end('data: [DONE]\n\n');
+        return;
+      }
 
       if (scenario === 'multi-round-retry') {
         if (roundCall === 1) {
@@ -15402,6 +15416,68 @@ test('PROFI end-to-end SSE multi-round streaming, retry, mid-stream error, cance
     const op1Journal = readAgentJournal(500).filter((ev) => ev.operationId === op1);
     assert.ok(op1Journal.some((ev) => ev.messageId === msg1 && ev.trace?.stepKind === 'retry'));
     assert.ok(op1Journal.some((ev) => ev.messageId === msg1 && ev.status === 'completed'));
+
+    const completedHubTask = await hubService.get(op1);
+    assert.ok(completedHubTask?.checkpoint && typeof completedHubTask.checkpoint === 'object');
+    const resumeCheckpoint = JSON.parse(JSON.stringify(completedHubTask.checkpoint)) as Record<string, unknown>;
+    assert.equal(resumeCheckpoint.kind, 'onecore-agent-resume');
+    assert.equal(resumeCheckpoint.safeToResume, true);
+    assert.equal(Array.isArray(resumeCheckpoint.toolJournal), true);
+    const opResume = `op-profi-e2e-resume-${Date.now()}`;
+    const msgResume = `msg-profi-e2e-resume-${Date.now()}`;
+    const resumeMessages = [{ role: 'user', content: 'Проверь проект и запиши e2e.txt.' }];
+    resumeCheckpoint.requestFingerprint = crypto.createHash('sha256').update(JSON.stringify({
+      projectId,
+      providerBaseUrl: `http://127.0.0.1:${address.port}/v1`,
+      providerId: 'profi-sse-e2e-provider',
+      model: 'mock-profi-sse',
+      mode: 'act',
+      authorityMode: 'profi',
+      credentialScope: 'primary',
+      roleId: null,
+      sessionId,
+      messageId: msgResume,
+      contextSize: 16384,
+      tokenBudget: undefined,
+      customSubagents: [],
+      messages: resumeMessages,
+    })).digest('hex');
+    await hubService.submit({ operationId: opResume, sessionId, messageId: msgResume });
+    assert.ok(await hubService.claim(opResume, 'integration-resume-worker'));
+    await hubService.checkpoint(opResume, 'integration-resume-worker', resumeCheckpoint);
+    await stopHubService();
+    const restartedHubForResume = await initializeHubService();
+    assert.equal(restartedHubForResume.service, 'onecore-hub');
+    assert.equal((await hubService.get(opResume))?.status, 'waiting-core');
+
+    scenario = 'resume-check';
+    roundCall = 0;
+    const resumeResponse = await fetch(`${apiBaseUrl}/api/agents/chat`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Origin: origin,
+        Authorization: `Bearer ${testApiToken}`,
+        'X-OneCore-Operation-Id': opResume,
+        'X-OneCore-Message-Id': msgResume,
+        'X-OneCore-Session-Id': sessionId,
+      },
+      body: JSON.stringify({
+        projectId,
+        mode: 'act',
+        authorityMode: 'profi',
+        stream: true,
+        contextSize: 16384,
+        provider: { providerId: 'profi-sse-e2e-provider', model: 'mock-profi-sse' },
+        messages: resumeMessages,
+      }),
+    });
+    assert.equal(resumeResponse.status, 200);
+    const resumedStream = await resumeResponse.text();
+    assert.match(resumedStream, /Продолжено из сохранённого состояния/);
+    assert.equal(roundCall, 1, 'resume must continue at the saved model round rather than replay earlier tool rounds');
+    assert.equal(fs.existsSync(path.join(projectDir, 'resume-duplicate.txt')), false, 'restored tool history must prevent already-completed side effects from being requested again');
+    assert.equal((await hubService.get(opResume))?.status, 'completed');
 
     // 2. Mid-stream error preserves partial multi-round text in the same message
     scenario = 'mid-stream-error';
