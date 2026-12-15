@@ -6253,6 +6253,7 @@ export function createApiApp(
           });
         }
         hubTaskClaimed = Boolean(await hubRuntime.claim(effectiveAgentOpId, hubWorkerId));
+        if (!hubTaskClaimed) throw new Error('HUB не смог закрепить задачу: операция уже выполняется или завершена.');
       }
       if (hubTaskClaimed && effectiveAgentOpId) {
         hubHeartbeat = setInterval(() => {
