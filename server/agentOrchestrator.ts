@@ -4718,7 +4718,7 @@ export async function executeGeneralAgentTask(input: {
       },
       httpMethod: 'POST',
       httpPath: '/chat/completions',
-      inputSummary: `Сообщений: ${messages.length}; оценка prompt: ~${preflightPromptTokens} токенов; окно: ${configuredContextSize}; резерв ответа: ${responseReserve}; max_tokens: ${roundMaxTokens}; бюджет prompt: ${promptBudgetTokens}; схемы инструментов: ${activeToolTokens}; доступно инструментов: ${allowToolsThisRound ? tools.length : 0}; HTTP POST /chat/completions; Authorization: ${authorizationHeaderAttached ? 'attached' : 'omitted'}; credentialConfigured: ${authorizationHeaderAttached}; requestBodyBytes: ${requestBodyBytes}; stream: ${Boolean(input.onContentDelta)}`,
+      inputSummary: `Сообщений: ${messages.length}; оценка prompt: ~${preflightPromptTokens} токенов; окно: ${configuredContextSize}; резерв ответа: ${responseReserve}; max_tokens: ${roundMaxTokens}; бюджет prompt: ${promptBudgetTokens}; схемы инструментов: ${activeToolTokens}; доступно инструментов: ${allowToolsThisRound ? tools.length : 0}; HTTP POST /chat/completions; Auth header: ${authorizationHeaderAttached ? 'attached' : 'omitted'}; credentialConfigured: ${authorizationHeaderAttached}; requestBodyBytes: ${requestBodyBytes}; stream: ${Boolean(input.onContentDelta)}`,
     };
     await persistResumeCheckpoint(round, true);
     emitTrace(providerTrace, 'running', 'Запрос отправлен провайдеру');
