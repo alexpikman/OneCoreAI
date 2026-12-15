@@ -86,6 +86,41 @@ function atomicWrite(filePath: string, value: unknown): void {
   }
 }
 
+function isSafeAgentResumeCheckpoint(value: unknown): boolean {
+  if (!isObject(value)
+    || value.kind !== 'onecore-agent-resume'
+    || value.version !== 1
+    || value.phase !== 'model-ready'
+    || value.safeToResume !== true
+    || !Number.isInteger(value.nextRound)
+    || (value.nextRound as number) < 0
+    || !Array.isArray(value.messages)
+    || !isObject(value.state)
+    || !Array.isArray(value.toolJournal)) return false;
+
+  if ((value.messages as unknown[]).some((message) => {
+    if (!isObject(message)
+      || !['system', 'user', 'assistant', 'tool'].includes(String(message.role))
+      || (message.content !== null && typeof message.content !== 'string')) return true;
+    if (message.tool_calls !== undefined) {
+      if (!Array.isArray(message.tool_calls)) return true;
+      if (message.tool_calls.some((call) => !isObject(call)
+        || typeof call.id !== 'string'
+        || !isObject(call.function)
+        || typeof call.function.name !== 'string'
+        || typeof call.function.arguments !== 'string')) return true;
+    }
+    return false;
+  })) return false;
+
+  return (value.toolJournal as unknown[]).every((entry) =>
+    isObject(entry)
+    && typeof entry.toolCallId === 'string'
+    && entry.status === 'completed'
+    && typeof entry.result === 'string',
+  );
+}
+
 function isHubTask(value: unknown): value is HubTask {
   if (!isObject(value)) return false;
   const statuses: HubTaskStatus[] = [
@@ -236,10 +271,13 @@ export function createHubRuntime(options: HubRuntimeOptions = {}) {
       const parsed: unknown = JSON.parse(fs.readFileSync(path.join(tasksDirectory, fileName), 'utf8'));
       if (!isHubTask(parsed)) throw new Error(`Некорректная запись HUB: ${fileName}`);
       if (parsed.status === 'running') {
-        const updated = transition(parsed.operationId, 'waiting-core', {
+        const resumable = isSafeAgentResumeCheckpoint(parsed.checkpoint);
+        const updated = transition(parsed.operationId, resumable ? 'waiting-core' : 'interrupted', {
           workerId: undefined,
           leaseExpiresAt: undefined,
-          error: 'HUB восстановил задачу после перезапуска; требуется повторное подключение Core.',
+          error: resumable
+            ? 'HUB восстановил подтверждённый checkpoint; задача ожидает продолжения Core.'
+            : 'Core перезапустился без подтверждённого безопасного checkpoint; автоматическое повторное выполнение запрещено.',
         });
         if (updated.status === 'waiting-core') waitingForCore += 1;
         recovered += 1;
@@ -281,6 +319,7 @@ export function createHubRuntime(options: HubRuntimeOptions = {}) {
     if (!id || id.length > 200) throw new Error('Некорректный идентификатор HUB worker.');
     const current = readTask(operationId);
     if (!current || (current.status !== 'queued' && current.status !== 'waiting-core')) return undefined;
+    if (current.status === 'waiting-core' && !isSafeAgentResumeCheckpoint(current.checkpoint)) return undefined;
     if (inFlight.has(operationId)) return undefined;
     inFlight.add(operationId);
     try {
@@ -332,10 +371,13 @@ export function createHubRuntime(options: HubRuntimeOptions = {}) {
     let recovered = 0;
     for (const task of list(maxTasks)) {
       if (task.status !== 'running' || !task.leaseExpiresAt || Date.parse(task.leaseExpiresAt) > now) continue;
-      transition(task.operationId, 'waiting-core', {
+      const resumable = isSafeAgentResumeCheckpoint(task.checkpoint);
+      transition(task.operationId, resumable ? 'waiting-core' : 'interrupted', {
         workerId: undefined,
         leaseExpiresAt: undefined,
-        error: 'Истёк lease исполнителя; задача ожидает повторного подключения Core.',
+        error: resumable
+          ? 'Истёк lease исполнителя; подтверждённый checkpoint ожидает продолжения Core.'
+          : 'Истёк lease исполнителя без подтверждённого безопасного checkpoint; повторное выполнение запрещено.',
       });
       inFlight.delete(task.operationId);
       recovered += 1;
