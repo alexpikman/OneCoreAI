@@ -1443,26 +1443,45 @@ test('operation registry recovers interrupted operations without replaying them'
       firstRuntime.appendEvent(operationId, 'content-delta', { delta: 'partial output' });
   
       const recoveredRuntime = createHubRuntime({ directory: hubRoot, leaseDurationMs: 5_000 });
-      assert.deepEqual(recoveredRuntime.initialize(), { recovered: 1, waitingForCore: 1 });
+      assert.deepEqual(recoveredRuntime.initialize(), { recovered: 1, waitingForCore: 0 });
       const recovered = recoveredRuntime.get(operationId);
-      assert.equal(recovered?.status, 'waiting-core');
+      assert.equal(recovered?.status, 'interrupted');
       assert.equal(recovered?.checkpointVersion, 1);
       assert.deepEqual(recovered?.checkpoint, {
         messages: [{ role: 'assistant', content: 'checkpointed response' }],
         round: 2,
       });
-  
+      assert.equal(recoveredRuntime.claimNext('core-worker-2'), undefined);
+
       const replay = recoveredRuntime.readEvents(operationId, 1);
       assert.deepEqual(replay.map((event) => event.sequence), [2, 3, 4, 5, 6]);
-      const secondLease = recoveredRuntime.claimNext('core-worker-2');
-      assert.equal(secondLease?.operationId, operationId);
+
+      const safeOperationId = `hub-safe-recovery-${crypto.randomUUID()}`;
+      recoveredRuntime.submit({ operationId: safeOperationId, sessionId: 'hub-session', messageId: 'hub-safe-message' });
+      recoveredRuntime.claim(safeOperationId, 'core-worker-2');
+      recoveredRuntime.checkpoint(safeOperationId, 'core-worker-2', {
+        kind: 'onecore-agent-resume',
+        version: 1,
+        phase: 'model-ready',
+        safeToResume: true,
+        nextRound: 3,
+        messages: [{ role: 'user', content: 'Continue safely' }],
+        state: { totalToolCalls: 2 },
+        toolJournal: [{ toolCallId: 'tool-1', status: 'completed', result: '{"ok":true}' }],
+      });
+
+      const safeRecoveredRuntime = createHubRuntime({ directory: hubRoot, leaseDurationMs: 5_000 });
+      assert.deepEqual(safeRecoveredRuntime.initialize(), { recovered: 1, waitingForCore: 1 });
+      assert.equal(safeRecoveredRuntime.get(safeOperationId)?.status, 'waiting-core');
+      const secondLease = safeRecoveredRuntime.claimNext('core-worker-3');
+      assert.equal(secondLease?.operationId, safeOperationId);
       assert.equal(secondLease?.status, 'running');
-      recoveredRuntime.complete(operationId, 'core-worker-2', { content: 'done' });
-      assert.equal(recoveredRuntime.get(operationId)?.status, 'completed');
+      safeRecoveredRuntime.complete(safeOperationId, 'core-worker-3', { content: 'done' });
+      assert.equal(safeRecoveredRuntime.get(safeOperationId)?.status, 'completed');
       const completedRuntime = createHubRuntime({ directory: hubRoot, leaseDurationMs: 5_000 });
       completedRuntime.initialize();
-      assert.equal(completedRuntime.get(operationId)?.status, 'completed');
-      assert.deepEqual(completedRuntime.get(operationId)?.result, { content: 'done' });
+      assert.equal(completedRuntime.get(safeOperationId)?.status, 'completed');
+      assert.deepEqual(completedRuntime.get(safeOperationId)?.result, { content: 'done' });
     } finally {
       fs.rmSync(hubRoot, { recursive: true, force: true });
     }
