@@ -53,7 +53,7 @@ function isObject(value: unknown): value is Record<string, unknown> {
 
 function validateTaskId(value: string): string {
   const id = value.trim();
-  if (!id || id.length > 200 || /[\\/\\0]/.test(id)) {
+  if (!id || id.length > 200 || id.includes('/') || id.includes('\\\\') || id.includes('\\0')) {
     throw new Error('Некорректный operationId HUB.');
   }
   return id;
