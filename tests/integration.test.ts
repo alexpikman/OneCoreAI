@@ -15424,25 +15424,8 @@ test('PROFI end-to-end SSE multi-round streaming, retry, mid-stream error, cance
     assert.equal(resumeCheckpoint.safeToResume, true);
     assert.equal(Array.isArray(resumeCheckpoint.toolJournal), true);
     const opResume = `op-profi-e2e-resume-${Date.now()}`;
-    const msgResume = `msg-profi-e2e-resume-${Date.now()}`;
+    const msgResume = msg1;
     const resumeMessages = [{ role: 'user', content: 'Проверь проект и запиши e2e.txt.' }];
-    resumeCheckpoint.requestFingerprint = crypto.createHash('sha256').update(JSON.stringify({
-      projectId,
-      providerBaseUrl: `http://127.0.0.1:${address.port}/v1`,
-      providerId: 'profi-sse-e2e-provider',
-      model: 'mock-profi-sse',
-      temperature: 0.2,
-      mode: 'act',
-      authorityMode: 'profi',
-      credentialScope: 'primary',
-      roleId: null,
-      sessionId,
-      messageId: msgResume,
-      contextSize: 16384,
-      tokenBudget: undefined,
-      customSubagents: [],
-      messages: resumeMessages,
-    })).digest('hex');
     await hubService.submit({ operationId: opResume, sessionId, messageId: msgResume });
     assert.ok(await hubService.claim(opResume, 'integration-resume-worker'));
     await hubService.checkpoint(opResume, 'integration-resume-worker', resumeCheckpoint);
