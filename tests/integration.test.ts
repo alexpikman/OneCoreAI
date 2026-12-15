@@ -1465,8 +1465,15 @@ test('operation registry recovers interrupted operations without replaying them'
         phase: 'model-ready',
         safeToResume: true,
         nextRound: 3,
-        messages: [{ role: 'user', content: 'Continue safely' }],
-        state: { totalToolCalls: 2 },
+        messages: [
+          {
+            role: 'assistant',
+            content: null,
+            tool_calls: [{ id: 'tool-1', type: 'function', function: { name: 'read_project_file', arguments: '{"path":"README.md"}' } }],
+          },
+          { role: 'tool', tool_call_id: 'tool-1', content: '{"ok":true}' },
+        ],
+        state: { totalToolCalls: 1 },
         toolJournal: [{ toolCallId: 'tool-1', status: 'completed', result: '{"ok":true}' }],
       });
 
