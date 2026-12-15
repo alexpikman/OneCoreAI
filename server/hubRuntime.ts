@@ -98,27 +98,47 @@ function isSafeAgentResumeCheckpoint(value: unknown): boolean {
     || !isObject(value.state)
     || !Array.isArray(value.toolJournal)) return false;
 
-  if ((value.messages as unknown[]).some((message) => {
+  const expectedToolCalls = new Set<string>();
+  const completedToolMessages = new Map<string, string>();
+  for (const message of value.messages as unknown[]) {
     if (!isObject(message)
       || !['system', 'user', 'assistant', 'tool'].includes(String(message.role))
-      || (message.content !== null && typeof message.content !== 'string')) return true;
-    if (message.tool_calls !== undefined) {
-      if (!Array.isArray(message.tool_calls)) return true;
-      if (message.tool_calls.some((call) => !isObject(call)
-        || typeof call.id !== 'string'
-        || !isObject(call.function)
-        || typeof call.function.name !== 'string'
-        || typeof call.function.arguments !== 'string')) return true;
+      || (message.content !== null && typeof message.content !== 'string')) return false;
+    if (message.role === 'tool') {
+      if (typeof message.tool_call_id !== 'string' || completedToolMessages.has(message.tool_call_id)) return false;
+      completedToolMessages.set(message.tool_call_id, typeof message.content === 'string' ? message.content : '');
     }
-    return false;
-  })) return false;
+    if (message.tool_calls !== undefined) {
+      if (message.role !== 'assistant' || !Array.isArray(message.tool_calls)) return false;
+      for (const call of message.tool_calls) {
+        if (!isObject(call)
+          || typeof call.id !== 'string'
+          || expectedToolCalls.has(call.id)
+          || !isObject(call.function)
+          || typeof call.function.name !== 'string'
+          || typeof call.function.arguments !== 'string') return false;
+        expectedToolCalls.add(call.id);
+      }
+    }
+  }
 
-  return (value.toolJournal as unknown[]).every((entry) =>
-    isObject(entry)
-    && typeof entry.toolCallId === 'string'
-    && entry.status === 'completed'
-    && typeof entry.result === 'string',
-  );
+  if (expectedToolCalls.size !== completedToolMessages.size
+    || [...expectedToolCalls].some((id) => !completedToolMessages.has(id))) return false;
+
+  const journal = value.toolJournal as unknown[];
+  if (journal.length !== expectedToolCalls.size) return false;
+  const journalIds = new Set<string>();
+  return journal.every((entry) => {
+    if (!isObject(entry)
+      || typeof entry.toolCallId !== 'string'
+      || !expectedToolCalls.has(entry.toolCallId)
+      || journalIds.has(entry.toolCallId)
+      || entry.status !== 'completed'
+      || typeof entry.result !== 'string'
+      || completedToolMessages.get(entry.toolCallId) !== entry.result) return false;
+    journalIds.add(entry.toolCallId);
+    return true;
+  });
 }
 
 function isHubTask(value: unknown): value is HubTask {
