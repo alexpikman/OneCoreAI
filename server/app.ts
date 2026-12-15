@@ -6512,7 +6512,37 @@ export function createApiApp(
           controller.abort(new Error('Превышено время командного выполнения.'));
         }, systemConfig.agentOperationTimeoutMs);
 
+    const hubOperationId = String(res.locals.operationId ?? '') || undefined;
+    const hubWorkerId = `core-team-${process.pid}`;
+    let hubTaskClaimed = false;
+    let hubHeartbeat: NodeJS.Timeout | undefined;
+
     try {
+      if (hubOperationId) {
+        const existingTask = await hubService.get(hubOperationId);
+        if (!existingTask) {
+          await hubService.submit({
+            operationId: hubOperationId,
+            ...(typeof res.locals.sessionId === 'string' ? { sessionId: res.locals.sessionId } : {}),
+            ...(typeof res.locals.messageId === 'string' ? { messageId: res.locals.messageId } : {}),
+          });
+        }
+        hubTaskClaimed = Boolean(await hubService.claim(hubOperationId, hubWorkerId));
+        if (!hubTaskClaimed) throw new Error('HUB не смог закрепить командную задачу: операция уже выполняется или завершена.');
+        void hubService.appendEvent(hubOperationId, 'team-run-started', { projectId, objectiveLength: objective.length });
+        hubHeartbeat = setInterval(() => {
+          void hubService.heartbeat(hubOperationId, hubWorkerId).catch(async (error) => {
+            console.error('[HUB] Не удалось обновить lease командной задачи:', error);
+            try {
+              const currentTask = await hubService.get(hubOperationId);
+              if (currentTask?.status === 'waiting-core') await hubService.claim(hubOperationId, hubWorkerId);
+            } catch (recoveryError) {
+              console.error('[HUB] Не удалось повторно получить lease командной задачи:', recoveryError);
+            }
+          });
+        }, 10_000);
+      }
+
       const settingsSnap = (await readAppSettings())?.settings;
       const effectiveAuthorityMode = resolveVerifiedAuthorityMode(
         req.body?.authorityMode ?? settingsSnap?.generalAgentConfig?.authorityMode,
@@ -6528,9 +6558,33 @@ export function createApiApp(
         rootDir,
         signal: requestSignal,
       });
+      if (hubTaskClaimed && hubOperationId) {
+        try {
+          await hubService.complete(hubOperationId, hubWorkerId, {
+            workerCount: result.workers?.length ?? 0,
+            completed: true,
+          });
+        } catch (hubError) {
+          console.error('[HUB] Не удалось зафиксировать завершение командной задачи:', hubError);
+        }
+      }
       if (!res.destroyed) res.json(result);
     } catch (err) {
       executionStatus = requestSignal.aborted ? 'cancelled' : 'failed';
+      if (hubTaskClaimed && hubOperationId) {
+        try {
+          const task = await hubService.get(hubOperationId);
+          if (task?.status === 'running') {
+            if (requestSignal.aborted) await hubService.cancel(hubOperationId);
+            else await hubService.fail(hubOperationId, hubWorkerId, err instanceof Error ? err.message : String(err));
+          }
+          await hubService.appendEvent(hubOperationId, requestSignal.aborted ? 'team-run-cancelled' : 'team-run-error', {
+            message: err instanceof Error ? err.message : String(err),
+          });
+        } catch (hubError) {
+          console.error('[HUB] Не удалось зафиксировать ошибку командной задачи:', hubError);
+        }
+      }
       if (res.destroyed) return;
       const durationMs = Math.max(0, Date.now() - operationStartedAt);
       const diagnostic = createDiagnosticError(err, {
@@ -6554,6 +6608,7 @@ export function createApiApp(
       const finalizeOperation = res.locals.finalizeOperation as ((status: 'completed' | 'failed' | 'cancelled') => void) | undefined;
       finalizeOperation?.(executionStatus);
       if (timeout) clearTimeout(timeout);
+      if (hubHeartbeat) clearInterval(hubHeartbeat);
     }
   });
 
