@@ -4468,7 +4468,7 @@ export async function executeGeneralAgentTask(input: {
     const checkpoint = {
       kind: 'onecore-agent-resume' as const,
       version: 1 as const,
-      phase: 'model-ready' as const,
+      phase: safeToResume ? 'model-ready' as const : 'tool-executing' as const,
       safeToResume,
       requestFingerprint,
       nextRound,
@@ -5493,11 +5493,12 @@ export async function executeGeneralAgentTask(input: {
         if (bypassProjectGate) {
           forceFinalOnly = true;
           finalNoticeInjected = true;
-          messages.push({
-            role: 'tool',
-            tool_call_id: call.id,
-            content: JSON.stringify({ ok: false, error: `Достигнут лимит инструментальных вызовов (${maxToolCalls}). Подготовь итоговый отчёт.` }),
-          });
+          const limitResult = JSON.stringify({ ok: false, error: `Достигнут лимит инструментальных вызовов (${maxToolCalls}). Подготовь итоговый отчёт.` });
+          messages.push({ role: 'tool', tool_call_id: call.id, content: limitResult });
+          const limitJournalEntry = toolJournal.find((entry) => entry.toolCallId === call.id)!;
+          limitJournalEntry.status = 'completed';
+          limitJournalEntry.result = limitResult;
+          await persistResumeCheckpoint(round, false);
           continue;
         }
         throw new ToolLoopLimitError(
