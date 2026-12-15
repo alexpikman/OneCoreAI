@@ -122,7 +122,7 @@ function isSafeAgentResumeCheckpoint(value: unknown): boolean {
       || !['system', 'user', 'assistant', 'tool'].includes(String(message.role))
       || (message.content !== null && typeof message.content !== 'string')) return false;
     if (message.role === 'tool') {
-      if (typeof message.tool_call_id !== 'string' || completedToolMessages.has(message.tool_call_id)) return false;
+      if (typeof message.content !== 'string' || typeof message.tool_call_id !== 'string' || completedToolMessages.has(message.tool_call_id)) return false;
       completedToolMessages.set(message.tool_call_id, typeof message.content === 'string' ? message.content : '');
     }
     if (message.tool_calls !== undefined) {
