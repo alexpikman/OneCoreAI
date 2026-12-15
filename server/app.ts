@@ -1361,6 +1361,8 @@ export function createApiApp(
     });
     res.locals.operationSignal = getOperationSignal(operationId);
     let operationFinalized = false;
+    const preserveOperationOnDisconnect =
+      req.path === '/api/agents/chat' || req.path === '/api/agents/team-run';
     const finalizeHttpTrace = (cancelled: boolean, failed: boolean, durationMs: number) => {
       const correlationId = String(res.locals.correlationId ?? operationId);
       const hasChildStages =
@@ -1401,27 +1403,25 @@ export function createApiApp(
         },
       });
     };
-    res.on('finish', () => {
+    const finalizeHttpOperation = (status: 'completed' | 'failed' | 'cancelled') => {
+      if (operationFinalized) return;
       operationFinalized = true;
-      const failed = res.statusCode >= 400;
       try {
-        finishOperation(operationId, failed ? 'failed' : 'completed');
+        finishOperation(operationId, status);
       } catch (error) {
-        console.error(`Failed to persist completed API operation "${operationId}":`, error);
+        console.error(`Failed to persist API operation "${operationId}":`, error);
       }
       const finalStatus = getOperation(operationId)?.status;
-      const cancelled = finalStatus === 'cancelled';
-      finalizeHttpTrace(cancelled, failed, Date.now() - startedAt);
+      finalizeHttpTrace(finalStatus === 'cancelled', status === 'failed', Date.now() - startedAt);
+    };
+    res.locals.finalizeOperation = finalizeHttpOperation;
+    res.on('finish', () => {
+      const failed = res.statusCode >= 400;
+      finalizeHttpOperation(failed ? 'failed' : 'completed');
     });
     res.on('close', () => {
-      if (operationFinalized || res.writableEnded) return;
-      operationFinalized = true;
-      try {
-        finishOperation(operationId, 'cancelled');
-      } catch (error) {
-        console.error(`Failed to persist cancelled API operation "${operationId}":`, error);
-      }
-      finalizeHttpTrace(true, false, Date.now() - startedAt);
+      if (operationFinalized || res.writableEnded || preserveOperationOnDisconnect) return;
+      finalizeHttpOperation('cancelled');
     });
     runWithAgentOperationContext({
       operationId: parentOperationId ?? operationId,
@@ -6167,15 +6167,13 @@ export function createApiApp(
     const operationSignal = res.locals.operationSignal as AbortSignal | undefined;
     const requestSignal = operationSignal ? AbortSignal.any([controller.signal, operationSignal]) : controller.signal;
     let timedOut = false;
+    let executionStatus: 'completed' | 'failed' | 'cancelled' = 'completed';
     const timeout = systemConfig.unlimited.agentOperationTimeoutMs
       ? undefined
       : setTimeout(() => {
           timedOut = true;
           controller.abort(new Error('Превышено общее время выполнения агентской операции.'));
         }, systemConfig.agentOperationTimeoutMs);
-    res.on('close', () => {
-      if (!res.writableEnded) controller.abort(new Error('Клиент отменил агентскую операцию.'));
-    });
     const sendStreamEvent = (event: string, payload: unknown) => {
       if (!res.destroyed) res.write(`event: ${event}\ndata: ${JSON.stringify(payload)}\n\n`);
     };
@@ -6324,6 +6322,7 @@ export function createApiApp(
         }
       }
     } catch (err) {
+      executionStatus = requestSignal.aborted ? 'cancelled' : 'failed';
       if (hubTaskClaimed && effectiveAgentOpId) {
         const hubTask = hubRuntime.get(effectiveAgentOpId);
         if (hubTask?.status === 'running') {
@@ -6426,6 +6425,8 @@ export function createApiApp(
         res.status(contextError ? 400 : timedOut || providerTimedOut ? 504 : 502).json(errorPayload);
       }
     } finally {
+      const finalizeOperation = res.locals.finalizeOperation as ((status: 'completed' | 'failed' | 'cancelled') => void) | undefined;
+      finalizeOperation?.(executionStatus);
       if (timeout) clearTimeout(timeout);
     }
   });
@@ -6449,15 +6450,13 @@ export function createApiApp(
     const operationSignal = res.locals.operationSignal as AbortSignal | undefined;
     const requestSignal = operationSignal ? AbortSignal.any([controller.signal, operationSignal]) : controller.signal;
     let timedOut = false;
+    let executionStatus: 'completed' | 'failed' | 'cancelled' = 'completed';
     const timeout = systemConfig.unlimited.agentOperationTimeoutMs
       ? undefined
       : setTimeout(() => {
           timedOut = true;
           controller.abort(new Error('Превышено время командного выполнения.'));
         }, systemConfig.agentOperationTimeoutMs);
-    res.on('close', () => {
-      if (!res.writableEnded) controller.abort(new Error('Клиент отменил командный запуск.'));
-    });
 
     try {
       const settingsSnap = (await readAppSettings())?.settings;
@@ -6477,6 +6476,7 @@ export function createApiApp(
       });
       if (!res.destroyed) res.json(result);
     } catch (err) {
+      executionStatus = requestSignal.aborted ? 'cancelled' : 'failed';
       if (res.destroyed) return;
       const durationMs = Math.max(0, Date.now() - operationStartedAt);
       const diagnostic = createDiagnosticError(err, {
@@ -6497,6 +6497,8 @@ export function createApiApp(
       });
       res.status(timedOut ? 504 : 400).json({ ok: false, error: diagnostic.technicalMessage, diagnostic });
     } finally {
+      const finalizeOperation = res.locals.finalizeOperation as ((status: 'completed' | 'failed' | 'cancelled') => void) | undefined;
+      finalizeOperation?.(executionStatus);
       if (timeout) clearTimeout(timeout);
     }
   });
