@@ -4380,13 +4380,17 @@ export async function executeGeneralAgentTask(input: {
   const truthfulnessGuidance =
     '\n\n## Достоверность хода работы\nНе заявляй, что уже начал, сейчас выполняешь или ожидаешь завершения анализа/чтения файла, и не проси пользователя ждать: инструменты выполняются в рамках текущего запроса. Вызови нужный инструмент сейчас, затем сообщи его фактический результат или ошибку. Утверждать, что файл прочитан или проанализирован, можно только если его точный путь есть в автоматически прочитанном контексте или в результате успешного инструмента чтения/открытия. Поисковые совпадения не подтверждают чтение файла целиком. Если файл ещё не прочитан или инструмент недоступен, скажи это прямо и не изображай работу в фоне.';
   const completeSystemContext = `${verifiedContext}${truthfulnessGuidance}`;
-  if (systemMessageIndex >= 0) {
-    messages[systemMessageIndex] = {
-      ...messages[systemMessageIndex],
-      content: `${messages[systemMessageIndex].content ?? ''}\n\n${completeSystemContext}`,
-    };
-  } else {
-    messages.unshift({ role: 'system', content: completeSystemContext });
+  if (!resumeCheckpoint) {
+    if (systemMessageIndex >= 0) {
+      messages[systemMessageIndex] = {
+        ...messages[systemMessageIndex],
+        content: `${messages[systemMessageIndex].content ?? ''}\n\n${completeSystemContext}`,
+      };
+    } else {
+      messages.unshift({ role: 'system', content: completeSystemContext });
+    }
+  } else if (systemMessageIndex < 0) {
+    throw new Error('В checkpoint отсутствует системный контекст исходного выполнения; автоматическое продолжение запрещено.');
   }
   const projectContextDurationMs = Math.max(0, Date.now() - projectContextStartedAt);
   contextPrepMs = sysContextDurationMs + projectContextDurationMs;
