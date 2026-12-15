@@ -43,6 +43,7 @@ export interface HubRuntimeOptions {
   directory?: string;
   leaseDurationMs?: number;
   maxEventsPerTask?: number;
+  maxTasks?: number;
 }
 
 const TERMINAL_STATUSES = new Set<HubTaskStatus>(['completed', 'failed', 'cancelled', 'interrupted']);
@@ -117,6 +118,7 @@ export function createHubRuntime(options: HubRuntimeOptions = {}) {
   const eventsDirectory = path.join(directory, 'events');
   const leaseDurationMs = Math.max(5_000, options.leaseDurationMs ?? 30_000);
   const maxEventsPerTask = Math.max(100, options.maxEventsPerTask ?? 10_000);
+  const maxTasks = Math.max(100, options.maxTasks ?? 5_000);
   const inFlight = new Set<string>();
   const lastSequenceByOperation = new Map<string, number>();
 
@@ -138,6 +140,29 @@ export function createHubRuntime(options: HubRuntimeOptions = {}) {
   function writeTask(task: HubTask): HubTask {
     atomicWrite(taskPath(task.operationId), task);
     return { ...task };
+  }
+
+  function pruneTasks(): void {
+    const records = fs.readdirSync(tasksDirectory)
+      .filter((name) => /^[a-f0-9]{64}\\.json$/i.test(name))
+      .map((name) => ({
+        fileName: name,
+        task: JSON.parse(fs.readFileSync(path.join(tasksDirectory, name), 'utf8')) as HubTask,
+      }));
+    if (records.length <= maxTasks) return;
+    const removable = records
+      .filter((entry) => TERMINAL_STATUSES.has(entry.task.status))
+      .sort((left, right) => left.task.updatedAt.localeCompare(right.task.updatedAt));
+    while (records.length > maxTasks && removable.length > 0) {
+      const entry = removable.shift()!;
+      fs.unlinkSync(path.join(tasksDirectory, entry.fileName));
+      try { fs.unlinkSync(eventPath(entry.task.operationId)); } catch (error) {
+        if (!(error instanceof Error && 'code' in error && error.code === 'ENOENT')) throw error;
+      }
+      lastSequenceByOperation.delete(entry.task.operationId);
+      inFlight.delete(entry.task.operationId);
+      records.pop();
+    }
   }
 
   function readEvents(operationId: string, afterSequence = 0): HubEvent[] {
@@ -166,7 +191,7 @@ export function createHubRuntime(options: HubRuntimeOptions = {}) {
     const descriptor = fs.openSync(eventPath(operationId), 'a', 0o600);
     try {
       fs.writeSync(descriptor, `${JSON.stringify(event)}\n`, undefined, 'utf8');
-      fs.fsyncSync(descriptor);
+      if (type !== 'content-delta' || event.sequence % 16 === 0) fs.fsyncSync(descriptor);
     } finally {
       fs.closeSync(descriptor);
     }
@@ -247,6 +272,7 @@ export function createHubRuntime(options: HubRuntimeOptions = {}) {
     };
     writeTask(task);
     appendEvent(operationId, 'submitted');
+    pruneTasks();
     return task;
   }
 
