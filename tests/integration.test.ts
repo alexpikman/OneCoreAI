@@ -70,6 +70,7 @@ import { recommendModelForHardware, type HardwareProfile } from '../server/hardw
 import { flushAgentJournal, readAgentJournal, recordAgentEvent, recoverAgentJournal, runWithAgentOperationContext } from '../server/agentJournal';
 import { cancelOperation, finishOperation, getOperation, getOperationSignal, initializeOperationRegistry, listOperations, startOperation } from '../server/operationRegistry';
 import { createHubRuntime } from '../server/hubRuntime';
+import { initializeHubService, stopHubService } from '../server/hubService';
 import { ensureOneCoreDirs, expandUserPath, getDefaultModelsDir, getOneCoreHome, getStructureConfigDir, getVaultPath, saveStorageConfiguration } from '../server/paths';
 import {
   createPinnedDnsLookup,
@@ -3506,7 +3507,10 @@ before(async () => {
     });
   });
 
-  // 2. Start OneCore Express backend
+  // 2. Start the isolated HUB process before the Core API
+  await initializeHubService();
+
+  // 3. Start OneCore Express backend
   const app = createApiApp(process.cwd(), { allowBrowserDevBootstrap: true });
   apiServer = app.listen(0, '127.0.0.1');
   await new Promise<void>((resolve) => {
@@ -3532,6 +3536,9 @@ after(async () => {
   console.log('[ЗАВЕРШЕНИЕ] Закрываю сервер загрузок...');
   rangeServer?.closeAllConnections?.();
   await new Promise<void>((resolve) => rangeServer.close(() => resolve()));
+
+  console.log('[ЗАВЕРШЕНИЕ] Останавливаю изолированный HUB-процесс...');
+  await stopHubService().catch(() => undefined);
 
   console.log('[ЗАВЕРШЕНИЕ] Сохраняю журнал агента...');
   await flushAgentJournal();
