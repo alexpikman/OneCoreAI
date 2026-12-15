@@ -191,6 +191,7 @@ export const hubService = {
     queuedRpc<HubEvent>('appendEvent', { operationId, type, payload }),
   heartbeat: (operationId: string, workerId: string) =>
     queuedRpc<HubTask>('heartbeat', { operationId, workerId }),
+  recoverExpiredLeases: () => queuedRpc<number>('recoverExpiredLeases'),
   checkpoint: (operationId: string, workerId: string, value: unknown) =>
     queuedRpc<HubTask>('checkpoint', { operationId, workerId, value }),
   complete: (operationId: string, workerId: string, result?: unknown) =>
