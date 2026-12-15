@@ -179,7 +179,7 @@ function queuedRpc<T>(action: string, args: Record<string, unknown> = {}): Promi
 
 export const hubService = {
   status: () => queuedRpc<HubServiceStatus>('status'),
-  submit: (input: { operationId: string; sessionId?: string; messageId?: string }) =>
+  submit: (input: { operationId: string; sessionId?: string; messageId?: string; parentOperationId?: string }) =>
     queuedRpc<HubTask>('submit', input),
   get: (operationId: string) => queuedRpc<HubTask | null>('get', { operationId }),
   list: (limit = 200) => queuedRpc<HubTask[]>('list', { limit }),
