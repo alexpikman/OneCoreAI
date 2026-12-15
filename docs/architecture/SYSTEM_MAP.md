@@ -27,6 +27,7 @@ The desktop shell and local Node backend are separate runtime concerns. Do not a
 | Permission checks | `server/permissionManager.ts` | Project tool allowlist checks and explicit approval predicate |
 | Agent scripts (Pocket Scripts) | `server/agentScriptsManager.ts`, `src/pages/system/AgentScriptsPage.tsx` | Deterministic read-only project scripts, agent assignments, and automatic Researcher pre-execution |
 | Agent journal | `server/agentJournal.ts` | Event cache, persistence, and SSE publication |
+| HUB task state | `server/hubRuntime.ts` | Durable per-operation task records, checkpoints, worker leases, and sequenced event replay; currently hosted in the Core process |
 | Integration tests | `tests/integration.test.ts` | API and cross-module regression tests |
 
 This map is intentionally a navigation aid, not a complete dependency graph.
@@ -69,6 +70,16 @@ A model response is not proof that a proposed side effect has been applied. The 
 4. The UI reads journal events through the API and renders the activity history.
 
 The journal is currently an event history and delivery mechanism. It is not yet a complete durable operation scheduler or a recovery engine.
+
+### HUB task flow (partial)
+
+1. `POST /api/agents/chat` registers the existing operation ID in the HUB task store.
+2. Core claims the task and records stream deltas, tool transitions, model/agent trace summaries, and terminal state in the durable per-task event log.
+3. `GET /api/hub/tasks`, `GET /api/hub/tasks/:id`, and `GET /api/hub/tasks/:id/events?after=N` expose task state and replayable events to connected clients.
+4. Explicit cancellation uses `POST /api/hub/tasks/:id/cancel`; ordinary transport disconnect on agent chat/team-run does not cancel the underlying operation.
+
+The current HUB runtime is still a library hosted by Core, not a separate process. The model/tool execution loop remains in Core; persisted checkpoint storage is not yet connected to a resumable execution snapshot. Core restart preserves HUB records and event history but does not resume a provider stream or automatically replay an interrupted tool cycle.
+
 
 ## 4. Important boundaries
 
