@@ -1900,7 +1900,71 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
         error?: string;
       };
       if (!res.ok || !data.ok) throw new Error(data.error || `HTTP ${res.status}`);
-      const sessions = Array.isArray(data.sessions) ? data.sessions : [];
+      let sessions = Array.isArray(data.sessions) ? data.sessions : [];
+      try {
+        const hubRes = await fetch('/api/hub/tasks?limit=1000');
+        if (hubRes.ok) {
+          const hubData = await hubRes.json() as {
+            ok?: boolean;
+            tasks?: Array<{
+              sessionId?: string;
+              messageId?: string;
+              operationId?: string;
+              status?: string;
+              result?: unknown;
+            }>;
+          };
+          if (hubData.ok && Array.isArray(hubData.tasks)) {
+            const completedByMessage = new Map<string, {
+              operationId: string;
+              content: string;
+            }>();
+            for (const task of hubData.tasks) {
+              if (task.status !== 'completed' || !task.sessionId || !task.messageId || !task.operationId) continue;
+              const result = task.result;
+              if (!result || typeof result !== 'object' || Array.isArray(result)) continue;
+              const content = (result as { content?: unknown }).content;
+              if (typeof content !== 'string' || !content.trim()) continue;
+              completedByMessage.set(`${task.sessionId}\u0000${task.messageId}`, {
+                operationId: task.operationId,
+                content,
+              });
+            }
+
+            let restoredAnyMessage = false;
+            sessions = sessions.map((session) => {
+              let restoredSession = false;
+              const messages = session.messages.map((message) => {
+                if (message.role !== 'assistant') return message;
+                const recovered = completedByMessage.get(`${session.id}\u0000${message.id}`);
+                if (!recovered || (!message.isStreaming && message.content.trim())) return message;
+                restoredAnyMessage = true;
+                restoredSession = true;
+                return {
+                  ...message,
+                  operationId: recovered.operationId,
+                  content: recovered.content,
+                  isStreaming: false,
+                };
+              });
+              return restoredSession ? { ...session, messages } : session;
+            });
+            if (restoredAnyMessage) {
+              await fetch('/api/chats', {
+                method: 'PUT',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                  activeSessionId: data.activeSessionId,
+                  sessions,
+                }),
+              });
+            }
+          }
+        }
+      } catch {
+        // HUB recovery is best-effort; chat history remains available on its own.
+      }
+
       if (sessions.length > 0) {
         const activeSessionId = sessions.some((session) => session.id === data.activeSessionId)
           ? data.activeSessionId!
