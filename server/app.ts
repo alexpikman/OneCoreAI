@@ -6449,7 +6449,6 @@ export function createApiApp(
         source: 'general-agent-api',
         projectId: projectId || undefined,
         operationId: effectiveAgentOpId ?? httpOpId,
-        parentOperationId: effectiveAgentOpId ? httpOpId : undefined,
         correlationId,
         sessionId,
         messageId,
