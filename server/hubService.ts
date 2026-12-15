@@ -170,3 +170,13 @@ export const hubService = {
     queuedRpc<HubTask>('fail', { operationId, workerId, error }),
   cancel: (operationId: string) => queuedRpc<HubTask>('cancel', { operationId }),
 };
+
+export async function stopHubService(): Promise<void> {
+  if (!serviceToken) return;
+  try {
+    await queuedRpc<boolean>('shutdown');
+  } finally {
+    serviceToken = undefined;
+    startupPromise = undefined;
+  }
+}
