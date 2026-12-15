@@ -189,6 +189,9 @@ type AgentToolJournalEntry = {
   toolCallId: string;
   toolName: string;
   status: 'pending' | 'running' | 'completed' | 'uncertain';
+  startedAt?: string;
+  completedAt?: string;
+  uncertainAt?: string;
   result?: string;
 };
 
@@ -5512,6 +5515,7 @@ export async function executeGeneralAgentTask(input: {
           messages.push({ role: 'tool', tool_call_id: call.id, content: limitResult });
           const limitJournalEntry = toolJournal.find((entry) => entry.toolCallId === call.id)!;
           limitJournalEntry.status = 'completed';
+          limitJournalEntry.completedAt = new Date().toISOString();
           limitJournalEntry.result = limitResult;
           await persistResumeCheckpoint(round, false);
           continue;
@@ -5533,6 +5537,7 @@ export async function executeGeneralAgentTask(input: {
       const toolCallId = call.id;
       const runningJournalEntry = toolJournal.find((entry) => entry.toolCallId === toolCallId)!;
       runningJournalEntry.status = 'running';
+      runningJournalEntry.startedAt = new Date().toISOString();
       await persistResumeCheckpoint(round, false);
       const safeInputSummary = summarizeSafeToolArgs(toolName, call.function.arguments);
       const toolTrace: AgentTraceMetadata = {
@@ -5573,6 +5578,7 @@ export async function executeGeneralAgentTask(input: {
         messages.push({ role: 'tool', tool_call_id: toolCallId, content: cachedToolResult });
         const cachedJournalEntry = toolJournal.find((entry) => entry.toolCallId === toolCallId)!;
         cachedJournalEntry.status = 'completed';
+        cachedJournalEntry.completedAt = new Date().toISOString();
         cachedJournalEntry.result = cachedToolResult;
         await persistResumeCheckpoint(round, false);
         const cachedDurationMs = Math.max(0, Date.now() - toolStartedAt);
@@ -5645,6 +5651,7 @@ export async function executeGeneralAgentTask(input: {
         messages.push({ role: 'tool', tool_call_id: toolCallId, content: result.content });
         const completedJournalEntry = toolJournal.find((entry) => entry.toolCallId === toolCallId)!;
         completedJournalEntry.status = 'completed';
+        completedJournalEntry.completedAt = new Date().toISOString();
         completedJournalEntry.result = result.content;
         await persistResumeCheckpoint(round, false);
         let completedTrace: AgentTraceMetadata = {
@@ -5705,6 +5712,7 @@ export async function executeGeneralAgentTask(input: {
         if (input.signal?.aborted) {
           const uncertainJournalEntry = toolJournal.find((entry) => entry.toolCallId === toolCallId)!;
           uncertainJournalEntry.status = 'uncertain';
+          uncertainJournalEntry.uncertainAt = new Date().toISOString();
           await persistResumeCheckpoint(round, false);
           emitToolEvent(
             toolName,
@@ -5740,6 +5748,7 @@ export async function executeGeneralAgentTask(input: {
         });
         const failedJournalEntry = toolJournal.find((entry) => entry.toolCallId === toolCallId)!;
         failedJournalEntry.status = 'completed';
+        failedJournalEntry.completedAt = new Date().toISOString();
         failedJournalEntry.result = serializedToolError;
         await persistResumeCheckpoint(round, false);
         emitToolEvent(
