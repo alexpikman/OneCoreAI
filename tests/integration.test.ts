@@ -1464,6 +1464,7 @@ test('operation registry recovers interrupted operations without replaying them'
         version: 1,
         phase: 'model-ready',
         safeToResume: true,
+        requestFingerprint: 'test-request-fingerprint',
         nextRound: 3,
         messages: [
           {
@@ -1473,8 +1474,22 @@ test('operation registry recovers interrupted operations without replaying them'
           },
           { role: 'tool', tool_call_id: 'tool-1', content: '{"ok":true}' },
         ],
-        state: { totalToolCalls: 1 },
-        toolJournal: [{ toolCallId: 'tool-1', status: 'completed', result: '{"ok":true}' }],
+        state: {
+          totalToolCalls: 1,
+          roundsExecuted: 2,
+          retryCount: 0,
+          readFiles: [],
+          openedFiles: [],
+          searchedFiles: [],
+          writtenFiles: [],
+          fileWriteFailures: [],
+          unresolvedWriteFailures: [],
+          pendingConfirmations: [],
+          createdSubagents: [],
+          subagentsPool: [],
+          seenReadCalls: [],
+        },
+        toolJournal: [{ toolCallId: 'tool-1', toolName: 'read_project_file', status: 'completed', result: '{"ok":true}' }],
       });
 
       const safeRecoveredRuntime = createHubRuntime({ directory: hubRoot, leaseDurationMs: 5_000 });
