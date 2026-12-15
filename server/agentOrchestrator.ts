@@ -260,8 +260,7 @@ function isAgentResumeCheckpoint(value: unknown): value is AgentResumeCheckpoint
       || typeof item.toolName !== 'string'
       || expectedToolNames.get(item.toolCallId) !== item.toolName
       || item.status !== 'completed'
-      || typeof item.result !== 'string'
-      || completedToolMessages.get(item.toolCallId) !== item.result) return false;
+      || typeof item.result !== 'string') return false;
     journalIds.add(item.toolCallId);
     return true;
   });
