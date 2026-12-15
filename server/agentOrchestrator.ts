@@ -188,7 +188,7 @@ type ChatMessage = {
 type AgentToolJournalEntry = {
   toolCallId: string;
   toolName: string;
-  status: 'running' | 'completed' | 'uncertain';
+  status: 'pending' | 'running' | 'completed' | 'uncertain';
   result?: string;
 };
 
@@ -3880,6 +3880,7 @@ export async function executeGeneralAgentTask(input: {
     providerBaseUrl: baseUrl,
     providerId: activeProviderId ?? null,
     model,
+    temperature: input.provider.temperature ?? null,
     mode,
     authorityMode,
     credentialScope: input.credentialScope ?? 'primary',
@@ -4497,6 +4498,7 @@ export async function executeGeneralAgentTask(input: {
         toolCallJsonRecoveryUsed,
         finalSynthesisRecoveryUsed,
         consecutiveDuplicateRounds,
+        maxLoopIterations,
         compactedAnyRound,
         retriedOverflow,
         readFiles: [...readFiles],
@@ -4550,6 +4552,7 @@ export async function executeGeneralAgentTask(input: {
     toolCallJsonRecoveryUsed = state.toolCallJsonRecoveryUsed === true;
     finalSynthesisRecoveryUsed = state.finalSynthesisRecoveryUsed === true;
     consecutiveDuplicateRounds = Number(state.consecutiveDuplicateRounds) || 0;
+    maxLoopIterations = Math.max(maxLoopIterations, Number(state.maxLoopIterations) || maxLoopIterations);
     compactedAnyRound = state.compactedAnyRound === true;
     retriedOverflow = state.retriedOverflow === true;
     for (const value of state.readFiles as string[]) readFiles.add(value);
@@ -5455,7 +5458,7 @@ export async function executeGeneralAgentTask(input: {
       if (toolJournal.some((entry) => entry.toolCallId === call.id)) {
         throw new Error('Модель повторно использовала ID инструментального вызова; безопасный журнал не может однозначно связать результат.');
       }
-      toolJournal.push({ toolCallId: call.id, toolName: call.function.name, status: 'running' });
+      toolJournal.push({ toolCallId: call.id, toolName: call.function.name, status: 'pending' });
     }
     await persistResumeCheckpoint(round, false);
 
@@ -5525,6 +5528,9 @@ export async function executeGeneralAgentTask(input: {
 
       const toolName = call.function.name;
       const toolCallId = call.id;
+      const runningJournalEntry = toolJournal.find((entry) => entry.toolCallId === toolCallId)!;
+      runningJournalEntry.status = 'running';
+      await persistResumeCheckpoint(round, false);
       const safeInputSummary = summarizeSafeToolArgs(toolName, call.function.arguments);
       const toolTrace: AgentTraceMetadata = {
         stageId: `tool-${totalToolCalls}`,
