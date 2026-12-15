@@ -243,31 +243,38 @@ export function createHubRuntime(options: HubRuntimeOptions = {}) {
     return task;
   }
 
-  function claimNext(workerId: string): HubTask | undefined {
+  function claim(operationId: string, workerId: string): HubTask | undefined {
     const id = workerId.trim();
     if (!id || id.length > 200) throw new Error('Некорректный идентификатор HUB worker.');
+    const current = readTask(operationId);
+    if (!current || (current.status !== 'queued' && current.status !== 'waiting-core')) return undefined;
+    if (inFlight.has(operationId)) return undefined;
+    inFlight.add(operationId);
+    try {
+      const now = new Date();
+      const claimed = transition(operationId, 'running', {
+        workerId: id,
+        startedAt: current.startedAt || now.toISOString(),
+        leaseExpiresAt: new Date(now.getTime() + leaseDurationMs).toISOString(),
+        error: undefined,
+      });
+      appendEvent(operationId, 'claimed', { workerId: id });
+      return claimed;
+    } catch (error) {
+      inFlight.delete(operationId);
+      throw error;
+    }
+  }
+
+  function claimNext(workerId: string): HubTask | undefined {
     const candidates = fs.readdirSync(tasksDirectory)
       .filter((name) => /^[a-f0-9]{64}\.json$/i.test(name))
       .map((name) => JSON.parse(fs.readFileSync(path.join(tasksDirectory, name), 'utf8')) as HubTask)
       .filter((task) => task.status === 'queued' || task.status === 'waiting-core')
       .sort((left, right) => left.createdAt.localeCompare(right.createdAt));
     for (const candidate of candidates) {
-      if (inFlight.has(candidate.operationId)) continue;
-      inFlight.add(candidate.operationId);
-      try {
-        const now = new Date();
-        const claimed = transition(candidate.operationId, 'running', {
-          workerId: id,
-          startedAt: candidate.startedAt || now.toISOString(),
-          leaseExpiresAt: new Date(now.getTime() + leaseDurationMs).toISOString(),
-          error: undefined,
-        });
-        appendEvent(candidate.operationId, 'claimed', { workerId: id });
-        return claimed;
-      } catch (error) {
-        inFlight.delete(candidate.operationId);
-        throw error;
-      }
+      const claimed = claim(candidate.operationId, workerId);
+      if (claimed) return claimed;
     }
     return undefined;
   }
@@ -346,6 +353,7 @@ export function createHubRuntime(options: HubRuntimeOptions = {}) {
     initialize,
     submit,
     claimNext,
+    claim,
     heartbeat,
     checkpoint,
     appendEvent,
