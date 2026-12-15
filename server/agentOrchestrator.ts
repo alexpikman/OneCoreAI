@@ -227,7 +227,7 @@ function isAgentResumeCheckpoint(value: unknown): value is AgentResumeCheckpoint
     if (!['system', 'user', 'assistant', 'tool'].includes(String(item.role))
       || (item.content !== null && typeof item.content !== 'string')) return false;
     if (item.role === 'tool') {
-      if (typeof item.tool_call_id !== 'string' || completedToolMessages.has(item.tool_call_id)) return false;
+      if (typeof item.content !== 'string' || typeof item.tool_call_id !== 'string' || completedToolMessages.has(item.tool_call_id)) return false;
       completedToolMessages.set(item.tool_call_id, typeof item.content === 'string' ? item.content : '');
     }
     if (item.tool_calls !== undefined) {
