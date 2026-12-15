@@ -164,6 +164,7 @@ import {
 } from '../utils/voiceAudio';
 
 let activeChatAbortController: AbortController | null = null;
+let activeChatOperationId: string | null = null;
 let activeChatCancellationReason: string | null = null;
 let activePipelineAbortController: AbortController | null = null;
 let pipelineCancelRequested = false;
@@ -2828,6 +2829,11 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
   cancelActiveChat: () => {
     if (!activeChatAbortController) return;
     activeChatCancellationReason = 'Генерация остановлена пользователем';
+    if (activeChatOperationId) {
+      void fetch(`/api/hub/tasks/${encodeURIComponent(activeChatOperationId)}/cancel`, {
+        method: 'POST',
+      }).catch(() => undefined);
+    }
     activeChatAbortController.abort(new Error(activeChatCancellationReason));
   },
 
@@ -3519,6 +3525,7 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
         ? 'reading'
         : 'thinking';
     const agentOperationId = `agent-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+    activeChatOperationId = agentOperationId;
     const agentStartedAt = Date.now();
     let agentFailed = false;
     let agentCancelled = false;
@@ -4332,6 +4339,7 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
         activeChatAbortController = null;
         activeChatCancellationReason = null;
       }
+      if (activeChatOperationId === agentOperationId) activeChatOperationId = null;
       set({
         serverStatus: get().activeModelId ? 'ready' : 'stopped',
         canCancelActiveChat: false,
