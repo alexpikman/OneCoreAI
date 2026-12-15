@@ -17170,7 +17170,13 @@ test('OperationsLogPage tracks elapsed time for running operations and groups tr
   assert.match(opsLogSource, /Инициатор/);
   assert.match(opsLogSource, /Наименование запроса/);
   assert.match(opsLogSource, /Что запрашивается \/ ожидается/);
-  assert.match(opsLogSource, /flex flex-nowrap items-stretch gap-4 overflow-x-auto/);
+  const equipmentIdx = opsLogSource.indexOf('>Оборудование<');
+  const analyticsIdx = opsLogSource.indexOf('>Сравнительная аналитика<');
+  const localModelsIdx = opsLogSource.indexOf('>Установленные локальные модели<');
+  const perfIdx = opsLogSource.indexOf('>Производительность моделей<');
+  assert.ok(equipmentIdx > -1 && analyticsIdx > equipmentIdx);
+  assert.ok(localModelsIdx > analyticsIdx && perfIdx > localModelsIdx);
+  assert.match(opsLogSource, /grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-2/);
 });
 
 

@@ -1065,54 +1065,200 @@ export const OperationsLogPage: FC<{ initialView?: OperationsLogViewId }> = ({ i
             )}
 
             {view === 'analytics' && (
-              <section className={cn('min-w-0 p-5 border space-y-4', tokens.cardRadius, tokens.cardBg, tokens.cardBorder)}>
-                <div className="flex flex-wrap items-start justify-between gap-3">
-                  <div>
-                    <h2 className="text-base font-semibold text-zinc-900 dark:text-zinc-100">Сравнительная аналитика</h2>
-                    <p className="mt-1 text-xs text-zinc-500 dark:text-zinc-400">
-                      Производительность, надёжность и объективные результаты проверок по фактически записанным событиям.
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => void loadAnalytics()}
-                    disabled={analyticsLoading}
-                    className={cn('h-8 px-3 inline-flex items-center gap-1.5 border border-zinc-200 dark:border-zinc-800 text-xs font-medium text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 disabled:opacity-50', tokens.inputRadius)}
-                  >
-                    <RefreshCw className={cn('w-3.5 h-3.5', analyticsLoading && 'animate-spin')} />
-                    Обновить
-                  </button>
-                </div>
-
-                {analyticsError && (
-                  <div className="text-xs text-rose-600 dark:text-rose-400">{analyticsError}</div>
-                )}
-                {analyticsLoading && !analytics && (
-                  <div className="py-8 text-center text-xs text-zinc-500">Загрузка аналитики...</div>
-                )}
+              <div className="min-w-0 space-y-3 pb-4">
                 {analytics && (
-                  <>
-                    <div className="flex flex-nowrap gap-3 overflow-x-auto pb-1">
+                  <section className={cn('w-full border p-3.5', tokens.cardRadius, tokens.cardBg, tokens.cardBorder)}>
+                    <div className="flex flex-wrap items-center gap-x-5 gap-y-1.5">
+                      <h3 className="text-xs font-semibold text-zinc-800 dark:text-zinc-200 shrink-0">Оборудование</h3>
+                      {analytics.hardware ? (
+                        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-zinc-600 dark:text-zinc-300">
+                          <span>
+                            <span className="text-zinc-400">CPU:</span> {analytics.hardware.cpu.model} · {analytics.hardware.cpu.cores} ядер
+                          </span>
+                          <span>
+                            <span className="text-zinc-400">RAM:</span> {analytics.hardware.ram.totalGb} ГБ всего · {analytics.hardware.ram.freeGb} ГБ свободно
+                          </span>
+                          <span>
+                            <span className="text-zinc-400">VRAM:</span> {analytics.hardware.totalVramGb} ГБ всего · {analytics.hardware.freeVramGb} ГБ свободно · backend: {analytics.hardware.recommendedBackend}
+                          </span>
+                          {analytics.hardware.gpus.map((gpu, index) => (
+                            <span key={`${gpu.name}:${index}`}>
+                              <span className="text-zinc-400">GPU:</span> {gpu.name} · {gpu.vendor} · VRAM {gpu.vramTotalGb} ГБ
+                            </span>
+                          ))}
+                        </div>
+                      ) : (
+                        <span className="text-xs text-zinc-500">Данные оборудования недоступны.</span>
+                      )}
+                    </div>
+                  </section>
+                )}
+
+                <section className={cn('w-full border p-3.5 space-y-2.5', tokens.cardRadius, tokens.cardBg, tokens.cardBorder)}>
+                  <div className="flex items-center justify-between gap-3">
+                    <div className="min-w-0">
+                      <h2 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">Сравнительная аналитика</h2>
+                      <p className="mt-0.5 text-[11px] text-zinc-500 dark:text-zinc-400">
+                        Производительность, надёжность и объективные результаты проверок по фактически записанным событиям.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => void loadAnalytics()}
+                      disabled={analyticsLoading}
+                      className={cn('h-7 px-2.5 shrink-0 inline-flex items-center gap-1.5 border border-zinc-200 dark:border-zinc-800 text-[11px] font-medium text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 disabled:opacity-50', tokens.inputRadius)}
+                    >
+                      <RefreshCw className={cn('w-3 h-3', analyticsLoading && 'animate-spin')} />
+                      Обновить
+                    </button>
+                  </div>
+
+                  {analyticsError && (
+                    <div className="text-xs text-rose-600 dark:text-rose-400">{analyticsError}</div>
+                  )}
+                  {analyticsLoading && !analytics && (
+                    <div className="py-6 text-center text-xs text-zinc-500">Загрузка аналитики...</div>
+                  )}
+                  {analytics && (
+                    <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-2">
                       {[
                         ['Запросы моделей', analytics.coverage.modelRequests],
                         ['Задачи агентов', analytics.coverage.agentTasks],
-                        ['Выполнения задач проектов', analytics.coverage.projectTaskExecutions],
+                        ['Задачи проектов', analytics.coverage.projectTaskExecutions],
                         ['Объективные проверки', analytics.coverage.objectiveVerifications],
-                        ['Gateway audit · последние 500', analytics.gateway.requests],
+                        ['Gateway (посл. 500)', analytics.gateway.requests],
                       ].map(([label, value]) => (
                         <div
                           key={String(label)}
-                          className={cn('min-w-[165px] flex-1 shrink-0 border p-3', tokens.cardRadius, tokens.cardBorder)}
+                          className={cn('min-w-0 border px-2.5 py-2', tokens.cardRadius, tokens.cardBorder)}
                         >
-                          <div className="text-[11px] text-zinc-500 dark:text-zinc-400 whitespace-nowrap">{label}</div>
-                          <div className="mt-1 text-xl font-semibold tabular-nums text-zinc-900 dark:text-zinc-100">{value}</div>
+                          <div className="text-[10px] leading-tight text-zinc-500 dark:text-zinc-400 truncate" title={String(label)}>
+                            {label}
+                          </div>
+                          <div className="mt-0.5 text-base font-semibold tabular-nums text-zinc-900 dark:text-zinc-100">
+                            {value}
+                          </div>
                         </div>
                       ))}
                     </div>
+                  )}
+                </section>
 
-                    <div>
-                      <h3 className="mb-2 text-xs font-semibold text-zinc-800 dark:text-zinc-200">Выполнение задач проектов</h3>
-                      <div className="flex flex-nowrap gap-3 overflow-x-auto pb-1">
+                {analytics && (
+                  <>
+                    <section className={cn('w-full border p-3.5 space-y-2', tokens.cardRadius, tokens.cardBg, tokens.cardBorder)}>
+                      <h3 className="text-xs font-semibold text-zinc-800 dark:text-zinc-200">Установленные локальные модели</h3>
+                      {analytics.localModels.length > 0 ? (
+                        <div className="overflow-x-auto border border-zinc-200 dark:border-zinc-800">
+                          <table className="w-full text-left text-[11px]">
+                            <thead className="bg-zinc-50 dark:bg-zinc-900/70 text-zinc-500">
+                              <tr><th className="p-2">Модель</th><th className="p-2">Квантование</th><th className="p-2">Размер</th><th className="p-2">SHA-256</th></tr>
+                            </thead>
+                            <tbody>
+                              {analytics.localModels.map((model) => (
+                                <tr key={model.id} className="border-t border-zinc-100 dark:border-zinc-800">
+                                  <td className="p-2"><div className="font-medium text-zinc-800 dark:text-zinc-200">{model.name}</div><div className="text-[10px] text-zinc-500">{model.status}</div></td>
+                                  <td className="p-2">{model.quant || 'Нет данных'}</td>
+                                  <td className="p-2 tabular-nums whitespace-nowrap">{model.sizeGb} ГБ</td>
+                                  <td className="p-2 whitespace-nowrap">{model.sha256Verified ? 'Проверен' : 'Не подтверждён'}</td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      ) : <div className="text-xs text-zinc-500">Локальные модели не зарегистрированы.</div>}
+                      <div className="text-[10px] text-zinc-500">Размер берётся из файла. Квантование может определяться по имени модели и не считается подтверждённым GGUF metadata. Архитектура и число параметров не выводятся без проверенных метаданных.</div>
+                    </section>
+
+                    <section className={cn('w-full border p-3.5 space-y-2', tokens.cardRadius, tokens.cardBg, tokens.cardBorder)}>
+                      <h3 className="text-xs font-semibold text-zinc-800 dark:text-zinc-200">Производительность моделей</h3>
+                      <div className="overflow-x-auto border border-zinc-200 dark:border-zinc-800">
+                        <table className="w-full text-left text-[11px]">
+                          <thead className="bg-zinc-50 dark:bg-zinc-900/70 text-zinc-500">
+                            <tr><th className="p-2">Модель</th><th className="p-2">Запросы</th><th className="p-2">Среднее время</th><th className="p-2">TTFT</th><th className="p-2">Токенов/с</th><th className="p-2">Prompt tokens</th><th className="p-2">Completion tokens</th></tr>
+                          </thead>
+                          <tbody>
+                            {[...analytics.models].filter((item) => item.averageLatencyMs !== null).sort((a, b) => (a.averageLatencyMs ?? Infinity) - (b.averageLatencyMs ?? Infinity)).map((item) => (
+                              <tr key={`${item.providerId}:${item.modelId}`} className="border-t border-zinc-100 dark:border-zinc-800">
+                                <td className="p-2"><div className="font-medium text-zinc-800 dark:text-zinc-200">{item.modelId}</div><div className="text-[10px] text-zinc-500">{item.providerId}</div></td>
+                                <td className="p-2 tabular-nums">{item.requests}</td>
+                                <td className="p-2 tabular-nums whitespace-nowrap">{formatDuration(item.averageLatencyMs) ?? 'Нет данных'} <span className="text-[10px] text-zinc-500">({item.latencySamples})</span></td>
+                                <td className="p-2 tabular-nums whitespace-nowrap">{formatDuration(item.averageTtftMs) ?? 'Нет данных'} <span className="text-[10px] text-zinc-500">({item.ttftSamples})</span></td>
+                                <td className="p-2 tabular-nums whitespace-nowrap">{item.averageTokensPerSecond ?? 'Нет данных'} <span className="text-[10px] text-zinc-500">({item.throughputSamples})</span></td>
+                                <td className="p-2 tabular-nums whitespace-nowrap">{item.promptTokens ?? 'Нет данных'} <span className="text-[10px] text-zinc-500">({item.promptTokenSamples})</span></td>
+                                <td className="p-2 tabular-nums whitespace-nowrap">{item.completionTokens ?? 'Нет данных'} <span className="text-[10px] text-zinc-500">({item.completionTokenSamples})</span></td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                        {analytics.models.every((item) => item.averageLatencyMs === null) && <div className="p-3 text-xs text-zinc-500">Нет измерений производительности.</div>}
+                      </div>
+                    </section>
+
+                    <section className={cn('w-full border p-3.5 space-y-2', tokens.cardRadius, tokens.cardBg, tokens.cardBorder)}>
+                      <h3 className="text-xs font-semibold text-zinc-800 dark:text-zinc-200">Надёжность моделей</h3>
+                      <div className="overflow-x-auto border border-zinc-200 dark:border-zinc-800">
+                        <table className="w-full text-left text-[11px]">
+                          <thead className="bg-zinc-50 dark:bg-zinc-900/70 text-zinc-500">
+                            <tr><th className="p-2">Модель</th><th className="p-2">Успешно</th><th className="p-2">Ошибки</th><th className="p-2">Отмены</th><th className="p-2">Успех</th></tr>
+                          </thead>
+                          <tbody>
+                            {[...analytics.models].sort((a, b) => (b.successRate ?? -1) - (a.successRate ?? -1)).map((item) => (
+                              <tr key={`${item.providerId}:${item.modelId}`} className="border-t border-zinc-100 dark:border-zinc-800">
+                                <td className="p-2"><div className="font-medium text-zinc-800 dark:text-zinc-200">{item.modelId}</div><div className="text-[10px] text-zinc-500">{item.providerId}</div></td>
+                                <td className="p-2 tabular-nums">{item.completed}</td><td className="p-2 tabular-nums">{item.failed}</td><td className="p-2 tabular-nums">{item.cancelled}</td>
+                                <td className="p-2 tabular-nums whitespace-nowrap">{item.successRate === null ? 'Нет данных' : `${item.successRate}%`}</td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                        {analytics.models.length === 0 && <div className="p-3 text-xs text-zinc-500">Нет измерений надёжности.</div>}
+                      </div>
+                    </section>
+
+                    <section className={cn('w-full border p-3.5 space-y-2', tokens.cardRadius, tokens.cardBg, tokens.cardBorder)}>
+                      <h3 className="text-xs font-semibold text-zinc-800 dark:text-zinc-200">Качество по проверкам</h3>
+                      <div className="overflow-x-auto border border-zinc-200 dark:border-zinc-800">
+                        <table className="w-full text-left text-[11px]">
+                          <thead className="bg-zinc-50 dark:bg-zinc-900/70 text-zinc-500">
+                            <tr><th className="p-2">Модель</th><th className="p-2">Оценка</th><th className="p-2">Проверок</th></tr>
+                          </thead>
+                          <tbody>
+                            {[...analytics.models].sort((a, b) => (b.qualityScore ?? -1) - (a.qualityScore ?? -1)).map((item) => (
+                              <tr key={`${item.providerId}:${item.modelId}`} className="border-t border-zinc-100 dark:border-zinc-800">
+                                <td className="p-2"><div className="font-medium text-zinc-800 dark:text-zinc-200">{item.modelId}</div><div className="text-[10px] text-zinc-500">{item.providerId}</div></td>
+                                <td className="p-2 tabular-nums whitespace-nowrap">{item.qualityScore === null ? 'Нет данных' : `${item.qualityScore}/100`}</td>
+                                <td className="p-2 tabular-nums">{item.qualityChecks}</td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                        <div className="p-2 text-[10px] text-zinc-500">Оценка рассчитывается только по записанным результатам объективной валидации. Если проверок нет, оценка не формируется.</div>
+                      </div>
+                    </section>
+
+                    <section className={cn('w-full border p-3.5 space-y-2', tokens.cardRadius, tokens.cardBg, tokens.cardBorder)}>
+                      <h3 className="text-xs font-semibold text-zinc-800 dark:text-zinc-200">Производительность задач агентов</h3>
+                      <div className="overflow-x-auto border border-zinc-200 dark:border-zinc-800">
+                        <table className="w-full text-left text-[11px]">
+                          <thead className="bg-zinc-50 dark:bg-zinc-900/70 text-zinc-500">
+                            <tr><th className="p-2">Агент / роль</th><th className="p-2">Задач</th><th className="p-2">Завершено</th><th className="p-2">Ошибки</th><th className="p-2">Успех</th><th className="p-2">Среднее время</th></tr>
+                          </thead>
+                          <tbody>
+                            {[...analytics.tasks].sort((a, b) => (a.averageDurationMs ?? Infinity) - (b.averageDurationMs ?? Infinity)).map((item) => (
+                              <tr key={item.agentId} className="border-t border-zinc-100 dark:border-zinc-800">
+                                <td className="p-2 font-medium text-zinc-800 dark:text-zinc-200">{item.agentId}</td><td className="p-2 tabular-nums">{item.tasks}</td><td className="p-2 tabular-nums">{item.completed}</td><td className="p-2 tabular-nums">{item.failed}</td><td className="p-2 tabular-nums whitespace-nowrap">{item.successRate === null ? 'Нет данных' : `${item.successRate}%`}</td><td className="p-2 tabular-nums whitespace-nowrap">{formatDuration(item.averageDurationMs) ?? 'Нет данных'} <span className="text-[10px] text-zinc-500">({item.durationSamples})</span></td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                        {analytics.tasks.length === 0 && <div className="p-3 text-xs text-zinc-500">Нет завершённых задач агентов.</div>}
+                      </div>
+                    </section>
+
+                    <section className={cn('w-full border p-3.5 space-y-2', tokens.cardRadius, tokens.cardBg, tokens.cardBorder)}>
+                      <h3 className="text-xs font-semibold text-zinc-800 dark:text-zinc-200">Выполнение задач проектов</h3>
+                      <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2">
                         {[
                           ['Попытки', analytics.projectTaskExecutions.attempts],
                           ['Завершено', analytics.projectTaskExecutions.completed],
@@ -1126,187 +1272,61 @@ export const OperationsLogPage: FC<{ initialView?: OperationsLogViewId }> = ({ i
                         ].map(([label, value]) => (
                           <div
                             key={String(label)}
-                            className={cn('min-w-[130px] flex-1 shrink-0 border p-3', tokens.cardRadius, tokens.cardBorder)}
+                            className={cn('min-w-0 border px-2.5 py-2', tokens.cardRadius, tokens.cardBorder)}
                           >
-                            <div className="text-[11px] text-zinc-500 dark:text-zinc-400 whitespace-nowrap">{label}</div>
-                            <div className="mt-1 text-base font-semibold tabular-nums text-zinc-900 dark:text-zinc-100">{value}</div>
+                            <div className="text-[10px] leading-tight text-zinc-500 dark:text-zinc-400 truncate" title={String(label)}>{label}</div>
+                            <div className="mt-0.5 text-sm font-semibold tabular-nums text-zinc-900 dark:text-zinc-100">{value}</div>
                           </div>
                         ))}
                       </div>
-                      <div className="mt-2 text-[10px] text-zinc-500 dark:text-zinc-400">
+                      <div className="text-[10px] text-zinc-500 dark:text-zinc-400">
                         Длительность рассчитана по {analytics.projectTaskExecutions.durationSamples} завершённым попыткам.
                       </div>
-                    </div>
+                    </section>
 
-                    <div className="flex flex-nowrap items-stretch gap-4 overflow-x-auto pb-2">
-                      <section className={cn('min-w-[290px] shrink-0 border p-3 flex flex-col space-y-2', tokens.cardRadius, tokens.cardBorder)}>
-                        <h3 className="text-xs font-semibold text-zinc-800 dark:text-zinc-200">Оборудование</h3>
-                        {analytics.hardware ? (
-                          <div className="space-y-1">
-                            <div className="text-xs text-zinc-700 dark:text-zinc-300">{analytics.hardware.cpu.model} · {analytics.hardware.cpu.cores} ядер</div>
-                            <div className="text-[11px] text-zinc-500 dark:text-zinc-400">RAM: {analytics.hardware.ram.totalGb} ГБ всего · {analytics.hardware.ram.freeGb} ГБ свободно</div>
-                            <div className="text-[11px] text-zinc-500 dark:text-zinc-400">VRAM: {analytics.hardware.totalVramGb} ГБ всего · {analytics.hardware.freeVramGb} ГБ свободно · backend: {analytics.hardware.recommendedBackend}</div>
-                            {analytics.hardware.gpus.map((gpu, index) => (
-                              <div key={`${gpu.name}:${index}`} className="text-[11px] text-zinc-600 dark:text-zinc-300">{gpu.name} · {gpu.vendor} · VRAM {gpu.vramTotalGb} ГБ</div>
+                    <section className={cn('w-full border p-3.5 space-y-2', tokens.cardRadius, tokens.cardBg, tokens.cardBorder)}>
+                      <h3 className="text-xs font-semibold text-zinc-800 dark:text-zinc-200">OpenAI-compatible Gateway</h3>
+                      <div className="overflow-x-auto border border-zinc-200 dark:border-zinc-800">
+                        <table className="w-full text-left text-[11px]">
+                          <thead className="bg-zinc-50 dark:bg-zinc-900/70 text-zinc-500">
+                            <tr><th className="p-2">Провайдер / модель</th><th className="p-2">Запросы</th><th className="p-2">Среднее время</th><th className="p-2">Успех</th><th className="p-2">Prompt tokens</th><th className="p-2">Completion tokens</th></tr>
+                          </thead>
+                          <tbody>
+                            {[...analytics.gateway.models].sort((a, b) => (a.averageLatencyMs ?? Infinity) - (b.averageLatencyMs ?? Infinity)).map((item) => (
+                              <tr key={`${item.providerId}:${item.modelId}`} className="border-t border-zinc-100 dark:border-zinc-800">
+                                <td className="p-2"><div className="font-medium text-zinc-800 dark:text-zinc-200">{item.modelId}</div><div className="text-[10px] text-zinc-500">{item.providerId}</div><div className="text-[10px] text-zinc-500">{item.taskType}</div></td>
+                                <td className="p-2 tabular-nums">{item.requests}</td>
+                                <td className="p-2 tabular-nums whitespace-nowrap">{formatDuration(item.averageLatencyMs) ?? 'Нет данных'} <span className="text-[10px] text-zinc-500">({item.latencySamples})</span></td>
+                                <td className="p-2 tabular-nums whitespace-nowrap">{item.successRate}%</td>
+                                <td className="p-2 tabular-nums whitespace-nowrap">{item.promptTokens ?? 'Нет данных'} <span className="text-[10px] text-zinc-500">({item.promptTokenSamples})</span></td>
+                                <td className="p-2 tabular-nums whitespace-nowrap">{item.completionTokens ?? 'Нет данных'} <span className="text-[10px] text-zinc-500">({item.completionTokenSamples})</span></td>
+                              </tr>
                             ))}
-                          </div>
-                        ) : <div className="text-xs text-zinc-500">Данные оборудования недоступны.</div>}
-                      </section>
-
-                      <section className={cn('min-w-[380px] shrink-0 border p-3 flex flex-col space-y-2', tokens.cardRadius, tokens.cardBorder)}>
-                        <h3 className="text-xs font-semibold text-zinc-800 dark:text-zinc-200">Установленные локальные модели</h3>
-                        {analytics.localModels.length > 0 ? (
-                          <div className="overflow-x-auto border border-zinc-200 dark:border-zinc-800">
-                            <table className="w-full text-left text-[11px]">
-                              <thead className="bg-zinc-50 dark:bg-zinc-900/70 text-zinc-500">
-                                <tr><th className="p-2">Модель</th><th className="p-2">Квантование</th><th className="p-2">Размер</th><th className="p-2">SHA-256</th></tr>
-                              </thead>
-                              <tbody>
-                                {analytics.localModels.map((model) => (
-                                  <tr key={model.id} className="border-t border-zinc-100 dark:border-zinc-800">
-                                    <td className="p-2"><div className="font-medium text-zinc-800 dark:text-zinc-200">{model.name}</div><div className="text-[10px] text-zinc-500">{model.status}</div></td>
-                                    <td className="p-2">{model.quant || 'Нет данных'}</td>
-                                    <td className="p-2 tabular-nums whitespace-nowrap">{model.sizeGb} ГБ</td>
-                                    <td className="p-2 whitespace-nowrap">{model.sha256Verified ? 'Проверен' : 'Не подтверждён'}</td>
-                                  </tr>
-                                ))}
-                              </tbody>
-                            </table>
-                          </div>
-                        ) : <div className="text-xs text-zinc-500">Локальные модели не зарегистрированы.</div>}
-                        <div className="text-[10px] text-zinc-500">Размер берётся из файла. Квантование может определяться по имени модели и не считается подтверждённым GGUF metadata. Архитектура и число параметров не выводятся без проверенных метаданных.</div>
-                      </section>
-
-                      <section className={cn('min-w-[560px] shrink-0 border p-3 flex flex-col space-y-2', tokens.cardRadius, tokens.cardBorder)}>
-                        <h3 className="text-xs font-semibold text-zinc-800 dark:text-zinc-200">Производительность моделей</h3>
-                        <div className="overflow-x-auto border border-zinc-200 dark:border-zinc-800">
-                          <table className="w-full text-left text-[11px]">
-                            <thead className="bg-zinc-50 dark:bg-zinc-900/70 text-zinc-500">
-                              <tr><th className="p-2">Модель</th><th className="p-2">Запросы</th><th className="p-2">Среднее время</th><th className="p-2">TTFT</th><th className="p-2">Токенов/с</th><th className="p-2">Prompt tokens</th><th className="p-2">Completion tokens</th></tr>
-                            </thead>
-                            <tbody>
-                              {[...analytics.models].filter((item) => item.averageLatencyMs !== null).sort((a, b) => (a.averageLatencyMs ?? Infinity) - (b.averageLatencyMs ?? Infinity)).map((item) => (
-                                <tr key={`${item.providerId}:${item.modelId}`} className="border-t border-zinc-100 dark:border-zinc-800">
-                                  <td className="p-2"><div className="font-medium text-zinc-800 dark:text-zinc-200">{item.modelId}</div><div className="text-[10px] text-zinc-500">{item.providerId}</div></td>
-                                  <td className="p-2 tabular-nums">{item.requests}</td>
-                                  <td className="p-2 tabular-nums whitespace-nowrap">{formatDuration(item.averageLatencyMs) ?? 'Нет данных'} <span className="text-[10px] text-zinc-500">({item.latencySamples})</span></td>
-                                  <td className="p-2 tabular-nums whitespace-nowrap">{formatDuration(item.averageTtftMs) ?? 'Нет данных'} <span className="text-[10px] text-zinc-500">({item.ttftSamples})</span></td>
-                                  <td className="p-2 tabular-nums whitespace-nowrap">{item.averageTokensPerSecond ?? 'Нет данных'} <span className="text-[10px] text-zinc-500">({item.throughputSamples})</span></td>
-                                  <td className="p-2 tabular-nums whitespace-nowrap">{item.promptTokens ?? 'Нет данных'} <span className="text-[10px] text-zinc-500">({item.promptTokenSamples})</span></td>
-                                  <td className="p-2 tabular-nums whitespace-nowrap">{item.completionTokens ?? 'Нет данных'} <span className="text-[10px] text-zinc-500">({item.completionTokenSamples})</span></td>
-                                </tr>
-                              ))}
-                            </tbody>
-                          </table>
-                          {analytics.models.every((item) => item.averageLatencyMs === null) && <div className="p-3 text-xs text-zinc-500">Нет измерений производительности.</div>}
-                        </div>
-                      </section>
-
-                      <section className={cn('min-w-[350px] shrink-0 border p-3 flex flex-col space-y-2', tokens.cardRadius, tokens.cardBorder)}>
-                        <h3 className="text-xs font-semibold text-zinc-800 dark:text-zinc-200">Надёжность моделей</h3>
-                        <div className="overflow-x-auto border border-zinc-200 dark:border-zinc-800">
-                          <table className="w-full text-left text-[11px]">
-                            <thead className="bg-zinc-50 dark:bg-zinc-900/70 text-zinc-500">
-                              <tr><th className="p-2">Модель</th><th className="p-2">Успешно</th><th className="p-2">Ошибки</th><th className="p-2">Отмены</th><th className="p-2">Успех</th></tr>
-                            </thead>
-                            <tbody>
-                              {[...analytics.models].sort((a, b) => (b.successRate ?? -1) - (a.successRate ?? -1)).map((item) => (
-                                <tr key={`${item.providerId}:${item.modelId}`} className="border-t border-zinc-100 dark:border-zinc-800">
-                                  <td className="p-2"><div className="font-medium text-zinc-800 dark:text-zinc-200">{item.modelId}</div><div className="text-[10px] text-zinc-500">{item.providerId}</div></td>
-                                  <td className="p-2 tabular-nums">{item.completed}</td><td className="p-2 tabular-nums">{item.failed}</td><td className="p-2 tabular-nums">{item.cancelled}</td>
-                                  <td className="p-2 tabular-nums whitespace-nowrap">{item.successRate === null ? 'Нет данных' : `${item.successRate}%`}</td>
-                                </tr>
-                              ))}
-                            </tbody>
-                          </table>
-                          {analytics.models.length === 0 && <div className="p-3 text-xs text-zinc-500">Нет измерений надёжности.</div>}
-                        </div>
-                      </section>
-
-                      <section className={cn('min-w-[310px] shrink-0 border p-3 flex flex-col space-y-2', tokens.cardRadius, tokens.cardBorder)}>
-                        <h3 className="text-xs font-semibold text-zinc-800 dark:text-zinc-200">Качество по проверкам</h3>
-                        <div className="overflow-x-auto border border-zinc-200 dark:border-zinc-800">
-                          <table className="w-full text-left text-[11px]">
-                            <thead className="bg-zinc-50 dark:bg-zinc-900/70 text-zinc-500">
-                              <tr><th className="p-2">Модель</th><th className="p-2">Оценка</th><th className="p-2">Проверок</th></tr>
-                            </thead>
-                            <tbody>
-                              {[...analytics.models].sort((a, b) => (b.qualityScore ?? -1) - (a.qualityScore ?? -1)).map((item) => (
-                                <tr key={`${item.providerId}:${item.modelId}`} className="border-t border-zinc-100 dark:border-zinc-800">
-                                  <td className="p-2"><div className="font-medium text-zinc-800 dark:text-zinc-200">{item.modelId}</div><div className="text-[10px] text-zinc-500">{item.providerId}</div></td>
-                                  <td className="p-2 tabular-nums whitespace-nowrap">{item.qualityScore === null ? 'Нет данных' : `${item.qualityScore}/100`}</td>
-                                  <td className="p-2 tabular-nums">{item.qualityChecks}</td>
-                                </tr>
-                              ))}
-                            </tbody>
-                          </table>
-                          <div className="p-2 text-[10px] text-zinc-500">Оценка рассчитывается только по записанным результатам объективной валидации. Если проверок нет, оценка не формируется.</div>
-                        </div>
-                      </section>
-
-                      <section className={cn('min-w-[460px] shrink-0 border p-3 flex flex-col space-y-2', tokens.cardRadius, tokens.cardBorder)}>
-                        <h3 className="text-xs font-semibold text-zinc-800 dark:text-zinc-200">Производительность задач агентов</h3>
-                        <div className="overflow-x-auto border border-zinc-200 dark:border-zinc-800">
-                          <table className="w-full text-left text-[11px]">
-                            <thead className="bg-zinc-50 dark:bg-zinc-900/70 text-zinc-500">
-                              <tr><th className="p-2">Агент / роль</th><th className="p-2">Задач</th><th className="p-2">Завершено</th><th className="p-2">Ошибки</th><th className="p-2">Успех</th><th className="p-2">Среднее время</th></tr>
-                            </thead>
-                            <tbody>
-                              {[...analytics.tasks].sort((a, b) => (a.averageDurationMs ?? Infinity) - (b.averageDurationMs ?? Infinity)).map((item) => (
-                                <tr key={item.agentId} className="border-t border-zinc-100 dark:border-zinc-800">
-                                  <td className="p-2 font-medium text-zinc-800 dark:text-zinc-200">{item.agentId}</td><td className="p-2 tabular-nums">{item.tasks}</td><td className="p-2 tabular-nums">{item.completed}</td><td className="p-2 tabular-nums">{item.failed}</td><td className="p-2 tabular-nums whitespace-nowrap">{item.successRate === null ? 'Нет данных' : `${item.successRate}%`}</td><td className="p-2 tabular-nums whitespace-nowrap">{formatDuration(item.averageDurationMs) ?? 'Нет данных'} <span className="text-[10px] text-zinc-500">({item.durationSamples})</span></td>
-                                </tr>
-                              ))}
-                            </tbody>
-                          </table>
-                          {analytics.tasks.length === 0 && <div className="p-3 text-xs text-zinc-500">Нет завершённых задач агентов.</div>}
-                        </div>
-                      </section>
-
-                      <section className={cn('min-w-[520px] shrink-0 border p-3 flex flex-col space-y-2', tokens.cardRadius, tokens.cardBorder)}>
-                        <h3 className="text-xs font-semibold text-zinc-800 dark:text-zinc-200">OpenAI-compatible Gateway</h3>
-                        <div className="overflow-x-auto border border-zinc-200 dark:border-zinc-800">
-                          <table className="w-full text-left text-[11px]">
-                            <thead className="bg-zinc-50 dark:bg-zinc-900/70 text-zinc-500">
-                              <tr><th className="p-2">Провайдер / модель</th><th className="p-2">Запросы</th><th className="p-2">Среднее время</th><th className="p-2">Успех</th><th className="p-2">Prompt tokens</th><th className="p-2">Completion tokens</th></tr>
-                            </thead>
-                            <tbody>
-                              {[...analytics.gateway.models].sort((a, b) => (a.averageLatencyMs ?? Infinity) - (b.averageLatencyMs ?? Infinity)).map((item) => (
-                                <tr key={`${item.providerId}:${item.modelId}`} className="border-t border-zinc-100 dark:border-zinc-800">
-                                  <td className="p-2"><div className="font-medium text-zinc-800 dark:text-zinc-200">{item.modelId}</div><div className="text-[10px] text-zinc-500">{item.providerId}</div><div className="text-[10px] text-zinc-500">{item.taskType}</div></td>
-                                  <td className="p-2 tabular-nums">{item.requests}</td>
-                                  <td className="p-2 tabular-nums whitespace-nowrap">{formatDuration(item.averageLatencyMs) ?? 'Нет данных'} <span className="text-[10px] text-zinc-500">({item.latencySamples})</span></td>
-                                  <td className="p-2 tabular-nums whitespace-nowrap">{item.successRate}%</td>
-                                  <td className="p-2 tabular-nums whitespace-nowrap">{item.promptTokens ?? 'Нет данных'} <span className="text-[10px] text-zinc-500">({item.promptTokenSamples})</span></td>
-                                  <td className="p-2 tabular-nums whitespace-nowrap">{item.completionTokens ?? 'Нет данных'} <span className="text-[10px] text-zinc-500">({item.completionTokenSamples})</span></td>
-                                </tr>
-                              ))}
-                            </tbody>
-                          </table>
-                          {analytics.gateway.models.length === 0 && <div className="p-3 text-xs text-zinc-500">В Gateway audit пока нет запросов с определённой фактической моделью.</div>}
-                        </div>
-                      </section>
-                    </div>
-
-                    <div className="border-t border-zinc-200 pt-3 dark:border-zinc-800">
-                      <h3 className="mb-2 text-xs font-semibold text-zinc-800 dark:text-zinc-200">Хранение истории</h3>
-                      <div className="flex flex-nowrap items-center gap-4 overflow-x-auto pb-1 text-[10px] text-zinc-500 dark:text-zinc-400">
-                        <div className="shrink-0 whitespace-nowrap">Журнал: {analytics.retention.agentJournal.maxRecords === null ? 'без лимита' : analytics.retention.agentJournal.maxRecords} · файл</div>
-                        <div className="shrink-0 whitespace-nowrap">Операции: {analytics.retention.operations.maxRecords} · файл</div>
-                        <div className="shrink-0 whitespace-nowrap">Токены: {analytics.retention.tokenHistory.maxRecords} · файл</div>
-                        <div className="shrink-0 whitespace-nowrap">llama.cpp: {analytics.retention.llamaRequests.maxRecords} · файл</div>
-                        <div className="shrink-0 whitespace-nowrap">Decision Trace: {analytics.retention.decisionTrace.maxRecords} · файл</div>
-                        <div className="shrink-0 whitespace-nowrap">Gateway audit: {analytics.retention.gatewayAudit.maxRecords} · файл</div>
-                        <div className="shrink-0 whitespace-nowrap">Playbook runs: {analytics.retention.playbookRuns.maxRecords} · память</div>
-                        <div className="shrink-0 whitespace-nowrap">Общие счётчики: сбрасываются при перезапуске</div>
+                          </tbody>
+                        </table>
+                        {analytics.gateway.models.length === 0 && <div className="p-3 text-xs text-zinc-500">В Gateway audit пока нет запросов с определённой фактической моделью.</div>}
                       </div>
-                      <div className="mt-2 text-[10px] text-zinc-500 dark:text-zinc-400">
+                    </section>
+
+                    <section className={cn('w-full border p-3.5 space-y-2', tokens.cardRadius, tokens.cardBg, tokens.cardBorder)}>
+                      <h3 className="text-xs font-semibold text-zinc-800 dark:text-zinc-200">Хранение истории</h3>
+                      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[10px] text-zinc-500 dark:text-zinc-400">
+                        <div>Журнал: {analytics.retention.agentJournal.maxRecords === null ? 'без лимита' : analytics.retention.agentJournal.maxRecords} · файл</div>
+                        <div>Операции: {analytics.retention.operations.maxRecords} · файл</div>
+                        <div>Токены: {analytics.retention.tokenHistory.maxRecords} · файл</div>
+                        <div>llama.cpp: {analytics.retention.llamaRequests.maxRecords} · файл</div>
+                        <div>Decision Trace: {analytics.retention.decisionTrace.maxRecords} · файл</div>
+                        <div>Gateway audit: {analytics.retention.gatewayAudit.maxRecords} · файл</div>
+                        <div>Playbook runs: {analytics.retention.playbookRuns.maxRecords} · память</div>
+                        <div>Общие счётчики: сбрасываются при перезапуске</div>
+                      </div>
+                      <div className="text-[10px] text-zinc-500 dark:text-zinc-400">
                         Снимок: {formatTimestamp(analytics.generatedAt)} · Аналитика использует журнал до {analytics.coverage.journalLimit} событий и последние 500 Gateway-записей.
                       </div>
-                    </div>
+                    </section>
                   </>
                 )}
-              </section>
+              </div>
             )}
 
             {(view === 'all' || view === 'warnings' || view === 'execution' || view === 'trace') && (
