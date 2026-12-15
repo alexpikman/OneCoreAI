@@ -101,6 +101,9 @@ async function startService(token: string): Promise<void> {
     },
     windowsHide: true,
   });
+  child.on('error', (error) => {
+    console.error('[HUB] Не удалось запустить независимый процесс:', error);
+  });
   child.unref();
 }
 
