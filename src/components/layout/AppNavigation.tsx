@@ -128,6 +128,8 @@ export const AppNavigation: React.FC = () => {
     setOccSubPage,
     diagnosticsSection,
     setDiagnosticsSection,
+    scriptSection,
+    setScriptSection,
     errorRegistrySection,
     setErrorRegistrySection,
     setErrorRegistryTaskFilterErrorId,
@@ -310,6 +312,7 @@ export const AppNavigation: React.FC = () => {
     if (sub.modulesSection) setModulesSection(sub.modulesSection);
     if (sub.occSubPage) setOccSubPage(sub.occSubPage);
     if (sub.diagnosticsSection) setDiagnosticsSection(sub.diagnosticsSection);
+    if (sub.scriptSection) setScriptSection(sub.scriptSection);
     if (sub.errorRegistrySection) {
       setErrorRegistrySection(sub.errorRegistrySection);
       if (sub.errorRegistrySection === 'tasks') setErrorRegistryTaskFilterErrorId(null);
@@ -819,6 +822,7 @@ export const AppNavigation: React.FC = () => {
         modulesSection={modulesSection}
         occSubPage={occSubPage}
         diagnosticsSection={diagnosticsSection}
+        scriptSection={scriptSection}
         errorRegistrySection={errorRegistrySection}
       />
 

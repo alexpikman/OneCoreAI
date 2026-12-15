@@ -73,6 +73,7 @@ export const AGENT_TOOL_POLICY_BASELINE: Record<string, ToolPolicyTierBaseline> 
   list_project_files: { lite: 'allow', standard: 'allow', profi: 'allow', allowInPlan: true },
   read_project_file: { lite: 'allow', standard: 'allow', profi: 'allow', allowInPlan: true },
   search_project_code: { lite: 'allow', standard: 'allow', profi: 'allow', allowInPlan: true },
+  run_agent_script: { lite: 'allow', standard: 'allow', profi: 'allow', allowInPlan: false },
   open_project_file: { lite: 'allow', standard: 'allow', profi: 'allow', allowInPlan: false },
   list_knowledge_documents: { lite: 'allow', standard: 'allow', profi: 'allow', allowInPlan: true },
   read_knowledge_document: { lite: 'allow', standard: 'allow', profi: 'allow', allowInPlan: true },

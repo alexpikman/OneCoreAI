@@ -867,6 +867,7 @@ export function getNavigationSubItemSectionKey(sub: {
   subAgentsTab?: string;
   occSubPage?: string;
   diagnosticsSection?: string;
+  scriptSection?: string;
   systemSection?: string;
   gatewayPlatform?: string;
   intelligenceSection?: string;
@@ -881,6 +882,7 @@ export function getNavigationSubItemSectionKey(sub: {
   if (sub.subAgentsTab) return sub.subAgentsTab;
   if (sub.occSubPage) return sub.occSubPage;
   if (sub.diagnosticsSection) return sub.diagnosticsSection;
+  if (sub.scriptSection) return sub.scriptSection;
   if (sub.systemSection) return sub.systemSection;
   if (sub.sshGithubSection) return sub.sshGithubSection;
   if (sub.gatewayPlatform) return sub.gatewayPlatform;

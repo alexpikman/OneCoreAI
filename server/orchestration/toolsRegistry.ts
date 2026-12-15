@@ -432,6 +432,72 @@ export function buildAgentToolsRegistry(rootDir: string): AgentToolsRegistryPayl
     }),
 
     makeEntry({
+      toolId: 'run_agent_script',
+      capabilityKey: 'list_files',
+      title: 'Выполнение быстрого скрипта агента (Pocket Script)',
+      subtitle: 'Детерминированное сканирование дерева, символов, конфигов и диагностики для Исследователя без растраты шагов LLM',
+      category: 'filesystem',
+      enforcementStatus: 'runtime-enforced',
+      projectPermissionGate: 'read_file',
+      generalAgentAccess: {
+        allowed: true,
+        modeConstraint: 'ACT, EXPERT, PROFI и субагент-исследователь (read-only)',
+        mechanism: 'OpenAI Function Tool run_agent_script -> executeAgentScript() / runAutoScriptForSubagent()',
+      },
+      subagentCapability: 'list_files',
+      subagentAccessMode: 'read-only',
+      subagentAccessNote: 'Автоматически инжектируется субагенту «Исследователь» (researcher) и доступен ролям с правом list_files.',
+      interactionSchema: {
+        operationId: 'fs.project.run_agent_script',
+        protocol: 'OpenAI Function Calling / Automatic Researcher Pocket Script',
+        inputSchema: {
+          scriptId: 'string? (ID скрипта из /api/agent-scripts или auto)',
+          query: 'string? (фильтр или ключевые слова для сужения результата)',
+        },
+        outputSchema: {
+          ok: 'boolean',
+          scriptId: 'string',
+          scriptName: 'string',
+          durationMs: 'number',
+          summary: 'string',
+          output: 'string',
+          matchedFiles: 'string[]',
+        },
+        effects: ['filesystem.read'],
+        authorizationAndGuardrails: [
+          'assertProjectToolAllowed(projectId, "read_file")',
+          'Исключение каталогов node_modules, .git, dist, build по excludeGlobs',
+          'Лимит вывода maxOutputChars из настроек системы скриптов',
+        ],
+        confirmationPolicy: 'none (strict read-only)',
+        flowSteps: [
+          '1. При делегировании задачи Исследователю система автоматически подбирает назначенный скрипт',
+          '2. executeAgentScript() детерминированно собирает компактный срез проекта за миллисекунды',
+          '3. Субагент фильтрует полученный срез под задачу и возвращает основному агенту',
+        ],
+        documentSpecs: [
+          {
+            docId: 'role.researcher',
+            title: 'Researcher Role',
+            path: 'docs/knowledge/roles/researcher.md',
+            section: 'Workflow',
+          },
+          {
+            docId: 'procedure.project-discovery',
+            title: 'Project Discovery Procedure',
+            path: 'docs/knowledge/procedures/project-discovery.md',
+            section: 'Steps',
+          },
+        ],
+        entityBindings: [
+          { entityType: 'Module', name: 'executeAgentScript() / runAutoScriptForSubagent()', path: 'server/agentScriptsManager.ts', note: 'Исполнитель и авто-делегирование скриптов' },
+          { entityType: 'Module', name: 'runScopedSubagentTurn()', path: 'server/agentOrchestrator.ts', note: 'Автоинъекция вывода скрипта исследователю' },
+          { entityType: 'Endpoint', name: 'GET/POST /api/agent-scripts', path: 'server/app.ts', note: 'Управление списком и настройками скриптов' },
+        ],
+      },
+    }),
+
+    makeEntry({
       toolId: 'write_project_file',
       capabilityKey: 'write_file_proposal',
       title: 'Создание и изменение файлов проекта',

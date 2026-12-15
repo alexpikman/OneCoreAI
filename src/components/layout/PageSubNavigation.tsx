@@ -55,6 +55,7 @@ export const PageSubNavigation: React.FC = () => {
     setActiveCustomPageId,
     setOccSubPage,
     setDiagnosticsSection,
+    setScriptSection,
     setErrorRegistrySection,
     setErrorRegistryTaskFilterErrorId,
   } = useOneCoreStore();
@@ -129,6 +130,9 @@ export const PageSubNavigation: React.FC = () => {
           if (item.id === 'diagnostics-tests') {
             setDiagnosticsSection('flows');
           }
+          if (item.id === 'agent-scripts') {
+            setScriptSection('list');
+          }
           if (item.id === 'error-registry') {
             setErrorRegistrySection('errors');
             setErrorRegistryTaskFilterErrorId(null);
@@ -160,6 +164,7 @@ export const PageSubNavigation: React.FC = () => {
             if (firstSub.modulesSection) setModulesSection(firstSub.modulesSection);
             if (firstSub.occSubPage) setOccSubPage(firstSub.occSubPage);
             if (firstSub.diagnosticsSection) setDiagnosticsSection(firstSub.diagnosticsSection);
+            if (firstSub.scriptSection) setScriptSection(firstSub.scriptSection);
             if (firstSub.errorRegistrySection) {
               setErrorRegistrySection(firstSub.errorRegistrySection);
               if (firstSub.errorRegistrySection === 'tasks') setErrorRegistryTaskFilterErrorId(null);

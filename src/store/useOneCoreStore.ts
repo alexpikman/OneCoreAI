@@ -109,6 +109,7 @@ import type {
   ProviderFallbackCheckResult,
   ProviderModelFallbackCheck,
   ProviderQuotaAlertSettings,
+  ScriptSectionId,
   ServerStatus,
   SettingsSectionId,
   SkillsSectionId,
@@ -244,6 +245,7 @@ interface OneCoreStore {
   modulesSection: ModulesSectionId;
   occSubPage: OccSubPageId;
   diagnosticsSection: DiagnosticsSectionId;
+  scriptSection: ScriptSectionId;
   occState: OccWorkspaceState | null;
   occPresentation: OccPresentationConfig;
   errorRegistrySection: ErrorRegistrySectionId;
@@ -454,6 +456,7 @@ interface OneCoreStore {
   setModulesSection: (section: ModulesSectionId) => void;
   setOccSubPage: (subPage: OccSubPageId) => void;
   setDiagnosticsSection: (section: DiagnosticsSectionId) => void;
+  setScriptSection: (section: ScriptSectionId) => void;
   setOccState: (occState: OccWorkspaceState | null) => void;
   refreshOccState: () => Promise<void>;
   setErrorRegistrySection: (section: ErrorRegistrySectionId) => void;
@@ -1021,6 +1024,7 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
   modulesSection: 'builtin',
   occSubPage: 'constructor',
   diagnosticsSection: 'flows',
+  scriptSection: 'list',
   occState: null,
   occPresentation: DEFAULT_OCC_PRESENTATION,
   errorRegistrySection: 'errors',
@@ -1842,6 +1846,7 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
   setModulesSection: (section) => set({ modulesSection: section }),
   setOccSubPage: (subPage) => set({ occSubPage: subPage }),
   setDiagnosticsSection: (section) => set({ diagnosticsSection: section }),
+  setScriptSection: (section) => set({ scriptSection: section }),
   setOccState: (occState) =>
     set((s) => ({
       occState,

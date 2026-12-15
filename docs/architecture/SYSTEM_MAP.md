@@ -25,6 +25,7 @@ The desktop shell and local Node backend are separate runtime concerns. Do not a
 | Project operations | `server/projectAgent.ts` | Project file access, project task execution, terminal and Git operations |
 | Project persistence | `server/projectsManager.ts` | Project records and project workspace state |
 | Permission checks | `server/permissionManager.ts` | Project tool allowlist checks and explicit approval predicate |
+| Agent scripts (Pocket Scripts) | `server/agentScriptsManager.ts`, `src/pages/system/AgentScriptsPage.tsx` | Deterministic read-only project scripts, agent assignments, and automatic Researcher pre-execution |
 | Agent journal | `server/agentJournal.ts` | Event cache, persistence, and SSE publication |
 | Integration tests | `tests/integration.test.ts` | API and cross-module regression tests |
 

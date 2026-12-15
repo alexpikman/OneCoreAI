@@ -61,6 +61,7 @@ import { getEffectiveRoleContracts } from '../server/orchestration/roleContracts
 import { buildTaskContextPackage, buildWorkerContextSubset } from '../server/orchestration/taskContextPackage';
 import { readAgentToolPolicy, resolveAgentToolPolicyPath, resolveToolAccessInMode } from '../server/agentToolPolicyManager';
 import { buildAgentToolsRegistry } from '../server/orchestration/toolsRegistry';
+import { runAutoScriptForSubagent } from '../server/agentScriptsManager';
 import { warmOllamaModel } from '../server/ollamaRuntime';
 import { buildLlamaCppArgs, stopLlamaCppServer } from '../server/llamaCppRuntime';
 import { stopVoiceServer } from '../server/voiceServerRuntime';
@@ -16749,6 +16750,143 @@ test('Per-provider model order, auto-fallback toggle, and per-model quota split 
     }).catch(() => undefined);
     mockSplitQuotaServer.close();
     mockSplitQuotaServer.closeAllConnections?.();
+  }
+});
+
+test('Agent scripts API executes deterministic discovery scripts, assigns agents, and enforces single-column modal UI', async () => {
+  const tempProjectDir = fs.mkdtempSync(path.join(os.tmpdir(), 'onecore-agent-scripts-proj-'));
+  fs.mkdirSync(path.join(tempProjectDir, 'src'), { recursive: true });
+  fs.mkdirSync(path.join(tempProjectDir, 'node_modules', 'ignored-pkg'), { recursive: true });
+  fs.writeFileSync(path.join(tempProjectDir, 'package.json'), '{"name":"pocket-script-demo"}\n', 'utf-8');
+  fs.writeFileSync(path.join(tempProjectDir, 'src', 'router.ts'), 'export const appRoutes = ["/health"];\n', 'utf-8');
+  fs.writeFileSync(path.join(tempProjectDir, 'node_modules', 'ignored-pkg', 'index.js'), 'export const hidden = true;\n', 'utf-8');
+
+  let createdProjectId = '';
+  let createdScriptId = '';
+  try {
+    const createProj = await jsonReq<{ ok: boolean; project?: { id: string } }>('/api/projects', {
+      method: 'POST',
+      body: JSON.stringify({ name: 'Agent Scripts Test Project', folderSource: 'local', folderPath: tempProjectDir }),
+    });
+    assert.equal(createProj.status, 201);
+    assert.equal(createProj.data.ok, true);
+    createdProjectId = createProj.data.project?.id ?? '';
+    assert.ok(createdProjectId);
+
+    const listRes = await jsonReq<{
+      ok: boolean;
+      state: {
+        scripts: Array<{ id: string; assignedAgentId: string; autoDelegate: boolean }>;
+        settings: { autoDelegateDiscoveryToResearcher: boolean; defaultResearcherAgentId: string };
+      };
+      availableAgents: Array<{ id: string; label: string }>;
+    }>('/api/agent-scripts');
+    assert.equal(listRes.status, 200);
+    assert.equal(listRes.data.ok, true);
+    assert.ok(listRes.data.state.scripts.some((s) => s.id === 'script-project-discovery'));
+    assert.ok(listRes.data.availableAgents.some((a) => a.id === 'researcher'));
+    assert.equal(listRes.data.state.settings.autoDelegateDiscoveryToResearcher, true);
+
+    const runRes = await jsonReq<{
+      ok: boolean;
+      result: { ok: boolean; matchedFiles: string[]; output: string; summary: string };
+    }>('/api/agent-scripts/script-project-discovery/run', {
+      method: 'POST',
+      body: JSON.stringify({ projectId: createdProjectId, query: 'router' }),
+    });
+    assert.equal(runRes.status, 200);
+    assert.equal(runRes.data.ok, true);
+    assert.ok(runRes.data.result.matchedFiles.includes('src/router.ts'));
+    assert.equal(runRes.data.result.matchedFiles.some((p) => p.includes('node_modules')), false);
+
+    const autoResult = runAutoScriptForSubagent({
+      agentRoleOrName: 'Исследователь проекта',
+      agentAliases: ['researcher'],
+      objective: 'Изучение проекта и поиск роутера',
+      projectId: createdProjectId,
+    });
+    assert.ok(autoResult?.ok);
+    assert.ok(autoResult.matchedFiles.includes('src/router.ts'));
+
+    const createScript = await jsonReq<{ ok: boolean; script: { id: string; name: string } }>('/api/agent-scripts', {
+      method: 'POST',
+      body: JSON.stringify({
+        name: 'Custom Route Finder',
+        category: 'discovery',
+        assignedAgentId: 'researcher',
+        trigger: 'Поиск маршрутов',
+        triggerKeywords: ['appRoutes'],
+        mode: 'symbol-search',
+        patternOrQuery: 'appRoutes',
+        enabled: true,
+        autoDelegate: false,
+      }),
+    });
+    assert.equal(createScript.status, 201);
+    createdScriptId = createScript.data.script.id;
+
+    const patchScript = await jsonReq<{ ok: boolean; script: { patternOrQuery: string } }>(
+      `/api/agent-scripts/${encodeURIComponent(createdScriptId)}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify({ patternOrQuery: 'appRoutes' }),
+      },
+    );
+    assert.equal(patchScript.status, 200);
+    assert.equal(patchScript.data.script.patternOrQuery, 'appRoutes');
+
+    const customRun = await jsonReq<{ ok: boolean; result: { matchedFiles: string[] } }>(
+      `/api/agent-scripts/${encodeURIComponent(createdScriptId)}/run`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ projectId: createdProjectId }),
+      },
+    );
+    assert.equal(customRun.status, 200);
+    assert.ok(customRun.data.result.matchedFiles.includes('src/router.ts'));
+
+    const settingsRes = await jsonReq<{
+      ok: boolean;
+      state: { scripts: Array<{ id: string; assignedAgentId: string }> };
+    }>('/api/agent-scripts/settings', {
+      method: 'PUT',
+      body: JSON.stringify({
+        assignments: [{ scriptId: createdScriptId, assignedAgentId: 'analyst', autoDelegate: false, enabled: true }],
+      }),
+    });
+    assert.equal(settingsRes.status, 200);
+    assert.equal(
+      settingsRes.data.state.scripts.find((s) => s.id === createdScriptId)?.assignedAgentId,
+      'analyst',
+    );
+
+    const delRes = await jsonReq<{ ok: boolean }>(`/api/agent-scripts/${encodeURIComponent(createdScriptId)}`, {
+      method: 'DELETE',
+    });
+    assert.equal(delRes.status, 200);
+    assert.equal(delRes.data.ok, true);
+    createdScriptId = '';
+
+    const pageSource = readRepoSource('src/pages/system/AgentScriptsPage.tsx');
+    assert.match(pageSource, /UniversalListToolbar/);
+    assert.match(pageSource, /UniversalListStateView/);
+    assert.match(pageSource, /UniversalListCard/);
+    assert.match(pageSource, /UniversalModal/);
+    assert.match(pageSource, /SecondaryTabBar/);
+    assert.match(pageSource, /space-y-2\.5/);
+    const listSectionMatch = pageSource.match(/<UniversalListStateView[\s\S]*?<\/UniversalListStateView>/);
+    assert.ok(listSectionMatch);
+    assert.doesNotMatch(listSectionMatch[0], /grid-cols-2/);
+    assert.doesNotMatch(pageSource, /bg-slate-/);
+    assert.doesNotMatch(pageSource, /indigo-/);
+  } finally {
+    if (createdScriptId) {
+      await jsonReq(`/api/agent-scripts/${encodeURIComponent(createdScriptId)}`, { method: 'DELETE' }).catch(() => undefined);
+    }
+    if (createdProjectId) {
+      await jsonReq(`/api/projects/${encodeURIComponent(createdProjectId)}`, { method: 'DELETE' }).catch(() => undefined);
+    }
+    fs.rmSync(tempProjectDir, { recursive: true, force: true });
   }
 });
 

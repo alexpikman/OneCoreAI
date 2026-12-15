@@ -171,6 +171,15 @@ import {
 import { inspectMcpServer } from './orchestration/mcpInspector';
 import { runLifecycleHooks } from './orchestration/hookRunner';
 import { buildAgentToolsRegistry } from './orchestration/toolsRegistry';
+import {
+  createAgentScript,
+  deleteAgentScript,
+  executeAgentScript,
+  listAvailableScriptAgents,
+  readAgentScriptsState,
+  updateAgentScript,
+  updateAgentScriptsSettings,
+} from './agentScriptsManager';
 import { readSystemGraphDocument, scanSystemWorkflowGraph } from './orchestration/workflowGraphScanner';
 import {
   getModelRouterOverview,
@@ -8552,6 +8561,85 @@ export function createApiApp(
         ok: false,
         error: err instanceof Error ? err.message : 'Не удалось выполнить откат изменения One Core Construct',
       });
+    }
+  });
+
+  app.get('/api/agent-scripts', async (_req, res) => {
+    try {
+      const state = readAgentScriptsState();
+      const availableAgents = await listAvailableScriptAgents();
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({ ok: true, state, availableAgents });
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Не удалось загрузить систему скриптов агентов',
+      });
+    }
+  });
+
+  app.post('/api/agent-scripts', async (req, res) => {
+    try {
+      const created = createAgentScript(req.body ?? {});
+      const state = readAgentScriptsState();
+      const availableAgents = await listAvailableScriptAgents();
+      res.status(201).json({ ok: true, script: created, state, availableAgents });
+    } catch (err) {
+      res.status(400).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Не удалось создать скрипт агента',
+      });
+    }
+  });
+
+  app.put('/api/agent-scripts/settings', async (req, res) => {
+    try {
+      const state = updateAgentScriptsSettings(req.body ?? {});
+      const availableAgents = await listAvailableScriptAgents();
+      res.json({ ok: true, state, availableAgents });
+    } catch (err) {
+      res.status(400).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Не удалось сохранить настройки скриптов агентов',
+      });
+    }
+  });
+
+  app.patch('/api/agent-scripts/:id', async (req, res) => {
+    try {
+      const updated = updateAgentScript(String(req.params.id || '').trim(), req.body ?? {});
+      const state = readAgentScriptsState();
+      const availableAgents = await listAvailableScriptAgents();
+      res.json({ ok: true, script: updated, state, availableAgents });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Не удалось обновить скрипт агента';
+      res.status(msg.includes('не найден') ? 404 : 400).json({ ok: false, error: msg });
+    }
+  });
+
+  app.delete('/api/agent-scripts/:id', async (req, res) => {
+    try {
+      deleteAgentScript(String(req.params.id || '').trim());
+      const state = readAgentScriptsState();
+      const availableAgents = await listAvailableScriptAgents();
+      res.json({ ok: true, state, availableAgents });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Не удалось удалить скрипт агента';
+      res.status(msg.includes('не найден') ? 404 : 400).json({ ok: false, error: msg });
+    }
+  });
+
+  app.post('/api/agent-scripts/:id/run', async (req, res) => {
+    try {
+      const scriptId = String(req.params.id || '').trim();
+      const projectId = typeof req.body?.projectId === 'string' ? req.body.projectId.trim() : undefined;
+      const query = typeof req.body?.query === 'string' ? req.body.query.trim() : undefined;
+      const result = executeAgentScript({ scriptId, projectId, query });
+      const state = readAgentScriptsState();
+      res.json({ ok: result.ok, result, state });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Не удалось выполнить скрипт агента';
+      res.status(msg.includes('не найден') ? 404 : 400).json({ ok: false, error: msg });
     }
   });
 

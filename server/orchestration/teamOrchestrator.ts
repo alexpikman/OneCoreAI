@@ -8,6 +8,7 @@ import { buildAgentSystemContext } from '../../src/utils/agentSystemContext';
 import { estimateTextTokens } from '../../src/utils/tokenEstimator';
 import { getProviderConnection, readAppSettings, readCurrentSystemConfig } from '../settingsManager';
 import { executeGeneralAgentTask } from '../agentOrchestrator';
+import { runAutoScriptForSubagent } from '../agentScriptsManager';
 import { recordAgentEvent } from '../agentJournal';
 import { createDiagnosticError } from '../errorDiagnostics';
 import { finishOperation, startOperation } from '../operationRegistry';
@@ -1227,9 +1228,46 @@ export async function runTeamExecution(input: {
               instructions: includeContent ? (skill.content_markdown ?? '').slice(0, Math.min(1200, Math.max(0, skillRef.tokens * 4))) : '',
             }];
           });
+          const autoScriptResult =
+            contract.roleKey === 'researcher' || contract.roleKey === 'analyst' || contract.roleKey === 'tester'
+              ? runAutoScriptForSubagent({
+                  agentRoleOrName: contract.roleKey,
+                  agentAliases: [contract.title],
+                  objective: handoff.objective ?? '',
+                  projectId,
+                  signal: input.signal ? AbortSignal.any([childSignal, input.signal]) : childSignal,
+                })
+              : null;
+          if (autoScriptResult?.ok) {
+            autoScriptResult.matchedFiles.forEach((p) => confirmedSearchForWorker.add(p));
+            recordAgentEvent({
+              category: 'tool',
+              level: 'info',
+              status: 'completed',
+              title: `Pocket Script (${contract.title}): ${autoScriptResult.scriptName}`,
+              summary: autoScriptResult.summary,
+              source: 'agent-scripts',
+              projectId,
+              operationId: childOpId,
+              parentOperationId: rootOpId,
+              correlationId: rootOpId,
+              durationMs: autoScriptResult.durationMs,
+              details: {
+                scriptId: autoScriptResult.scriptId,
+                roleKey: contract.roleKey,
+                matchedFiles: autoScriptResult.matchedFiles.length,
+              },
+            });
+          }
+
           const workerPrompt = [
             `изолированный Worker ${handoff.taskId}. Выполняй только указанную задачу, не предполагай наличие истории родительского диалога.`,
             `TaskContextPackage (JSON):\n${JSON.stringify(workerContextBuild.package)}`,
+            ...(autoScriptResult?.ok
+              ? [
+                  `Автоматически выполненный скрипт для роли «${contract.title}» (${autoScriptResult.scriptName}, ${autoScriptResult.durationMs} мс):\nСводка: ${autoScriptResult.summary}\nОтфильтруй этот результат под цель задачи и при необходимости точечно прочитай файлы:\n${autoScriptResult.output.slice(0, 4000)}`,
+                ]
+              : []),
             `Активированные навыки (подобраны по триггерам, совместимости роли и доступным инструментам):\n${JSON.stringify(matchedSkillInstructions)}`,
             `Handoff (JSON):\n${JSON.stringify({
               taskId: handoff.taskId,

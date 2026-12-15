@@ -37,6 +37,7 @@ interface NavigationGroupPopupProps {
   modulesSection?: string;
   occSubPage?: string;
   diagnosticsSection?: string;
+  scriptSection?: string;
   errorRegistrySection?: string;
 }
 
@@ -67,6 +68,7 @@ export const NavigationGroupPopup: React.FC<NavigationGroupPopupProps> = ({
   modulesSection = 'builtin',
   occSubPage = 'constructor',
   diagnosticsSection = 'flows',
+  scriptSection = 'list',
   errorRegistrySection = 'errors',
 }) => {
   const panelRef = useRef<HTMLDivElement>(null);
@@ -166,7 +168,9 @@ export const NavigationGroupPopup: React.FC<NavigationGroupPopupProps> = ({
                   ? active && errorRegistrySection === sub.errorRegistrySection
                   : sub.diagnosticsSection
                     ? active && diagnosticsSection === sub.diagnosticsSection
-                    : sub.occSubPage
+                    : sub.scriptSection
+                      ? active && scriptSection === sub.scriptSection
+                      : sub.occSubPage
                       ? active && occSubPage === sub.occSubPage
                   : sub.generalAgentTab
                     ? active && generalAgentTab === sub.generalAgentTab

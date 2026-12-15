@@ -21,6 +21,11 @@ import { resolveModelRouteWithSecrets } from './orchestration/modelRouter';
 import { captureProviderResponseQuota } from './providerQuota';
 import { normalizeSystemConfig, type SystemConfig } from '../src/data/systemConfig';
 import { recordAgentEvent, type AgentTraceMetadata } from './agentJournal';
+import {
+  executeAgentScript,
+  readAgentScriptsState,
+  runAutoScriptForSubagent,
+} from './agentScriptsManager';
 import { createDiagnosticError } from './errorDiagnostics';
 import {
   extractLineFragment,
@@ -246,6 +251,7 @@ const PLAN_READ_ONLY_TOOL_IDS = new Set([
   'list_project_files',
   'read_project_file',
   'search_project_code',
+  'run_agent_script',
   'open_project_file',
   'list_knowledge_documents',
   'read_knowledge_document',
@@ -256,6 +262,7 @@ const WORKER_TOOL_CAPABILITY: Record<string, string> = {
   read_project_file: 'read_file',
   open_project_file: 'read_file',
   search_project_code: 'search_code',
+  run_agent_script: 'list_files',
   list_knowledge_documents: 'read_knowledge',
   read_knowledge_document: 'read_knowledge',
   write_project_file: 'write_file_proposal',
@@ -274,6 +281,7 @@ function buildTools(options: {
   allowedCapabilities?: string[];
   enforceCapabilityScope?: boolean;
   workerContextOnly?: boolean;
+  allowAgentScripts?: boolean;
 }): AgentTool[] {
   const { projectId, knowledgeRoot, mode, authorityMode, permissions, canRunTeamExecution } = options;
   if (mode === 'chat') return [];
@@ -428,6 +436,38 @@ function buildTools(options: {
 
   // Standard PLAN callers expect strictly the 5 base read/knowledge tools unless policy explicitly allows others in PLAN.
   const standardPlanBaselineGate = isGodOrPro || mode === 'act';
+
+  if (
+    canIncludeTool(
+      'run_agent_script',
+      (standardPlanBaselineGate || Boolean(options.allowAgentScripts)) && canReadProject,
+      { requiresProject: true },
+    )
+  ) {
+    tools.push({
+      type: 'function',
+      function: {
+        name: 'run_agent_script',
+        description:
+          'Run a fast deterministic read-only project script (inventory, symbol map, context pack, config audit, diagnostics) so Researcher/subagents return filtered evidence without wasting turns.',
+        parameters: {
+          type: 'object',
+          properties: {
+            scriptId: {
+              type: 'string',
+              description: 'Optional script ID (e.g. script-project-discovery, script-symbol-map, script-context-pack) or "auto"',
+            },
+            query: {
+              type: 'string',
+              description: 'Optional keyword/symbol filter to narrow the script output',
+            },
+          },
+          required: [],
+          additionalProperties: false,
+        },
+      },
+    });
+  }
 
   if (canIncludeTool('open_project_file', standardPlanBaselineGate && canReadProject, { requiresProject: true })) {
     tools.push({
@@ -1556,11 +1596,13 @@ async function runScopedSubagentTurn(input: {
       mode: canSubagentWrite ? 'act' : 'plan',
       authorityMode: authorityMode === 'profi' ? 'profi' : authorityMode === 'god' ? 'god' : 'standard',
       permissions,
+      allowAgentScripts: true,
     }).filter((tool) => {
       const n = tool.function.name;
       if (n === 'list_project_files') return allowedSet.has('list_files') || allowedSet.has('read_file');
       if (n === 'read_project_file') return allowedSet.has('read_file');
       if (n === 'search_project_code') return allowedSet.has('search_code');
+      if (n === 'run_agent_script') return allowedSet.has('list_files') || allowedSet.has('search_code') || allowedSet.has('read_file');
       if (n === 'list_knowledge_documents' || n === 'read_knowledge_document') return allowedSet.has('read_knowledge');
       if (n === 'write_project_file') return canSubagentWrite;
       return false;
@@ -1585,6 +1627,51 @@ async function runScopedSubagentTurn(input: {
     const subReadFiles = new Set<string>();
     const subWrittenFiles = new Set<string>();
     const subSearchedFiles = new Set<string>();
+
+    if (
+      projectId &&
+      (allowedSet.has('list_files') || allowedSet.has('search_code') || allowedSet.has('read_file')) &&
+      (authorityMode === 'god' || authorityMode === 'profi' || (permissions.fsRead !== 'deny' && isProjectToolAllowed(projectId, 'read_file')))
+    ) {
+      const autoScriptResult = runAutoScriptForSubagent({
+        agentRoleOrName: blueprint.name,
+        agentAliases: [blueprint.id, blueprint.purpose],
+        objective,
+        projectId,
+        signal,
+      });
+      if (autoScriptResult?.ok) {
+        autoScriptResult.matchedFiles.forEach((p) => subSearchedFiles.add(p));
+        subMessages.push({
+          role: 'system',
+          content:
+            `[Автоматический скрипт исследователя «${autoScriptResult.scriptName}» (${autoScriptResult.durationMs} мс)]\n` +
+            `Сводка: ${autoScriptResult.summary}\n` +
+            `Отфильтруй эти факты под задачу и при необходимости точечно дочитай ключевые файлы через read_project_file:\n` +
+            autoScriptResult.output,
+        });
+        recordAgentEvent({
+          category: 'tool',
+          level: 'info',
+          status: 'completed',
+          title: `Pocket Script: ${autoScriptResult.scriptName}`,
+          summary: autoScriptResult.summary,
+          source: 'agent-scripts',
+          projectId: projectId || undefined,
+          operationId: subOpId,
+          parentOperationId: operationId,
+          correlationId: effectiveCorrelationId,
+          sessionId,
+          messageId,
+          durationMs: autoScriptResult.durationMs,
+          details: {
+            scriptId: autoScriptResult.scriptId,
+            matchedFiles: autoScriptResult.matchedFiles.length,
+            assignedAgentId: autoScriptResult.assignedAgentId,
+          },
+        });
+      }
+    }
 
     const maxToolRounds = systemConfig.unlimited.maxToolRounds ? Number.POSITIVE_INFINITY : systemConfig.maxToolRounds;
     const maxToolCalls = systemConfig.unlimited.maxToolCalls ? Number.POSITIVE_INFINITY : systemConfig.maxToolCalls;
@@ -2610,6 +2697,51 @@ async function executeTool(options: {
       readFiles: [],
       openedFiles: [],
       searchedFiles: [...new Set(matches.map((match) => match.path))],
+    };
+  }
+
+  if (name === 'run_agent_script') {
+    if (!projectId) throw new Error('Проект не подключён.');
+    if (!bypassProjectGate) {
+      if (permissions.fsRead === 'deny') throw new Error('Чтение файлов запрещено Библиотекой разрешений.');
+      assertProjectToolAllowed(projectId, 'read_file');
+    }
+    const requestedScriptId = typeof args.scriptId === 'string' ? args.scriptId.trim() : '';
+    const query = typeof args.query === 'string' ? args.query.trim() : '';
+    const scriptsState = readAgentScriptsState();
+    const resolvedScript =
+      (requestedScriptId && requestedScriptId !== 'auto'
+        ? scriptsState.scripts.find((s) => s.id === requestedScriptId && s.enabled)
+        : undefined) ??
+      scriptsState.scripts.find((s) => s.enabled && s.id === 'script-project-discovery') ??
+      scriptsState.scripts.find((s) => s.enabled);
+
+    if (!resolvedScript) {
+      throw new Error('Нет доступного включённого скрипта агента.');
+    }
+
+    const result = executeAgentScript({
+      scriptId: resolvedScript.id,
+      projectId,
+      query,
+      signal,
+    });
+
+    return {
+      content: JSON.stringify({
+        ok: result.ok,
+        scriptId: result.scriptId,
+        scriptName: result.scriptName,
+        assignedAgentId: result.assignedAgentId,
+        durationMs: result.durationMs,
+        summary: result.summary,
+        output: result.output,
+        matchedFiles: result.matchedFiles,
+        truncated: result.truncated,
+      }),
+      readFiles: [],
+      openedFiles: [],
+      searchedFiles: result.matchedFiles,
     };
   }
 
@@ -4097,11 +4229,11 @@ export async function executeGeneralAgentTask(input: {
       : '';
 
   const projectDiscoveryGuidance = input.workerContextOnly
-    ? '\n\n## Изолированное обнаружение Worker\nРаботай в границах назначенной задачи и TaskContextPackage. Сначала используй переданные evidence и файлы. Дополнительное чтение выполняй только через разрешённые инструменты и только для критериев этой задачи. Не создавай и не запускай субагентов.'
+    ? '\n\n## Изолированное обнаружение Worker\nРаботай в границах назначенной задачи и TaskContextPackage. Сначала используй переданные evidence, вывод Pocket Script (если инжектирован) и файлы. Дополнительное чтение выполняй только через разрешённые инструменты и только для критериев этой задачи. Не создавай и не запускай субагентов.'
     : projectId && contextModuleActive
       ? agentsModuleActive && mode === 'act' && (authorityMode === 'profi' || permissions.subagentExec !== 'deny')
-        ? '\n\n## Обязательное обнаружение проекта перед чтением исходников\nНачальный контекст содержит только проверенный список путей. Для незнакомой области проекта сначала создай read-only субагента-исследователя с capabilities ["list_files", "search_code", "read_file"] и поручением вернуть компактный file manifest: релевантные пути, причины выбора, связи импортов/вызовов и пробелы контекста. Делегируй ему поиск; не передавай ему задачу реализации. После результата самостоятельно прочитай только файлы, необходимые для критериев задачи. Если делегирование недоступно или не удалось, используй list_project_files/search_project_code и продолжай без массового чтения.'
-        : '\n\n## Обнаружение проекта\nНачальный контекст содержит только список проверенных путей, а не содержимое исходников. Перед чтением определи минимальный набор файлов через list_project_files и search_project_code. Читай только релевантные файлы. Не имитируй делегирование: если субагентные инструменты недоступны в текущем режиме, выполняй точечное обнаружение самостоятельно.'
+        ? '\n\n## Обязательное обнаружение проекта перед чтением исходников\nНачальный контекст содержит только проверенный список путей. Для незнакомой области проекта сначала делегируй исследование read-only субагенту «Исследователь» (researcher) с capabilities ["list_files", "search_code", "read_file"]: система автоматически выполнит назначенный ему быстрый скрипт (Pocket Script) и передаст срез проекта субагенту на фильтрацию, чтобы вернуть тебе компактный file manifest (релевантные пути, связи импортов/вызовов и пробелы контекста). После результата самостоятельно прочитай только файлы, необходимые для критериев задачи. При необходимости также доступен прямой инструмент run_agent_script. Если делегирование недоступно или не удалось, используй run_agent_script / list_project_files / search_project_code и продолжай без массового чтения.'
+        : '\n\n## Обнаружение проекта\nНачальный контекст содержит только список проверенных путей, а не содержимое исходников. Перед чтением определи минимальный набор файлов через list_project_files и search_project_code (или run_agent_script, если разрешён). Читай только релевантные файлы. Не имитируй делегирование: если субагентные инструменты недоступны в текущем режиме, выполняй точечное обнаружение самостоятельно.'
       : '';
 
   const authorityInstructions =

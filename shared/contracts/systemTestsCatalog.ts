@@ -1103,6 +1103,11 @@ export const SYSTEM_TEST_DESCRIPTIONS: Record<string, SystemTestDescriptor> = {
     descriptionRu: 'Проверяет запись матрицы LITE/STANDARD/PROFI и прав ролей (SYS) в config/agent-tool-policy.json, изоляцию от localStorage/ONECORE_HOME и сохранение runtime-блокировок при отключённом модуле.',
     category: 'modules-config',
   },
+  'Agent scripts API executes deterministic discovery scripts, assigns agents, and enforces single-column modal UI': {
+    titleRu: 'Скрипты агентов (Pocket Scripts): API, автоделегация Исследователю и одноколоночный UI',
+    descriptionRu: 'Проверяет CRUD/выполнение скриптов агентов, автоподбор скрипта для Исследователя и одноколоночный регламент списка с модальным окном.',
+    category: 'projects-tools',
+  },
   'Chat mode routes only to conversation or browser, while Plan and Act retain project routing': {
     titleRu: 'Chat ограничен разговором и браузером, Plan и Act сохраняют проектную маршрутизацию',
     descriptionRu: 'Проверяет, что Chat не запускает проектные действия, а Plan и Act используют соответствующие маршруты выполнения.',

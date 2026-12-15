@@ -168,6 +168,7 @@ The following is the documented state at the time this architecture contract was
 | Single Context Builder for every model invocation | **Planned** |
 | Versioned per-turn context manifest/snapshot and complete provenance | **Planned / partial**; operation and agent journals exist, but they do not yet record the complete effective context contract |
 | Full «Справочники» management environment | **Planned**; navigation destination exists, but the complete registry management experience is not implemented |
+| Agent Pocket Scripts (`Скрипты агентов`) | **Implemented** via `server/agentScriptsManager.ts`, `run_agent_script`, `/api/agent-scripts`, and automatic script injection for `researcher` subagents/workers (`AgentScriptsPage.tsx`) |
 
 The current knowledge loader scans only direct Markdown files in `docs/knowledge/architecture/`, `roles/`, `procedures/`, and `protocols/`. It does not recursively load nested directories or treat `schemas/`, `proposals/`, and `lessons/` as runtime catalog entries. Preserve this boundary unless the loader is deliberately extended and tested.
 
