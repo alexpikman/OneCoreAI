@@ -29,6 +29,7 @@ The integration test file includes coverage for:
 - OpenAI-compatible provider request forwarding and token usage;
 - aborting an upstream streaming provider request when the downstream client disconnects;
 - durable HUB task/checkpoint persistence, task recovery to `waiting-core`, and monotonic event replay after runtime reinitialization;
+- independent HUB OS process health, authenticated Core RPC, and lease heartbeat/recovery wiring;
 - explicit HUB cancellation of the task and its active Core child operation, separately from transport disconnect handling;
 - model capability reporting and project task behavior (see the full test file for the current set).
 
