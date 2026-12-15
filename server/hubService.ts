@@ -19,35 +19,45 @@ interface HubRpcResponse<T> {
   error?: string;
 }
 
-const hubDirectory = path.join(getOneCoreHome(), 'HUB');
-const tokenPath = path.join(hubDirectory, 'service-token');
-const servicePort = Number(process.env.ONECORE_HUB_PORT) || (
-  42_000 + (crypto.createHash('sha256').update(hubDirectory).digest().readUInt16BE(0) % 12_000)
-);
+let hubDirectory: string | undefined;
+let tokenPath: string | undefined;
+let servicePort: number | undefined;
 let serviceToken: string | undefined;
+
+function configureServicePaths(): void {
+  if (hubDirectory && tokenPath && servicePort) return;
+  hubDirectory = path.join(getOneCoreHome(), 'HUB');
+  tokenPath = path.join(hubDirectory, 'service-token');
+  servicePort = Number(process.env.ONECORE_HUB_PORT) || (
+    42_000 + (crypto.createHash('sha256').update(hubDirectory).digest().readUInt16BE(0) % 12_000)
+  );
+}
 let startupPromise: Promise<HubServiceStatus> | undefined;
 let requestQueue: Promise<unknown> = Promise.resolve();
 
 function readOrCreateToken(): string {
-  fs.mkdirSync(hubDirectory, { recursive: true });
+  configureServicePaths();
+  fs.mkdirSync(hubDirectory!, { recursive: true });
   try {
-    const token = fs.readFileSync(tokenPath, 'utf8').trim();
-    if (token.length >= 32) {
-      try { fs.chmodSync(tokenPath, 0o600); } catch { /* Windows ACLs are managed by the user account. */ }
-      return token;
+    const existing = fs.readFileSync(tokenPath!, 'utf8').trim();
+    if (existing.length >= 32) {
+      try { fs.chmodSync(tokenPath!, 0o600); } catch { /* Windows ACLs are managed by the user account. */ }
+      return existing;
     }
   } catch { /* Create the first service token below. */ }
 
   const token = crypto.randomBytes(32).toString('hex');
-  const tempPath = `${tokenPath}.${process.pid}.tmp`;
-  fs.writeFileSync(tempPath, token, { encoding: 'utf8', mode: 0o600, flag: 'wx' });
+  let descriptor: number | undefined;
   try {
-    fs.renameSync(tempPath, tokenPath);
+    descriptor = fs.openSync(tokenPath!, 'wx', 0o600);
+    fs.writeFileSync(descriptor, token, 'utf8');
+    fs.fsyncSync(descriptor);
+    fs.closeSync(descriptor);
     return token;
   } catch (error) {
-    try { fs.unlinkSync(tempPath); } catch { /* best effort */ }
-    if (fs.existsSync(tokenPath)) {
-      const existing = fs.readFileSync(tokenPath, 'utf8').trim();
+    if (descriptor !== undefined) fs.closeSync(descriptor);
+    if (fs.existsSync(tokenPath!)) {
+      const existing = fs.readFileSync(tokenPath!, 'utf8').trim();
       if (existing.length >= 32) return existing;
     }
     throw error;
@@ -56,7 +66,7 @@ function readOrCreateToken(): string {
 
 async function healthCheck(token: string): Promise<HubServiceStatus | undefined> {
   try {
-    const response = await fetch(`http://127.0.0.1:${servicePort}/health`, {
+    const response = await fetch(`http://127.0.0.1:${servicePort!}/health`, {
       headers: { 'X-OneCore-Hub-Token': token },
       signal: AbortSignal.timeout(1500),
     });
@@ -85,7 +95,7 @@ async function startService(token: string): Promise<void> {
     env: {
       ...process.env,
       ONECORE_HUB_TOKEN: token,
-      ONECORE_HUB_PORT: String(servicePort),
+      ONECORE_HUB_PORT: String(servicePort!),
       ONECORE_APP_ROOT: appRoot,
     },
     windowsHide: true,
@@ -118,7 +128,7 @@ export async function initializeHubService(): Promise<HubServiceStatus> {
 async function sendRpc<T>(action: string, args: Record<string, unknown> = {}): Promise<T> {
   if (!serviceToken) await initializeHubService();
   const token = serviceToken!;
-  const response = await fetch(`http://127.0.0.1:${servicePort}/rpc`, {
+  const response = await fetch(`http://127.0.0.1:${servicePort!}/rpc`, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
