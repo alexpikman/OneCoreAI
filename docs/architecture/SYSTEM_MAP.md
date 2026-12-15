@@ -27,7 +27,7 @@ The desktop shell and local Node backend are separate runtime concerns. Do not a
 | Permission checks | `server/permissionManager.ts` | Project tool allowlist checks and explicit approval predicate |
 | Agent scripts (Pocket Scripts) | `server/agentScriptsManager.ts`, `src/pages/system/AgentScriptsPage.tsx` | Deterministic read-only project scripts, agent assignments, and automatic Researcher pre-execution |
 | Agent journal | `server/agentJournal.ts` | Event cache, persistence, and SSE publication |
-| HUB task state | `server/hubRuntime.ts` | Durable per-operation task records, checkpoints, worker leases, and sequenced event replay; currently hosted in the Core process |
+| HUB service | `server/hubWorker.ts`, `server/hubService.ts`, `server/hubRuntime.ts` | Detached process owns durable task records, event replay, checkpoints, and worker leases; Core uses authenticated loopback RPC |
 | Integration tests | `tests/integration.test.ts` | API and cross-module regression tests |
 
 This map is intentionally a navigation aid, not a complete dependency graph.
@@ -78,7 +78,7 @@ The journal is currently an event history and delivery mechanism. It is not yet 
 3. `GET /api/hub/tasks`, `GET /api/hub/tasks/:id`, and `GET /api/hub/tasks/:id/events?after=N` expose task state and replayable events to connected clients.
 4. Explicit cancellation uses `POST /api/hub/tasks/:id/cancel`; ordinary transport disconnect on agent chat/team-run does not cancel the underlying operation.
 
-The current HUB runtime is still a library hosted by Core, not a separate process. The model/tool execution loop remains in Core; persisted checkpoint storage is not yet connected to a resumable execution snapshot. Core restart preserves HUB records and event history but does not resume a provider stream or automatically replay an interrupted tool cycle.
+The HUB task runtime now runs in a detached process and survives Core restarts. The model/tool execution loop remains in Core; persisted checkpoint storage is not yet connected to a resumable execution snapshot. Core restart preserves HUB records and event history and expired leases return to `waiting-core`, but the provider stream is not resumed and an interrupted tool cycle is not automatically replayed.
 
 
 ## 4. Important boundaries
