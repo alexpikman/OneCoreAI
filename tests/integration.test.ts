@@ -15445,6 +15445,14 @@ test('PROFI end-to-end SSE multi-round streaming, retry, mid-stream error, cance
     assert.equal(resumeCheckpoint.kind, 'onecore-agent-resume');
     assert.equal(resumeCheckpoint.safeToResume, true);
     assert.equal(Array.isArray(resumeCheckpoint.toolJournal), true);
+    const completedToolJournal = resumeCheckpoint.toolJournal as Array<Record<string, unknown>>;
+    assert.ok(completedToolJournal.length > 0);
+    assert.ok(completedToolJournal.every((entry) =>
+      entry.status === 'completed'
+      && typeof entry.startedAt === 'string'
+      && typeof entry.completedAt === 'string'
+      && typeof entry.result === 'string',
+    ));
     const opResume = `op-profi-e2e-resume-${Date.now()}`;
     const msgResume = msg1;
     const resumeMessages = [{ role: 'user', content: 'Проверь проект и запиши e2e.txt.' }];
