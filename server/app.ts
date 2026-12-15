@@ -6213,9 +6213,6 @@ export function createApiApp(
           operationId: effectiveAgentOpId,
           ...(sessionId ? { sessionId } : {}),
           ...(messageId ? { messageId } : {}),
-          ...(typeof res.locals.parentOperationId === 'string'
-            ? { parentOperationId: res.locals.parentOperationId }
-            : {}),
         });
       }
       hubTaskClaimed = Boolean(hubRuntime.claim(effectiveAgentOpId, hubWorkerId));
