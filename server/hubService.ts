@@ -35,6 +35,7 @@ function configureServicePaths(): void {
 let startupPromise: Promise<HubServiceStatus> | undefined;
 let requestQueue: Promise<unknown> = Promise.resolve();
 let supervisorTimer: NodeJS.Timeout | undefined;
+let supervisorRecoveryPromise: Promise<void> | undefined;
 
 function readOrCreateToken(): string {
   configureServicePaths();
@@ -110,13 +111,16 @@ async function startService(token: string): Promise<void> {
 function startServiceSupervisor(): void {
   if (supervisorTimer) return;
   supervisorTimer = setInterval(() => {
-    if (!serviceToken) return;
-    void healthCheck(serviceToken).then(async (status) => {
+    if (!serviceToken || supervisorRecoveryPromise) return;
+    supervisorRecoveryPromise = (async () => {
+      const status = await healthCheck(serviceToken!);
       if (status) return;
       startupPromise = undefined;
       await initializeHubService();
-    }).catch((error) => {
+    })().catch((error) => {
       console.error('[HUB] Не удалось восстановить независимый процесс:', error);
+    }).finally(() => {
+      supervisorRecoveryPromise = undefined;
     });
   }, 5_000);
   supervisorTimer.unref();
