@@ -6209,25 +6209,28 @@ export function createApiApp(
     const hubRuntime = hubService;
     const hubWorkerId = `core-${process.pid}`;
     let hubTaskClaimed = false;
-    if (effectiveAgentOpId) {
-      const existingHubTask = await hubRuntime.get(effectiveAgentOpId);
-      if (!existingHubTask) {
-        await hubRuntime.submit({
-          operationId: effectiveAgentOpId,
-          ...(sessionId ? { sessionId } : {}),
-          ...(messageId ? { messageId } : {}),
-        });
-      }
-      hubTaskClaimed = Boolean(await hubRuntime.claim(effectiveAgentOpId, hubWorkerId));
-    }
+    let hubHeartbeat: NodeJS.Timeout | undefined;
     const persistHubEvent = (type: string, payload?: unknown) => {
       if (!hubTaskClaimed || !effectiveAgentOpId) return;
       void hubRuntime.appendEvent(effectiveAgentOpId, type, payload).catch((error) => {
         console.error('[HUB] Не удалось сохранить событие задачи:', error);
       });
     };
-    const hubHeartbeat = hubTaskClaimed && effectiveAgentOpId
-      ? setInterval(() => {
+
+    try {
+      if (effectiveAgentOpId) {
+        const existingHubTask = await hubRuntime.get(effectiveAgentOpId);
+        if (!existingHubTask) {
+          await hubRuntime.submit({
+            operationId: effectiveAgentOpId,
+            ...(sessionId ? { sessionId } : {}),
+            ...(messageId ? { messageId } : {}),
+          });
+        }
+        hubTaskClaimed = Boolean(await hubRuntime.claim(effectiveAgentOpId, hubWorkerId));
+      }
+      if (hubTaskClaimed && effectiveAgentOpId) {
+        hubHeartbeat = setInterval(() => {
           void hubRuntime.heartbeat(effectiveAgentOpId, hubWorkerId).catch(async (error) => {
             console.error('[HUB] Не удалось обновить lease задачи:', error);
             try {
@@ -6239,10 +6242,8 @@ export function createApiApp(
               console.error('[HUB] Не удалось повторно получить lease задачи:', recoveryError);
             }
           });
-        }, 10_000)
-      : undefined;
-
-    try {
+        }, 10_000);
+      }
       let automaticTeamRunStarted = false;
       const result = await executeGeneralAgentTask({
         projectId,
@@ -6350,16 +6351,16 @@ export function createApiApp(
     } catch (err) {
       executionStatus = requestSignal.aborted ? 'cancelled' : 'failed';
       if (hubTaskClaimed && effectiveAgentOpId) {
-        const hubTask = await hubRuntime.get(effectiveAgentOpId);
-        if (hubTask?.status === 'running') {
-          try {
+        try {
+          const hubTask = await hubRuntime.get(effectiveAgentOpId);
+          if (hubTask?.status === 'running') {
             if (requestSignal.aborted) await hubRuntime.cancel(effectiveAgentOpId);
             else await hubRuntime.fail(effectiveAgentOpId, hubWorkerId, err instanceof Error ? err.message : String(err));
-          } catch (hubError) {
-            console.error('[HUB] Не удалось зафиксировать ошибку задачи:', hubError);
           }
+          persistHubEvent(requestSignal.aborted ? 'execution-cancelled' : 'execution-error', { message: err instanceof Error ? err.message : String(err) });
+        } catch (hubError) {
+          console.error('[HUB] Не удалось зафиксировать ошибку задачи:', hubError);
         }
-        persistHubEvent(requestSignal.aborted ? 'execution-cancelled' : 'execution-error', { message: err instanceof Error ? err.message : String(err) });
       }
       if (res.destroyed) return;
       const durationMs = Math.max(0, Date.now() - operationStartedAt);
