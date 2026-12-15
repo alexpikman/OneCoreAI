@@ -144,7 +144,7 @@ export function createHubRuntime(options: HubRuntimeOptions = {}) {
 
   function pruneTasks(): void {
     const records = fs.readdirSync(tasksDirectory)
-      .filter((name) => /^[a-f0-9]{64}\\.json$/i.test(name))
+      .filter((name) => /^[a-f0-9]{64}\.json$/i.test(name))
       .map((name) => ({
         fileName: name,
         task: JSON.parse(fs.readFileSync(path.join(tasksDirectory, name), 'utf8')) as HubTask,
