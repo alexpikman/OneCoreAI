@@ -116,6 +116,7 @@ export function createHubRuntime(options: HubRuntimeOptions = {}) {
   const leaseDurationMs = Math.max(5_000, options.leaseDurationMs ?? 30_000);
   const maxEventsPerTask = Math.max(100, options.maxEventsPerTask ?? 10_000);
   const inFlight = new Set<string>();
+  const lastSequenceByOperation = new Map<string, number>();
 
   const taskPath = (operationId: string) =>
     path.join(tasksDirectory, `${crypto.createHash('sha256').update(operationId).digest('hex')}.json`);
@@ -148,9 +149,12 @@ export function createHubRuntime(options: HubRuntimeOptions = {}) {
   }
 
   function appendEvent(operationId: string, type: string, payload?: unknown): HubEvent {
-    const events = readEvents(operationId);
+    let lastSequence = lastSequenceByOperation.get(operationId);
+    if (lastSequence === undefined) {
+      lastSequence = readEvents(operationId).at(-1)?.sequence ?? 0;
+    }
     const event: HubEvent = {
-      sequence: (events.at(-1)?.sequence ?? 0) + 1,
+      sequence: lastSequence + 1,
       operationId,
       type,
       timestamp: new Date().toISOString(),
@@ -164,7 +168,9 @@ export function createHubRuntime(options: HubRuntimeOptions = {}) {
     } finally {
       fs.closeSync(descriptor);
     }
-    if (events.length + 1 > maxEventsPerTask) {
+    lastSequenceByOperation.set(operationId, event.sequence);
+    const events = readEvents(operationId, Math.max(0, event.sequence - maxEventsPerTask));
+    if (events.length > maxEventsPerTask) {
       const retained = [...events, event].slice(-maxEventsPerTask);
       atomicWrite(eventPath(operationId), retained.map((item) => JSON.stringify(item)).join('\n') + '\n');
     }
