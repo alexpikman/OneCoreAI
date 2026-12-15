@@ -3003,6 +3003,73 @@ test('general agent streams project replies and reconstructs fragmented tool cal
   }
 });
 
+test('general agent journal traces provider credentials and HTTP responses without secrets', async () => {
+  const receivedAuthorization: Array<string | undefined> = [];
+  const providerServer = http.createServer((req, res) => {
+    receivedAuthorization.push(req.headers.authorization);
+    res.writeHead(401, {
+      'Content-Type': 'application/json',
+      'x-request-id': 'provider-trace-request-1',
+    });
+    res.end(JSON.stringify({ error: { message: 'No cookie auth credentials found', code: 401 } }));
+  });
+  await new Promise<void>((resolve) => providerServer.listen(0, '127.0.0.1', resolve));
+  const address = providerServer.address();
+  if (!address || typeof address === 'string') throw new Error('Mock auth provider did not bind a TCP port');
+  const baseUrl = `http://127.0.0.1:${address.port}/v1`;
+  const sendChat = (providerId: string, operationId: string) => jsonReq<{ ok?: boolean; error?: string }>('/api/agents/chat', {
+    method: 'POST',
+    headers: { 'X-OneCore-Operation-Id': operationId },
+    body: JSON.stringify({
+      mode: 'chat',
+      provider: { providerId, model: 'mock-auth-model' },
+      messages: [{ role: 'user', content: 'Проверка авторизации провайдера' }],
+    }),
+  });
+
+  try {
+    await configureTestProvider('agent-auth-trace-present', baseUrl, 'trace-secret-value');
+    const authenticatedResponse = await sendChat('agent-auth-trace-present', 'agent-auth-trace-present-operation');
+    assert.equal(authenticatedResponse.status, 502);
+    assert.equal(receivedAuthorization[0], 'Bearer trace-secret-value');
+    await flushAgentJournal();
+    const authenticatedEvents = readAgentJournal(5000).filter(
+      (event) => event.correlationId === 'agent-auth-trace-present-operation',
+    );
+    const authenticatedCredentials = authenticatedEvents.find((event) => event.trace?.stageId === 'provider-credentials-resolution');
+    assert.ok(authenticatedCredentials);
+    assert.equal(authenticatedCredentials.details?.credentialConfigured, true);
+    const authenticatedRound = authenticatedEvents.find((event) => event.trace?.stageId === 'provider-round-1');
+    assert.ok(authenticatedRound);
+    assert.equal(authenticatedRound.status, 'failed');
+    assert.equal(authenticatedRound.trace?.statusCode, 401);
+    assert.match(authenticatedRound.trace?.inputSummary ?? '', /Authorization: attached/);
+    assert.match(authenticatedRound.trace?.outputSummary ?? '', /request-id=provider-trace-request-1/);
+    assert.doesNotMatch(JSON.stringify(authenticatedEvents), /trace-secret-value/);
+
+    await configureTestProvider('agent-auth-trace-missing', baseUrl);
+    const missingCredentialResponse = await sendChat('agent-auth-trace-missing', 'agent-auth-trace-missing-operation');
+    assert.equal(missingCredentialResponse.status, 502);
+    assert.equal(receivedAuthorization[1], undefined);
+    await flushAgentJournal();
+    const missingCredentialEvents = readAgentJournal(5000).filter(
+      (event) => event.correlationId === 'agent-auth-trace-missing-operation',
+    );
+    const missingCredentials = missingCredentialEvents.find((event) => event.trace?.stageId === 'provider-credentials-resolution');
+    assert.ok(missingCredentials);
+    assert.equal(missingCredentials.status, 'failed');
+    assert.equal(missingCredentials.details?.credentialConfigured, false);
+    const missingCredentialRound = missingCredentialEvents.find((event) => event.trace?.stageId === 'provider-round-1');
+    assert.ok(missingCredentialRound);
+    assert.match(missingCredentialRound.trace?.inputSummary ?? '', /Authorization: omitted/);
+    assert.equal(missingCredentialRound.trace?.statusCode, 401);
+  } finally {
+    await new Promise<void>((resolve, reject) =>
+      providerServer.close((error) => (error ? reject(error) : resolve())),
+    );
+  }
+});
+
 test('general agent executes real read-only project tools and returns their results to the model', async () => {
   const projectDir = fs.mkdtempSync(path.join(os.tmpdir(), 'onecore-agent-tools-'));
   fs.writeFileSync(path.join(projectDir, 'README.md'), '# Real project content\nThis file was read by the tool runtime.\n', 'utf-8');
@@ -3142,6 +3209,16 @@ test('general agent executes real read-only project tools and returns their resu
     assert.ok(providerRequests[2].messages.some((message) =>
       message.role === 'user' && message.content?.includes('неподтверждённые заявления'),
     ));
+    const providerResolutionEvents = readAgentJournal(5000).filter(
+      (event) => event.correlationId === 'general-agent-tools-test' && event.source === 'provider-settings',
+    );
+    assert.ok(providerResolutionEvents.some((event) => event.trace?.stageId === 'provider-profile-resolution' && event.status === 'completed'));
+    assert.ok(providerResolutionEvents.some((event) => event.trace?.stageId === 'provider-credentials-resolution' && event.details?.credentialConfigured === false));
+    const agentResultEvent = readAgentJournal(5000).find(
+      (event) => event.operationId === 'general-agent-tools-test' && event.trace?.stageId === 'agent-result',
+    );
+    assert.ok(agentResultEvent);
+    assert.equal(agentResultEvent.details?.deliveryMode, 'json');
     const toolEvents = readAgentJournal(5000).filter(
       (event) => event.category === 'tool' && event.operationId === 'general-agent-tools-test',
     );
