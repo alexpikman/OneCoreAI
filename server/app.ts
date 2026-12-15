@@ -6246,6 +6246,7 @@ export function createApiApp(
 
     try {
       if (effectiveAgentOpId) {
+        await hubRuntime.recoverExpiredLeases();
         const existingHubTask = await hubRuntime.get(effectiveAgentOpId);
         if (!existingHubTask) {
           await hubRuntime.submit({
