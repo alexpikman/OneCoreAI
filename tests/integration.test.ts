@@ -1494,7 +1494,14 @@ test('operation registry recovers interrupted operations without replaying them'
           subagentsPool: [],
           seenReadCalls: [],
         },
-        toolJournal: [{ toolCallId: 'tool-1', toolName: 'read_project_file', status: 'completed', result: '{"ok":true}' }],
+        toolJournal: [{
+          toolCallId: 'tool-1',
+          toolName: 'read_project_file',
+          status: 'completed',
+          startedAt: '2026-12-15T00:00:00.000Z',
+          completedAt: '2026-12-15T00:00:01.000Z',
+          result: '{"ok":true}',
+        }],
       });
 
       const safeRecoveredRuntime = createHubRuntime({ directory: hubRoot, leaseDurationMs: 5_000 });
