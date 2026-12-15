@@ -4679,6 +4679,16 @@ export async function executeGeneralAgentTask(input: {
       'X-Title': 'ONE CORE AI',
     };
     if (activeApiKey.trim()) headers.Authorization = `Bearer ${activeApiKey.trim()}`;
+    const requestBody = JSON.stringify({
+      model,
+      temperature: input.provider.temperature ?? 0.2,
+      max_tokens: roundMaxTokens,
+      messages,
+      ...(allowToolsThisRound ? { tools, tool_choice: 'auto' } : {}),
+      stream: Boolean(input.onContentDelta),
+    });
+    const requestBodyBytes = Buffer.byteLength(requestBody, 'utf8');
+    const authorizationHeaderAttached = Boolean(headers.Authorization);
 
     const requestOrdinal = [
       'Первый', 'Второй', 'Третий', 'Четвёртый', 'Пятый',
@@ -4706,7 +4716,9 @@ export async function executeGeneralAgentTask(input: {
         fallbackEnabled: providerFallbacks.length > 0,
         fallbackAttempts: providerFallbacks.length,
       },
-      inputSummary: `Сообщений: ${messages.length}; оценка prompt: ~${preflightPromptTokens} токенов; окно: ${configuredContextSize}; резерв ответа: ${responseReserve}; max_tokens: ${roundMaxTokens}; бюджет prompt: ${promptBudgetTokens}; схемы инструментов: ${activeToolTokens}; доступно инструментов: ${allowToolsThisRound ? tools.length : 0}`,
+      httpMethod: 'POST',
+      httpPath: '/chat/completions',
+      inputSummary: `Сообщений: ${messages.length}; оценка prompt: ~${preflightPromptTokens} токенов; окно: ${configuredContextSize}; резерв ответа: ${responseReserve}; max_tokens: ${roundMaxTokens}; бюджет prompt: ${promptBudgetTokens}; схемы инструментов: ${activeToolTokens}; доступно инструментов: ${allowToolsThisRound ? tools.length : 0}; HTTP POST /chat/completions; Authorization: ${authorizationHeaderAttached ? 'attached' : 'omitted'}; credentialConfigured: ${authorizationHeaderAttached}; requestBodyBytes: ${requestBodyBytes}; stream: ${Boolean(input.onContentDelta)}`,
     };
     await persistResumeCheckpoint(round, true);
     emitTrace(providerTrace, 'running', 'Запрос отправлен провайдеру');
@@ -4738,22 +4750,26 @@ export async function executeGeneralAgentTask(input: {
     };
     let response: Response;
     let responseErrorText = '';
+    let responseMetadataSummary = 'HTTP response not received';
+    let responseStatusCode: number | undefined;
     let streamErrorStatus: number | null = null;
     let parsedPayload: AgentCompletionPayload | null = null;
     try {
       response = await fetch(`${baseUrl}/chat/completions`, {
         method: 'POST',
         headers,
-        body: JSON.stringify({
-          model,
-          temperature: input.provider.temperature ?? 0.2,
-          max_tokens: roundMaxTokens,
-          messages,
-          ...(allowToolsThisRound ? { tools, tool_choice: 'auto' } : {}),
-          stream: Boolean(input.onContentDelta),
-        }),
+        body: requestBody,
         signal: providerSignal,
       });
+      responseStatusCode = response.status;
+      const responseContentType = response.headers.get('content-type')?.slice(0, 120) ?? 'unknown';
+      const rawProviderRequestId = response.headers.get('x-request-id')
+        ?? response.headers.get('request-id')
+        ?? response.headers.get('openrouter-request-id');
+      const providerRequestId = rawProviderRequestId && /^[a-zA-Z0-9._:-]{1,160}$/.test(rawProviderRequestId)
+        ? rawProviderRequestId
+        : null;
+      responseMetadataSummary = `HTTP ${response.status}; content-type=${responseContentType}${providerRequestId ? `; request-id=${providerRequestId}` : ''}`;
       if (!response.ok) {
         responseErrorText = (await response.text()).slice(0, 800);
       }
@@ -4977,7 +4993,7 @@ export async function executeGeneralAgentTask(input: {
         },
       });
       emitTrace(
-        { ...providerTrace, ttftMs: roundTtftMs, outputSummary: diagnostic.technicalMessage.slice(0, 200) },
+        { ...providerTrace, ttftMs: roundTtftMs, ...(responseStatusCode !== undefined ? { statusCode: responseStatusCode } : {}), outputSummary: `${responseMetadataSummary}; ${diagnostic.technicalMessage.slice(0, 200)}` },
         input.signal?.aborted ? 'cancelled' : 'failed',
         input.signal?.aborted ? 'Запрос к модели отменён' : diagnostic.userMessage,
         roundDurationMs,
@@ -5004,7 +5020,7 @@ export async function executeGeneralAgentTask(input: {
       const effectiveStatus = !response.ok ? response.status : (streamErrorStatus ?? 500);
       failedStage = providerTrace.stageId;
       emitTrace(
-        { ...providerTrace, outputSummary: `HTTP ${effectiveStatus} · ${errorText.slice(0, 180)}` },
+        { ...providerTrace, statusCode: effectiveStatus, outputSummary: `${responseMetadataSummary}; ${errorText.slice(0, 180)}` },
         'failed',
         'Провайдер вернул ошибку',
         roundDurationMs,
@@ -5220,7 +5236,8 @@ export async function executeGeneralAgentTask(input: {
         completionTokens: roundCompletionTokens,
         totalTokens: roundTotalTokens,
         tokensPerSecond: roundSpeed,
-        outputSummary: `HTTP ${response.status}; вызовов инструментов: ${toolCalls.length}; символов ответа: ${roundContentChars}`,
+        statusCode: response.status,
+        outputSummary: `${responseMetadataSummary}; finish_reason=${roundFinishReason ?? 'unknown'}; prompt_tokens=${roundPromptTokens ?? 'unknown'}; completion_tokens=${roundCompletionTokens ?? 'unknown'}; total_tokens=${roundTotalTokens ?? 'unknown'}; toolCalls=${toolCalls.length}; contentChars=${roundContentChars}`,
       },
       'completed',
       `Модель вернула ответ (инструментов: ${toolCalls.length})`,
