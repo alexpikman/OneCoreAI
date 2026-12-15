@@ -76,6 +76,8 @@ async function dispatch(action: string, args: Record<string, unknown>): Promise<
       return runtime.appendEvent(requiredString(args, 'operationId'), requiredString(args, 'type'), args.payload);
     case 'heartbeat':
       return runtime.heartbeat(requiredString(args, 'operationId'), requiredString(args, 'workerId'));
+    case 'recoverExpiredLeases':
+      return runtime.recoverExpiredLeases();
     case 'checkpoint':
       return runtime.checkpoint(requiredString(args, 'operationId'), requiredString(args, 'workerId'), args.value);
     case 'complete':
