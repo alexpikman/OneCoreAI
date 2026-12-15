@@ -28,6 +28,7 @@ export interface OperationLatencySummary {
 
 export interface OperationTreeNode {
   operationId: string;
+  projectId?: string;
   parentOperationId?: string;
   correlationId?: string;
   sessionId?: string;
@@ -43,6 +44,45 @@ export interface OperationTreeNode {
   events: AgentJournalEvent[];
 }
 
+export interface TraceStepDescriptor {
+  initiator: string;
+  requestName: string;
+  expectedOrRequested: string | null;
+  resultSummary: string | null;
+}
+
+export interface TraceTimelineEntry {
+  key: string;
+  operationId: string;
+  depth: number;
+  stage: ConsolidatedTraceStage;
+  descriptor: TraceStepDescriptor;
+}
+
+export interface ProjectTraceTaskGroup {
+  taskId: string;
+  projectId: string | null;
+  rootNode: OperationTreeNode;
+  title: string;
+  initiator: string;
+  requestedSummary: string | null;
+  status: AgentJournalStatus;
+  startedAt: string;
+  finishedAt: string | null;
+  durationMs: number | null;
+  isRunning: boolean;
+  steps: TraceTimelineEntry[];
+}
+
+export interface ProjectTraceBucket {
+  projectKey: string;
+  projectId: string | null;
+  tasks: ProjectTraceTaskGroup[];
+  runningCount: number;
+  failedCount: number;
+  latestTimestamp: string;
+}
+
 export function isTerminalJournalStatus(status: AgentJournalStatus): boolean {
   return status === 'completed' || status === 'failed' || status === 'cancelled' || status === 'interrupted';
 }
@@ -50,6 +90,42 @@ export function isTerminalJournalStatus(status: AgentJournalStatus): boolean {
 export function formatTraceDuration(ms: number | null | undefined): string {
   if (typeof ms !== 'number' || !Number.isFinite(ms) || ms < 0) return 'неизвестно';
   return ms < 1000 ? `${Math.round(ms)} мс` : `${(ms / 1000).toFixed(2)} с`;
+}
+
+export function computeElapsedDurationMs(
+  startedAt: string,
+  finishedAt?: string | null,
+  explicitDurationMs?: number | null,
+  nowMs?: number,
+): number | null {
+  if (typeof explicitDurationMs === 'number' && Number.isFinite(explicitDurationMs) && explicitDurationMs >= 0) {
+    return explicitDurationMs;
+  }
+  const startMs = parseMs(startedAt);
+  if (startMs === null) return null;
+  if (finishedAt) {
+    const endMs = parseMs(finishedAt);
+    if (endMs !== null && endMs >= startMs) return endMs - startMs;
+  }
+  if (typeof nowMs === 'number' && Number.isFinite(nowMs)) {
+    return Math.max(0, nowMs - startMs);
+  }
+  return null;
+}
+
+export function formatElapsedDuration(ms: number | null | undefined): string | null {
+  if (typeof ms !== 'number' || !Number.isFinite(ms) || ms < 0) return null;
+  if (ms < 1000) return `${Math.round(ms)} мс`;
+  const totalSeconds = ms / 1000;
+  if (totalSeconds < 60) return `${totalSeconds.toFixed(1)} с`;
+  const totalMinutes = Math.floor(totalSeconds / 60);
+  const remSeconds = Math.floor(totalSeconds % 60);
+  if (totalMinutes < 60) {
+    return `${totalMinutes}м ${String(remSeconds).padStart(2, '0')}с`;
+  }
+  const hours = Math.floor(totalMinutes / 60);
+  const remMinutes = totalMinutes % 60;
+  return `${hours}ч ${String(remMinutes).padStart(2, '0')}м ${String(remSeconds).padStart(2, '0')}с`;
 }
 
 export function getTrulyRunningEvents(events: AgentJournalEvent[]): AgentJournalEvent[] {
@@ -277,6 +353,7 @@ export function buildCorrelatedOperationTrees(events: AgentJournalEvent[]): Oper
       stages.find((s) => s.stageId === 'subagent-execution') ??
       stages.find((s) => s.stageId === 'http-request');
 
+    const projectId = sorted.find((e) => typeof e.projectId === 'string' && e.projectId.trim().length > 0)?.projectId;
     const parentOperationId = sorted.find(
       (e) => e.parentOperationId && e.parentOperationId !== operationId,
     )?.parentOperationId;
@@ -312,6 +389,7 @@ export function buildCorrelatedOperationTrees(events: AgentJournalEvent[]): Oper
 
     rawNodes.set(operationId, {
       operationId,
+      ...(projectId ? { projectId } : {}),
       parentOperationId,
       correlationId,
       sessionId,
@@ -392,3 +470,323 @@ export function findOperationTreeForEvent(
 
   return trees.find(matchesNode) ?? null;
 }
+
+function resolveTraceInitiator(
+  event: AgentJournalEvent,
+  startEvent: AgentJournalEvent | null,
+  parentNode?: OperationTreeNode,
+): string {
+  const trace = event.trace ?? startEvent?.trace;
+  if (!trace) {
+    return event.source || 'Система';
+  }
+  const actorId = trace.actorId || startEvent?.trace?.actorId;
+  const subagentId =
+    typeof event.details?.subagentId === 'string' && event.details.subagentId.trim()
+      ? event.details.subagentId.trim()
+      : undefined;
+  const parentIsSubagent =
+    trace.operationKind === 'subagent' ||
+    Boolean(subagentId) ||
+    Boolean(parentNode?.stages.some((s) => s.event.trace?.operationKind === 'subagent' || s.stageId === 'subagent-execution'));
+
+  if (trace.stepKind === 'request-received' || event.source === 'user' || actorId === 'user') {
+    return 'Пользователь';
+  }
+  if (trace.actorType === 'agent') {
+    if (trace.stageId === 'agent-execution' || actorId === 'general-agent') {
+      return 'Основной агент (General Agent)';
+    }
+    if (actorId === 'role.dispatcher') {
+      return 'Диспетчер команды';
+    }
+    if (actorId?.startsWith('role.')) {
+      return `Роль команды (${actorId.replace(/^role\./, '')})`;
+    }
+    if (parentIsSubagent || event.category === 'subagent') {
+      return `Субагент${actorId ? ` (${actorId})` : subagentId ? ` (${subagentId})` : ''}`;
+    }
+    return actorId ? `Агент (${actorId})` : 'Агент';
+  }
+  if (trace.actorType === 'model') {
+    const modelSuffix = trace.modelId ? ` (${trace.modelId})` : '';
+    if (parentIsSubagent) return `Субагент → Модель${modelSuffix}`;
+    if (event.source === 'provider-chat') return `Чат → Модель${modelSuffix}`;
+    return `Основной агент → Модель${modelSuffix}`;
+  }
+  if (trace.actorType === 'tool') {
+    const toolTarget = trace.toolName ? ` (${trace.toolName})` : '';
+    if (parentIsSubagent) return `Субагент → Инструмент${toolTarget}`;
+    return `Основной агент → Инструмент${toolTarget}`;
+  }
+  if (trace.actorType === 'verification') {
+    return `Верификатор${actorId ? ` (${actorId})` : ''}`;
+  }
+  if (trace.actorType === 'runtime') {
+    return actorId && actorId !== 'agent-orchestrator' ? `Ядро (${actorId})` : 'Ядро системы';
+  }
+  return event.source || 'Система';
+}
+
+function collectDetailRequestHints(event: AgentJournalEvent, existingText: string): string[] {
+  const details = event.details;
+  if (!details) return [];
+  const lowerExisting = existingText.toLowerCase();
+  const fieldLabels: Array<[string, string]> = [
+    ['objective', 'цель'],
+    ['command', 'команда'],
+    ['path', 'файл'],
+    ['query', 'поиск'],
+    ['url', 'URL'],
+    ['scriptId', 'скрипт'],
+  ];
+  const hints: string[] = [];
+  for (const [key, label] of fieldLabels) {
+    const rawVal = details[key];
+    if (rawVal === null || rawVal === undefined) continue;
+    const strVal = String(rawVal).trim();
+    if (!strVal) continue;
+    if (lowerExisting.includes(strVal.toLowerCase())) continue;
+    hints.push(`${label}: ${strVal}`);
+  }
+  return hints;
+}
+
+export function extractTraceStepDescriptor(
+  stageOrEvent: ConsolidatedTraceStage | AgentJournalEvent,
+  parentNode?: OperationTreeNode,
+): TraceStepDescriptor {
+  const isStage = 'startEvent' in stageOrEvent;
+  const stage = isStage ? stageOrEvent : null;
+  const event = isStage ? stageOrEvent.event : stageOrEvent;
+  const startEvent = stage?.startEvent ?? null;
+  const startTrace = startEvent?.trace;
+  const trace = event.trace ?? startTrace;
+
+  const initiator = resolveTraceInitiator(event, startEvent, parentNode);
+  const baseName = stage?.stageLabel ?? trace?.stageLabel ?? event.title;
+  let requestName = baseName;
+  if (trace?.toolName && !baseName.toLowerCase().includes(trace.toolName.toLowerCase())) {
+    requestName = `${baseName} · ${trace.toolName}`;
+  } else if (trace?.actorType === 'model' && trace.modelId && !baseName.includes(trace.modelId)) {
+    requestName = `${baseName} · ${trace.providerId ? `${trace.providerId} / ` : ''}${trace.modelId}`;
+  }
+
+  const requestParts: string[] = [];
+  const handoffTarget = trace?.handoffTarget ?? startTrace?.handoffTarget;
+  const handoffReason = trace?.handoffReason ?? startTrace?.handoffReason;
+  if (handoffTarget || handoffReason) {
+    const targetText = handoffTarget ? `Передача ${handoffTarget}` : 'Передача задачи';
+    requestParts.push(handoffReason ? `${targetText}: ${handoffReason}` : targetText);
+  }
+
+  const inputSummary = (startTrace?.inputSummary || trace?.inputSummary || '').trim();
+  if (inputSummary) {
+    requestParts.push(inputSummary);
+  }
+
+  const combinedSoFar = requestParts.join('; ');
+  const detailHints = collectDetailRequestHints(event, combinedSoFar);
+  if (detailHints.length > 0) {
+    requestParts.push(detailHints.join('; '));
+  }
+
+  if (requestParts.length === 0) {
+    const startSummary = (startEvent?.summary || '').trim();
+    const eventSummary = (event.summary || '').trim();
+    if (startSummary && startSummary !== baseName) {
+      requestParts.push(startSummary);
+    } else if (trace?.stepKind === 'model-round') {
+      const cfg = trace.effectiveConfig;
+      const cfgParts: string[] = [];
+      if (trace.round) cfgParts.push(`раунд ${trace.round}`);
+      if (cfg?.contextLimit) cfgParts.push(`окно ${cfg.contextLimit} ток.`);
+      if (typeof cfg?.stream === 'boolean') cfgParts.push(cfg.stream ? 'поток SSE' : 'единый ответ');
+      if (cfgParts.length > 0) {
+        requestParts.push(`Запрос генерации / tool_calls (${cfgParts.join(', ')})`);
+      } else if (eventSummary) {
+        requestParts.push(eventSummary);
+      }
+    } else if (eventSummary && eventSummary !== baseName) {
+      requestParts.push(eventSummary);
+    }
+  }
+
+  const expectedOrRequested = requestParts.length > 0 ? requestParts.join(' · ') : null;
+
+  const rawOutput = (trace?.outputSummary || '').trim();
+  const rawSummary = (event.summary || '').trim();
+  let resultSummary: string | null = null;
+  if (rawOutput && rawOutput !== expectedOrRequested) {
+    resultSummary = rawOutput;
+  } else if (
+    isTerminalJournalStatus(event.status) &&
+    rawSummary &&
+    rawSummary !== expectedOrRequested &&
+    rawSummary !== requestName
+  ) {
+    resultSummary = rawSummary;
+  }
+
+  return {
+    initiator,
+    requestName,
+    expectedOrRequested,
+    resultSummary,
+  };
+}
+
+function collectNodeEventsRecursive(node: OperationTreeNode): AgentJournalEvent[] {
+  const result = [...node.events];
+  for (const child of node.children) {
+    result.push(...collectNodeEventsRecursive(child));
+  }
+  return result;
+}
+
+function resolveEffectiveProjectId(node: OperationTreeNode): string | null {
+  if (node.projectId && node.projectId.trim()) return node.projectId.trim();
+  for (const event of node.events) {
+    if (event.projectId && event.projectId.trim()) return event.projectId.trim();
+  }
+  for (const child of node.children) {
+    const nested = resolveEffectiveProjectId(child);
+    if (nested) return nested;
+  }
+  return null;
+}
+
+function flattenTreeStepsChronologically(node: OperationTreeNode, depth = 0): TraceTimelineEntry[] {
+  type TimelineItem =
+    | { kind: 'stage'; sortKey: string; stage: ConsolidatedTraceStage }
+    | { kind: 'child'; sortKey: string; child: OperationTreeNode };
+
+  const items: TimelineItem[] = [
+    ...node.stages.map((stage) => ({
+      kind: 'stage' as const,
+      sortKey: stage.startedAt,
+      stage,
+    })),
+    ...node.children.map((child) => ({
+      kind: 'child' as const,
+      sortKey: child.startedAt,
+      child,
+    })),
+  ];
+
+  items.sort((a, b) => a.sortKey.localeCompare(b.sortKey));
+
+  const out: TraceTimelineEntry[] = [];
+  for (const item of items) {
+    if (item.kind === 'stage') {
+      out.push({
+        key: item.stage.key,
+        operationId: node.operationId,
+        depth,
+        stage: item.stage,
+        descriptor: extractTraceStepDescriptor(item.stage, node),
+      });
+    } else {
+      out.push(...flattenTreeStepsChronologically(item.child, depth + 1));
+    }
+  }
+  return out;
+}
+
+function resolveTaskSummaryDescriptor(rootNode: OperationTreeNode, steps: TraceTimelineEntry[]): {
+  initiator: string;
+  requestedSummary: string | null;
+} {
+  const requestStage =
+    steps.find((step) => step.stage.event.trace?.stepKind === 'request-received') ??
+    steps[0];
+  const execStage =
+    steps.find(
+      (step) =>
+        step.stage.stageId === 'agent-execution' ||
+        step.stage.stageId === 'subagent-execution' ||
+        step.stage.stageId === 'http-request',
+    ) ?? steps[0];
+
+  const initiator = requestStage?.descriptor.initiator ?? (rootNode.events[0]?.source || 'Система');
+
+  const candidateRequested =
+    requestStage?.descriptor.expectedOrRequested ||
+    execStage?.descriptor.expectedOrRequested ||
+    rootNode.events[0]?.summary ||
+    null;
+
+  return {
+    initiator,
+    requestedSummary: candidateRequested,
+  };
+}
+
+export function buildProjectTraceBuckets(
+  trees: OperationTreeNode[],
+  options?: {
+    matchingEventIds?: Set<string>;
+    requireTraceMetadata?: boolean;
+  },
+): ProjectTraceBucket[] {
+  const bucketMap = new Map<string, ProjectTraceBucket>();
+
+  for (const rootNode of trees) {
+    const allEvents = collectNodeEventsRecursive(rootNode);
+    if (options?.requireTraceMetadata && !allEvents.some((event) => Boolean(event.trace))) {
+      continue;
+    }
+    if (options?.matchingEventIds) {
+      const hasMatch = allEvents.some((event) => options.matchingEventIds!.has(event.id));
+      if (!hasMatch) continue;
+    }
+
+    const projectId = resolveEffectiveProjectId(rootNode);
+    const projectKey = projectId || '__no_project__';
+    const steps = flattenTreeStepsChronologically(rootNode, 0);
+    const { initiator, requestedSummary } = resolveTaskSummaryDescriptor(rootNode, steps);
+
+    const taskGroup: ProjectTraceTaskGroup = {
+      taskId: rootNode.operationId,
+      projectId,
+      rootNode,
+      title: rootNode.title,
+      initiator,
+      requestedSummary,
+      status: rootNode.status,
+      startedAt: rootNode.startedAt,
+      finishedAt: rootNode.finishedAt,
+      durationMs: rootNode.durationMs,
+      isRunning: rootNode.status === 'running',
+      steps,
+    };
+
+    const existingBucket = bucketMap.get(projectKey);
+    const taskTimestamp = taskGroup.finishedAt ?? taskGroup.startedAt;
+    if (!existingBucket) {
+      bucketMap.set(projectKey, {
+        projectKey,
+        projectId,
+        tasks: [taskGroup],
+        runningCount: taskGroup.isRunning ? 1 : 0,
+        failedCount: taskGroup.status === 'failed' ? 1 : 0,
+        latestTimestamp: taskTimestamp,
+      });
+    } else {
+      existingBucket.tasks.push(taskGroup);
+      if (taskGroup.isRunning) existingBucket.runningCount += 1;
+      if (taskGroup.status === 'failed') existingBucket.failedCount += 1;
+      if (taskTimestamp.localeCompare(existingBucket.latestTimestamp) > 0) {
+        existingBucket.latestTimestamp = taskTimestamp;
+      }
+    }
+  }
+
+  const buckets = [...bucketMap.values()];
+  for (const bucket of buckets) {
+    bucket.tasks.sort((a, b) => (b.finishedAt ?? b.startedAt).localeCompare(a.finishedAt ?? a.startedAt));
+  }
+  buckets.sort((a, b) => b.latestTimestamp.localeCompare(a.latestTimestamp));
+  return buckets;
+}
+

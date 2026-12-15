@@ -9,6 +9,7 @@ import {
   ChevronDown,
   ChevronRight,
   CircleDot,
+  Clock,
   Copy,
   FolderCog,
   Pause,
@@ -36,10 +37,14 @@ import { apiFetch } from '../../utils/apiFetch';
 import { connectAgentJournalStream } from '../../utils/agentJournalStream';
 import {
   buildCorrelatedOperationTrees,
+  buildProjectTraceBuckets,
+  computeElapsedDurationMs,
   findOperationTreeForEvent,
+  formatElapsedDuration,
   formatTraceDuration,
   getTrulyRunningEvents,
   type OperationTreeNode,
+  type ProjectTraceBucket,
 } from '../../utils/journalTraceTree';
 import { cn } from '../../utils/cn';
 import { getPageUiTokens } from '../../utils/uiStyle';
@@ -293,6 +298,10 @@ export const OperationsLogPage: FC<{ initialView?: OperationsLogViewId }> = ({ i
   const [status, setStatus] = useState<AgentJournalStatus | 'all'>('all');
   const [query, setQuery] = useState('');
   const [expandedIds, setExpandedIds] = useState<string[]>([]);
+  const [collapsedProjectKeys, setCollapsedProjectKeys] = useState<string[]>([]);
+  const [traceTaskExpandOverrides, setTraceTaskExpandOverrides] = useState<Record<string, boolean>>({});
+  const [expandedTraceStepKeys, setExpandedTraceStepKeys] = useState<string[]>([]);
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [copyErrorId, setCopyErrorId] = useState<string | null>(null);
   const [paused, setPaused] = useState(false);
@@ -566,29 +575,81 @@ export const OperationsLogPage: FC<{ initialView?: OperationsLogViewId }> = ({ i
   const denyCount = permissions.filter((rule) => rule.policy === 'deny').length;
 
   const operationTrees = useMemo(() => buildCorrelatedOperationTrees(events), [events]);
-  const runningCount = useMemo(() => getTrulyRunningEvents(events).length, [events]);
+  const trulyRunningEventIds = useMemo(
+    () => new Set(getTrulyRunningEvents(events).map((event) => event.id)),
+    [events],
+  );
+  const runningCount = trulyRunningEventIds.size;
   const failedCount = events.filter((event) => event.status === 'failed').length;
+  const hasRunningOperations =
+    runningCount > 0 || operationTrees.some((tree) => tree.status === 'running');
+
+  useEffect(() => {
+    if (!hasRunningOperations) return;
+    setNowMs(Date.now());
+    const timer = setInterval(() => {
+      setNowMs(Date.now());
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [hasRunningOperations]);
+
+  const projectNameById = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const project of projects) {
+      map.set(project.id, project.name);
+    }
+    return map;
+  }, [projects]);
+
+  const projectTraceBuckets = useMemo<ProjectTraceBucket[]>(() => {
+    if (view !== 'trace') return [];
+    const matchingIds = new Set(visibleEvents.map((event) => event.id));
+    return buildProjectTraceBuckets(operationTrees, {
+      matchingEventIds: matchingIds,
+      requireTraceMetadata: true,
+    });
+  }, [view, operationTrees, visibleEvents]);
+
+  const formatNodeDurationLabel = (node: OperationTreeNode): string => {
+    if (node.status === 'running') {
+      const elapsed = formatElapsedDuration(
+        computeElapsedDurationMs(node.startedAt, null, node.durationMs, nowMs),
+      );
+      return elapsed ? `прошло ${elapsed}` : 'выполняется';
+    }
+    return formatTraceDuration(node.durationMs);
+  };
 
   const renderCorrelatedTree = (node: OperationTreeNode, depth = 0): React.ReactNode => (
     <div key={node.operationId} className={depth > 0 ? 'mt-2 ml-4 border-l border-zinc-200 pl-3 dark:border-zinc-700' : 'mt-2'}>
       <div className="text-[11px] font-medium text-zinc-700 dark:text-zinc-300">
         {node.title} · <span className="font-mono text-[10px] text-zinc-500">{node.operationId}</span> ·{' '}
-        <span className="text-[10px] text-zinc-500">{formatTraceDuration(node.durationMs)}</span>
+        <span className={cn('text-[10px] tabular-nums', node.status === 'running' ? 'text-blue-600 dark:text-blue-400 font-medium' : 'text-zinc-500')}>
+          {formatNodeDurationLabel(node)}
+        </span>
       </div>
       <div className="mt-1 space-y-1">
-        {node.stages.map((stage) => (
-          <div
-            key={stage.key}
-            className="flex flex-wrap items-center justify-between gap-2 rounded bg-zinc-50 px-2 py-1 text-[10px] dark:bg-zinc-900/60"
-          >
-            <span className="text-zinc-700 dark:text-zinc-300">
-              {stage.stageLabel} ({STATUS_LABELS[stage.status]})
-              {stage.event.trace?.toolName ? ` · ${stage.event.trace.toolName}` : ''}
-              {stage.event.trace?.modelId ? ` · ${stage.event.trace.modelId}` : ''}
-            </span>
-            <span className="font-mono text-zinc-500">{formatTraceDuration(stage.durationMs)}</span>
-          </div>
-        ))}
+        {node.stages.map((stage) => {
+          const stageRunning = stage.status === 'running' && trulyRunningEventIds.has(stage.event.id);
+          const stageDurationText = stageRunning
+            ? `прошло ${formatElapsedDuration(computeElapsedDurationMs(stage.startedAt, null, stage.durationMs, nowMs)) ?? '0.0 с'}`
+            : formatTraceDuration(stage.durationMs);
+          return (
+            <div
+              key={stage.key}
+              className="flex flex-wrap items-center justify-between gap-2 rounded bg-zinc-50 px-2 py-1 text-[10px] dark:bg-zinc-900/60"
+            >
+              <span className="text-zinc-700 dark:text-zinc-300">
+                {stage.stageLabel} ({STATUS_LABELS[stage.status]})
+                {stage.event.trace?.toolName ? ` · ${stage.event.trace.toolName}` : ''}
+                {stage.event.trace?.modelId ? ` · ${stage.event.trace.modelId}` : ''}
+              </span>
+              <span className={cn('font-mono tabular-nums', stageRunning ? 'text-blue-600 dark:text-blue-400 font-medium' : 'text-zinc-500')}>
+                {stageDurationText}
+              </span>
+            </div>
+          );
+        })}
       </div>
       {node.children.map((child) => renderCorrelatedTree(child, depth + 1))}
     </div>
@@ -597,6 +658,25 @@ export const OperationsLogPage: FC<{ initialView?: OperationsLogViewId }> = ({ i
   const toggleExpanded = (id: string) => {
     setExpandedIds((current) =>
       current.includes(id) ? current.filter((item) => item !== id) : [...current, id],
+    );
+  };
+
+  const toggleProjectCollapsed = (projectKey: string) => {
+    setCollapsedProjectKeys((current) =>
+      current.includes(projectKey) ? current.filter((item) => item !== projectKey) : [...current, projectKey],
+    );
+  };
+
+  const toggleTraceTaskExpanded = (taskId: string, currentlyExpanded: boolean) => {
+    setTraceTaskExpandOverrides((current) => ({
+      ...current,
+      [taskId]: !currentlyExpanded,
+    }));
+  };
+
+  const toggleTraceStepExpanded = (stepKey: string) => {
+    setExpandedTraceStepKeys((current) =>
+      current.includes(stepKey) ? current.filter((item) => item !== stepKey) : [...current, stepKey],
     );
   };
 
@@ -985,7 +1065,7 @@ export const OperationsLogPage: FC<{ initialView?: OperationsLogViewId }> = ({ i
             )}
 
             {view === 'analytics' && (
-              <section className={cn('p-5 border space-y-4', tokens.cardRadius, tokens.cardBg, tokens.cardBorder)}>
+              <section className={cn('min-w-0 p-5 border space-y-4', tokens.cardRadius, tokens.cardBg, tokens.cardBorder)}>
                 <div className="flex flex-wrap items-start justify-between gap-3">
                   <div>
                     <h2 className="text-base font-semibold text-zinc-900 dark:text-zinc-100">Сравнительная аналитика</h2>
@@ -1012,7 +1092,7 @@ export const OperationsLogPage: FC<{ initialView?: OperationsLogViewId }> = ({ i
                 )}
                 {analytics && (
                   <>
-                    <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+                    <div className="flex flex-nowrap gap-3 overflow-x-auto pb-1">
                       {[
                         ['Запросы моделей', analytics.coverage.modelRequests],
                         ['Задачи агентов', analytics.coverage.agentTasks],
@@ -1020,141 +1100,19 @@ export const OperationsLogPage: FC<{ initialView?: OperationsLogViewId }> = ({ i
                         ['Объективные проверки', analytics.coverage.objectiveVerifications],
                         ['Gateway audit · последние 500', analytics.gateway.requests],
                       ].map(([label, value]) => (
-                        <div key={String(label)} className={cn('border p-3', tokens.cardRadius, tokens.cardBorder)}>
-                          <div className="text-[11px] text-zinc-500 dark:text-zinc-400">{label}</div>
+                        <div
+                          key={String(label)}
+                          className={cn('min-w-[165px] flex-1 shrink-0 border p-3', tokens.cardRadius, tokens.cardBorder)}
+                        >
+                          <div className="text-[11px] text-zinc-500 dark:text-zinc-400 whitespace-nowrap">{label}</div>
                           <div className="mt-1 text-xl font-semibold tabular-nums text-zinc-900 dark:text-zinc-100">{value}</div>
                         </div>
                       ))}
                     </div>
 
-                    <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
-                      <section className={cn('border p-3 space-y-2', tokens.cardRadius, tokens.cardBorder)}>
-                        <h3 className="text-xs font-semibold text-zinc-800 dark:text-zinc-200">Оборудование</h3>
-                        {analytics.hardware ? (
-                          <>
-                            <div className="text-xs text-zinc-700 dark:text-zinc-300">{analytics.hardware.cpu.model} · {analytics.hardware.cpu.cores} ядер</div>
-                            <div className="text-[11px] text-zinc-500 dark:text-zinc-400">RAM: {analytics.hardware.ram.totalGb} ГБ всего · {analytics.hardware.ram.freeGb} ГБ свободно</div>
-                            <div className="text-[11px] text-zinc-500 dark:text-zinc-400">VRAM: {analytics.hardware.totalVramGb} ГБ всего · {analytics.hardware.freeVramGb} ГБ свободно · backend: {analytics.hardware.recommendedBackend}</div>
-                            {analytics.hardware.gpus.map((gpu, index) => (
-                              <div key={`${gpu.name}:${index}`} className="text-[11px] text-zinc-600 dark:text-zinc-300">{gpu.name} · {gpu.vendor} · VRAM {gpu.vramTotalGb} ГБ</div>
-                            ))}
-                          </>
-                        ) : <div className="text-xs text-zinc-500">Данные оборудования недоступны.</div>}
-                      </section>
-                      <section className={cn('border p-3 space-y-2', tokens.cardRadius, tokens.cardBorder)}>
-                        <h3 className="text-xs font-semibold text-zinc-800 dark:text-zinc-200">Установленные локальные модели</h3>
-                        {analytics.localModels.length > 0 ? (
-                          <div className="overflow-x-auto">
-                            <table className="w-full text-left text-[11px]">
-                              <thead className="text-zinc-500"><tr><th className="pb-1 pr-2">Модель</th><th className="pb-1 pr-2">Квантование</th><th className="pb-1 pr-2">Размер</th><th className="pb-1">SHA-256</th></tr></thead>
-                              <tbody>
-                                {analytics.localModels.map((model) => (
-                                  <tr key={model.id} className="border-t border-zinc-100 dark:border-zinc-800">
-                                    <td className="py-1.5 pr-2"><div className="font-medium text-zinc-800 dark:text-zinc-200">{model.name}</div><div className="text-[10px] text-zinc-500">{model.status}</div></td>
-                                    <td className="py-1.5 pr-2">{model.quant || 'Нет данных'}</td>
-                                    <td className="py-1.5 pr-2 tabular-nums">{model.sizeGb} ГБ</td>
-                                    <td className="py-1.5">{model.sha256Verified ? 'Проверен' : 'Не подтверждён'}</td>
-                                  </tr>
-                                ))}
-                              </tbody>
-                            </table>
-                          </div>
-                        ) : <div className="text-xs text-zinc-500">Локальные модели не зарегистрированы.</div>}
-                        <div className="text-[10px] text-zinc-500">Размер берётся из файла. Квантование может определяться по имени модели и не считается подтверждённым GGUF metadata. Архитектура и число параметров не выводятся без проверенных метаданных.</div>
-                      </section>
-                    </div>
-
-                    <div className="grid grid-cols-1 gap-4 xl:grid-cols-3">
-                      <div className="min-w-0">
-                        <h3 className="mb-2 text-xs font-semibold text-zinc-800 dark:text-zinc-200">Производительность моделей</h3>
-                        <div className="overflow-x-auto border border-zinc-200 dark:border-zinc-800">
-                          <table className="w-full text-left text-[11px]">
-                            <thead className="bg-zinc-50 dark:bg-zinc-900/70 text-zinc-500">
-                              <tr><th className="p-2">Модель</th><th className="p-2">Запросы</th><th className="p-2">Среднее время</th><th className="p-2">TTFT</th><th className="p-2">Токенов/с</th><th className="p-2">Prompt tokens</th><th className="p-2">Completion tokens</th></tr>
-                            </thead>
-                            <tbody>
-                              {[...analytics.models].filter((item) => item.averageLatencyMs !== null).sort((a, b) => (a.averageLatencyMs ?? Infinity) - (b.averageLatencyMs ?? Infinity)).map((item) => (
-                                <tr key={`${item.providerId}:${item.modelId}`} className="border-t border-zinc-100 dark:border-zinc-800">
-                                  <td className="p-2"><div className="font-medium text-zinc-800 dark:text-zinc-200">{item.modelId}</div><div className="text-[10px] text-zinc-500">{item.providerId}</div></td>
-                                  <td className="p-2 tabular-nums">{item.requests}</td>
-                                  <td className="p-2 tabular-nums">{formatDuration(item.averageLatencyMs) ?? 'Нет данных'} <span className="text-[10px] text-zinc-500">({item.latencySamples})</span></td>
-                                  <td className="p-2 tabular-nums">{formatDuration(item.averageTtftMs) ?? 'Нет данных'} <span className="text-[10px] text-zinc-500">({item.ttftSamples})</span></td>
-                                  <td className="p-2 tabular-nums">{item.averageTokensPerSecond ?? 'Нет данных'} <span className="text-[10px] text-zinc-500">({item.throughputSamples})</span></td>
-                                  <td className="p-2 tabular-nums">{item.promptTokens ?? 'Нет данных'} <span className="text-[10px] text-zinc-500">({item.promptTokenSamples})</span></td>
-                                  <td className="p-2 tabular-nums">{item.completionTokens ?? 'Нет данных'} <span className="text-[10px] text-zinc-500">({item.completionTokenSamples})</span></td>
-                                </tr>
-                              ))}
-                            </tbody>
-                          </table>
-                          {analytics.models.every((item) => item.averageLatencyMs === null) && <div className="p-3 text-xs text-zinc-500">Нет измерений производительности.</div>}
-                        </div>
-                      </div>
-
-                      <div className="min-w-0">
-                        <h3 className="mb-2 text-xs font-semibold text-zinc-800 dark:text-zinc-200">Надёжность моделей</h3>
-                        <div className="overflow-x-auto border border-zinc-200 dark:border-zinc-800">
-                          <table className="w-full text-left text-[11px]">
-                            <thead className="bg-zinc-50 dark:bg-zinc-900/70 text-zinc-500">
-                              <tr><th className="p-2">Модель</th><th className="p-2">Успешно</th><th className="p-2">Ошибки</th><th className="p-2">Отмены</th><th className="p-2">Успех</th></tr>
-                            </thead>
-                            <tbody>
-                              {[...analytics.models].sort((a, b) => (b.successRate ?? -1) - (a.successRate ?? -1)).map((item) => (
-                                <tr key={`${item.providerId}:${item.modelId}`} className="border-t border-zinc-100 dark:border-zinc-800">
-                                  <td className="p-2"><div className="font-medium text-zinc-800 dark:text-zinc-200">{item.modelId}</div><div className="text-[10px] text-zinc-500">{item.providerId}</div></td>
-                                  <td className="p-2 tabular-nums">{item.completed}</td><td className="p-2 tabular-nums">{item.failed}</td><td className="p-2 tabular-nums">{item.cancelled}</td>
-                                  <td className="p-2 tabular-nums">{item.successRate === null ? 'Нет данных' : `${item.successRate}%`}</td>
-                                </tr>
-                              ))}
-                            </tbody>
-                          </table>
-                          {analytics.models.length === 0 && <div className="p-3 text-xs text-zinc-500">Нет измерений надёжности.</div>}
-                        </div>
-                      </div>
-
-                      <div className="min-w-0">
-                        <h3 className="mb-2 text-xs font-semibold text-zinc-800 dark:text-zinc-200">Качество по проверкам</h3>
-                        <div className="overflow-x-auto border border-zinc-200 dark:border-zinc-800">
-                          <table className="w-full text-left text-[11px]">
-                            <thead className="bg-zinc-50 dark:bg-zinc-900/70 text-zinc-500">
-                              <tr><th className="p-2">Модель</th><th className="p-2">Оценка</th><th className="p-2">Проверок</th></tr>
-                            </thead>
-                            <tbody>
-                              {[...analytics.models].sort((a, b) => (b.qualityScore ?? -1) - (a.qualityScore ?? -1)).map((item) => (
-                                <tr key={`${item.providerId}:${item.modelId}`} className="border-t border-zinc-100 dark:border-zinc-800">
-                                  <td className="p-2"><div className="font-medium text-zinc-800 dark:text-zinc-200">{item.modelId}</div><div className="text-[10px] text-zinc-500">{item.providerId}</div></td>
-                                  <td className="p-2 tabular-nums">{item.qualityScore === null ? 'Нет данных' : `${item.qualityScore}/100`}</td>
-                                  <td className="p-2 tabular-nums">{item.qualityChecks}</td>
-                                </tr>
-                              ))}
-                            </tbody>
-                          </table>
-                          <div className="p-2 text-[10px] text-zinc-500">Оценка рассчитывается только по записанным результатам объективной валидации. Если проверок нет, оценка не формируется.</div>
-                        </div>
-                      </div>
-                    </div>
-
-                    <div>
-                      <h3 className="mb-2 text-xs font-semibold text-zinc-800 dark:text-zinc-200">Производительность задач агентов</h3>
-                      <div className="overflow-x-auto border border-zinc-200 dark:border-zinc-800">
-                        <table className="w-full text-left text-[11px]">
-                          <thead className="bg-zinc-50 dark:bg-zinc-900/70 text-zinc-500">
-                            <tr><th className="p-2">Агент / роль</th><th className="p-2">Задач</th><th className="p-2">Завершено</th><th className="p-2">Ошибки</th><th className="p-2">Успех</th><th className="p-2">Среднее время</th></tr>
-                          </thead>
-                          <tbody>
-                            {[...analytics.tasks].sort((a, b) => (a.averageDurationMs ?? Infinity) - (b.averageDurationMs ?? Infinity)).map((item) => (
-                              <tr key={item.agentId} className="border-t border-zinc-100 dark:border-zinc-800">
-                                <td className="p-2 font-medium text-zinc-800 dark:text-zinc-200">{item.agentId}</td><td className="p-2 tabular-nums">{item.tasks}</td><td className="p-2 tabular-nums">{item.completed}</td><td className="p-2 tabular-nums">{item.failed}</td><td className="p-2 tabular-nums">{item.successRate === null ? 'Нет данных' : `${item.successRate}%`}</td><td className="p-2 tabular-nums">{formatDuration(item.averageDurationMs) ?? 'Нет данных'} <span className="text-[10px] text-zinc-500">({item.durationSamples})</span></td>
-                              </tr>
-                            ))}
-                          </tbody>
-                        </table>
-                        {analytics.tasks.length === 0 && <div className="p-3 text-xs text-zinc-500">Нет завершённых задач агентов.</div>}
-                      </div>
-                    </div>
-
                     <div>
                       <h3 className="mb-2 text-xs font-semibold text-zinc-800 dark:text-zinc-200">Выполнение задач проектов</h3>
-                      <div className="grid grid-cols-2 gap-3 md:grid-cols-4 xl:grid-cols-7">
+                      <div className="flex flex-nowrap gap-3 overflow-x-auto pb-1">
                         {[
                           ['Попытки', analytics.projectTaskExecutions.attempts],
                           ['Завершено', analytics.projectTaskExecutions.completed],
@@ -1166,8 +1124,11 @@ export const OperationsLogPage: FC<{ initialView?: OperationsLogViewId }> = ({ i
                             : 'Нет данных'],
                           ['Среднее время', formatDuration(analytics.projectTaskExecutions.averageDurationMs) ?? 'Нет данных'],
                         ].map(([label, value]) => (
-                          <div key={String(label)} className={cn('border p-3', tokens.cardRadius, tokens.cardBorder)}>
-                            <div className="text-[11px] text-zinc-500 dark:text-zinc-400">{label}</div>
+                          <div
+                            key={String(label)}
+                            className={cn('min-w-[130px] flex-1 shrink-0 border p-3', tokens.cardRadius, tokens.cardBorder)}
+                          >
+                            <div className="text-[11px] text-zinc-500 dark:text-zinc-400 whitespace-nowrap">{label}</div>
                             <div className="mt-1 text-base font-semibold tabular-nums text-zinc-900 dark:text-zinc-100">{value}</div>
                           </div>
                         ))}
@@ -1177,41 +1138,167 @@ export const OperationsLogPage: FC<{ initialView?: OperationsLogViewId }> = ({ i
                       </div>
                     </div>
 
-                    <div>
-                      <h3 className="mb-2 text-xs font-semibold text-zinc-800 dark:text-zinc-200">OpenAI-compatible Gateway</h3>
-                      <div className="overflow-x-auto border border-zinc-200 dark:border-zinc-800">
-                        <table className="w-full text-left text-[11px]">
-                          <thead className="bg-zinc-50 dark:bg-zinc-900/70 text-zinc-500">
-                            <tr><th className="p-2">Провайдер / модель</th><th className="p-2">Запросы</th><th className="p-2">Среднее время</th><th className="p-2">Успех</th><th className="p-2">Prompt tokens</th><th className="p-2">Completion tokens</th></tr>
-                          </thead>
-                          <tbody>
-                            {[...analytics.gateway.models].sort((a, b) => (a.averageLatencyMs ?? Infinity) - (b.averageLatencyMs ?? Infinity)).map((item) => (
-                              <tr key={`${item.providerId}:${item.modelId}`} className="border-t border-zinc-100 dark:border-zinc-800">
-                                <td className="p-2"><div className="font-medium text-zinc-800 dark:text-zinc-200">{item.modelId}</div><div className="text-[10px] text-zinc-500">{item.providerId}</div><div className="text-[10px] text-zinc-500">{item.taskType}</div></td>
-                                <td className="p-2 tabular-nums">{item.requests}</td>
-                                <td className="p-2 tabular-nums">{formatDuration(item.averageLatencyMs) ?? 'Нет данных'} <span className="text-[10px] text-zinc-500">({item.latencySamples})</span></td>
-                                <td className="p-2 tabular-nums">{item.successRate}%</td>
-                                <td className="p-2 tabular-nums">{item.promptTokens ?? 'Нет данных'} <span className="text-[10px] text-zinc-500">({item.promptTokenSamples})</span></td>
-                                <td className="p-2 tabular-nums">{item.completionTokens ?? 'Нет данных'} <span className="text-[10px] text-zinc-500">({item.completionTokenSamples})</span></td>
-                              </tr>
+                    <div className="flex flex-nowrap items-stretch gap-4 overflow-x-auto pb-2">
+                      <section className={cn('min-w-[290px] shrink-0 border p-3 flex flex-col space-y-2', tokens.cardRadius, tokens.cardBorder)}>
+                        <h3 className="text-xs font-semibold text-zinc-800 dark:text-zinc-200">Оборудование</h3>
+                        {analytics.hardware ? (
+                          <div className="space-y-1">
+                            <div className="text-xs text-zinc-700 dark:text-zinc-300">{analytics.hardware.cpu.model} · {analytics.hardware.cpu.cores} ядер</div>
+                            <div className="text-[11px] text-zinc-500 dark:text-zinc-400">RAM: {analytics.hardware.ram.totalGb} ГБ всего · {analytics.hardware.ram.freeGb} ГБ свободно</div>
+                            <div className="text-[11px] text-zinc-500 dark:text-zinc-400">VRAM: {analytics.hardware.totalVramGb} ГБ всего · {analytics.hardware.freeVramGb} ГБ свободно · backend: {analytics.hardware.recommendedBackend}</div>
+                            {analytics.hardware.gpus.map((gpu, index) => (
+                              <div key={`${gpu.name}:${index}`} className="text-[11px] text-zinc-600 dark:text-zinc-300">{gpu.name} · {gpu.vendor} · VRAM {gpu.vramTotalGb} ГБ</div>
                             ))}
-                          </tbody>
-                        </table>
-                        {analytics.gateway.models.length === 0 && <div className="p-3 text-xs text-zinc-500">В Gateway audit пока нет запросов с определённой фактической моделью.</div>}
-                      </div>
+                          </div>
+                        ) : <div className="text-xs text-zinc-500">Данные оборудования недоступны.</div>}
+                      </section>
+
+                      <section className={cn('min-w-[380px] shrink-0 border p-3 flex flex-col space-y-2', tokens.cardRadius, tokens.cardBorder)}>
+                        <h3 className="text-xs font-semibold text-zinc-800 dark:text-zinc-200">Установленные локальные модели</h3>
+                        {analytics.localModels.length > 0 ? (
+                          <div className="overflow-x-auto border border-zinc-200 dark:border-zinc-800">
+                            <table className="w-full text-left text-[11px]">
+                              <thead className="bg-zinc-50 dark:bg-zinc-900/70 text-zinc-500">
+                                <tr><th className="p-2">Модель</th><th className="p-2">Квантование</th><th className="p-2">Размер</th><th className="p-2">SHA-256</th></tr>
+                              </thead>
+                              <tbody>
+                                {analytics.localModels.map((model) => (
+                                  <tr key={model.id} className="border-t border-zinc-100 dark:border-zinc-800">
+                                    <td className="p-2"><div className="font-medium text-zinc-800 dark:text-zinc-200">{model.name}</div><div className="text-[10px] text-zinc-500">{model.status}</div></td>
+                                    <td className="p-2">{model.quant || 'Нет данных'}</td>
+                                    <td className="p-2 tabular-nums whitespace-nowrap">{model.sizeGb} ГБ</td>
+                                    <td className="p-2 whitespace-nowrap">{model.sha256Verified ? 'Проверен' : 'Не подтверждён'}</td>
+                                  </tr>
+                                ))}
+                              </tbody>
+                            </table>
+                          </div>
+                        ) : <div className="text-xs text-zinc-500">Локальные модели не зарегистрированы.</div>}
+                        <div className="text-[10px] text-zinc-500">Размер берётся из файла. Квантование может определяться по имени модели и не считается подтверждённым GGUF metadata. Архитектура и число параметров не выводятся без проверенных метаданных.</div>
+                      </section>
+
+                      <section className={cn('min-w-[560px] shrink-0 border p-3 flex flex-col space-y-2', tokens.cardRadius, tokens.cardBorder)}>
+                        <h3 className="text-xs font-semibold text-zinc-800 dark:text-zinc-200">Производительность моделей</h3>
+                        <div className="overflow-x-auto border border-zinc-200 dark:border-zinc-800">
+                          <table className="w-full text-left text-[11px]">
+                            <thead className="bg-zinc-50 dark:bg-zinc-900/70 text-zinc-500">
+                              <tr><th className="p-2">Модель</th><th className="p-2">Запросы</th><th className="p-2">Среднее время</th><th className="p-2">TTFT</th><th className="p-2">Токенов/с</th><th className="p-2">Prompt tokens</th><th className="p-2">Completion tokens</th></tr>
+                            </thead>
+                            <tbody>
+                              {[...analytics.models].filter((item) => item.averageLatencyMs !== null).sort((a, b) => (a.averageLatencyMs ?? Infinity) - (b.averageLatencyMs ?? Infinity)).map((item) => (
+                                <tr key={`${item.providerId}:${item.modelId}`} className="border-t border-zinc-100 dark:border-zinc-800">
+                                  <td className="p-2"><div className="font-medium text-zinc-800 dark:text-zinc-200">{item.modelId}</div><div className="text-[10px] text-zinc-500">{item.providerId}</div></td>
+                                  <td className="p-2 tabular-nums">{item.requests}</td>
+                                  <td className="p-2 tabular-nums whitespace-nowrap">{formatDuration(item.averageLatencyMs) ?? 'Нет данных'} <span className="text-[10px] text-zinc-500">({item.latencySamples})</span></td>
+                                  <td className="p-2 tabular-nums whitespace-nowrap">{formatDuration(item.averageTtftMs) ?? 'Нет данных'} <span className="text-[10px] text-zinc-500">({item.ttftSamples})</span></td>
+                                  <td className="p-2 tabular-nums whitespace-nowrap">{item.averageTokensPerSecond ?? 'Нет данных'} <span className="text-[10px] text-zinc-500">({item.throughputSamples})</span></td>
+                                  <td className="p-2 tabular-nums whitespace-nowrap">{item.promptTokens ?? 'Нет данных'} <span className="text-[10px] text-zinc-500">({item.promptTokenSamples})</span></td>
+                                  <td className="p-2 tabular-nums whitespace-nowrap">{item.completionTokens ?? 'Нет данных'} <span className="text-[10px] text-zinc-500">({item.completionTokenSamples})</span></td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                          {analytics.models.every((item) => item.averageLatencyMs === null) && <div className="p-3 text-xs text-zinc-500">Нет измерений производительности.</div>}
+                        </div>
+                      </section>
+
+                      <section className={cn('min-w-[350px] shrink-0 border p-3 flex flex-col space-y-2', tokens.cardRadius, tokens.cardBorder)}>
+                        <h3 className="text-xs font-semibold text-zinc-800 dark:text-zinc-200">Надёжность моделей</h3>
+                        <div className="overflow-x-auto border border-zinc-200 dark:border-zinc-800">
+                          <table className="w-full text-left text-[11px]">
+                            <thead className="bg-zinc-50 dark:bg-zinc-900/70 text-zinc-500">
+                              <tr><th className="p-2">Модель</th><th className="p-2">Успешно</th><th className="p-2">Ошибки</th><th className="p-2">Отмены</th><th className="p-2">Успех</th></tr>
+                            </thead>
+                            <tbody>
+                              {[...analytics.models].sort((a, b) => (b.successRate ?? -1) - (a.successRate ?? -1)).map((item) => (
+                                <tr key={`${item.providerId}:${item.modelId}`} className="border-t border-zinc-100 dark:border-zinc-800">
+                                  <td className="p-2"><div className="font-medium text-zinc-800 dark:text-zinc-200">{item.modelId}</div><div className="text-[10px] text-zinc-500">{item.providerId}</div></td>
+                                  <td className="p-2 tabular-nums">{item.completed}</td><td className="p-2 tabular-nums">{item.failed}</td><td className="p-2 tabular-nums">{item.cancelled}</td>
+                                  <td className="p-2 tabular-nums whitespace-nowrap">{item.successRate === null ? 'Нет данных' : `${item.successRate}%`}</td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                          {analytics.models.length === 0 && <div className="p-3 text-xs text-zinc-500">Нет измерений надёжности.</div>}
+                        </div>
+                      </section>
+
+                      <section className={cn('min-w-[310px] shrink-0 border p-3 flex flex-col space-y-2', tokens.cardRadius, tokens.cardBorder)}>
+                        <h3 className="text-xs font-semibold text-zinc-800 dark:text-zinc-200">Качество по проверкам</h3>
+                        <div className="overflow-x-auto border border-zinc-200 dark:border-zinc-800">
+                          <table className="w-full text-left text-[11px]">
+                            <thead className="bg-zinc-50 dark:bg-zinc-900/70 text-zinc-500">
+                              <tr><th className="p-2">Модель</th><th className="p-2">Оценка</th><th className="p-2">Проверок</th></tr>
+                            </thead>
+                            <tbody>
+                              {[...analytics.models].sort((a, b) => (b.qualityScore ?? -1) - (a.qualityScore ?? -1)).map((item) => (
+                                <tr key={`${item.providerId}:${item.modelId}`} className="border-t border-zinc-100 dark:border-zinc-800">
+                                  <td className="p-2"><div className="font-medium text-zinc-800 dark:text-zinc-200">{item.modelId}</div><div className="text-[10px] text-zinc-500">{item.providerId}</div></td>
+                                  <td className="p-2 tabular-nums whitespace-nowrap">{item.qualityScore === null ? 'Нет данных' : `${item.qualityScore}/100`}</td>
+                                  <td className="p-2 tabular-nums">{item.qualityChecks}</td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                          <div className="p-2 text-[10px] text-zinc-500">Оценка рассчитывается только по записанным результатам объективной валидации. Если проверок нет, оценка не формируется.</div>
+                        </div>
+                      </section>
+
+                      <section className={cn('min-w-[460px] shrink-0 border p-3 flex flex-col space-y-2', tokens.cardRadius, tokens.cardBorder)}>
+                        <h3 className="text-xs font-semibold text-zinc-800 dark:text-zinc-200">Производительность задач агентов</h3>
+                        <div className="overflow-x-auto border border-zinc-200 dark:border-zinc-800">
+                          <table className="w-full text-left text-[11px]">
+                            <thead className="bg-zinc-50 dark:bg-zinc-900/70 text-zinc-500">
+                              <tr><th className="p-2">Агент / роль</th><th className="p-2">Задач</th><th className="p-2">Завершено</th><th className="p-2">Ошибки</th><th className="p-2">Успех</th><th className="p-2">Среднее время</th></tr>
+                            </thead>
+                            <tbody>
+                              {[...analytics.tasks].sort((a, b) => (a.averageDurationMs ?? Infinity) - (b.averageDurationMs ?? Infinity)).map((item) => (
+                                <tr key={item.agentId} className="border-t border-zinc-100 dark:border-zinc-800">
+                                  <td className="p-2 font-medium text-zinc-800 dark:text-zinc-200">{item.agentId}</td><td className="p-2 tabular-nums">{item.tasks}</td><td className="p-2 tabular-nums">{item.completed}</td><td className="p-2 tabular-nums">{item.failed}</td><td className="p-2 tabular-nums whitespace-nowrap">{item.successRate === null ? 'Нет данных' : `${item.successRate}%`}</td><td className="p-2 tabular-nums whitespace-nowrap">{formatDuration(item.averageDurationMs) ?? 'Нет данных'} <span className="text-[10px] text-zinc-500">({item.durationSamples})</span></td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                          {analytics.tasks.length === 0 && <div className="p-3 text-xs text-zinc-500">Нет завершённых задач агентов.</div>}
+                        </div>
+                      </section>
+
+                      <section className={cn('min-w-[520px] shrink-0 border p-3 flex flex-col space-y-2', tokens.cardRadius, tokens.cardBorder)}>
+                        <h3 className="text-xs font-semibold text-zinc-800 dark:text-zinc-200">OpenAI-compatible Gateway</h3>
+                        <div className="overflow-x-auto border border-zinc-200 dark:border-zinc-800">
+                          <table className="w-full text-left text-[11px]">
+                            <thead className="bg-zinc-50 dark:bg-zinc-900/70 text-zinc-500">
+                              <tr><th className="p-2">Провайдер / модель</th><th className="p-2">Запросы</th><th className="p-2">Среднее время</th><th className="p-2">Успех</th><th className="p-2">Prompt tokens</th><th className="p-2">Completion tokens</th></tr>
+                            </thead>
+                            <tbody>
+                              {[...analytics.gateway.models].sort((a, b) => (a.averageLatencyMs ?? Infinity) - (b.averageLatencyMs ?? Infinity)).map((item) => (
+                                <tr key={`${item.providerId}:${item.modelId}`} className="border-t border-zinc-100 dark:border-zinc-800">
+                                  <td className="p-2"><div className="font-medium text-zinc-800 dark:text-zinc-200">{item.modelId}</div><div className="text-[10px] text-zinc-500">{item.providerId}</div><div className="text-[10px] text-zinc-500">{item.taskType}</div></td>
+                                  <td className="p-2 tabular-nums">{item.requests}</td>
+                                  <td className="p-2 tabular-nums whitespace-nowrap">{formatDuration(item.averageLatencyMs) ?? 'Нет данных'} <span className="text-[10px] text-zinc-500">({item.latencySamples})</span></td>
+                                  <td className="p-2 tabular-nums whitespace-nowrap">{item.successRate}%</td>
+                                  <td className="p-2 tabular-nums whitespace-nowrap">{item.promptTokens ?? 'Нет данных'} <span className="text-[10px] text-zinc-500">({item.promptTokenSamples})</span></td>
+                                  <td className="p-2 tabular-nums whitespace-nowrap">{item.completionTokens ?? 'Нет данных'} <span className="text-[10px] text-zinc-500">({item.completionTokenSamples})</span></td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                          {analytics.gateway.models.length === 0 && <div className="p-3 text-xs text-zinc-500">В Gateway audit пока нет запросов с определённой фактической моделью.</div>}
+                        </div>
+                      </section>
                     </div>
 
                     <div className="border-t border-zinc-200 pt-3 dark:border-zinc-800">
                       <h3 className="mb-2 text-xs font-semibold text-zinc-800 dark:text-zinc-200">Хранение истории</h3>
-                      <div className="grid grid-cols-2 gap-x-4 gap-y-1 text-[10px] text-zinc-500 dark:text-zinc-400 md:grid-cols-4">
-                        <div>Журнал: {analytics.retention.agentJournal.maxRecords === null ? 'без лимита' : analytics.retention.agentJournal.maxRecords} · файл</div>
-                        <div>Операции: {analytics.retention.operations.maxRecords} · файл</div>
-                        <div>Токены: {analytics.retention.tokenHistory.maxRecords} · файл</div>
-                        <div>llama.cpp: {analytics.retention.llamaRequests.maxRecords} · файл</div>
-                        <div>Decision Trace: {analytics.retention.decisionTrace.maxRecords} · файл</div>
-                        <div>Gateway audit: {analytics.retention.gatewayAudit.maxRecords} · файл</div>
-                        <div>Playbook runs: {analytics.retention.playbookRuns.maxRecords} · память</div>
-                        <div>Общие счётчики: сбрасываются при перезапуске</div>
+                      <div className="flex flex-nowrap items-center gap-4 overflow-x-auto pb-1 text-[10px] text-zinc-500 dark:text-zinc-400">
+                        <div className="shrink-0 whitespace-nowrap">Журнал: {analytics.retention.agentJournal.maxRecords === null ? 'без лимита' : analytics.retention.agentJournal.maxRecords} · файл</div>
+                        <div className="shrink-0 whitespace-nowrap">Операции: {analytics.retention.operations.maxRecords} · файл</div>
+                        <div className="shrink-0 whitespace-nowrap">Токены: {analytics.retention.tokenHistory.maxRecords} · файл</div>
+                        <div className="shrink-0 whitespace-nowrap">llama.cpp: {analytics.retention.llamaRequests.maxRecords} · файл</div>
+                        <div className="shrink-0 whitespace-nowrap">Decision Trace: {analytics.retention.decisionTrace.maxRecords} · файл</div>
+                        <div className="shrink-0 whitespace-nowrap">Gateway audit: {analytics.retention.gatewayAudit.maxRecords} · файл</div>
+                        <div className="shrink-0 whitespace-nowrap">Playbook runs: {analytics.retention.playbookRuns.maxRecords} · память</div>
+                        <div className="shrink-0 whitespace-nowrap">Общие счётчики: сбрасываются при перезапуске</div>
                       </div>
                       <div className="mt-2 text-[10px] text-zinc-500 dark:text-zinc-400">
                         Снимок: {formatTimestamp(analytics.generatedAt)} · Аналитика использует журнал до {analytics.coverage.journalLimit} событий и последние 500 Gateway-записей.
@@ -1295,7 +1382,11 @@ export const OperationsLogPage: FC<{ initialView?: OperationsLogViewId }> = ({ i
                       <AlertCircle className="w-3.5 h-3.5 text-red-500" /> {failedCount} ошибок
                     </span>
                   </div>
-                  <span>Показано: {visibleEvents.length}</span>
+                  <span>
+                    {view === 'trace'
+                      ? `Проектов: ${projectTraceBuckets.length} · Задач: ${projectTraceBuckets.reduce((sum, bucket) => sum + bucket.tasks.length, 0)} · Событий: ${visibleEvents.length}`
+                      : `Показано: ${visibleEvents.length}`}
+                  </span>
                 </div>
 
                 <details className="text-[11px] text-zinc-500 dark:text-zinc-400">
@@ -1315,7 +1406,7 @@ export const OperationsLogPage: FC<{ initialView?: OperationsLogViewId }> = ({ i
 
                 {loading ? (
                   <div className="py-12 text-center text-xs text-zinc-500">Загрузка журнала...</div>
-                ) : visibleEvents.length === 0 ? (
+                ) : visibleEvents.length === 0 || (view === 'trace' && projectTraceBuckets.length === 0) ? (
                   <div className="py-12 flex flex-col items-center gap-2 text-center text-zinc-500">
                     <CircleDot className="w-5 h-5 opacity-50" />
                     <span className="text-xs">
@@ -1326,6 +1417,355 @@ export const OperationsLogPage: FC<{ initialView?: OperationsLogViewId }> = ({ i
                           : 'По заданным фильтрам ничего не найдено'}
                     </span>
                   </div>
+                ) : view === 'trace' ? (
+                  <div className="space-y-3 pb-4">
+                    {projectTraceBuckets.map((bucket, bucketIndex) => {
+                      const projectCollapsed = collapsedProjectKeys.includes(bucket.projectKey);
+                      const projectLabel = bucket.projectId
+                        ? (projectNameById.get(bucket.projectId) ?? bucket.projectId)
+                        : 'Без привязки к проекту';
+                      return (
+                        <section
+                          key={bucket.projectKey}
+                          className={cn(
+                            'border border-zinc-200 bg-white dark:border-zinc-800 dark:bg-zinc-950',
+                            tokens.cardRadius,
+                          )}
+                        >
+                          <button
+                            type="button"
+                            onClick={() => toggleProjectCollapsed(bucket.projectKey)}
+                            aria-expanded={!projectCollapsed}
+                            className="w-full flex items-center justify-between gap-3 px-3.5 py-2.5 text-left hover:bg-zinc-50/70 dark:hover:bg-zinc-900/50 transition-colors"
+                          >
+                            <div className="flex items-center gap-2 min-w-0">
+                              {projectCollapsed ? (
+                                <ChevronRight className="w-4 h-4 shrink-0 text-zinc-400" />
+                              ) : (
+                                <ChevronDown className="w-4 h-4 shrink-0 text-zinc-400" />
+                              )}
+                              <FolderCog className="w-4 h-4 shrink-0 text-blue-500" />
+                              <span className="text-xs font-semibold text-zinc-900 dark:text-zinc-100 truncate">
+                                {projectLabel}
+                              </span>
+                              {bucket.projectId && projectLabel !== bucket.projectId && (
+                                <span className="font-mono text-[10px] text-zinc-400 truncate">
+                                  {bucket.projectId}
+                                </span>
+                              )}
+                            </div>
+                            <div className="flex items-center gap-3 shrink-0 text-[11px] text-zinc-500 dark:text-zinc-400">
+                              <span>Задач: {bucket.tasks.length}</span>
+                              {bucket.runningCount > 0 && (
+                                <span className="text-blue-600 dark:text-blue-400 font-medium">
+                                  {bucket.runningCount} в процессе
+                                </span>
+                              )}
+                              {bucket.failedCount > 0 && (
+                                <span className="text-red-500 font-medium">
+                                  {bucket.failedCount} ошибок
+                                </span>
+                              )}
+                            </div>
+                          </button>
+
+                          {!projectCollapsed && (
+                            <div className="border-t border-zinc-200 dark:border-zinc-800 divide-y divide-zinc-200 dark:divide-zinc-800">
+                              {bucket.tasks.map((task, taskIndex) => {
+                                const defaultExpanded = task.isRunning || (bucketIndex === 0 && taskIndex === 0);
+                                const taskExpanded =
+                                  traceTaskExpandOverrides[task.taskId] !== undefined
+                                    ? traceTaskExpandOverrides[task.taskId]
+                                    : defaultExpanded;
+                                const taskFailed = task.status === 'failed';
+                                const taskCancelled = task.status === 'cancelled';
+                                const taskElapsedMs = computeElapsedDurationMs(
+                                  task.startedAt,
+                                  task.finishedAt,
+                                  task.durationMs,
+                                  task.isRunning ? nowMs : undefined,
+                                );
+                                const taskElapsedLabel = formatElapsedDuration(taskElapsedMs);
+                                const rootEvent = task.rootNode.events[0];
+
+                                return (
+                                  <div key={task.taskId} className="bg-white dark:bg-zinc-950">
+                                    <div className="flex items-start gap-3 px-3.5 py-3">
+                                      <div className="shrink-0 flex flex-col items-center gap-1 pt-0.5">
+                                        <span
+                                          className={cn(
+                                            taskFailed
+                                              ? 'text-red-500'
+                                              : task.isRunning
+                                                ? 'text-blue-500'
+                                                : taskCancelled
+                                                  ? 'text-zinc-500'
+                                                  : 'text-emerald-500',
+                                          )}
+                                        >
+                                          {taskFailed ? (
+                                            <AlertCircle className="w-4 h-4" />
+                                          ) : task.isRunning ? (
+                                            <Radio className="w-4 h-4 animate-pulse" />
+                                          ) : taskCancelled ? (
+                                            <Square className="w-4 h-4" />
+                                          ) : (
+                                            <CheckCircle2 className="w-4 h-4" />
+                                          )}
+                                        </span>
+                                        {rootEvent && (
+                                          <button
+                                            type="button"
+                                            onClick={() => void copyEvent(rootEvent)}
+                                            aria-label={copiedId === rootEvent.id ? 'Задача скопирована' : 'Скопировать задачу'}
+                                            title={copiedId === rootEvent.id ? 'Скопировано' : 'Скопировать корневое событие задачи'}
+                                            className="rounded p-1 text-zinc-400 transition-colors hover:bg-zinc-100 hover:text-zinc-700 dark:hover:bg-zinc-800 dark:hover:text-zinc-200"
+                                          >
+                                            {copiedId === rootEvent.id ? (
+                                              <Check className="w-3.5 h-3.5 text-emerald-500" />
+                                            ) : (
+                                              <Copy className="w-3.5 h-3.5" />
+                                            )}
+                                          </button>
+                                        )}
+                                      </div>
+
+                                      <button
+                                        type="button"
+                                        onClick={() => toggleTraceTaskExpanded(task.taskId, taskExpanded)}
+                                        aria-expanded={taskExpanded}
+                                        className="min-w-0 flex-1 flex items-start gap-3 text-left"
+                                      >
+                                        <div className="min-w-0 flex-1 space-y-1">
+                                          <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                                            <span className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">
+                                              {task.title}
+                                            </span>
+                                            <span className="text-[10px] text-zinc-500 dark:text-zinc-400">
+                                              Инициатор: <strong className="font-medium text-zinc-700 dark:text-zinc-200">{task.initiator}</strong>
+                                            </span>
+                                            <span
+                                              className={cn(
+                                                'text-[10px] font-medium tabular-nums',
+                                                taskFailed
+                                                  ? 'text-red-500'
+                                                  : task.isRunning
+                                                    ? 'text-blue-600 dark:text-blue-400'
+                                                    : 'text-zinc-500',
+                                              )}
+                                            >
+                                              {STATUS_LABELS[task.status]}
+                                              {taskElapsedLabel
+                                                ? task.isRunning
+                                                  ? ` · прошло ${taskElapsedLabel}`
+                                                  : ` · ${taskElapsedLabel}`
+                                                : ''}
+                                            </span>
+                                            <span className="font-mono text-[10px] text-zinc-400">
+                                              {task.steps.length} шагов
+                                            </span>
+                                          </div>
+                                          {task.requestedSummary && (
+                                            <div className="text-xs text-zinc-600 dark:text-zinc-300 break-words">
+                                              {task.requestedSummary}
+                                            </div>
+                                          )}
+                                          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[10px] text-zinc-400">
+                                            <span>{formatTimestamp(task.startedAt)}</span>
+                                            <code className="font-mono">{task.taskId}</code>
+                                          </div>
+                                        </div>
+                                        {taskExpanded ? (
+                                          <ChevronDown className="w-4 h-4 mt-0.5 shrink-0 text-zinc-400" />
+                                        ) : (
+                                          <ChevronRight className="w-4 h-4 mt-0.5 shrink-0 text-zinc-400" />
+                                        )}
+                                      </button>
+                                    </div>
+
+                                    {taskExpanded && (
+                                      <div className="px-3.5 pb-3.5 pl-10 space-y-2.5">
+                                        <div className="flex flex-wrap gap-x-3 gap-y-1 text-[10px] text-zinc-500 dark:text-zinc-400">
+                                          <span>
+                                            Всего:{' '}
+                                            <strong className="tabular-nums">
+                                              {task.isRunning && taskElapsedLabel
+                                                ? `прошло ${taskElapsedLabel}`
+                                                : formatTraceDuration(task.rootNode.metrics.totalDurationMs)}
+                                            </strong>
+                                          </span>
+                                          <span>Контекст: <strong>{formatTraceDuration(task.rootNode.metrics.contextPrepMs)}</strong></span>
+                                          <span>Модель: <strong>{formatTraceDuration(task.rootNode.metrics.modelTotalMs)}</strong></span>
+                                          <span>Инструменты: <strong>{formatTraceDuration(task.rootNode.metrics.toolsTotalMs)}</strong></span>
+                                          <span>Субагенты: <strong>{formatTraceDuration(task.rootNode.metrics.subagentTotalMs)}</strong></span>
+                                          <span>Макс. пауза: <strong>{formatTraceDuration(task.rootNode.metrics.longestPauseMs)}</strong></span>
+                                          <span>Раундов: <strong>{task.rootNode.metrics.modelRounds}</strong></span>
+                                          <span>Вызовов: <strong>{task.rootNode.metrics.toolCalls}</strong></span>
+                                          {task.rootNode.metrics.failedStage && (
+                                            <span className="text-rose-500">
+                                              Сбой: <strong>{task.rootNode.metrics.failedStage}</strong>
+                                            </span>
+                                          )}
+                                        </div>
+
+                                        <div className="overflow-x-auto border border-zinc-200 dark:border-zinc-800 rounded-md">
+                                          <table className="w-full text-left text-[11px]">
+                                            <thead className="bg-zinc-50 dark:bg-zinc-900/70 text-zinc-500">
+                                              <tr>
+                                                <th className="py-1.5 px-2.5 font-medium whitespace-nowrap">Инициатор</th>
+                                                <th className="py-1.5 px-2.5 font-medium">Наименование запроса</th>
+                                                <th className="py-1.5 px-2.5 font-medium">Что запрашивается / ожидается</th>
+                                                <th className="py-1.5 px-2.5 font-medium whitespace-nowrap text-right">Время</th>
+                                              </tr>
+                                            </thead>
+                                            <tbody className="divide-y divide-zinc-100 dark:divide-zinc-800">
+                                              {task.steps.map((step) => {
+                                                const stepEvent = step.stage.event;
+                                                const stepRunning =
+                                                  step.stage.status === 'running' && trulyRunningEventIds.has(stepEvent.id);
+                                                const stepFailed = step.stage.status === 'failed';
+                                                const stepDurationMs = computeElapsedDurationMs(
+                                                  step.stage.startedAt,
+                                                  step.stage.finishedAt,
+                                                  step.stage.durationMs,
+                                                  stepRunning ? nowMs : undefined,
+                                                );
+                                                const stepElapsedLabel = formatElapsedDuration(stepDurationMs);
+                                                const stepRowKey = `${task.taskId}:${step.key}`;
+                                                const stepDetailsOpen = expandedTraceStepKeys.includes(stepRowKey);
+
+                                                return (
+                                                  <Fragment key={stepRowKey}>
+                                                    <tr
+                                                      onClick={() => toggleTraceStepExpanded(stepRowKey)}
+                                                      className="cursor-pointer hover:bg-zinc-50/80 dark:hover:bg-zinc-900/50 align-top transition-colors"
+                                                    >
+                                                      <td className="py-2 px-2.5 whitespace-nowrap text-zinc-700 dark:text-zinc-300 font-medium">
+                                                        {step.descriptor.initiator}
+                                                      </td>
+                                                      <td className="py-2 px-2.5 text-zinc-900 dark:text-zinc-100">
+                                                        <div
+                                                          className={cn(
+                                                            'flex items-start gap-1.5',
+                                                            step.depth > 0 && 'pl-3 border-l border-zinc-300 dark:border-zinc-700',
+                                                          )}
+                                                        >
+                                                          {stepDetailsOpen ? (
+                                                            <ChevronDown className="w-3.5 h-3.5 mt-0.5 shrink-0 text-zinc-400" />
+                                                          ) : (
+                                                            <ChevronRight className="w-3.5 h-3.5 mt-0.5 shrink-0 text-zinc-400" />
+                                                          )}
+                                                          <div className="min-w-0">
+                                                            <div className="font-medium break-words">
+                                                              {step.descriptor.requestName}
+                                                            </div>
+                                                            <div
+                                                              className={cn(
+                                                                'text-[10px]',
+                                                                stepFailed
+                                                                  ? 'text-red-500'
+                                                                  : stepRunning
+                                                                    ? 'text-blue-500'
+                                                                    : 'text-zinc-400',
+                                                              )}
+                                                            >
+                                                              {STATUS_LABELS[step.stage.status]}
+                                                            </div>
+                                                          </div>
+                                                        </div>
+                                                      </td>
+                                                      <td className="py-2 px-2.5 text-zinc-600 dark:text-zinc-300 break-words">
+                                                        <div>
+                                                          {step.descriptor.expectedOrRequested || '—'}
+                                                        </div>
+                                                        {step.descriptor.resultSummary && (
+                                                          <div className="mt-0.5 text-[10px] text-zinc-400 break-words">
+                                                            Результат: {step.descriptor.resultSummary}
+                                                          </div>
+                                                        )}
+                                                      </td>
+                                                      <td className="py-2 px-2.5 whitespace-nowrap text-right font-mono text-[10px] tabular-nums">
+                                                        {stepRunning ? (
+                                                          <span className="text-blue-600 dark:text-blue-400 font-medium">
+                                                            прошло {stepElapsedLabel ?? '0.0 с'}
+                                                          </span>
+                                                        ) : (
+                                                          <span className="text-zinc-500">
+                                                            {stepElapsedLabel ?? '—'}
+                                                          </span>
+                                                        )}
+                                                      </td>
+                                                    </tr>
+                                                    {stepDetailsOpen && (
+                                                      <tr className="bg-zinc-50/70 dark:bg-zinc-900/40">
+                                                        <td colSpan={4} className="px-3 py-2">
+                                                          <div className="grid grid-cols-[130px_minmax(0,1fr)] gap-x-3 gap-y-1 text-[10px]">
+                                                            <span className="text-zinc-400">ID операции</span>
+                                                            <code className="text-zinc-600 dark:text-zinc-300 break-all">{stepEvent.operationId}</code>
+                                                            {stepEvent.parentOperationId && (
+                                                              <>
+                                                                <span className="text-zinc-400">Родительская операция</span>
+                                                                <code className="text-zinc-600 dark:text-zinc-300 break-all">{stepEvent.parentOperationId}</code>
+                                                              </>
+                                                            )}
+                                                            <span className="text-zinc-400">Этап (Trace)</span>
+                                                            <code className="text-zinc-600 dark:text-zinc-300 break-all">
+                                                              {step.stage.stageId} · {step.stage.stageLabel}
+                                                              {stepEvent.trace ? ` (${stepEvent.trace.actorType}${stepEvent.trace.actorId ? `:${stepEvent.trace.actorId}` : ''})` : ''}
+                                                            </code>
+                                                            {stepEvent.trace?.providerId && (
+                                                              <>
+                                                                <span className="text-zinc-400">Провайдер / Модель</span>
+                                                                <code className="text-zinc-600 dark:text-zinc-300 break-all">
+                                                                  {stepEvent.trace.providerId}{stepEvent.trace.modelId ? ` / ${stepEvent.trace.modelId}` : ''}
+                                                                </code>
+                                                              </>
+                                                            )}
+                                                            {stepEvent.trace?.instructionId && (
+                                                              <>
+                                                                <span className="text-zinc-400">Инструкция</span>
+                                                                <code className="text-zinc-600 dark:text-zinc-300 break-all">
+                                                                  {stepEvent.trace.instructionId}{stepEvent.trace.instructionVersion ? `@${stepEvent.trace.instructionVersion}` : ''}
+                                                                </code>
+                                                              </>
+                                                            )}
+                                                            {stepEvent.diagnostic && (
+                                                              <>
+                                                                <span className="text-zinc-400">Диагностика</span>
+                                                                <span className="text-red-500 break-all">
+                                                                  {stepEvent.diagnostic.errorId} · {stepEvent.diagnostic.rootCause || stepEvent.diagnostic.technicalMessage}
+                                                                </span>
+                                                              </>
+                                                            )}
+                                                            {Object.entries(stepEvent.details || {}).map(([key, value]) => (
+                                                              <Fragment key={key}>
+                                                                <span className="text-zinc-400">{key}</span>
+                                                                <code className="text-zinc-600 dark:text-zinc-300 break-all">
+                                                                  {String(value ?? '—')}
+                                                                </code>
+                                                              </Fragment>
+                                                            ))}
+                                                          </div>
+                                                        </td>
+                                                      </tr>
+                                                    )}
+                                                  </Fragment>
+                                                );
+                                              })}
+                                            </tbody>
+                                          </table>
+                                        </div>
+                                      </div>
+                                    )}
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          )}
+                        </section>
+                      );
+                    })}
+                  </div>
                 ) : (
                   <div className="space-y-2 pb-4">
                     {visibleEvents.map((event) => {
@@ -1333,6 +1773,12 @@ export const OperationsLogPage: FC<{ initialView?: OperationsLogViewId }> = ({ i
                       const duration = formatDuration(event.durationMs);
                       const failed = event.status === 'failed';
                       const running = event.status === 'running';
+                      const isTrulyRunning = trulyRunningEventIds.has(event.id);
+                      const liveElapsedLabel = isTrulyRunning
+                        ? formatElapsedDuration(
+                            computeElapsedDurationMs(event.timestamp, null, event.durationMs, nowMs),
+                          )
+                        : null;
                       const cancelled = event.status === 'cancelled';
                       return (
                         <article
@@ -1405,7 +1851,7 @@ export const OperationsLogPage: FC<{ initialView?: OperationsLogViewId }> = ({ i
                                   )}
                                   <span
                                     className={cn(
-                                      'text-[10px] font-medium',
+                                      'text-[10px] font-medium tabular-nums',
                                       failed
                                         ? 'text-red-500'
                                         : running
@@ -1414,6 +1860,7 @@ export const OperationsLogPage: FC<{ initialView?: OperationsLogViewId }> = ({ i
                                     )}
                                   >
                                     {STATUS_LABELS[event.status]}
+                                    {isTrulyRunning && liveElapsedLabel ? ` · прошло ${liveElapsedLabel}` : ''}
                                   </span>
                                   {event.trace && (
                                     <span className="font-mono text-[10px] text-blue-600 dark:text-blue-400">
@@ -1427,8 +1874,15 @@ export const OperationsLogPage: FC<{ initialView?: OperationsLogViewId }> = ({ i
                                 <span className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[10px] text-zinc-400">
                                   <span>{formatTimestamp(event.timestamp)}</span>
                                   <span>{event.source}</span>
-                                  {event.projectId && <span>Проект: {event.projectId}</span>}
-                                  {duration && <span>{duration}</span>}
+                                  {event.projectId && <span>Проект: {projectNameById.get(event.projectId) ?? event.projectId}</span>}
+                                  {duration ? (
+                                    <span>{duration}</span>
+                                  ) : isTrulyRunning && liveElapsedLabel ? (
+                                    <span className="inline-flex items-center gap-1 font-mono font-medium text-blue-600 dark:text-blue-400 tabular-nums">
+                                      <Clock className="w-3 h-3" />
+                                      прошло {liveElapsedLabel}
+                                    </span>
+                                  ) : null}
                                 </span>
                               </span>
                               {expanded ? (

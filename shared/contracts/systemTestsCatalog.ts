@@ -1158,6 +1158,11 @@ export const SYSTEM_TEST_DESCRIPTIONS: Record<string, SystemTestDescriptor> = {
     descriptionRu: 'Проверяет, что Worker подбирает утверждённые навыки непосредственно по своей роли и задаче, даже если эти навыки отсутствовали в пакете Manager.',
     category: 'playbook-occ',
   },
+  'OperationsLogPage tracks elapsed time for running operations and groups trace by project and task': {
+    titleRu: 'Журнал операций показывает время выполнения и группирует трассировку по проектам и задачам',
+    descriptionRu: 'Проверяет расчёт прошедшего времени для активных операций, группировку трассировки по проектам и задачам и вывод инициатора, названия запроса и ожидаемого результата.',
+    category: 'agent-streaming',
+  },
 };
 
 export function inferSystemTestCategory(rawName: string): SystemTestCategoryId {

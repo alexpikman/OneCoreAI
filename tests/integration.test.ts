@@ -163,6 +163,9 @@ import {
 } from '../shared/contracts/systemTestsCatalog';
 import {
   buildCorrelatedOperationTrees,
+  buildProjectTraceBuckets,
+  computeElapsedDurationMs,
+  formatElapsedDuration,
   formatTraceDuration,
   getTrulyRunningEvents,
 } from '../src/utils/journalTraceTree';
@@ -17035,6 +17038,141 @@ test('Agent scripts API executes deterministic discovery scripts, assigns agents
     fs.rmSync(tempProjectDir, { recursive: true, force: true });
   }
 });
+
+test('OperationsLogPage tracks elapsed time for running operations and groups trace by project and task', () => {
+  const startIso = '2026-12-15T10:00:00.000Z';
+  const nowMs = Date.parse('2026-12-15T10:01:15.400Z');
+  const elapsedMs = computeElapsedDurationMs(startIso, null, null, nowMs);
+  assert.equal(elapsedMs, 75400);
+  assert.equal(formatElapsedDuration(elapsedMs), '1м 15с');
+  assert.equal(formatElapsedDuration(4250), '4.3 с');
+
+  const events = [
+    {
+      id: 'evt-p1-req',
+      operationId: 'op-task-1',
+      correlationId: 'op-task-1',
+      projectId: 'proj-alpha',
+      timestamp: '2026-12-15T10:00:00.000Z',
+      category: 'agent' as const,
+      level: 'info' as const,
+      status: 'completed' as const,
+      title: 'Получение пользовательского сообщения',
+      summary: 'Получен запрос (42 симв.)',
+      source: 'general-agent-orchestrator',
+      durationMs: 0,
+      trace: {
+        stageId: 'request-received',
+        stageLabel: 'Получение пользовательского сообщения',
+        actorType: 'runtime' as const,
+        actorId: 'general-agent-entry',
+        stepKind: 'request-received' as const,
+        inputSummary: 'Сообщений в запросе: 1; длина prompt: 42 симв.; режим: act/standard',
+      },
+    },
+    {
+      id: 'evt-p1-exec',
+      operationId: 'op-task-1',
+      correlationId: 'op-task-1',
+      projectId: 'proj-alpha',
+      timestamp: '2026-12-15T10:00:01.000Z',
+      category: 'agent' as const,
+      level: 'info' as const,
+      status: 'running' as const,
+      title: 'Операция General Agent',
+      summary: 'Запущено выполнение General Agent',
+      source: 'general-agent-orchestrator',
+      trace: {
+        stageId: 'agent-execution',
+        stageLabel: 'Операция General Agent',
+        actorType: 'agent' as const,
+        actorId: 'general-agent',
+        operationKind: 'agent' as const,
+        inputSummary: 'Режим: act/standard; проект: proj-alpha',
+      },
+    },
+    {
+      id: 'evt-p1-sub',
+      operationId: 'op-sub-1',
+      parentOperationId: 'op-task-1',
+      correlationId: 'op-task-1',
+      projectId: 'proj-alpha',
+      timestamp: '2026-12-15T10:00:03.000Z',
+      category: 'subagent' as const,
+      level: 'info' as const,
+      status: 'completed' as const,
+      title: 'Субагент: Исследователь',
+      summary: 'Анализ маршрутизации',
+      source: 'general-agent-orchestrator',
+      durationMs: 1200,
+      trace: {
+        stageId: 'subagent-execution',
+        stageLabel: 'Субагент: Исследователь',
+        actorType: 'agent' as const,
+        actorId: 'researcher',
+        operationKind: 'subagent' as const,
+        handoffTarget: 'researcher',
+        handoffReason: 'Найти все API-роуты проекта',
+        outputSummary: 'Найдено 4 файла маршрутов',
+      },
+    },
+    {
+      id: 'evt-p2-tool',
+      operationId: 'op-task-2',
+      correlationId: 'op-task-2',
+      projectId: 'proj-beta',
+      timestamp: '2026-12-15T09:50:00.000Z',
+      category: 'tool' as const,
+      level: 'info' as const,
+      status: 'completed' as const,
+      title: 'Инструмент: read_file',
+      summary: 'Файл прочитан',
+      source: 'general-agent-orchestrator',
+      durationMs: 35,
+      trace: {
+        stageId: 'tool-1',
+        stageLabel: 'Инструмент: read_file',
+        actorType: 'tool' as const,
+        actorId: 'read_file',
+        toolName: 'read_file',
+        stepKind: 'tool-call' as const,
+        inputSummary: 'path=src/App.tsx',
+        outputSummary: '320 строк',
+      },
+    },
+  ];
+
+  const trees = buildCorrelatedOperationTrees(events);
+  const buckets = buildProjectTraceBuckets(trees, { requireTraceMetadata: true });
+  assert.equal(buckets.length, 2);
+  assert.equal(buckets[0].projectId, 'proj-alpha');
+  assert.equal(buckets[0].runningCount, 1);
+  assert.equal(buckets[0].tasks.length, 1);
+  const alphaTask = buckets[0].tasks[0];
+  assert.equal(alphaTask.isRunning, true);
+  assert.equal(alphaTask.initiator, 'Пользователь');
+  assert.match(alphaTask.requestedSummary ?? '', /длина prompt: 42 симв/);
+  assert.equal(alphaTask.steps.length, 3);
+  const subStep = alphaTask.steps.find((s) => s.operationId === 'op-sub-1');
+  assert.ok(subStep);
+  assert.equal(subStep.depth, 1);
+  assert.match(subStep.descriptor.initiator, /Субагент/);
+  assert.match(subStep.descriptor.expectedOrRequested ?? '', /Найти все API-роуты проекта/);
+  assert.equal(subStep.descriptor.resultSummary, 'Найдено 4 файла маршрутов');
+
+  const betaBucket = buckets.find((b) => b.projectId === 'proj-beta');
+  assert.ok(betaBucket);
+  assert.equal(betaBucket.tasks[0].steps[0].descriptor.expectedOrRequested, 'path=src/App.tsx');
+
+  const opsLogSource = readRepoSource('src/pages/logs/OperationsLogPage.tsx');
+  assert.match(opsLogSource, /buildProjectTraceBuckets/);
+  assert.match(opsLogSource, /computeElapsedDurationMs/);
+  assert.match(opsLogSource, /Инициатор/);
+  assert.match(opsLogSource, /Наименование запроса/);
+  assert.match(opsLogSource, /Что запрашивается \/ ожидается/);
+  assert.match(opsLogSource, /flex flex-nowrap items-stretch gap-4 overflow-x-auto/);
+});
+
 
 
 
