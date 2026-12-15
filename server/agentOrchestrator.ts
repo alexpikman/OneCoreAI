@@ -185,6 +185,84 @@ type ChatMessage = {
   }>;
 };
 
+type AgentToolJournalEntry = {
+  toolCallId: string;
+  toolName: string;
+  status: 'running' | 'completed' | 'uncertain';
+  result?: string;
+};
+
+type AgentResumeCheckpoint = {
+  kind: 'onecore-agent-resume';
+  version: 1;
+  phase: 'model-ready';
+  safeToResume: true;
+  requestFingerprint: string;
+  nextRound: number;
+  messages: ChatMessage[];
+  toolJournal: AgentToolJournalEntry[];
+  state: Record<string, unknown>;
+};
+
+function isAgentResumeCheckpoint(value: unknown): value is AgentResumeCheckpoint {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const checkpoint = value as Record<string, unknown>;
+  if (checkpoint.kind !== 'onecore-agent-resume'
+    || checkpoint.version !== 1
+    || checkpoint.phase !== 'model-ready'
+    || checkpoint.safeToResume !== true
+    || typeof checkpoint.requestFingerprint !== 'string'
+    || !Number.isInteger(checkpoint.nextRound)
+    || (checkpoint.nextRound as number) < 0
+    || !Array.isArray(checkpoint.messages)
+    || !checkpoint.state || typeof checkpoint.state !== 'object' || Array.isArray(checkpoint.state)
+    || !Array.isArray(checkpoint.toolJournal)) return false;
+
+  const expectedToolCalls = new Set<string>();
+  const completedToolMessages = new Map<string, string>();
+  for (const message of checkpoint.messages as unknown[]) {
+    if (!message || typeof message !== 'object' || Array.isArray(message)) return false;
+    const item = message as Record<string, unknown>;
+    if (!['system', 'user', 'assistant', 'tool'].includes(String(item.role))
+      || (item.content !== null && typeof item.content !== 'string')) return false;
+    if (item.role === 'tool') {
+      if (typeof item.tool_call_id !== 'string' || completedToolMessages.has(item.tool_call_id)) return false;
+      completedToolMessages.set(item.tool_call_id, typeof item.content === 'string' ? item.content : '');
+    }
+    if (item.tool_calls !== undefined) {
+      if (item.role !== 'assistant' || !Array.isArray(item.tool_calls)) return false;
+      for (const call of item.tool_calls) {
+        if (!call || typeof call !== 'object' || Array.isArray(call)) return false;
+        const toolCall = call as Record<string, unknown>;
+        const fn = toolCall.function;
+        if (typeof toolCall.id !== 'string' || expectedToolCalls.has(toolCall.id)
+          || !fn || typeof fn !== 'object' || Array.isArray(fn)
+          || typeof (fn as Record<string, unknown>).name !== 'string'
+          || typeof (fn as Record<string, unknown>).arguments !== 'string') return false;
+        expectedToolCalls.add(toolCall.id);
+      }
+    }
+  }
+
+  if (expectedToolCalls.size !== completedToolMessages.size
+    || [...expectedToolCalls].some((id) => !completedToolMessages.has(id))) return false;
+  const journalIds = new Set<string>();
+  const journal = checkpoint.toolJournal as unknown[];
+  if (journal.length !== expectedToolCalls.size) return false;
+  return journal.every((entry) => {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return false;
+    const item = entry as Record<string, unknown>;
+    if (typeof item.toolCallId !== 'string'
+      || !expectedToolCalls.has(item.toolCallId)
+      || journalIds.has(item.toolCallId)
+      || item.status !== 'completed'
+      || typeof item.result !== 'string'
+      || completedToolMessages.get(item.toolCallId) !== item.result) return false;
+    journalIds.add(item.toolCallId);
+    return true;
+  });
+}
+
 type AgentProvider = {
   baseUrl: string;
   apiKey?: string;
@@ -3724,6 +3802,8 @@ export async function executeGeneralAgentTask(input: {
   messageId?: string;
   signal?: AbortSignal;
   operationId?: string;
+  resumeCheckpoint?: unknown;
+  onCheckpoint?: (checkpoint: unknown) => Promise<void>;
   diagnosticOperationId?: string;
   parentOperationId?: string;
   correlationId?: string;
@@ -3787,10 +3867,37 @@ export async function executeGeneralAgentTask(input: {
   let activeApiKey = input.provider.apiKey ?? '';
   if (!baseUrl || !model) throw new Error('Не заданы адрес провайдера или модель.');
 
-  const messages: ChatMessage[] = input.messages.map((message) => ({
+  const initialMessages: ChatMessage[] = input.messages.map((message) => ({
     role: message.role,
     content: message.content,
   }));
+  const requestFingerprint = createHash('sha256').update(JSON.stringify({
+    projectId,
+    providerBaseUrl: baseUrl,
+    providerId: activeProviderId ?? null,
+    model,
+    mode,
+    authorityMode,
+    credentialScope: input.credentialScope ?? 'primary',
+    roleId: input.roleId ?? null,
+    sessionId: input.sessionId ?? null,
+    messageId: input.messageId ?? null,
+    contextSize: input.contextSize ?? null,
+    tokenBudget: input.tokenBudget ?? null,
+    customSubagents: input.customSubagents ?? [],
+    messages: initialMessages,
+  })).digest('hex');
+  const resumeCheckpoint = input.resumeCheckpoint === undefined
+    ? undefined
+    : isAgentResumeCheckpoint(input.resumeCheckpoint)
+      ? input.resumeCheckpoint
+      : (() => { throw new Error('Сохранённое состояние агента повреждено или не является безопасной точкой продолжения.'); })();
+  if (resumeCheckpoint && resumeCheckpoint.requestFingerprint !== requestFingerprint) {
+    throw new Error('Запрос не совпадает с сохранённой задачей HUB; продолжение с другим контекстом запрещено.');
+  }
+  let messages: ChatMessage[] = resumeCheckpoint
+    ? resumeCheckpoint.messages.map((message) => ({ ...message, tool_calls: message.tool_calls?.map((call) => ({ ...call, function: { ...call.function } })) }))
+    : initialMessages;
   const rawUserPrompt = [...messages].reverse().find((message) => message.role === 'user')?.content ?? '';
   let totalModelDurationMs = 0;
   let toolsTotalMs = 0;
@@ -4353,6 +4460,102 @@ export async function executeGeneralAgentTask(input: {
   const seenReadCalls = new Map<string, { content: string; readFiles: string[]; openedFiles: string[]; searchedFiles: string[] }>();
   let compactedAnyRound = false;
   let retriedOverflow = false;
+  let nextRoundToExecute = resumeCheckpoint?.nextRound ?? 0;
+  let toolJournal: AgentToolJournalEntry[] = resumeCheckpoint?.toolJournal.map((entry) => ({ ...entry })) ?? [];
+
+  const persistResumeCheckpoint = async (nextRound: number, safeToResume: boolean): Promise<void> => {
+    if (!input.onCheckpoint) return;
+    const checkpoint = {
+      kind: 'onecore-agent-resume' as const,
+      version: 1 as const,
+      phase: 'model-ready' as const,
+      safeToResume,
+      requestFingerprint,
+      nextRound,
+      messages,
+      toolJournal,
+      state: {
+        totalModelDurationMs,
+        toolsTotalMs,
+        subagentTotalMs,
+        contextPrepMs,
+        totalToolCalls,
+        roundsExecuted,
+        retryCount,
+        lastPromptTokens,
+        totalPromptTokens,
+        hasPromptTokenUsage,
+        totalCompletionTokens,
+        lastReportedSpeed,
+        forceFinalOnly,
+        finalNoticeInjected,
+        pseudoToolRecoveryUsed,
+        toolCallJsonRecoveryUsed,
+        finalSynthesisRecoveryUsed,
+        consecutiveDuplicateRounds,
+        compactedAnyRound,
+        retriedOverflow,
+        readFiles: [...readFiles],
+        openedFiles: [...openedFiles],
+        searchedFiles: [...searchedFiles],
+        writtenFiles: [...writtenFiles],
+        fileWriteFailures,
+        unresolvedWriteFailures: [...unresolvedWriteFailures.entries()],
+        pendingConfirmations,
+        createdSubagents,
+        subagentsPool,
+        seenReadCalls: [...seenReadCalls.entries()],
+      },
+    };
+    const serialized = JSON.stringify(checkpoint);
+    if (Buffer.byteLength(serialized, 'utf8') > 1_500_000) {
+      throw new Error('Checkpoint General Agent превышает безопасный лимит 1,5 МБ; выполнение остановлено до следующего инструмента.');
+    }
+    await input.onCheckpoint(checkpoint);
+  };
+
+  if (resumeCheckpoint) {
+    const state = resumeCheckpoint.state;
+    const requiredArrays = ['readFiles', 'openedFiles', 'searchedFiles', 'writtenFiles', 'fileWriteFailures', 'unresolvedWriteFailures', 'pendingConfirmations', 'createdSubagents', 'subagentsPool', 'seenReadCalls'];
+    if (requiredArrays.some((key) => !Array.isArray(state[key]))
+      || !Number.isFinite(state.totalToolCalls)
+      || !Number.isFinite(state.roundsExecuted)
+      || !Number.isFinite(state.retryCount)) {
+      throw new Error('Сохранённое состояние агента неполное; автоматическое продолжение запрещено.');
+    }
+    totalModelDurationMs = Number(state.totalModelDurationMs) || 0;
+    toolsTotalMs = Number(state.toolsTotalMs) || 0;
+    subagentTotalMs = Number(state.subagentTotalMs) || 0;
+    contextPrepMs = Number(state.contextPrepMs) || contextPrepMs;
+    totalToolCalls = Number(state.totalToolCalls);
+    roundsExecuted = Number(state.roundsExecuted);
+    retryCount = Number(state.retryCount);
+    lastPromptTokens = typeof state.lastPromptTokens === 'number' ? state.lastPromptTokens : null;
+    totalPromptTokens = Number(state.totalPromptTokens) || 0;
+    hasPromptTokenUsage = state.hasPromptTokenUsage === true;
+    totalCompletionTokens = Number(state.totalCompletionTokens) || 0;
+    lastReportedSpeed = typeof state.lastReportedSpeed === 'number' ? state.lastReportedSpeed : null;
+    forceFinalOnly = state.forceFinalOnly === true;
+    finalNoticeInjected = state.finalNoticeInjected === true;
+    pseudoToolRecoveryUsed = state.pseudoToolRecoveryUsed === true;
+    toolCallJsonRecoveryUsed = state.toolCallJsonRecoveryUsed === true;
+    finalSynthesisRecoveryUsed = state.finalSynthesisRecoveryUsed === true;
+    consecutiveDuplicateRounds = Number(state.consecutiveDuplicateRounds) || 0;
+    compactedAnyRound = state.compactedAnyRound === true;
+    retriedOverflow = state.retriedOverflow === true;
+    for (const value of state.readFiles as string[]) readFiles.add(value);
+    for (const value of state.openedFiles as string[]) openedFiles.add(value);
+    for (const value of state.searchedFiles as string[]) searchedFiles.add(value);
+    for (const value of state.writtenFiles as string[]) writtenFiles.add(value);
+    fileWriteFailures.push(...state.fileWriteFailures as string[]);
+    for (const [key, value] of state.unresolvedWriteFailures as Array<[string, string]>) unresolvedWriteFailures.set(key, value);
+    pendingConfirmations.push(...state.pendingConfirmations as CriticalActionConfirmationRequest[]);
+    createdSubagents.push(...state.createdSubagents as CustomSubagentBlueprint[]);
+    subagentsPool.splice(0, subagentsPool.length, ...(state.subagentsPool as CustomSubagentBlueprint[]));
+    for (const [key, value] of state.seenReadCalls as Array<[string, { content: string; readFiles: string[]; openedFiles: string[]; searchedFiles: string[] }]>) {
+      seenReadCalls.set(key, value);
+    }
+  }
 
   const finalizeUsage = () => {
     const estimatedPromptTokens = estimateChatMessagesTokens(messages, toolSchemaTokens);
@@ -4402,7 +4605,8 @@ export async function executeGeneralAgentTask(input: {
 
   let streamedDraftVisible = false;
 
-  for (let round = 0; round <= maxLoopIterations; round += 1) {
+  for (let round = nextRoundToExecute; round <= maxLoopIterations; round += 1) {
+    nextRoundToExecute = round;
     if (streamedDraftVisible) {
       input.onContentReset?.('next-round');
       streamedDraftVisible = false;
@@ -4480,6 +4684,7 @@ export async function executeGeneralAgentTask(input: {
       },
       inputSummary: `Сообщений: ${messages.length}; оценка prompt: ~${preflightPromptTokens} токенов; окно: ${configuredContextSize}; резерв ответа: ${responseReserve}; max_tokens: ${roundMaxTokens}; бюджет prompt: ${promptBudgetTokens}; схемы инструментов: ${activeToolTokens}; доступно инструментов: ${allowToolsThisRound ? tools.length : 0}`,
     };
+    await persistResumeCheckpoint(round, true);
     emitTrace(providerTrace, 'running', 'Запрос отправлен провайдеру');
     const roundStartedAt = Date.now();
     let roundTtftMs: number | null = null;
@@ -5237,6 +5442,13 @@ export async function executeGeneralAgentTask(input: {
         },
       })),
     });
+    for (const call of normalizedCalls) {
+      if (toolJournal.some((entry) => entry.toolCallId === call.id)) {
+        throw new Error('Модель повторно использовала ID инструментального вызова; безопасный журнал не может однозначно связать результат.');
+      }
+      toolJournal.push({ toolCallId: call.id, toolName: call.function.name, status: 'running' });
+    }
+    await persistResumeCheckpoint(round, false);
 
     const emitToolEvent = (
       name: string,
@@ -5334,15 +5546,16 @@ export async function executeGeneralAgentTask(input: {
         cachedResult.readFiles.forEach((file) => readFiles.add(file));
         cachedResult.openedFiles.forEach((file) => openedFiles.add(file));
         cachedResult.searchedFiles.forEach((file) => searchedFiles.add(file));
-        messages.push({
-          role: 'tool',
-          tool_call_id: toolCallId,
-          content: JSON.stringify({
-            duplicateCall: true,
-            note: 'Этот вызов с теми же аргументами уже выполнялся ранее в этой задаче. Используй уже полученные данные и перейди к следующему действию или итоговому отчёту.',
-            previousResultPreview: cachedResult.content.slice(0, 1200),
-          }),
+        const cachedToolResult = JSON.stringify({
+          duplicateCall: true,
+          note: 'Этот вызов с теми же аргументами уже выполнялся ранее в этой задаче. Используй уже полученные данные и перейди к следующему действию или итоговому отчёту.',
+          previousResultPreview: cachedResult.content.slice(0, 1200),
         });
+        messages.push({ role: 'tool', tool_call_id: toolCallId, content: cachedToolResult });
+        const cachedJournalEntry = toolJournal.find((entry) => entry.toolCallId === toolCallId)!;
+        cachedJournalEntry.status = 'completed';
+        cachedJournalEntry.result = cachedToolResult;
+        await persistResumeCheckpoint(round, false);
         const cachedDurationMs = Math.max(0, Date.now() - toolStartedAt);
         toolsTotalMs += cachedDurationMs;
         emitToolEvent(
@@ -5411,6 +5624,10 @@ export async function executeGeneralAgentTask(input: {
           });
         }
         messages.push({ role: 'tool', tool_call_id: toolCallId, content: result.content });
+        const completedJournalEntry = toolJournal.find((entry) => entry.toolCallId === toolCallId)!;
+        completedJournalEntry.status = 'completed';
+        completedJournalEntry.result = result.content;
+        await persistResumeCheckpoint(round, false);
         let completedTrace: AgentTraceMetadata = {
           ...toolTrace,
           outputSummary: result.writtenFiles?.length
@@ -5467,6 +5684,9 @@ export async function executeGeneralAgentTask(input: {
           }
         }
         if (input.signal?.aborted) {
+          const uncertainJournalEntry = toolJournal.find((entry) => entry.toolCallId === toolCallId)!;
+          uncertainJournalEntry.status = 'uncertain';
+          await persistResumeCheckpoint(round, false);
           emitToolEvent(
             toolName,
             'cancelled',
@@ -5493,11 +5713,16 @@ export async function executeGeneralAgentTask(input: {
                 : {}),
             }
           : { ok: false, error: errorMessage };
+        const serializedToolError = JSON.stringify(toolErrorPayload);
         messages.push({
           role: 'tool',
           tool_call_id: toolCallId,
-          content: JSON.stringify(toolErrorPayload),
+          content: serializedToolError,
         });
+        const failedJournalEntry = toolJournal.find((entry) => entry.toolCallId === toolCallId)!;
+        failedJournalEntry.status = 'completed';
+        failedJournalEntry.result = serializedToolError;
+        await persistResumeCheckpoint(round, false);
         emitToolEvent(
           toolName,
           'failed',
@@ -5525,6 +5750,8 @@ export async function executeGeneralAgentTask(input: {
     } else {
       consecutiveDuplicateRounds = 0;
     }
+    await persistResumeCheckpoint(round + 1, true);
+    nextRoundToExecute = round + 1;
   }
 
   throw new ToolLoopLimitError(
