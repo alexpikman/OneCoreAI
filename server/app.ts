@@ -2433,18 +2433,31 @@ export function createApiApp(
 
   app.post('/api/hub/tasks/:id/cancel', (req, res) => {
     const hub = getHubRuntime();
-    const task = hub.get(req.params.id);
-    if (!task) {
-      res.status(404).json({ ok: false, error: 'Задача HUB не найдена.' });
-      return;
-    }
-    if (task.status === 'completed' || task.status === 'failed' || task.status === 'cancelled' || task.status === 'interrupted') {
+    const operationId = req.params.id;
+    const task = hub.get(operationId);
+    if (task && (task.status === 'completed' || task.status === 'failed' || task.status === 'cancelled' || task.status === 'interrupted')) {
       res.status(409).json({ ok: false, error: 'Задача HUB уже завершена.', task });
       return;
     }
-    const cancelled = hub.cancel(req.params.id);
-    cancelOperation(req.params.id, 'Отмена запрошена через HUB API.');
-    res.json({ ok: true, cancelled: cancelled.status === 'cancelled', task: cancelled });
+    const matchingOperations = listOperations(5000).filter((operation) =>
+      operation.status === 'running' &&
+      (operation.id === operationId || operation.parentOperationId === operationId),
+    );
+    let cancelledTask = task;
+    if (task) cancelledTask = hub.cancel(operationId);
+    const cancelledOperations = matchingOperations.filter((operation) =>
+      cancelOperation(operation.id, 'Отмена запрошена пользователем через HUB.'),
+    );
+    if (!task && cancelledOperations.length === 0) {
+      res.status(404).json({ ok: false, error: 'Активная задача HUB или связанная операция не найдена.' });
+      return;
+    }
+    res.json({
+      ok: true,
+      cancelled: Boolean(cancelledTask?.status === 'cancelled' || cancelledOperations.length > 0),
+      task: cancelledTask ?? null,
+      cancelledOperationIds: cancelledOperations.map((operation) => operation.id),
+    });
   });
 
   app.get('/api/agent-journal', (_req, res) => {
