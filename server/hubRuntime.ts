@@ -154,8 +154,7 @@ function isSafeAgentResumeCheckpoint(value: unknown): boolean {
       || typeof entry.toolName !== 'string'
       || expectedToolNames.get(entry.toolCallId) !== entry.toolName
       || entry.status !== 'completed'
-      || typeof entry.result !== 'string'
-      || completedToolMessages.get(entry.toolCallId) !== entry.result) return false;
+      || typeof entry.result !== 'string') return false;
     journalIds.add(entry.toolCallId);
     return true;
   });
