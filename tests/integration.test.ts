@@ -15105,7 +15105,7 @@ test('PROFI end-to-end SSE multi-round streaming, retry, mid-stream error, cance
   );
   assert.equal(okActivate.status, 200);
 
-  let scenario: 'multi-round-retry' | 'mid-stream-error' | 'client-abort' | 'rerun-clean' = 'multi-round-retry';
+  let scenario: 'multi-round-retry' | 'mid-stream-error' | 'client-abort' | 'client-disconnect' | 'rerun-clean' = 'multi-round-retry';
   let roundCall = 0;
 
   const mockProvider = http.createServer((req, res) => {
@@ -15161,6 +15161,20 @@ test('PROFI end-to-end SSE multi-round streaming, retry, mid-stream error, cance
         res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: 'Частичный текст перед обрывом' } }] })}\n\n`);
         res.write(`data: ${JSON.stringify({ error: { message: 'Synthetic mid-stream provider failure' } })}\n\n`);
         res.end('data: [DONE]\n\n');
+        return;
+      }
+
+      if (scenario === 'client-disconnect') {
+        res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8' });
+        res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: 'Задача продолжилась после отключения клиента.' } }] })}\\n\\n`);
+        const keepOpen = setTimeout(() => {
+          if (!res.destroyed) {
+            res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: ' Финальный фрагмент сохранён HUB.' } }] })}\\n\\n`);
+            res.write(`data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: 'stop' }] })}\\n\\n`);
+            res.end('data: [DONE]\\n\\n');
+          }
+        }, 500);
+        res.on('close', () => clearTimeout(keepOpen));
         return;
       }
 
@@ -15418,7 +15432,69 @@ test('PROFI end-to-end SSE multi-round streaming, retry, mid-stream error, cance
     assert.equal(findOpByHeaderId(op3)?.status, 'cancelled');
     assert.ok(readAgentJournal(500).some((ev) => ev.operationId === op3 && ev.status === 'cancelled'));
 
-    // 4. Re-run in the same session starts cleanly without inheriting failed/cancelled text
+    // 4. A transport disconnect does not cancel the durable agent operation
+    scenario = 'client-disconnect';
+    roundCall = 0;
+    const opDisconnect = `op-profi-e2e-disconnect-${Date.now()}`;
+    const msgDisconnect = `msg-profi-e2e-disconnect-${Date.now()}`;
+    const disconnectController = new AbortController();
+    const disconnectResponse = await fetch(`${apiBaseUrl}/api/agents/chat`, {
+      method: 'POST',
+      signal: disconnectController.signal,
+      headers: {
+        'Content-Type': 'application/json',
+        Origin: origin,
+        Authorization: `Bearer ${testApiToken}`,
+        'X-OneCore-Operation-Id': opDisconnect,
+        'X-OneCore-Message-Id': msgDisconnect,
+        'X-OneCore-Session-Id': sessionId,
+      },
+      body: JSON.stringify({
+        projectId,
+        mode: 'act',
+        authorityMode: 'profi',
+        stream: true,
+        contextSize: 16384,
+        provider: { providerId: 'profi-sse-e2e-provider', model: 'mock-profi-sse' },
+        messages: [{ role: 'user', content: 'Продолжи задачу после отключения клиента.' }],
+      }),
+    });
+    assert.equal(disconnectResponse.status, 200);
+    const disconnectReader = disconnectResponse.body!.getReader();
+    const disconnectDecoder = new TextDecoder();
+    let disconnectBuffer = '';
+    let sawFirstDisconnectDelta = false;
+    try {
+      while (true) {
+        const { done, value } = await disconnectReader.read();
+        if (done) break;
+        disconnectBuffer += disconnectDecoder.decode(value, { stream: true });
+        if (disconnectBuffer.includes('Задача продолжилась после отключения клиента.')) {
+          sawFirstDisconnectDelta = true;
+          disconnectController.abort();
+          break;
+        }
+      }
+    } catch {
+      // Expected client-side AbortError after the transport is closed.
+    } finally {
+      await disconnectReader.cancel().catch(() => undefined);
+    }
+    assert.equal(sawFirstDisconnectDelta, true);
+    await new Promise((resolve) => setTimeout(resolve, 750));
+    assert.equal(findOpByHeaderId(opDisconnect)?.status, 'completed');
+    const hubDisconnect = await jsonReq<{ ok: boolean; task?: { status: string } }>(
+      `/api/hub/tasks/${encodeURIComponent(opDisconnect)}`,
+    );
+    assert.equal(hubDisconnect.status, 200);
+    assert.equal(hubDisconnect.data.task?.status, 'completed');
+    const disconnectEvents = await jsonReq<{ ok: boolean; events?: Array<{ type: string; payload?: { delta?: string } }> }>(
+      `/api/hub/tasks/${encodeURIComponent(opDisconnect)}/events`,
+    );
+    assert.equal(disconnectEvents.status, 200);
+    assert.ok(disconnectEvents.data.events?.some((event) => event.type === 'content-delta' && event.payload?.delta?.includes('Финальный фрагмент сохранён HUB.')));
+
+    // 5. Re-run in the same session starts cleanly without inheriting failed/cancelled text
     scenario = 'rerun-clean';
     roundCall = 0;
     const op4 = `op-profi-e2e-4-${Date.now()}`;
