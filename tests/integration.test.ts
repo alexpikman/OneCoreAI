@@ -1459,6 +1459,10 @@ test('operation registry recovers interrupted operations without replaying them'
       assert.equal(secondLease?.status, 'running');
       recoveredRuntime.complete(operationId, 'core-worker-2', { content: 'done' });
       assert.equal(recoveredRuntime.get(operationId)?.status, 'completed');
+      const completedRuntime = createHubRuntime({ directory: hubRoot, leaseDurationMs: 5_000 });
+      completedRuntime.initialize();
+      assert.equal(completedRuntime.get(operationId)?.status, 'completed');
+      assert.deepEqual(completedRuntime.get(operationId)?.result, { content: 'done' });
     } finally {
       fs.rmSync(hubRoot, { recursive: true, force: true });
     }
