@@ -112,6 +112,11 @@ const server = http.createServer(async (request, response) => {
     const args = body.args && typeof body.args === 'object' && !Array.isArray(body.args)
       ? body.args as Record<string, unknown>
       : {};
+    if (action === 'shutdown') {
+      send(response, 200, { ok: true, result: true });
+      server.close(() => process.exit(0));
+      return;
+    }
     const result = await dispatch(action, args);
     send(response, 200, { ok: true, result });
   } catch (error) {
