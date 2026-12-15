@@ -327,6 +327,22 @@ export function createHubRuntime(options: HubRuntimeOptions = {}) {
     return next;
   }
 
+  function recoverExpiredLeases(): number {
+    const now = Date.now();
+    let recovered = 0;
+    for (const task of list(maxTasks)) {
+      if (task.status !== 'running' || !task.leaseExpiresAt || Date.parse(task.leaseExpiresAt) > now) continue;
+      transition(task.operationId, 'waiting-core', {
+        workerId: undefined,
+        leaseExpiresAt: undefined,
+        error: 'Истёк lease исполнителя; задача ожидает повторного подключения Core.',
+      });
+      inFlight.delete(task.operationId);
+      recovered += 1;
+    }
+    return recovered;
+  }
+
   function checkpoint(operationId: string, workerId: string, value: unknown): HubTask {
     const current = readTask(operationId);
     if (!current || current.status !== 'running' || current.workerId !== workerId) {
@@ -390,6 +406,7 @@ export function createHubRuntime(options: HubRuntimeOptions = {}) {
     claimNext,
     claim,
     heartbeat,
+    recoverExpiredLeases,
     checkpoint,
     appendEvent,
     readEvents,
