@@ -15458,7 +15458,7 @@ test('PROFI end-to-end SSE multi-round streaming, retry, mid-stream error, cance
     });
     assert.equal(resumeResponse.status, 200);
     const resumedStream = await resumeResponse.text();
-    assert.match(resumedStream, /Продолжено из сохранённого состояния/);
+    assert.match(resumedStream, /Продолжено из сохранённого состояния/, `Resume response: ${resumedStream}`);
     assert.equal(roundCall, 1, 'resume must continue at the saved model round rather than replay earlier tool rounds');
     assert.equal(fs.existsSync(path.join(projectDir, 'resume-duplicate.txt')), false, 'restored tool history must prevent already-completed side effects from being requested again');
     assert.equal((await hubService.get(opResume))?.status, 'completed');
