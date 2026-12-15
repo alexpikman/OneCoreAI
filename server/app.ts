@@ -2405,62 +2405,87 @@ export function createApiApp(
     res.json({ ok: cancelled, operation: getOperation(req.params.id) });
   });
 
+  const respondHubUnavailable = (res: express.Response, error: unknown) => {
+    console.error('[HUB] RPC request failed:', error);
+    if (!res.headersSent) res.status(503).json({ ok: false, error: 'Сервис HUB временно недоступен.' });
+  };
+
   app.get('/api/hub/status', async (_req, res) => {
-    const status = await hubService.status();
-    res.json({ ok: true, service: status.service, hubPid: status.pid, corePid: process.pid });
+    try {
+      const status = await hubService.status();
+      res.json({ ok: true, service: status.service, hubPid: status.pid, corePid: process.pid });
+    } catch (error) {
+      respondHubUnavailable(res, error);
+    }
   });
 
   app.get('/api/hub/tasks', async (req, res) => {
-    const rawLimit = Number(req.query.limit);
-    const limit = Number.isInteger(rawLimit) && rawLimit > 0 ? Math.min(rawLimit, 1000) : 200;
-    res.json({ ok: true, tasks: await hubService.list(limit) });
+    try {
+      const rawLimit = Number(req.query.limit);
+      const limit = Number.isInteger(rawLimit) && rawLimit > 0 ? Math.min(rawLimit, 1000) : 200;
+      res.json({ ok: true, tasks: await hubService.list(limit) });
+    } catch (error) {
+      respondHubUnavailable(res, error);
+    }
   });
 
   app.get('/api/hub/tasks/:id', async (req, res) => {
-    const task = await hubService.get(req.params.id);
-    if (!task) {
-      res.status(404).json({ ok: false, error: 'Задача HUB не найдена.' });
-      return;
+    try {
+      const task = await hubService.get(req.params.id);
+      if (!task) {
+        res.status(404).json({ ok: false, error: 'Задача HUB не найдена.' });
+        return;
+      }
+      res.json({ ok: true, task });
+    } catch (error) {
+      respondHubUnavailable(res, error);
     }
-    res.json({ ok: true, task });
   });
 
   app.get('/api/hub/tasks/:id/events', async (req, res) => {
-    const task = await hubService.get(req.params.id);
-    if (!task) {
-      res.status(404).json({ ok: false, error: 'Задача HUB не найдена.' });
-      return;
+    try {
+      const task = await hubService.get(req.params.id);
+      if (!task) {
+        res.status(404).json({ ok: false, error: 'Задача HUB не найдена.' });
+        return;
+      }
+      const rawAfter = Number(req.query.after ?? 0);
+      const after = Number.isInteger(rawAfter) && rawAfter >= 0 ? rawAfter : 0;
+      res.json({ ok: true, events: await hubService.readEvents(req.params.id, after) });
+    } catch (error) {
+      respondHubUnavailable(res, error);
     }
-    const rawAfter = Number(req.query.after ?? 0);
-    const after = Number.isInteger(rawAfter) && rawAfter >= 0 ? rawAfter : 0;
-    res.json({ ok: true, events: await hubService.readEvents(req.params.id, after) });
   });
 
   app.post('/api/hub/tasks/:id/cancel', async (req, res) => {
-    const operationId = req.params.id;
-    const task = await hubService.get(operationId);
-    if (task && (task.status === 'completed' || task.status === 'failed' || task.status === 'cancelled' || task.status === 'interrupted')) {
-      res.status(409).json({ ok: false, error: 'Задача HUB уже завершена.', task });
-      return;
+    try {
+      const operationId = req.params.id;
+      const task = await hubService.get(operationId);
+      if (task && (task.status === 'completed' || task.status === 'failed' || task.status === 'cancelled' || task.status === 'interrupted')) {
+        res.status(409).json({ ok: false, error: 'Задача HUB уже завершена.', task });
+        return;
+      }
+      const matchingOperations = listOperations(5000).filter((operation) =>
+        operation.status === 'running' &&
+        (operation.id === operationId || operation.parentOperationId === operationId),
+      );
+      const cancelledTask = task ? await hubService.cancel(operationId) : null;
+      const cancelledOperations = matchingOperations.filter((operation) =>
+        cancelOperation(operation.id, 'Отмена запрошена пользователем через HUB.'),
+      );
+      if (!task && cancelledOperations.length === 0) {
+        res.status(404).json({ ok: false, error: 'Активная задача HUB или связанная операция не найдена.' });
+        return;
+      }
+      res.json({
+        ok: true,
+        cancelled: Boolean(cancelledTask?.status === 'cancelled' || cancelledOperations.length > 0),
+        task: cancelledTask,
+        cancelledOperationIds: cancelledOperations.map((operation) => operation.id),
+      });
+    } catch (error) {
+      respondHubUnavailable(res, error);
     }
-    const matchingOperations = listOperations(5000).filter((operation) =>
-      operation.status === 'running' &&
-      (operation.id === operationId || operation.parentOperationId === operationId),
-    );
-    const cancelledTask = task ? await hubService.cancel(operationId) : null;
-    const cancelledOperations = matchingOperations.filter((operation) =>
-      cancelOperation(operation.id, 'Отмена запрошена пользователем через HUB.'),
-    );
-    if (!task && cancelledOperations.length === 0) {
-      res.status(404).json({ ok: false, error: 'Активная задача HUB или связанная операция не найдена.' });
-      return;
-    }
-    res.json({
-      ok: true,
-      cancelled: Boolean(cancelledTask?.status === 'cancelled' || cancelledOperations.length > 0),
-      task: cancelledTask,
-      cancelledOperationIds: cancelledOperations.map((operation) => operation.id),
-    });
   });
 
   app.get('/api/agent-journal', (_req, res) => {
