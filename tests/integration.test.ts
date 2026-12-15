@@ -46,6 +46,7 @@ const readRepoSource = (relativePath: string) =>
 const tempOneCoreHome = fs.mkdtempSync(path.join(os.tmpdir(), 'onecore-test-home-'));
 const tempStructureConfigDir = fs.mkdtempSync(path.join(os.tmpdir(), 'onecore-test-structure-'));
 const originalStructureConfigDir = process.env.ONECORE_STRUCTURE_CONFIG_DIR;
+const originalHubPort = process.env.ONECORE_HUB_PORT;
 process.env.ONECORE_HOME = tempOneCoreHome;
 process.env.ONECORE_STRUCTURE_CONFIG_DIR = tempStructureConfigDir;
 process.env.HOME = tempOneCoreHome;
@@ -3589,7 +3590,21 @@ before(async () => {
     });
   });
 
-  // 2. Start the isolated HUB process before the Core API
+  // 2. Allocate a dedicated loopback port for the isolated HUB test process
+  const hubPortProbe = http.createServer();
+  await new Promise<void>((resolve, reject) => {
+    hubPortProbe.once('error', reject);
+    hubPortProbe.listen(0, '127.0.0.1', resolve);
+  });
+  const hubPortAddress = hubPortProbe.address();
+  if (!hubPortAddress || typeof hubPortAddress === 'string') {
+    await new Promise<void>((resolve) => hubPortProbe.close(() => resolve()));
+    throw new Error('Test HUB port probe did not return a TCP port');
+  }
+  await new Promise<void>((resolve, reject) =>
+    hubPortProbe.close((error) => (error ? reject(error) : resolve())),
+  );
+  process.env.ONECORE_HUB_PORT = String(hubPortAddress.port);
   await initializeHubService();
 
   // 3. Start OneCore Express backend
@@ -3621,6 +3636,8 @@ after(async () => {
 
   console.log('[ЗАВЕРШЕНИЕ] Останавливаю изолированный HUB-процесс...');
   await stopHubService().catch(() => undefined);
+  if (originalHubPort === undefined) delete process.env.ONECORE_HUB_PORT;
+  else process.env.ONECORE_HUB_PORT = originalHubPort;
 
   console.log('[ЗАВЕРШЕНИЕ] Сохраняю журнал агента...');
   await flushAgentJournal();
