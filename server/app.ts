@@ -6363,7 +6363,7 @@ export function createApiApp(
       });
       res.locals.httpOutputSummary = `toolCalls=${result.toolCalls}, duration=${Date.now() - operationStartedAt}мс`;
       if (hubTaskClaimed && effectiveAgentOpId) {
-        try { await hubRuntime.complete(effectiveAgentOpId, hubWorkerId, { toolCalls: result.toolCalls, contentLength: result.content.length }); }
+        try { await hubRuntime.complete(effectiveAgentOpId, hubWorkerId, { content: result.content, toolCalls: result.toolCalls, contentLength: result.content.length }); }
         catch (hubError) { console.error('[HUB] Не удалось зафиксировать завершение задачи:', hubError); }
       }
       if (!res.destroyed) {
