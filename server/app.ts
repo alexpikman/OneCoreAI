@@ -6246,9 +6246,17 @@ export function createApiApp(
 
     try {
       if (effectiveAgentOpId) {
-        try { await hubRuntime.recoverExpiredLeases(); }
-        catch (recoveryError) { console.error('[HUB] Не удалось сверить просроченные lease перед продолжением чата:', recoveryError); }
-        const existingHubTask = await hubRuntime.get(effectiveAgentOpId);
+        let existingHubTask = await hubRuntime.get(effectiveAgentOpId);
+        if (existingHubTask?.status === 'running'
+          && existingHubTask.leaseExpiresAt
+          && Date.parse(existingHubTask.leaseExpiresAt) <= Date.now()) {
+          try {
+            await hubRuntime.recoverExpiredLeases();
+            existingHubTask = await hubRuntime.get(effectiveAgentOpId);
+          } catch (recoveryError) {
+            console.error('[HUB] Не удалось сверить просроченный lease перед продолжением чата:', recoveryError);
+          }
+        }
         if (!existingHubTask) {
           await hubRuntime.submit({
             operationId: effectiveAgentOpId,
