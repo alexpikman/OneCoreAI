@@ -6192,6 +6192,31 @@ export function createApiApp(
     const httpOpId = String(res.locals.operationId ?? '') || undefined;
     const correlationId = String(res.locals.correlationId ?? effectiveAgentOpId ?? '') || undefined;
     const messageId = typeof res.locals.messageId === 'string' ? res.locals.messageId : undefined;
+    const hubRuntime = getHubRuntime();
+    const hubWorkerId = `core-${process.pid}`;
+    let hubTaskClaimed = false;
+    if (effectiveAgentOpId) {
+      const existingHubTask = hubRuntime.get(effectiveAgentOpId);
+      if (!existingHubTask) {
+        hubRuntime.submit({
+          operationId: effectiveAgentOpId,
+          ...(sessionId ? { sessionId } : {}),
+          ...(messageId ? { messageId } : {}),
+          ...(typeof res.locals.parentOperationId === 'string'
+            ? { parentOperationId: res.locals.parentOperationId }
+            : {}),
+        });
+      }
+      hubTaskClaimed = Boolean(hubRuntime.claim(effectiveAgentOpId, hubWorkerId));
+    }
+    const persistHubEvent = (type: string, payload?: unknown) => {
+      if (!hubTaskClaimed || !effectiveAgentOpId) return;
+      try {
+        hubRuntime.appendEvent(effectiveAgentOpId, type, payload);
+      } catch (error) {
+        console.error('[HUB] Не удалось сохранить событие задачи:', error);
+      }
+    };
 
     try {
       let automaticTeamRunStarted = false;
@@ -6237,9 +6262,16 @@ export function createApiApp(
         },
         messages,
         signal: requestSignal,
-        onContentDelta: streamResponse ? (delta) => sendStreamEvent('delta', { delta }) : undefined,
-        onContentReset: streamResponse ? (reason) => sendStreamEvent('reset', { reason }) : undefined,
+        onContentDelta: streamResponse ? (delta) => {
+          persistHubEvent('content-delta', { delta });
+          sendStreamEvent('delta', { delta });
+        } : undefined,
+        onContentReset: streamResponse ? (reason) => {
+          persistHubEvent('content-reset', { reason });
+          sendStreamEvent('reset', { reason });
+        } : undefined,
         onToolCall: (name, status, summary, trace, durationMs, meta) => {
+          persistHubEvent('tool', { name, status, summary, ...(typeof durationMs === 'number' ? { durationMs } : {}) });
           recordAgentEvent({
             category: 'tool',
             level: status === 'failed' ? 'error' : status === 'cancelled' ? 'warning' : 'info',
@@ -6259,6 +6291,7 @@ export function createApiApp(
           });
         },
         onTrace: (trace, status, summary, durationMs, meta) => {
+          persistHubEvent('trace', { stageId: trace.stageId, stageLabel: trace.stageLabel, actorType: trace.actorType, status, summary, ...(typeof durationMs === 'number' ? { durationMs } : {}) });
           recordAgentEvent({
             category: trace.actorType === 'model' ? 'model' : 'agent',
             level: status === 'failed' ? 'error' : status === 'cancelled' || status === 'info' ? 'warning' : 'info',
@@ -6278,6 +6311,10 @@ export function createApiApp(
         },
       });
       res.locals.httpOutputSummary = `toolCalls=${result.toolCalls}, duration=${Date.now() - operationStartedAt}мс`;
+      if (hubTaskClaimed && effectiveAgentOpId) {
+        try { hubRuntime.complete(effectiveAgentOpId, hubWorkerId, { toolCalls: result.toolCalls, contentLength: result.content.length }); }
+        catch (hubError) { console.error('[HUB] Не удалось зафиксировать завершение задачи:', hubError); }
+      }
       if (!res.destroyed) {
         if (streamResponse) {
           sendStreamEvent('result', { ok: true, authorityMode, ...result });
@@ -6287,6 +6324,18 @@ export function createApiApp(
         }
       }
     } catch (err) {
+      if (hubTaskClaimed && effectiveAgentOpId) {
+        const hubTask = hubRuntime.get(effectiveAgentOpId);
+        if (hubTask?.status === 'running') {
+          try {
+            if (requestSignal.aborted) hubRuntime.cancel(effectiveAgentOpId);
+            else hubRuntime.fail(effectiveAgentOpId, hubWorkerId, err instanceof Error ? err.message : String(err));
+          } catch (hubError) {
+            console.error('[HUB] Не удалось зафиксировать ошибку задачи:', hubError);
+          }
+        }
+        persistHubEvent('execution-error', { message: err instanceof Error ? err.message : String(err) });
+      }
       if (res.destroyed) return;
       const durationMs = Math.max(0, Date.now() - operationStartedAt);
       const providerTimedOut = err instanceof Error && /Тайм-аут ожидания ответа провайдера модели/.test(err.message);
