@@ -1,0 +1,348 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { getOneCoreHome } from './paths';
+
+export type HubTaskStatus =
+  | 'queued'
+  | 'running'
+  | 'waiting-core'
+  | 'completed'
+  | 'failed'
+  | 'cancelled'
+  | 'interrupted';
+
+export interface HubTask {
+  operationId: string;
+  sessionId?: string;
+  messageId?: string;
+  parentOperationId?: string;
+  status: HubTaskStatus;
+  createdAt: string;
+  updatedAt: string;
+  startedAt?: string;
+  finishedAt?: string;
+  workerId?: string;
+  leaseExpiresAt?: string;
+  checkpointVersion: number;
+  checkpoint?: unknown;
+  result?: unknown;
+  error?: string;
+  cancelRequestedAt?: string;
+}
+
+export interface HubEvent {
+  sequence: number;
+  operationId: string;
+  type: string;
+  timestamp: string;
+  payload?: unknown;
+}
+
+export interface HubRuntimeOptions {
+  directory?: string;
+  leaseDurationMs?: number;
+  maxEventsPerTask?: number;
+}
+
+const TERMINAL_STATUSES = new Set<HubTaskStatus>(['completed', 'failed', 'cancelled', 'interrupted']);
+
+function isObject(value: unknown): value is Record<string, unknown> {
+  return Boolean(value && typeof value === 'object' && !Array.isArray(value));
+}
+
+function validateTaskId(value: string): string {
+  const id = value.trim();
+  if (!id || id.length > 200 || /[\\/\\0]/.test(id)) {
+    throw new Error('Некорректный operationId HUB.');
+  }
+  return id;
+}
+
+function atomicWrite(filePath: string, value: unknown): void {
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  const tempPath = `${filePath}.${process.pid}.${crypto.randomUUID()}.tmp`;
+  let descriptor: number | undefined;
+  try {
+    descriptor = fs.openSync(tempPath, 'wx', 0o600);
+    fs.writeFileSync(descriptor, JSON.stringify(value), 'utf8');
+    fs.fsyncSync(descriptor);
+    fs.closeSync(descriptor);
+    descriptor = undefined;
+    fs.renameSync(tempPath, filePath);
+    const directoryDescriptor = fs.openSync(path.dirname(filePath), 'r');
+    try {
+      fs.fsyncSync(directoryDescriptor);
+    } finally {
+      fs.closeSync(directoryDescriptor);
+    }
+  } catch (error) {
+    if (descriptor !== undefined) fs.closeSync(descriptor);
+    try { fs.unlinkSync(tempPath); } catch { /* best-effort cleanup */ }
+    throw error;
+  }
+}
+
+function isHubTask(value: unknown): value is HubTask {
+  if (!isObject(value)) return false;
+  const statuses: HubTaskStatus[] = [
+    'queued', 'running', 'waiting-core', 'completed', 'failed', 'cancelled', 'interrupted',
+  ];
+  return typeof value.operationId === 'string'
+    && statuses.includes(value.status as HubTaskStatus)
+    && typeof value.createdAt === 'string'
+    && typeof value.updatedAt === 'string'
+    && Number.isInteger(value.checkpointVersion)
+    && (value.sessionId === undefined || typeof value.sessionId === 'string')
+    && (value.messageId === undefined || typeof value.messageId === 'string')
+    && (value.parentOperationId === undefined || typeof value.parentOperationId === 'string');
+}
+
+export function createHubRuntime(options: HubRuntimeOptions = {}) {
+  const directory = path.resolve(options.directory || path.join(getOneCoreHome(), 'HUB'));
+  const tasksDirectory = path.join(directory, 'tasks');
+  const eventsDirectory = path.join(directory, 'events');
+  const leaseDurationMs = Math.max(5_000, options.leaseDurationMs ?? 30_000);
+  const maxEventsPerTask = Math.max(100, options.maxEventsPerTask ?? 10_000);
+  const inFlight = new Set<string>();
+
+  const taskPath = (operationId: string) =>
+    path.join(tasksDirectory, `${crypto.createHash('sha256').update(operationId).digest('hex')}.json`);
+  const eventPath = (operationId: string) =>
+    path.join(eventsDirectory, `${crypto.createHash('sha256').update(operationId).digest('hex')}.jsonl`);
+
+  function readTask(operationId: string): HubTask | undefined {
+    const filePath = taskPath(operationId);
+    if (!fs.existsSync(filePath)) return undefined;
+    const parsed: unknown = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+    if (!isHubTask(parsed) || parsed.operationId !== operationId) {
+      throw new Error(`Повреждена запись HUB для операции "${operationId}".`);
+    }
+    return parsed;
+  }
+
+  function writeTask(task: HubTask): HubTask {
+    atomicWrite(taskPath(task.operationId), task);
+    return { ...task };
+  }
+
+  function readEvents(operationId: string, afterSequence = 0): HubEvent[] {
+    const filePath = eventPath(operationId);
+    if (!fs.existsSync(filePath)) return [];
+    return fs.readFileSync(filePath, 'utf8')
+      .split('\n')
+      .filter(Boolean)
+      .map((line) => JSON.parse(line) as HubEvent)
+      .filter((event) => Number.isInteger(event.sequence) && event.sequence > afterSequence);
+  }
+
+  function appendEvent(operationId: string, type: string, payload?: unknown): HubEvent {
+    const events = readEvents(operationId);
+    const event: HubEvent = {
+      sequence: (events.at(-1)?.sequence ?? 0) + 1,
+      operationId,
+      type,
+      timestamp: new Date().toISOString(),
+      ...(payload === undefined ? {} : { payload }),
+    };
+    fs.mkdirSync(eventsDirectory, { recursive: true });
+    const descriptor = fs.openSync(eventPath(operationId), 'a', 0o600);
+    try {
+      fs.writeSync(descriptor, `${JSON.stringify(event)}\n`, undefined, 'utf8');
+      fs.fsyncSync(descriptor);
+    } finally {
+      fs.closeSync(descriptor);
+    }
+    if (events.length + 1 > maxEventsPerTask) {
+      const retained = [...events, event].slice(-maxEventsPerTask);
+      atomicWrite(eventPath(operationId), retained.map((item) => JSON.stringify(item)).join('\n') + '\n');
+    }
+    return event;
+  }
+
+  function transition(
+    operationId: string,
+    status: HubTaskStatus,
+    patch: Partial<HubTask> = {},
+  ): HubTask {
+    const current = readTask(operationId);
+    if (!current) throw new Error(`Операция "${operationId}" не найдена в HUB.`);
+    if (TERMINAL_STATUSES.has(current.status)) {
+      if (current.status === status) return current;
+      throw new Error(`Нельзя изменить терминальный статус HUB: ${current.status}.`);
+    }
+    const now = new Date().toISOString();
+    const next: HubTask = {
+      ...current,
+      ...patch,
+      status,
+      updatedAt: now,
+      ...(TERMINAL_STATUSES.has(status) ? { finishedAt: now, leaseExpiresAt: undefined, workerId: undefined } : {}),
+    };
+    writeTask(next);
+    appendEvent(operationId, 'status', { status });
+    return next;
+  }
+
+  function initialize(): { recovered: number; waitingForCore: number } {
+    fs.mkdirSync(tasksDirectory, { recursive: true });
+    fs.mkdirSync(eventsDirectory, { recursive: true });
+    let recovered = 0;
+    let waitingForCore = 0;
+    for (const fileName of fs.readdirSync(tasksDirectory).filter((name) => /^[a-f0-9]{64}\.json$/i.test(name))) {
+      const parsed: unknown = JSON.parse(fs.readFileSync(path.join(tasksDirectory, fileName), 'utf8'));
+      if (!isHubTask(parsed)) throw new Error(`Некорректная запись HUB: ${fileName}`);
+      if (parsed.status === 'running') {
+        const updated = transition(parsed.operationId, 'waiting-core', {
+          workerId: undefined,
+          leaseExpiresAt: undefined,
+          error: 'HUB восстановил задачу после перезапуска; требуется повторное подключение Core.',
+        });
+        if (updated.status === 'waiting-core') waitingForCore += 1;
+        recovered += 1;
+      }
+    }
+    return { recovered, waitingForCore };
+  }
+
+  function submit(input: {
+    operationId: string;
+    sessionId?: string;
+    messageId?: string;
+    parentOperationId?: string;
+    checkpoint?: unknown;
+  }): HubTask {
+    const operationId = validateTaskId(input.operationId);
+    const existing = readTask(operationId);
+    if (existing) return existing;
+    const now = new Date().toISOString();
+    const task: HubTask = {
+      operationId,
+      ...(input.sessionId ? { sessionId: input.sessionId } : {}),
+      ...(input.messageId ? { messageId: input.messageId } : {}),
+      ...(input.parentOperationId ? { parentOperationId: input.parentOperationId } : {}),
+      status: 'queued',
+      createdAt: now,
+      updatedAt: now,
+      checkpointVersion: 0,
+      ...(input.checkpoint === undefined ? {} : { checkpoint: input.checkpoint, checkpointVersion: 1 }),
+    };
+    writeTask(task);
+    appendEvent(operationId, 'submitted');
+    return task;
+  }
+
+  function claimNext(workerId: string): HubTask | undefined {
+    const id = workerId.trim();
+    if (!id || id.length > 200) throw new Error('Некорректный идентификатор HUB worker.');
+    const candidates = fs.readdirSync(tasksDirectory)
+      .filter((name) => /^[a-f0-9]{64}\.json$/i.test(name))
+      .map((name) => JSON.parse(fs.readFileSync(path.join(tasksDirectory, name), 'utf8')) as HubTask)
+      .filter((task) => task.status === 'queued' || task.status === 'waiting-core')
+      .sort((left, right) => left.createdAt.localeCompare(right.createdAt));
+    for (const candidate of candidates) {
+      if (inFlight.has(candidate.operationId)) continue;
+      inFlight.add(candidate.operationId);
+      try {
+        const now = new Date();
+        const claimed = transition(candidate.operationId, 'running', {
+          workerId: id,
+          startedAt: candidate.startedAt || now.toISOString(),
+          leaseExpiresAt: new Date(now.getTime() + leaseDurationMs).toISOString(),
+          error: undefined,
+        });
+        appendEvent(candidate.operationId, 'claimed', { workerId: id });
+        return claimed;
+      } catch (error) {
+        inFlight.delete(candidate.operationId);
+        throw error;
+      }
+    }
+    return undefined;
+  }
+
+  function heartbeat(operationId: string, workerId: string): HubTask {
+    const current = readTask(operationId);
+    if (!current || current.status !== 'running' || current.workerId !== workerId) {
+      throw new Error('HUB lease не принадлежит указанному worker.');
+    }
+    const next = writeTask({
+      ...current,
+      updatedAt: new Date().toISOString(),
+      leaseExpiresAt: new Date(Date.now() + leaseDurationMs).toISOString(),
+    });
+    appendEvent(operationId, 'heartbeat', { workerId });
+    return next;
+  }
+
+  function checkpoint(operationId: string, workerId: string, value: unknown): HubTask {
+    const current = readTask(operationId);
+    if (!current || current.status !== 'running' || current.workerId !== workerId) {
+      throw new Error('Нельзя сохранить checkpoint без действующего HUB lease.');
+    }
+    const next = writeTask({
+      ...current,
+      checkpoint: value,
+      checkpointVersion: current.checkpointVersion + 1,
+      updatedAt: new Date().toISOString(),
+      leaseExpiresAt: new Date(Date.now() + leaseDurationMs).toISOString(),
+    });
+    appendEvent(operationId, 'checkpoint', { version: next.checkpointVersion });
+    return next;
+  }
+
+  function complete(operationId: string, workerId: string, result?: unknown): HubTask {
+    const current = readTask(operationId);
+    if (!current || current.status !== 'running' || current.workerId !== workerId) {
+      throw new Error('Нельзя завершить задачу без действующего HUB lease.');
+    }
+    inFlight.delete(operationId);
+    return transition(operationId, 'completed', { result, error: undefined });
+  }
+
+  function fail(operationId: string, workerId: string, error: string): HubTask {
+    const current = readTask(operationId);
+    if (!current || current.status !== 'running' || current.workerId !== workerId) {
+      throw new Error('Нельзя завершить задачу ошибкой без действующего HUB lease.');
+    }
+    inFlight.delete(operationId);
+    return transition(operationId, 'failed', { error: error.slice(0, 2000) });
+  }
+
+  function cancel(operationId: string): HubTask {
+    const current = readTask(operationId);
+    if (!current) throw new Error(`Операция "${operationId}" не найдена в HUB.`);
+    if (TERMINAL_STATUSES.has(current.status)) return current;
+    inFlight.delete(operationId);
+    return transition(operationId, 'cancelled', { cancelRequestedAt: new Date().toISOString() });
+  }
+
+  function get(operationId: string): HubTask | undefined {
+    const task = readTask(operationId);
+    return task ? { ...task } : undefined;
+  }
+
+  function list(limit = 500): HubTask[] {
+    return fs.readdirSync(tasksDirectory)
+      .filter((name) => /^[a-f0-9]{64}\.json$/i.test(name))
+      .map((name) => JSON.parse(fs.readFileSync(path.join(tasksDirectory, name), 'utf8')) as HubTask)
+      .sort((left, right) => right.createdAt.localeCompare(left.createdAt))
+      .slice(0, Math.max(0, limit));
+  }
+
+  return {
+    directory,
+    initialize,
+    submit,
+    claimNext,
+    heartbeat,
+    checkpoint,
+    appendEvent,
+    readEvents,
+    complete,
+    fail,
+    cancel,
+    get,
+    list,
+  };
+}
