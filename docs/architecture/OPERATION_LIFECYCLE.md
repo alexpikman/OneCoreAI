@@ -70,6 +70,13 @@ File reads in `server/projectAgent.ts` use synchronous `fs.readFileSync()`. Thei
 
 This implementation does not yet enforce universal streaming idle-timeout or automatic cancellation across every external non-playbook orchestration path.
 
+### HUB durable task boundary (partial)
+
+`server/hubRuntime.ts` adds a durable task record per existing agent `operationId`, atomic state writes, a bounded sequenced event log, checkpoint storage, worker leases, and event replay through `GET /api/hub/tasks/:id/events?after=N`. Core initializes the store at startup and moves previously running HUB records to `waiting-core` rather than falsely completing them. Agent chat and team-run transport disconnects no longer implicitly cancel the underlying operation; the operation finalizer runs when execution actually ends. Explicit cancellation is routed through `POST /api/hub/tasks/:id/cancel`, which also cancels active Core operation records linked by the same parent ID.
+
+**Important boundary:** this is a durable state/runtime layer inside the Core process, not yet the independent HUB executor. The current agent loop still runs in Core. Checkpoints are supported by the store API but are not yet populated with a resumable model/tool execution snapshot. A Core restart therefore preserves task/event records but does not resume the provider stream or replay an interrupted tool cycle. Independent process supervision, Core↔HUB tool RPC, and safe checkpoint-based continuation remain outstanding.
+
+
 ## 5. Parent/child operations
 
 Examples:
