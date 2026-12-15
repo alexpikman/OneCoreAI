@@ -70,11 +70,13 @@ function atomicWrite(filePath: string, value: unknown): void {
     fs.closeSync(descriptor);
     descriptor = undefined;
     fs.renameSync(tempPath, filePath);
-    const directoryDescriptor = fs.openSync(path.dirname(filePath), 'r');
-    try {
-      fs.fsyncSync(directoryDescriptor);
-    } finally {
-      fs.closeSync(directoryDescriptor);
+    if (process.platform !== 'win32') {
+      const directoryDescriptor = fs.openSync(path.dirname(filePath), 'r');
+      try {
+        fs.fsyncSync(directoryDescriptor);
+      } finally {
+        fs.closeSync(directoryDescriptor);
+      }
     }
   } catch (error) {
     if (descriptor !== undefined) fs.closeSync(descriptor);
