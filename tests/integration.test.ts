@@ -1422,47 +1422,46 @@ test('operation registry recovers interrupted operations without replaying them'
     assert.equal(getOperationSignal(interruptedId), undefined);
     assert.equal(cancelOperation(interruptedId), false);
     assert.equal(fs.readdirSync(registryPath).length, 2);
+
+    const hubRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'onecore-hub-recovery-'));
+    const operationId = `hub-recovery-${crypto.randomUUID()}`;
+  
+    try {
+      const firstRuntime = createHubRuntime({ directory: hubRoot, leaseDurationMs: 5_000 });
+      assert.deepEqual(firstRuntime.initialize(), { recovered: 0, waitingForCore: 0 });
+      firstRuntime.submit({ operationId, sessionId: 'hub-session', messageId: 'hub-message' });
+      const firstLease = firstRuntime.claimNext('core-worker-1');
+      assert.equal(firstLease?.status, 'running');
+      firstRuntime.checkpoint(operationId, 'core-worker-1', {
+        messages: [{ role: 'assistant', content: 'checkpointed response' }],
+        round: 2,
+      });
+      firstRuntime.appendEvent(operationId, 'content-delta', { delta: 'partial output' });
+  
+      const recoveredRuntime = createHubRuntime({ directory: hubRoot, leaseDurationMs: 5_000 });
+      assert.deepEqual(recoveredRuntime.initialize(), { recovered: 1, waitingForCore: 1 });
+      const recovered = recoveredRuntime.get(operationId);
+      assert.equal(recovered?.status, 'waiting-core');
+      assert.equal(recovered?.checkpointVersion, 1);
+      assert.deepEqual(recovered?.checkpoint, {
+        messages: [{ role: 'assistant', content: 'checkpointed response' }],
+        round: 2,
+      });
+  
+      const replay = recoveredRuntime.readEvents(operationId, 1);
+      assert.deepEqual(replay.map((event) => event.sequence), [2, 3, 4, 5, 6]);
+      const secondLease = recoveredRuntime.claimNext('core-worker-2');
+      assert.equal(secondLease?.operationId, operationId);
+      assert.equal(secondLease?.status, 'running');
+      recoveredRuntime.complete(operationId, 'core-worker-2', { content: 'done' });
+      assert.equal(recoveredRuntime.get(operationId)?.status, 'completed');
+    } finally {
+      fs.rmSync(hubRoot, { recursive: true, force: true });
+    }
+  
   } finally {
     initializeOperationRegistry();
     fs.rmSync(registryRoot, { recursive: true, force: true });
-  }
-});
-
-test('HUB persists task checkpoints and event sequence across runtime restart', () => {
-  const hubRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'onecore-hub-recovery-'));
-  const operationId = `hub-recovery-${crypto.randomUUID()}`;
-
-  try {
-    const firstRuntime = createHubRuntime({ directory: hubRoot, leaseDurationMs: 5_000 });
-    assert.deepEqual(firstRuntime.initialize(), { recovered: 0, waitingForCore: 0 });
-    firstRuntime.submit({ operationId, sessionId: 'hub-session', messageId: 'hub-message' });
-    const firstLease = firstRuntime.claimNext('core-worker-1');
-    assert.equal(firstLease?.status, 'running');
-    firstRuntime.checkpoint(operationId, 'core-worker-1', {
-      messages: [{ role: 'assistant', content: 'checkpointed response' }],
-      round: 2,
-    });
-    firstRuntime.appendEvent(operationId, 'content-delta', { delta: 'partial output' });
-
-    const recoveredRuntime = createHubRuntime({ directory: hubRoot, leaseDurationMs: 5_000 });
-    assert.deepEqual(recoveredRuntime.initialize(), { recovered: 1, waitingForCore: 1 });
-    const recovered = recoveredRuntime.get(operationId);
-    assert.equal(recovered?.status, 'waiting-core');
-    assert.equal(recovered?.checkpointVersion, 1);
-    assert.deepEqual(recovered?.checkpoint, {
-      messages: [{ role: 'assistant', content: 'checkpointed response' }],
-      round: 2,
-    });
-
-    const replay = recoveredRuntime.readEvents(operationId, 1);
-    assert.deepEqual(replay.map((event) => event.sequence), [2, 3, 4, 5, 6]);
-    const secondLease = recoveredRuntime.claimNext('core-worker-2');
-    assert.equal(secondLease?.operationId, operationId);
-    assert.equal(secondLease?.status, 'running');
-    recoveredRuntime.complete(operationId, 'core-worker-2', { content: 'done' });
-    assert.equal(recoveredRuntime.get(operationId)?.status, 'completed');
-  } finally {
-    fs.rmSync(hubRoot, { recursive: true, force: true });
   }
 });
 
