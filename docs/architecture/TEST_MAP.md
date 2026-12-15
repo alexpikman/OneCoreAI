@@ -28,9 +28,11 @@ The integration test file includes coverage for:
 - legacy fallback-vault migration to versioned scrypt metadata and preservation of corrupt vault files;
 - OpenAI-compatible provider request forwarding and token usage;
 - aborting an upstream streaming provider request when the downstream client disconnects;
+- durable HUB task/checkpoint persistence, task recovery to `waiting-core`, and monotonic event replay after runtime reinitialization;
+- explicit HUB cancellation of the task and its active Core child operation, separately from transport disconnect handling;
 - model capability reporting and project task behavior (see the full test file for the current set).
 
-The current integration suite contains 138 tests. The checked-in test file and the latest local `npm test` run are the sources for the current count; this number should be refreshed when coverage changes.
+The current integration suite contains 211 top-level tests in the latest CI run observed during the HUB work. Refresh this count whenever coverage changes.
 
 ## Recommended future test matrix
 
