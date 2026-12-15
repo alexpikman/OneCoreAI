@@ -3043,7 +3043,7 @@ test('general agent journal traces provider credentials and HTTP responses witho
     assert.ok(authenticatedRound);
     assert.equal(authenticatedRound.status, 'failed');
     assert.equal(authenticatedRound.trace?.statusCode, 401);
-    assert.match(authenticatedRound.trace?.inputSummary ?? '', /Authorization: attached/);
+    assert.match(authenticatedRound.trace?.inputSummary ?? '', /Auth header: attached/);
     assert.match(authenticatedRound.trace?.outputSummary ?? '', /request-id=provider-trace-request-1/);
     assert.doesNotMatch(JSON.stringify(authenticatedEvents), /trace-secret-value/);
 
