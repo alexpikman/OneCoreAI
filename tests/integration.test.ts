@@ -3039,7 +3039,7 @@ test('general agent journal traces provider credentials and HTTP responses witho
     const authenticatedCredentials = authenticatedEvents.find((event) => event.trace?.stageId === 'provider-credentials-resolution');
     assert.ok(authenticatedCredentials);
     assert.equal(authenticatedCredentials.details?.credentialConfigured, true);
-    const authenticatedRound = authenticatedEvents.find((event) => event.trace?.stageId === 'provider-round-1');
+    const authenticatedRound = authenticatedEvents.find((event) => event.trace?.stageId === 'provider-round-1' && event.status === 'failed');
     assert.ok(authenticatedRound);
     assert.equal(authenticatedRound.status, 'failed');
     assert.equal(authenticatedRound.trace?.statusCode, 401);
@@ -3059,7 +3059,7 @@ test('general agent journal traces provider credentials and HTTP responses witho
     assert.ok(missingCredentials);
     assert.equal(missingCredentials.status, 'failed');
     assert.equal(missingCredentials.details?.credentialConfigured, false);
-    const missingCredentialRound = missingCredentialEvents.find((event) => event.trace?.stageId === 'provider-round-1');
+    const missingCredentialRound = missingCredentialEvents.find((event) => event.trace?.stageId === 'provider-round-1' && event.status === 'failed');
     assert.ok(missingCredentialRound);
     assert.match(missingCredentialRound.trace?.inputSummary ?? '', /Authorization: omitted/);
     assert.equal(missingCredentialRound.trace?.statusCode, 401);
