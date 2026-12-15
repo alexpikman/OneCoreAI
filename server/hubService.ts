@@ -28,9 +28,7 @@ function configureServicePaths(): void {
   if (hubDirectory && tokenPath && servicePort) return;
   hubDirectory = path.join(getOneCoreHome(), 'HUB');
   tokenPath = path.join(hubDirectory, 'service-token');
-  servicePort = Number(process.env.ONECORE_HUB_PORT) || (
-    42_000 + (crypto.createHash('sha256').update(hubDirectory).digest().readUInt16BE(0) % 12_000)
-  );
+  servicePort = Number(process.env.ONECORE_HUB_PORT) || 3001;
 }
 let startupPromise: Promise<HubServiceStatus> | undefined;
 let requestQueue: Promise<unknown> = Promise.resolve();
