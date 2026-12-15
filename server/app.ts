@@ -6228,8 +6228,16 @@ export function createApiApp(
     };
     const hubHeartbeat = hubTaskClaimed && effectiveAgentOpId
       ? setInterval(() => {
-          void hubRuntime.heartbeat(effectiveAgentOpId, hubWorkerId).catch((error) => {
+          void hubRuntime.heartbeat(effectiveAgentOpId, hubWorkerId).catch(async (error) => {
             console.error('[HUB] Не удалось обновить lease задачи:', error);
+            try {
+              const currentTask = await hubRuntime.get(effectiveAgentOpId);
+              if (currentTask?.status === 'waiting-core') {
+                await hubRuntime.claim(effectiveAgentOpId, hubWorkerId);
+              }
+            } catch (recoveryError) {
+              console.error('[HUB] Не удалось повторно получить lease задачи:', recoveryError);
+            }
           });
         }, 10_000)
       : undefined;
