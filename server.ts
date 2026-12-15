@@ -7,6 +7,7 @@ import { flushAgentJournal, recoverAgentJournal } from './server/agentJournal';
 import { autoStartLlamaCppServer, stopLlamaCppServer } from './server/llamaCppRuntime';
 import { stopVoiceServer } from './server/voiceServerRuntime';
 import { initializeOperationRegistry } from './server/operationRegistry';
+import { initializeHubRuntime } from './server/hubRuntime';
 import { BUILTIN_SERVER_MODULES, BUILTIN_UI_NAV_IDS } from './modules/builtin';
 import { ensureOneCoreDirs } from './server/paths';
 import { initModuleSystem, listBuiltinServerKeys } from './server/module-system';
@@ -43,6 +44,10 @@ function resolveDistPath(appRoot: string): string {
 async function startServer() {
   const storageDirectories = ensureOneCoreDirs();
   initializeOperationRegistry();
+  const hubRecovery = initializeHubRuntime();
+  if (hubRecovery.recovered > 0) {
+    console.warn(`[HUB] Восстановлено задач: ${hubRecovery.recovered}; ожидают подключения Core: ${hubRecovery.waitingForCore}.`);
+  }
   const moduleSystem = await initModuleSystem({
     modulesDir: storageDirectories.modulesDir,
     builtinModules: BUILTIN_SERVER_MODULES,
