@@ -1505,10 +1505,32 @@ test('operation registry recovers interrupted operations without replaying them'
       assert.equal(secondLease?.status, 'running');
       safeRecoveredRuntime.complete(safeOperationId, 'core-worker-3', { content: 'done' });
       assert.equal(safeRecoveredRuntime.get(safeOperationId)?.status, 'completed');
+
+      const unsafeOperationId = `hub-unsafe-tool-${crypto.randomUUID()}`;
+      safeRecoveredRuntime.submit({ operationId: unsafeOperationId, sessionId: 'hub-session', messageId: 'hub-unsafe-message' });
+      safeRecoveredRuntime.claim(unsafeOperationId, 'core-worker-3');
+      safeRecoveredRuntime.checkpoint(unsafeOperationId, 'core-worker-3', {
+        kind: 'onecore-agent-resume',
+        version: 1,
+        phase: 'tool-executing',
+        safeToResume: false,
+        requestFingerprint: 'test-request-fingerprint',
+        nextRound: 2,
+        messages: [{
+          role: 'assistant',
+          content: null,
+          tool_calls: [{ id: 'tool-uncertain', type: 'function', function: { name: 'write_project_file', arguments: '{"path":"side-effect.txt","content":"must-not-repeat"}' } }],
+        }],
+        state: {},
+        toolJournal: [{ toolCallId: 'tool-uncertain', toolName: 'write_project_file', status: 'running' }],
+      });
+
       const completedRuntime = createHubRuntime({ directory: hubRoot, leaseDurationMs: 5_000 });
-      completedRuntime.initialize();
+      assert.deepEqual(completedRuntime.initialize(), { recovered: 1, waitingForCore: 0 });
       assert.equal(completedRuntime.get(safeOperationId)?.status, 'completed');
       assert.deepEqual(completedRuntime.get(safeOperationId)?.result, { content: 'done' });
+      assert.equal(completedRuntime.get(unsafeOperationId)?.status, 'interrupted');
+      assert.equal(completedRuntime.claimNext('core-worker-4'), undefined);
     } finally {
       fs.rmSync(hubRoot, { recursive: true, force: true });
     }
