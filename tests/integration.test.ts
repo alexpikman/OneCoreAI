@@ -15165,13 +15165,14 @@ test('PROFI end-to-end SSE multi-round streaming, retry, mid-stream error, cance
       }
 
       if (scenario === 'client-disconnect') {
+        const separator = String.fromCharCode(10, 10);
         res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8' });
-        res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: 'Задача продолжилась после отключения клиента.' } }] })}\\n\\n`);
+        res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: 'Задача продолжилась после отключения клиента.' } }] })}${separator}`);
         const keepOpen = setTimeout(() => {
           if (!res.destroyed) {
-            res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: ' Финальный фрагмент сохранён HUB.' } }] })}\\n\\n`);
-            res.write(`data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: 'stop' }] })}\\n\\n`);
-            res.end('data: [DONE]\\n\\n');
+            res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: ' Финальный фрагмент сохранён HUB.' } }] })}${separator}`);
+            res.write(`data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: 'stop' }] })}${separator}`);
+            res.end(`data: [DONE]${separator}`);
           }
         }, 500);
         res.on('close', () => clearTimeout(keepOpen));
