@@ -4512,7 +4512,7 @@ test('Chat mode routes only to conversation or browser, while Plan and Act retai
   assert.deepEqual(restrictAgentRouteForMode({ kind: 'project' }, 'plan'), { kind: 'project' });
   assert.deepEqual(restrictAgentRouteForMode({ kind: 'project' }, 'act'), { kind: 'project' });
 
-  const orchestratorSrc = readRepoSource('server/agentOrchestrator.ts');
+  const orchestratorSrc = readRepoSource('server/agentOrchestrator.ts').replace(/\r\n/g, '\n');
   assert.ok(orchestratorSrc.includes("if (mode === 'chat') return [];"));
   assert.ok(orchestratorSrc.includes("if (mode === 'chat') {\n    throw new Error"));
   const serverAppSrc = readRepoSource('server/app.ts');
