@@ -37,6 +37,11 @@ export interface EffectiveToolPolicySnapshot {
 
 export function resolveAgentToolPolicyPath(rootDir = process.env.ONECORE_APP_ROOT || process.cwd()): string {
   const base = path.resolve(rootDir);
+  const explicitPolicyPath = process.env.ONECORE_TOOL_POLICY_PATH?.trim();
+  const appRoot = path.resolve(process.env.ONECORE_APP_ROOT || process.cwd());
+  if (explicitPolicyPath && (base === appRoot || base === path.resolve(process.cwd()))) {
+    return path.resolve(explicitPolicyPath);
+  }
   const target = path.resolve(base, POLICY_REL_PATH);
   const rel = path.relative(base, target);
   if (rel.startsWith('..') || path.isAbsolute(rel)) {

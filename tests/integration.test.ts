@@ -45,10 +45,13 @@ const readRepoSource = (relativePath: string) =>
 // Isolate ONECORE_HOME in a temporary directory so tests never pollute the real user profile
 const tempOneCoreHome = fs.mkdtempSync(path.join(os.tmpdir(), 'onecore-test-home-'));
 const tempStructureConfigDir = fs.mkdtempSync(path.join(os.tmpdir(), 'onecore-test-structure-'));
+const tempToolPolicyDir = fs.mkdtempSync(path.join(os.tmpdir(), 'onecore-test-tool-policy-'));
 const originalStructureConfigDir = process.env.ONECORE_STRUCTURE_CONFIG_DIR;
+const originalToolPolicyPath = process.env.ONECORE_TOOL_POLICY_PATH;
 const originalHubPort = process.env.ONECORE_HUB_PORT;
 process.env.ONECORE_HOME = tempOneCoreHome;
 process.env.ONECORE_STRUCTURE_CONFIG_DIR = tempStructureConfigDir;
+process.env.ONECORE_TOOL_POLICY_PATH = path.join(tempToolPolicyDir, 'agent-tool-policy.json');
 process.env.HOME = tempOneCoreHome;
 process.env.USERPROFILE = tempOneCoreHome;
 process.env.ONECORE_TEST_DISABLE_OS_KEYCHAIN = '1';
@@ -3722,8 +3725,11 @@ after(async () => {
   console.log('[ЗАВЕРШЕНИЕ] Удаляю временные данные...');
   fs.rmSync(tempOneCoreHome, { recursive: true, force: true });
   fs.rmSync(tempStructureConfigDir, { recursive: true, force: true });
+  fs.rmSync(tempToolPolicyDir, { recursive: true, force: true });
   if (originalStructureConfigDir === undefined) delete process.env.ONECORE_STRUCTURE_CONFIG_DIR;
   else process.env.ONECORE_STRUCTURE_CONFIG_DIR = originalStructureConfigDir;
+  if (originalToolPolicyPath === undefined) delete process.env.ONECORE_TOOL_POLICY_PATH;
+  else process.env.ONECORE_TOOL_POLICY_PATH = originalToolPolicyPath;
 
   const activeResources = process.getActiveResourcesInfo();
   console.log(
