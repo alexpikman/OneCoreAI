@@ -3061,7 +3061,7 @@ test('general agent journal traces provider credentials and HTTP responses witho
     assert.equal(missingCredentials.details?.credentialConfigured, false);
     const missingCredentialRound = missingCredentialEvents.find((event) => event.trace?.stageId === 'provider-round-1' && event.status === 'failed');
     assert.ok(missingCredentialRound);
-    assert.match(missingCredentialRound.trace?.inputSummary ?? '', /Authorization: omitted/);
+    assert.match(missingCredentialRound.trace?.inputSummary ?? '', /Auth header: omitted/);
     assert.equal(missingCredentialRound.trace?.statusCode, 401);
   } finally {
     await new Promise<void>((resolve, reject) =>
