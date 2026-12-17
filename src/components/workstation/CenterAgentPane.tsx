@@ -1165,22 +1165,29 @@ export const CenterAgentPane: React.FC<CenterAgentPaneProps> = ({ onToggleInspec
                       : agentActivity === 'terminal'
                         ? occPresentation.chatInfoMessages.terminal
                         : occPresentation.chatInfoMessages.thinking;
-            const isMessageActive = Boolean(
-              msg.isStreaming ||
-                (agentActivity !== 'idle' &&
-                  (msg.diff?.status === 'pending' || msg.command?.status === 'running')),
-            );
-            const activityStartedAt = messageActivityEvents.reduce((earliest, event) => {
+            const isMessageActive = Boolean(msg.isStreaming);
+            const responseTimingEvents = messageActivityEvents.some((event) =>
+              event.category === 'agent' || event.category === 'model',
+            )
+              ? messageActivityEvents.filter((event) => event.category === 'agent' || event.category === 'model')
+              : messageActivityEvents;
+            const activityStartedAt = responseTimingEvents.reduce((earliest, event) => {
               const timestamp = Date.parse(event.timestamp);
-              return Number.isFinite(timestamp) ? Math.min(earliest, timestamp - (event.durationMs ?? 0)) : earliest;
+              return Number.isFinite(timestamp) ? Math.min(earliest, timestamp) : earliest;
             }, Number.POSITIVE_INFINITY);
-            const activityFinishedAt = messageActivityEvents.reduce((latest, event) => {
+            const activityFinishedAt = responseTimingEvents.reduce((latest, event) => {
               const timestamp = Date.parse(event.timestamp);
-              return Number.isFinite(timestamp) ? Math.max(latest, timestamp) : latest;
+              if (!Number.isFinite(timestamp)) return latest;
+              const eventFinishedAt = timestamp + (event.durationMs ?? 0);
+              return Math.max(latest, eventFinishedAt);
             }, 0);
-            const activityDurationMs = Number.isFinite(activityStartedAt)
-              ? Math.max(0, (isMessageActive ? Date.now() : activityFinishedAt) - activityStartedAt)
-              : 0;
+            const activityDurationMs = typeof msg.durationMs === 'number'
+              ? Math.max(0, msg.durationMs)
+              : typeof msg.startedAt === 'number'
+                ? Math.max(0, (msg.isStreaming ? Date.now() : msg.startedAt) - msg.startedAt)
+                : Number.isFinite(activityStartedAt)
+                  ? Math.max(0, (isMessageActive ? Date.now() : activityFinishedAt) - activityStartedAt)
+                  : 0;
             return (
               <div
                 key={msg.id}
