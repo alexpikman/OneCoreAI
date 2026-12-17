@@ -173,6 +173,11 @@ export const SYSTEM_TEST_DESCRIPTIONS: Record<string, SystemTestDescriptor> = {
     descriptionRu: 'Проверяет распознавание бэкенда сборки llama-server по --list-devices и соседним DLL/библиотекам CUDA/Vulkan.',
     category: 'models-voice',
   },
+  'validateLlamaCppBackendCompatibility checks both CUDA and Vulkan while allowing unknown builds': {
+    titleRu: 'Проверка совместимости GPU backend (CUDA и Vulkan) перед запуском llama-server',
+    descriptionRu: 'Проверяет симметричную блокировку несовместимых сборок CUDA/Vulkan и отсутствие ложных блокировок при неизвестном бэкенде.',
+    category: 'models-voice',
+  },
   'parseLlamaCppGpuTelemetry extracts backend, offloaded layers, VRAM, CPU fallback, and CUDA errors': {
     titleRu: 'Разбор телеметрии GPU llama-server (слои, VRAM, ошибки CUDA)',
     descriptionRu: 'Проверяет извлечение активного GPU-бэкенда, числа выгруженных слоёв, объёма VRAM и ошибок CUDA из логов запуска.',

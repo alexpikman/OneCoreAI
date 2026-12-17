@@ -5,7 +5,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { listLocalModels, scanLocalModels } from './modelsManager';
 import { detectHardware } from './hardware';
 import { readAppSettings } from './settingsManager';
-import { getLlamaCppInstallationStatus, type LlamaCppBinaryBackend } from './llamaCppInstaller';
+import { getLlamaCppInstallationStatus, type LlamaCppBinaryBackend, type LlamaCppBinaryCapabilities } from './llamaCppInstaller';
 
 export type LlamaCppRuntimeStatus = 'stopped' | 'loading' | 'ready' | 'error';
 
@@ -76,6 +76,23 @@ export function buildLlamaCppArgs(options: LlamaCppLaunchOptions): string[] {
     ...(options.gpuLayers === null ? ['--n-gpu-layers', 'auto'] : ['--n-gpu-layers', String(options.gpuLayers)]),
     '--ctx-size', String(options.contextSize),
   ];
+}
+
+export function validateLlamaCppBackendCompatibility(
+  requestedGpuBackend: 'auto' | 'cuda' | 'vulkan' | 'cpu',
+  installation: Pick<LlamaCppBinaryCapabilities, 'backend' | 'cudaSupported' | 'vulkanSupported'>,
+  executable: string,
+): void {
+  if (requestedGpuBackend === 'cuda' && installation.backend !== 'unknown' && !installation.cudaSupported) {
+    throw new Error(
+      `Выбран GPU backend CUDA, но установленный бинарник llama-server (${executable}) собран без поддержки CUDA (${installation.backend.toUpperCase()}). Установите CUDA-сборку в настройках LlamaServer.`,
+    );
+  }
+  if (requestedGpuBackend === 'vulkan' && installation.backend !== 'unknown' && !installation.vulkanSupported) {
+    throw new Error(
+      `Выбран GPU backend Vulkan, но установленный бинарник llama-server (${executable}) собран без поддержки Vulkan (${installation.backend.toUpperCase()}). Укажите путь к Vulkan-сборке llama-server или переключите GPU backend в настройках LlamaServer.`,
+    );
+  }
 }
 
 export function parseLlamaCppGpuTelemetry(output: string): LlamaCppGpuRuntimeInfo {
@@ -305,11 +322,7 @@ async function startInternal(signal: AbortSignal, autoStart = false): Promise<Ll
   if (signal.aborted) throw new Error('Запуск llama-server отменён.');
   const inference = settings?.inferenceSettings;
   const requestedGpuBackend = inference?.gpuBackend ?? 'auto';
-  if (requestedGpuBackend === 'cuda' && installation.backend !== 'unknown' && !installation.cudaSupported) {
-    throw new Error(
-      `Выбран GPU backend CUDA, но установленный бинарник llama-server (${executable}) собран без поддержки CUDA (${installation.backend.toUpperCase()}). Установите CUDA-сборку в настройках LlamaServer.`,
-    );
-  }
+  validateLlamaCppBackendCompatibility(requestedGpuBackend, installation, executable);
   const gpuLayers = requestedGpuBackend === 'cpu'
     ? 0
     : typeof inference?.gpuLayers === 'number' && Number.isInteger(inference.gpuLayers)

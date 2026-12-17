@@ -673,7 +673,7 @@ export const LlamaServerSettingsPage: React.FC = () => {
                               <strong
                                 className={cn(
                                   'font-semibold',
-                                  llamaChecks.cudaSupported
+                                  llamaChecks.cudaSupported || llamaChecks.vulkanSupported
                                     ? 'text-emerald-600 dark:text-emerald-400'
                                     : llamaChecks.backend === 'cpu'
                                       ? 'text-amber-600 dark:text-amber-400'
@@ -691,6 +691,11 @@ export const LlamaServerSettingsPage: React.FC = () => {
                             {inferenceSettings.gpuBackend === 'cuda' && llamaChecks.backend !== 'unknown' && !llamaChecks.cudaSupported && (
                               <p className="text-rose-600 dark:text-rose-400" role="alert">
                                 Выбран режим NVIDIA CUDA, но текущий бинарник собран без CUDA ({llamaChecks.backend.toUpperCase()}). Переустановите CUDA-сборку выше или выберите корректный путь к llama-server.
+                              </p>
+                            )}
+                            {inferenceSettings.gpuBackend === 'vulkan' && llamaChecks.backend !== 'unknown' && !llamaChecks.vulkanSupported && (
+                              <p className="text-rose-600 dark:text-rose-400" role="alert">
+                                Выбран режим Vulkan, но текущий бинарник собран без поддержки Vulkan ({llamaChecks.backend.toUpperCase()}). Укажите путь к Vulkan-сборке или переключите режим GPU.
                               </p>
                             )}
                           </div>

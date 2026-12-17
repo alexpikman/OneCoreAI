@@ -339,12 +339,15 @@ export function detectLlamaCppBinaryCapabilities(
   const rocmLibrariesFound = siblingFiles.filter((fileName) =>
     /^(?:ggml-hip|libggml-hip|amdhip64)/i.test(fileName),
   );
+  const cpuLibrariesFound = siblingFiles.filter((fileName) =>
+    /^(?:ggml-cpu|libggml-cpu)/i.test(fileName),
+  );
 
   const devices: string[] = [];
   for (const rawLine of devicesOutput.split(/\r?\n/)) {
     const line = rawLine.trim();
     if (!line) continue;
-    if (/^(?:CUDA|Vulkan|ROCm|HIP|Metal|SYCL|OpenCL)\d*:/i.test(line) || /^Device\s+\d+:/i.test(line)) {
+    if (/^(?:CUDA|Vulkan|ROCm|HIP|Metal|SYCL|OpenCL|CPU)\d*:/i.test(line) || /^Device\s+\d+:/i.test(line)) {
       devices.push(line.slice(0, 200));
     }
   }
@@ -360,9 +363,19 @@ export function detectLlamaCppBinaryCapabilities(
     /\bwith\s+(?:HIP|ROCm)\b/i.test(versionOutput);
   const hasMetalDevice = devices.some((d) => /^Metal\d*:/i.test(d)) ||
     /\bwith\s+Metal\b|\bggml_metal_init\b/i.test(combinedText);
+  const hasOtherAccelerator =
+    devices.some((d) => /^(?:SYCL|OpenCL)\d*:/i.test(d) || /^Device\s+\d+:/i.test(d)) ||
+    /\bwith\s+(?:SYCL|OpenCL)\b/i.test(versionOutput);
 
   const cudaSupported = hasCudaDevice || cudaLibrariesFound.length > 0;
   const vulkanSupported = hasVulkanDevice || vulkanLibrariesFound.length > 0;
+  const hasExplicitCpuDeviceList =
+    /(?:^|\n)\s*(?:Available\s+devices:|CPU\d*:)/i.test(devicesOutput) &&
+    !hasOtherAccelerator &&
+    devices.every((d) => /^CPU\d*:/i.test(d));
+  const hasExplicitCpuIndicator =
+    !hasOtherAccelerator &&
+    (cpuLibrariesFound.length > 0 || hasExplicitCpuDeviceList || /\bCPU\s+only\b/i.test(versionOutput));
 
   let backend: LlamaCppBinaryBackend = 'unknown';
   if (cudaSupported) {
@@ -373,7 +386,7 @@ export function detectLlamaCppBinaryCapabilities(
     backend = 'rocm';
   } else if (hasMetalDevice) {
     backend = 'metal';
-  } else if (devicesOutput.trim() || siblingFiles.length > 0) {
+  } else if (hasExplicitCpuIndicator) {
     backend = 'cpu';
   }
 

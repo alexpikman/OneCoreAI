@@ -1241,12 +1241,6 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
       }
       const hw = data.hardware;
       const primaryGpu = hw.gpus[0];
-      const backendPref: GpuBackend =
-        hw.recommendedBackend === 'cuda'
-          ? 'cuda'
-          : hw.recommendedBackend === 'rocm' || hw.recommendedBackend === 'metal'
-            ? 'vulkan'
-            : 'cpu';
 
       set((s) => ({
         hardwareProfile: hw,
@@ -1254,7 +1248,7 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
         hardwareError: null,
         inferenceSettings: {
           ...s.inferenceSettings,
-          gpuBackend: s.inferenceSettings.gpuBackend && s.inferenceSettings.gpuBackend !== 'auto' ? s.inferenceSettings.gpuBackend : backendPref,
+          gpuBackend: s.inferenceSettings.gpuBackend || 'auto',
           detectedGpuName: hw.gpuDetected && primaryGpu ? primaryGpu.name : `CPU only (${hw.cpu.model})`,
           detectedBackend: hw.backendVersion,
           maxVramGb: hw.totalVramGb,

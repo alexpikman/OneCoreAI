@@ -29,6 +29,7 @@ interface LlamaChecksSnapshot {
   installed: boolean;
   backend: 'cuda' | 'vulkan' | 'rocm' | 'metal' | 'cpu' | 'unknown';
   cudaSupported: boolean;
+  vulkanSupported: boolean;
   devices: string[];
 }
 
@@ -109,6 +110,7 @@ export const LlamaCppDiagnostics: React.FC = () => {
               installed?: boolean;
               backend?: LlamaChecksSnapshot['backend'];
               cudaSupported?: boolean;
+              vulkanSupported?: boolean;
               devices?: string[];
             };
             if (response.ok && data.ok) {
@@ -116,6 +118,7 @@ export const LlamaCppDiagnostics: React.FC = () => {
                 installed: Boolean(data.installed),
                 backend: data.backend ?? 'unknown',
                 cudaSupported: Boolean(data.cudaSupported),
+                vulkanSupported: Boolean(data.vulkanSupported),
                 devices: Array.isArray(data.devices) ? data.devices : [],
               });
             }
@@ -162,12 +165,17 @@ export const LlamaCppDiagnostics: React.FC = () => {
     checks?.installed &&
     binaryBackend !== 'unknown' &&
     !checks.cudaSupported;
+  const vulkanMissingForSetting =
+    inferenceSettings.gpuBackend === 'vulkan' &&
+    checks?.installed &&
+    binaryBackend !== 'unknown' &&
+    !checks.vulkanSupported;
   const gpuOffloadActive = Boolean(
     serverReady &&
     gpuInfo &&
     ((gpuInfo.offloadedLayers ?? 0) > 0 || gpuInfo.activeBackend === 'cuda' || gpuInfo.activeBackend === 'vulkan' || gpuInfo.activeBackend === 'metal'),
   );
-  const gpuCheckState: CheckState = gpuInfo?.cudaError || cudaMissingForSetting
+  const gpuCheckState: CheckState = gpuInfo?.cudaError || cudaMissingForSetting || vulkanMissingForSetting
     ? 'error'
     : serverLoading
       ? 'pending'
@@ -178,16 +186,20 @@ export const LlamaCppDiagnostics: React.FC = () => {
     ? '5. GPU-ускорение: ошибка CUDA'
     : cudaMissingForSetting
       ? '5. GPU-ускорение: сборка без CUDA'
-      : gpuOffloadActive
-        ? `5. GPU-ускорение: ${gpuInfo?.activeBackend.toUpperCase()} (${gpuInfo?.offloadedLayers ?? '?'}/${gpuInfo?.totalLayers ?? '?'} слоёв)`
-        : serverReady
-          ? '5. GPU-ускорение: работает на CPU'
-          : `5. GPU-ускорение: сборка ${binaryBackend === 'unknown' ? 'не проверена' : binaryBackend.toUpperCase()}`;
+      : vulkanMissingForSetting
+        ? '5. GPU-ускорение: сборка без Vulkan'
+        : gpuOffloadActive
+          ? `5. GPU-ускорение: ${gpuInfo?.activeBackend.toUpperCase()} (${gpuInfo?.offloadedLayers ?? '?'}/${gpuInfo?.totalLayers ?? '?'} слоёв)`
+          : serverReady
+            ? '5. GPU-ускорение: работает на CPU'
+            : `5. GPU-ускорение: сборка ${binaryBackend === 'unknown' ? 'не проверена' : binaryBackend.toUpperCase()}`;
   const gpuCheckDetail = gpuInfo?.cudaError
     ? gpuInfo.cudaError
     : cudaMissingForSetting
       ? `Выбран режим CUDA, но бинарник собран как ${binaryBackend.toUpperCase()}. Установите CUDA-сборку в настройках LlamaServer.`
-      : serverReady && gpuInfo
+      : vulkanMissingForSetting
+        ? `Выбран режим Vulkan, но бинарник собран как ${binaryBackend.toUpperCase()}. Укажите путь к Vulkan-сборке или выберите другой GPU backend в настройках LlamaServer.`
+        : serverReady && gpuInfo
         ? [
             `Режим: ${gpuInfo.activeBackend.toUpperCase()}`,
             gpuInfo.deviceName ? `GPU: ${gpuInfo.deviceName}` : null,

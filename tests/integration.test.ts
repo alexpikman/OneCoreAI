@@ -67,7 +67,7 @@ import { readAgentToolPolicy, resolveAgentToolPolicyPath, resolveToolAccessInMod
 import { buildAgentToolsRegistry } from '../server/orchestration/toolsRegistry';
 import { runAutoScriptForSubagent } from '../server/agentScriptsManager';
 import { warmOllamaModel } from '../server/ollamaRuntime';
-import { buildLlamaCppArgs, parseLlamaCppGpuTelemetry, stopLlamaCppServer } from '../server/llamaCppRuntime';
+import { buildLlamaCppArgs, parseLlamaCppGpuTelemetry, stopLlamaCppServer, validateLlamaCppBackendCompatibility } from '../server/llamaCppRuntime';
 import { detectLlamaCppBinaryCapabilities } from '../server/llamaCppInstaller';
 import { stopVoiceServer } from '../server/voiceServerRuntime';
 import { listLlamaRequestHistory, recordLlamaRequest } from '../server/llamaRequestHistory';
@@ -604,6 +604,57 @@ test('detectLlamaCppBinaryCapabilities distinguishes CUDA, Vulkan, and CPU binar
   assert.equal(cpuOnly.backend, 'cpu');
   assert.equal(cpuOnly.cudaSupported, false);
   assert.equal(cpuOnly.vulkanSupported, false);
+
+  const unidentifiedBinary = detectLlamaCppBinaryCapabilities(
+    'version: 5100 (abc123)',
+    '',
+    ['llama-server'],
+  );
+  assert.equal(unidentifiedBinary.backend, 'unknown');
+  assert.equal(unidentifiedBinary.cudaSupported, false);
+  assert.equal(unidentifiedBinary.vulkanSupported, false);
+
+  const warningDevicesOnly = detectLlamaCppBinaryCapabilities(
+    'version: 5100 (abc123)',
+    'error: unknown argument: --list-devices',
+    ['llama-server'],
+  );
+  assert.equal(warningDevicesOnly.backend, 'unknown');
+
+  const syclBinary = detectLlamaCppBinaryCapabilities(
+    'version: 5100 (abc123)',
+    'Available devices:\nSYCL0: Intel(R) Arc(TM) A770 Graphics',
+    ['llama-server'],
+  );
+  assert.equal(syclBinary.backend, 'unknown');
+  assert.equal(syclBinary.devices.length, 1);
+});
+
+test('validateLlamaCppBackendCompatibility checks both CUDA and Vulkan while allowing unknown builds', () => {
+  assert.throws(
+    () => validateLlamaCppBackendCompatibility('cuda', { backend: 'cpu', cudaSupported: false, vulkanSupported: false }, 'llama-server'),
+    /без поддержки CUDA/i,
+  );
+  assert.throws(
+    () => validateLlamaCppBackendCompatibility('vulkan', { backend: 'cpu', cudaSupported: false, vulkanSupported: false }, 'llama-server'),
+    /без поддержки Vulkan/i,
+  );
+  assert.throws(
+    () => validateLlamaCppBackendCompatibility('vulkan', { backend: 'cuda', cudaSupported: true, vulkanSupported: false }, 'llama-server'),
+    /без поддержки Vulkan/i,
+  );
+  assert.doesNotThrow(() =>
+    validateLlamaCppBackendCompatibility('vulkan', { backend: 'vulkan', cudaSupported: false, vulkanSupported: true }, 'llama-server'),
+  );
+  assert.doesNotThrow(() =>
+    validateLlamaCppBackendCompatibility('vulkan', { backend: 'unknown', cudaSupported: false, vulkanSupported: false }, 'llama-server'),
+  );
+  assert.doesNotThrow(() =>
+    validateLlamaCppBackendCompatibility('cuda', { backend: 'unknown', cudaSupported: false, vulkanSupported: false }, 'llama-server'),
+  );
+  assert.doesNotThrow(() =>
+    validateLlamaCppBackendCompatibility('auto', { backend: 'cpu', cudaSupported: false, vulkanSupported: false }, 'llama-server'),
+  );
 });
 
 test('parseLlamaCppGpuTelemetry extracts backend, offloaded layers, VRAM, CPU fallback, and CUDA errors', () => {
