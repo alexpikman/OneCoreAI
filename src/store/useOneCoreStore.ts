@@ -3097,8 +3097,8 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
       needsAssistantSegmentSeparator = false;
       const timestamp = nowTime();
       assistantStreamStartedAt = Date.now();
-      const userMessageId = `msg-u-${assistantStreamStartedAt}`;
-      assistantStreamMessageId = `msg-a-stream-${assistantStreamStartedAt + 1}`;
+      const userMessageId = `msg-u-${Date.now()}`;
+      assistantStreamMessageId = `msg-a-stream-${Date.now() + 1}`;
       set((s) => ({
         centerPaneMode: 'chat',
         sessions: s.sessions.map((sess) => sess.id === sessionId ? {
