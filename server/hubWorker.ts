@@ -12,6 +12,7 @@ if (token.length < 32 || !Number.isInteger(port) || port < 1 || port > 65535) {
 
 const recovery = initializeHubRuntime();
 const runtime = getHubRuntime();
+const startedAt = new Date().toISOString();
 
 const leaseRecoveryTimer = setInterval(() => {
   try { runtime.recoverExpiredLeases(); }
@@ -61,7 +62,7 @@ function requiredString(args: Record<string, unknown>, key: string): string {
 async function dispatch(action: string, args: Record<string, unknown>): Promise<unknown> {
   switch (action) {
     case 'status':
-      return { ok: true, service: 'onecore-hub', pid: process.pid, recovery };
+      return { ok: true, service: 'onecore-hub', pid: process.pid, startedAt, recovery };
     case 'submit':
       return runtime.submit(args as Parameters<typeof runtime.submit>[0]);
     case 'get':
@@ -101,7 +102,7 @@ const server = http.createServer(async (request, response) => {
     return;
   }
   if (request.url === '/health' && request.method === 'GET') {
-    send(response, 200, { ok: true, service: 'onecore-hub', pid: process.pid, recovery });
+    send(response, 200, { ok: true, service: 'onecore-hub', pid: process.pid, startedAt, recovery });
     return;
   }
   if (request.url !== '/rpc' || request.method !== 'POST') {

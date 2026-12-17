@@ -7,15 +7,19 @@ import React, {
   type ReactNode,
 } from 'react';
 import { ChevronRight, Info, Loader2 } from 'lucide-react';
+import { getActiveNavigationGroupId, isNavigationItemActive } from '../../data/appNavigation';
 import { useOneCoreStore } from '../../store/useOneCoreStore';
 import { cn } from '../../utils/cn';
 import { getUiTokens } from '../../utils/uiStyle';
 import { QuantGuideModal } from '../models/QuantGuideModal';
 import { ProjectsContextPanel } from '../projects/ProjectsContextPanel';
+import { ProvidersContextSidebarPanel } from '../settings/ProvidersContextSidebarPanel';
 import { GENERAL_AGENT_SYSTEM_PROMPT } from '../../data/rolesAndRules';
 import { PROJECT_AGENT_INSTRUCTIONS } from '../../data/projectAgentInstructions';
 import { buildAgentSystemContext } from '../../utils/agentSystemContext';
 import { estimateTextTokens } from '../../utils/tokenEstimator';
+import { useDesignerNavigationGroups } from './DesignerNavigationContext';
+import { NavTablerIcon } from './NavTablerIcon';
 
 export interface PageContextAction {
   id: string;
@@ -210,6 +214,11 @@ export const PageContextSidebar: React.FC<PageContextSidebarProps> = ({
   const {
     activeTab,
     settingsSection,
+    sshGithubSection,
+    aiSettingsCategory,
+    toolsHooksSection,
+    ggufHubTab,
+    activeCustomPageId,
     uiStyle,
     projects,
     activeProjectId,
@@ -248,6 +257,31 @@ export const PageContextSidebar: React.FC<PageContextSidebarProps> = ({
 
   const [isQuantGuideOpen, setIsQuantGuideOpen] = useState(false);
   const { header: pageHeader } = usePageContextHeader();
+  const navigationGroups = useDesignerNavigationGroups();
+
+  const activeGroupId = getActiveNavigationGroupId(
+    activeTab,
+    settingsSection,
+    navigationGroups,
+    sshGithubSection,
+    aiSettingsCategory,
+    toolsHooksSection,
+    ggufHubTab,
+    activeCustomPageId,
+  );
+  const activeGroup = navigationGroups.find((group) => group.id === activeGroupId);
+  const activeItem = activeGroup?.items.find((item) =>
+    isNavigationItemActive(
+      item,
+      activeTab,
+      settingsSection,
+      sshGithubSection,
+      aiSettingsCategory,
+      toolsHooksSection,
+      ggufHubTab,
+      activeCustomPageId,
+    ),
+  );
 
   const tokens = getUiTokens(uiStyle);
   const activeProject = projects.find((project) => project.id === activeProjectId) ?? null;
@@ -291,72 +325,82 @@ export const PageContextSidebar: React.FC<PageContextSidebarProps> = ({
 
   if (activeTab === 'workstation') return null;
 
+  const fallbackTitle =
+    activeTab === 'settings' && settingsSection === 'execution-env'
+      ? 'Execution Environments'
+      : activeTab === 'settings' && settingsSection === 'gateway'
+        ? 'Messaging Gateway'
+        : activeTab === 'settings' && settingsSection === 'ssh-github'
+          ? 'Remote connection'
+          : activeTab === 'settings' && settingsSection === 'voice'
+            ? 'Голос'
+            : activeTab === 'models' && settingsSection === 'voice-providers'
+              ? 'Голосовой сервер'
+              : activeTab === 'models' && settingsSection === 'voice-models'
+                ? 'Голосовые модели'
+                : activeTab === 'models' && settingsSection === 'roles-pipeline'
+                  ? 'General Agent'
+                  : activeTab === 'models' && settingsSection === 'subagents-delegation'
+                    ? 'SUB Agents'
+                    : activeTab === 'models' && (settingsSection === 'llama-gguf' || settingsSection === 'model-search')
+                      ? 'Модели GGUF'
+                      : activeTab === 'models' && settingsSection === 'llama-models'
+                        ? 'Установленные модели'
+                        : activeTab === 'models' && ['engine-paths', 'llama-launch', 'llama-paged-attention', 'llama-openai-api', 'llama-benchmark'].includes(settingsSection)
+                          ? 'LlamaServer'
+                          : CONTEXT_TITLES[activeTab] ?? 'Параметры приложения';
+
+  const headerTitle =
+    activeTab === 'error-log' || activeTab === 'permissions'
+      ? CONTEXT_TITLES[activeTab]
+      : activeItem?.label ?? fallbackTitle;
+
+  const headerIcon =
+    activeTab === 'dashboard'
+      ? 'dashboard'
+      : activeTab === 'error-log'
+        ? 'alert'
+        : activeTab === 'permissions'
+          ? 'shield'
+          : activeItem?.icon || activeGroup?.icon || 'settings';
+
   return (
     <>
       <aside
         className={cn(
-          'hidden lg:flex w-[288px] xl:w-[312px] shrink-0 min-h-0 flex-col overflow-y-auto rounded-2xl border p-4 shadow-[0_4px_20px_-2px_rgba(30,41,59,0.06)]',
+          'hidden lg:flex w-[288px] xl:w-[312px] shrink-0 min-h-0 flex-col rounded-2xl border p-4 shadow-[0_4px_20px_-2px_rgba(30,41,59,0.06)]',
           uiStyle === 'mica-windows' && 'mica-panel',
           tokens.sidebarBg,
           tokens.cardBorder,
         )}
         aria-label="Контекст текущего раздела"
       >
-      <div className="pb-3 border-b border-zinc-200 dark:border-zinc-800 mb-3">
-        <button
-          type="button"
-          onClick={() => setActiveTab('dashboard')}
-          className="w-full text-left rounded-xl border border-blue-500/30 bg-blue-500/5 p-3 transition-colors hover:bg-blue-500/10 dark:border-blue-500/30 dark:bg-blue-950/20"
-        >
-          <div className="flex items-center justify-between text-xs font-semibold text-blue-600 dark:text-blue-400">
-            <span>Дашборд системы</span>
-            <ChevronRight className="h-3.5 w-3.5" />
-          </div>
-          <div className="mt-2 grid grid-cols-2 gap-2 text-[11px] text-zinc-600 dark:text-zinc-300">
-            <div>
-              <span className="text-zinc-400 block text-[10px]">Модель</span>
-              <span className="font-medium truncate block">{localModels.find((m) => m.id === activeModelId)?.name || 'Не выбрана'}</span>
-            </div>
-            <div>
-              <span className="text-zinc-400 block text-[10px]">Сервер</span>
-              <span className="font-medium capitalize block">{serverStatus}</span>
-            </div>
-          </div>
-        </button>
+      <div className="shrink-0 pb-3 border-b border-zinc-200 dark:border-zinc-800">
+        <div className="flex items-center gap-2 text-zinc-900 dark:text-zinc-100">
+          <NavTablerIcon name={headerIcon} className="h-4 w-4 shrink-0 text-blue-600 dark:text-blue-400" />
+          <h2 className="min-w-0 truncate text-sm font-semibold">
+            {headerTitle}
+          </h2>
+        </div>
       </div>
 
-      <div className="pb-3 border-b border-zinc-200 dark:border-zinc-800">
-        <div className="text-[10px] font-semibold uppercase tracking-wider text-zinc-400">Контекст</div>
-        <h2 className="mt-1 text-sm font-semibold text-zinc-900 dark:text-zinc-100">
-          {activeTab === 'settings' && settingsSection === 'execution-env'
-            ? 'Execution Environments'
-            : activeTab === 'settings' && settingsSection === 'gateway'
-              ? 'Messaging Gateway'
-              : activeTab === 'settings' && settingsSection === 'ssh-github'
-                ? 'Remote connection'
-                : activeTab === 'settings' && settingsSection === 'voice'
-                  ? 'Голос'
-                  : activeTab === 'models' && settingsSection === 'voice-providers'
-                    ? 'Голосовой сервер'
-                    : activeTab === 'models' && settingsSection === 'voice-models'
-                      ? 'Голосовые модели'
-                      : activeTab === 'models' && settingsSection === 'roles-pipeline'
-                        ? 'General Agent'
-                        : activeTab === 'models' && settingsSection === 'subagents-delegation'
-                          ? 'SUB Agents'
-                          : activeTab === 'models' && (settingsSection === 'llama-gguf' || settingsSection === 'model-search')
-                            ? 'Модели GGUF'
-                            : activeTab === 'models' && settingsSection === 'llama-models'
-                              ? 'Установленные модели'
-                              : activeTab === 'models' && ['engine-paths', 'llama-launch', 'llama-paged-attention', 'llama-openai-api', 'llama-benchmark'].includes(settingsSection)
-                                ? 'LlamaServer'
-                                : CONTEXT_TITLES[activeTab] ?? 'Параметры приложения'}
-        </h2>
-      </div>
-
+      <div className="flex-1 min-h-0 overflow-y-auto">
       <PageContextHeaderControls header={pageHeader} />
 
       <div className="py-3 space-y-3">
+        {activeGroupId === 'context' && (
+          <ProjectsContextPanel
+            onOpenPlan={onOpenPlanModal}
+            onNavigate={onSelectProjectTab}
+          />
+        )}
+
+        {activeGroupId === 'providers-group' && (
+          <ProvidersContextSidebarPanel
+            onOpenQuantGuide={() => setIsQuantGuideOpen(true)}
+          />
+        )}
+
         {activeTab === 'starter-context' && (
           <>
             <div className="rounded-xl border border-zinc-200 p-3 dark:border-zinc-800">
@@ -408,7 +452,7 @@ export const PageContextSidebar: React.FC<PageContextSidebarProps> = ({
           </div>
         )}
 
-        {(activeTab === 'terminal' || activeTab === 'files') && (
+        {activeTab === 'terminal' && (
           <>
             <div className="rounded-xl border border-zinc-200 p-3 dark:border-zinc-800">
               <div className="text-[11px] text-zinc-500">Активный проект</div>
@@ -459,7 +503,7 @@ export const PageContextSidebar: React.FC<PageContextSidebarProps> = ({
           </>
         )}
 
-        {activeTab === 'models' && (
+        {activeTab === 'models' && activeGroupId !== 'providers-group' && (
           <>
             <button
               type="button"
@@ -533,14 +577,7 @@ export const PageContextSidebar: React.FC<PageContextSidebarProps> = ({
           </>
         )}
 
-        {activeTab === 'projects' && (
-          <ProjectsContextPanel
-            onOpenPlan={onOpenPlanModal}
-            onNavigate={onSelectProjectTab}
-          />
-        )}
-
-        {(activeTab === 'tasks' || activeTab === 'processes' || activeTab === 'project-history') && (
+        {activeTab === 'project-history' && (
           <div className="rounded-xl border border-zinc-200 p-3 dark:border-zinc-800">
             <div className="text-[11px] text-zinc-500">Проектов в текущем списке</div>
             <div className="mt-1 text-xl font-semibold tabular-nums text-zinc-900 dark:text-zinc-100">{projectListCount}</div>
@@ -579,7 +616,7 @@ export const PageContextSidebar: React.FC<PageContextSidebarProps> = ({
           </>
         )}
 
-        {(activeTab === 'agent-journal' || activeTab === 'operations-log' || activeTab === 'error-log' || activeTab === 'memory' || activeTab === 'tasks-history' || activeTab === 'error-registry' || activeTab === 'debug-flow') && (
+        {(activeTab === 'agent-journal' || activeTab === 'operations-log' || activeTab === 'error-log' || activeTab === 'tasks-history' || activeTab === 'error-registry' || activeTab === 'debug-flow') && (
           <>
             {activeTab === 'error-registry' && (
               <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 p-3 space-y-2">
@@ -631,7 +668,7 @@ export const PageContextSidebar: React.FC<PageContextSidebarProps> = ({
           </>
         )}
 
-        {(activeTab === 'settings' || activeTab === 'permissions' || activeTab === 'security' || activeTab === 'system') && (
+        {(activeTab === 'settings' || activeTab === 'permissions' || activeTab === 'security' || activeTab === 'system') && activeGroupId !== 'providers-group' && (
           <>
             <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 p-3">
               <div className="text-[11px] text-zinc-500">Сохранение настроек</div>
@@ -746,6 +783,30 @@ export const PageContextSidebar: React.FC<PageContextSidebarProps> = ({
           </>
         )}
         </div>
+      </div>
+
+      <div className="shrink-0 pt-3 border-t border-zinc-200 dark:border-zinc-800">
+        <button
+          type="button"
+          onClick={() => setActiveTab('dashboard')}
+          className="w-full text-left rounded-xl border border-blue-500/30 bg-blue-500/5 p-3 transition-colors hover:bg-blue-500/10 dark:border-blue-500/30 dark:bg-blue-950/20"
+        >
+          <div className="flex items-center justify-between text-xs font-semibold text-blue-600 dark:text-blue-400">
+            <span>Дашборд системы</span>
+            <ChevronRight className="h-3.5 w-3.5" />
+          </div>
+          <div className="mt-2 grid grid-cols-2 gap-2 text-[11px] text-zinc-600 dark:text-zinc-300">
+            <div>
+              <span className="text-zinc-400 block text-[10px]">Модель</span>
+              <span className="font-medium truncate block">{localModels.find((m) => m.id === activeModelId)?.name || 'Не выбрана'}</span>
+            </div>
+            <div>
+              <span className="text-zinc-400 block text-[10px]">Сервер</span>
+              <span className="font-medium capitalize block">{serverStatus}</span>
+            </div>
+          </div>
+        </button>
+      </div>
       </aside>
       <QuantGuideModal
         open={isQuantGuideOpen}

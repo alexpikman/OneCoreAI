@@ -10,6 +10,7 @@ interface HubServiceStatus {
   ok: boolean;
   service: string;
   pid: number;
+  startedAt?: string;
   recovery: { recovered: number; waitingForCore: number };
 }
 

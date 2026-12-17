@@ -2416,7 +2416,13 @@ export function createApiApp(
   app.get('/api/hub/status', async (_req, res) => {
     try {
       const status = await hubService.status();
-      res.json({ ok: true, service: status.service, hubPid: status.pid, corePid: process.pid });
+      res.json({
+        ok: true,
+        service: status.service,
+        hubPid: status.pid,
+        corePid: process.pid,
+        startedAt: status.startedAt ?? null,
+      });
     } catch (error) {
       respondHubUnavailable(res, error);
     }
@@ -2635,7 +2641,12 @@ export function createApiApp(
   });
 
   app.get('/api/health', (_req, res) => {
-    res.json({ ok: true, service: 'onecore-ai-backend', timestamp: Date.now() });
+    res.json({
+      ok: true,
+      service: 'onecore-ai-backend',
+      timestamp: Date.now(),
+      startedAt: getModelMetrics().startedAt,
+    });
   });
 
   app.get('/api/chats', (_req, res) => {
