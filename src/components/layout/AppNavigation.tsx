@@ -208,7 +208,7 @@ export const AppNavigation: React.FC = () => {
   const statusIndicator = {
     ready: { label: 'Агент готов', className: `${modeIndicatorColor} agent-status-pulse` },
     generating: { label: 'Агент выполняет задачу', className: `${modeIndicatorColor} agent-status-pulse` },
-    loading: { label: 'Агент загружает модель', className: modeIndicatorColor },
+    loading: { label: 'Агент загружает модель', className: `${modeIndicatorColor} agent-status-pulse` },
     stopped: { label: 'Агент остановлен', className: 'bg-rose-500' },
     error: { label: 'Ошибка агента', className: 'bg-rose-500' },
   }[serverStatus];
