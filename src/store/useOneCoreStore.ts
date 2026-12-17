@@ -2996,6 +2996,7 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
           : trimmed;
 
     let assistantStreamMessageId: string | null = null;
+    let assistantStreamStartedAt: number | null = null;
     let assistantPreservedText = '';
     let needsAssistantSegmentSeparator = false;
     const pushReply = (
@@ -3016,6 +3017,10 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
         command?: ChatSession['messages'][number]['command'];
       } = {},
     ) => {
+      const finishedAt = Date.now();
+      const durationMs = assistantStreamStartedAt !== null
+        ? Math.max(0, finishedAt - assistantStreamStartedAt)
+        : undefined;
       set((s) => ({
         centerPaneMode: 'chat',
         lastTokenUsage: opts.tokenUsage ?? s.lastTokenUsage,
@@ -3031,6 +3036,8 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
             providerLabel: opts.providerLabel,
             tokenUsage: opts.tokenUsage,
             timestamp: nowTime(),
+            startedAt: assistantStreamStartedAt ?? undefined,
+            durationMs,
             content: assistantPreservedText
               ? `${assistantPreservedText}\n\n${replyText}`
               : replyText,
@@ -3081,6 +3088,7 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
         }),
       }));
       assistantStreamMessageId = null;
+      assistantStreamStartedAt = null;
       assistantPreservedText = '';
       needsAssistantSegmentSeparator = false;
     };
@@ -3088,8 +3096,9 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
       assistantPreservedText = '';
       needsAssistantSegmentSeparator = false;
       const timestamp = nowTime();
-      const userMessageId = `msg-u-${Date.now()}`;
-      assistantStreamMessageId = `msg-a-stream-${Date.now() + 1}`;
+      assistantStreamStartedAt = Date.now();
+      const userMessageId = `msg-u-${assistantStreamStartedAt}`;
+      assistantStreamMessageId = `msg-a-stream-${assistantStreamStartedAt + 1}`;
       set((s) => ({
         centerPaneMode: 'chat',
         sessions: s.sessions.map((sess) => sess.id === sessionId ? {
@@ -3110,7 +3119,7 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
                     attachments: userAttachmentMeta,
                   },
                 ]),
-            { id: assistantStreamMessageId!, operationId: metadata.operationId, role: 'assistant' as const, mode, roleId: metadata.roleId, roleName: metadata.roleName, modelName: metadata.modelName, timestamp, content: '', isStreaming: true },
+            { id: assistantStreamMessageId!, operationId: metadata.operationId, role: 'assistant' as const, mode, roleId: metadata.roleId, roleName: metadata.roleName, modelName: metadata.modelName, timestamp, startedAt: assistantStreamStartedAt, content: '', isStreaming: true },
           ],
         } : sess),
       }));
