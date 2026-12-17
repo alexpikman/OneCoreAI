@@ -936,6 +936,8 @@ export interface AgentMessage {
   providerLabel?: string;
   modelName?: string;
   timestamp: string;
+  startedAt?: number;
+  durationMs?: number;
   content: string;
   attachments?: Array<{ name: string; size: number; mimeType?: string }>;
   readFiles?: string[];
