@@ -1193,7 +1193,14 @@ export const CenterAgentPane: React.FC<CenterAgentPaneProps> = ({ onToggleInspec
                   msg.role === 'user' ? tokens.userBubbleBg : tokens.assistantBubbleBg,
                   msg.role === 'user'
                     ? 'ml-auto mr-0 max-w-3xl border-blue-200/80 border-l-blue-500 shadow-[0_3px_14px_-8px_rgba(37,99,235,0.28)] dark:border-blue-900/60'
-                    : 'mx-auto border-l-violet-500',
+                    : cn(
+                        'mx-auto',
+                        agentMode === 'plan'
+                          ? 'border-l-amber-500'
+                          : agentMode === 'act'
+                            ? 'border-l-blue-500'
+                            : 'border-l-emerald-500',
+                      ),
                   isMessageActive && 'ring-1 ring-blue-300/50 dark:ring-blue-500/20',
                 )}
               >
