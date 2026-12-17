@@ -3119,7 +3119,7 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
                     attachments: userAttachmentMeta,
                   },
                 ]),
-            { id: assistantStreamMessageId!, operationId: metadata.operationId, role: 'assistant' as const, mode, roleId: metadata.roleId, roleName: metadata.roleName, modelName: metadata.modelName, timestamp, startedAt: assistantStreamStartedAt, content: '', isStreaming: true },
+            { id: assistantStreamMessageId!, operationId: metadata.operationId, role: 'assistant' as const, mode, roleId: metadata.roleId, roleName: metadata.roleName, modelName: metadata.modelName, timestamp, startedAt: assistantStreamStartedAt ?? undefined, content: '', isStreaming: true },
           ],
         } : sess),
       }));
