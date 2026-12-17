@@ -145,6 +145,7 @@ export const LlamaStartupControl: React.FC<LlamaStartupControlProps> = ({ visibl
     hydrated,
     appSettings,
     serverStatus,
+    agentMode,
   } = useOneCoreStore();
   const { countdown, launching } = useLlamaStartupState();
   const startupChecked = useRef(false);
@@ -182,10 +183,12 @@ export const LlamaStartupControl: React.FC<LlamaStartupControlProps> = ({ visibl
       title={buttonTitle}
       aria-label={buttonTitle}
       className={cn(
-        'relative inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/70',
-        countdown !== null || serverStatus === 'ready' || serverStatus === 'generating'
-          ? 'border-emerald-500/50 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400'
-          : 'border-zinc-200 dark:border-zinc-800 text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800/70',
+        'relative inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border transition-colors focus-visible:outline-none focus-visible:ring-2',
+        agentMode === 'plan'
+          ? 'border-amber-500/50 bg-amber-500/10 text-amber-600 dark:text-amber-400 focus-visible:ring-amber-500/70'
+          : agentMode === 'act'
+            ? 'border-blue-500/50 bg-blue-500/10 text-blue-600 dark:text-blue-400 focus-visible:ring-blue-500/70'
+            : 'border-emerald-500/50 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 focus-visible:ring-emerald-500/70',
       )}
     >
       {launching
