@@ -189,6 +189,13 @@ export const LlamaStartupControl: React.FC<LlamaStartupControlProps> = ({ visibl
           : agentMode === 'act'
             ? 'border-blue-500/50 bg-blue-500/10 text-blue-600 dark:text-blue-400 focus-visible:ring-blue-500/70'
             : 'border-emerald-500/50 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 focus-visible:ring-emerald-500/70',
+        countdown === null && serverStatus !== 'ready' && serverStatus !== 'generating' && (
+          agentMode === 'plan'
+            ? 'hover:bg-amber-500/15'
+            : agentMode === 'act'
+              ? 'hover:bg-blue-500/15'
+              : 'hover:bg-emerald-500/15'
+        ),
       )}
     >
       {launching
