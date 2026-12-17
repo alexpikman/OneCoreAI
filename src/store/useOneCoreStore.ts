@@ -834,6 +834,25 @@ export function resolvePipelineStageProvider(
   const localModel = state.localModels.find((m) => m.id === state.activeModelId);
   const llamaRunning = state.serverStatus === 'ready' || state.serverStatus === 'generating';
 
+  const primaryProvidersById = new Map(state.freeProviders.map((p) => [p.id, p]));
+  const subagentProvidersById = new Map((state.subagentConfig.providers ?? []).map((p) => [p.id, p]));
+  const hasEffectiveKey = (
+    provider: FreeProviderProfile,
+    source: 'role-profile' | 'subagent-default' | 'primary',
+  ): boolean => {
+    if (!provider.requiresKey) return true;
+    if (provider.secretConfigured || provider.apiKey.trim()) return true;
+    if (source === 'role-profile') {
+      const subFallback = subagentProvidersById.get(provider.id);
+      if (subFallback && (subFallback.secretConfigured || subFallback.apiKey.trim())) return true;
+    }
+    if (source === 'role-profile' || source === 'subagent-default') {
+      const primaryFallback = primaryProvidersById.get(provider.id);
+      if (primaryFallback && (primaryFallback.secretConfigured || primaryFallback.apiKey.trim())) return true;
+    }
+    return false;
+  };
+
   const checkCandidate = (
     provider: FreeProviderProfile | undefined,
     credentialScope: 'primary' | 'subagent',
@@ -847,7 +866,7 @@ export function resolvePipelineStageProvider(
       provider.kind === 'llama-cpp' && localModel
         ? localModel.filename
         : provider.selectedModel.trim();
-    const hasKey = !provider.requiresKey || Boolean(provider.secretConfigured || provider.apiKey.trim());
+    const hasKey = hasEffectiveKey(provider, source);
     if (provider.kind === 'llama-cpp') {
       const ready = Boolean(baseUrl && resolvedModel && localModel && llamaRunning);
       return {
@@ -2680,7 +2699,13 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
       return false;
     }
 
-    if (resolution.provider.apiKey.trim() && !resolution.provider.secretConfigured) {
+    const pipelinePrimaryFallback = state.freeProviders.find((p) => p.id === resolution.provider.id);
+    const pipelineSubFallback = state.subagentConfig.providers?.find((p) => p.id === resolution.provider.id);
+    if (
+      resolution.provider.apiKey.trim() ||
+      (resolution.credentialScope === 'subagent' &&
+        (pipelineSubFallback?.apiKey.trim() || pipelinePrimaryFallback?.apiKey.trim()))
+    ) {
       await get().saveSettings();
     }
 
@@ -3683,6 +3708,16 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
     });
 
     try {
+      const chatPrimaryFallback = state.freeProviders.find((p) => p.id === activeProvider.id);
+      const chatSubFallback = state.subagentConfig.providers?.find((p) => p.id === activeProvider.id);
+      if (
+        activeProvider.apiKey.trim() ||
+        (providerCredentialScope === 'subagent' &&
+          (chatSubFallback?.apiKey.trim() || chatPrimaryFallback?.apiKey.trim()))
+      ) {
+        await get().saveSettings().catch(() => undefined);
+      }
+
       if (activeProj && (route.kind === 'project' || route.kind === 'terminal') && !useGeneralToolRuntime) {
         const res = await fetch(`/api/projects/${encodeURIComponent(activeProj.id)}/task`, {
           method: 'POST',
@@ -6999,7 +7034,13 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
       return;
     }
 
-    if (provider.apiKey.trim() && !provider.secretConfigured) {
+    const subagentPrimaryFallback = state.freeProviders.find((p) => p.id === provider.id);
+    const subagentDefaultFallback = state.subagentConfig.providers?.find((p) => p.id === provider.id);
+    if (
+      provider.apiKey.trim() ||
+      (resolution.credentialScope === 'subagent' &&
+        (subagentDefaultFallback?.apiKey.trim() || subagentPrimaryFallback?.apiKey.trim()))
+    ) {
       await get().saveSettings();
     }
 

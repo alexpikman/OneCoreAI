@@ -386,10 +386,23 @@ async function resolveModelRouteCore(request: ModelRouteRequest = {}): Promise<{
   const configuredContextSize = manifest?.settings.inferenceSettings?.contextSize ?? 16384;
   const activeProviderId = manifest?.settings.activeProviderId ?? '';
 
+  const primaryKeyById = new Map(
+    (manifest?.settings.freeProviders ?? []).map((p) => [p.id, p.apiKey]),
+  );
+  const subagentKeyById = new Map(
+    (manifest?.settings.subagentConfig?.providers ?? []).map((p) => [p.id, p.apiKey]),
+  );
+
   const providers: Array<{ profile: FreeProviderProfile; scope: 'primary' | 'subagent' | 'role_profile' }> = [];
   if ((!request.credentialScope || request.credentialScope === 'role_profile') && roleId && manifest?.settings.subagentConfig?.providerProfilesByRole?.[roleId]) {
     for (const p of manifest.settings.subagentConfig.providerProfilesByRole[roleId].providers ?? []) {
-      providers.push({ profile: p, scope: 'role_profile' });
+      const effectiveKey = p.apiKey?.trim()
+        ? p.apiKey
+        : (subagentKeyById.get(p.id)?.trim() ? subagentKeyById.get(p.id) : primaryKeyById.get(p.id)) ?? '';
+      providers.push({
+        profile: effectiveKey === p.apiKey ? p : { ...p, apiKey: effectiveKey },
+        scope: 'role_profile',
+      });
     }
   }
   if (!request.credentialScope || request.credentialScope === 'primary') {
@@ -399,7 +412,11 @@ async function resolveModelRouteCore(request: ModelRouteRequest = {}): Promise<{
   }
   if (!request.credentialScope || request.credentialScope === 'subagent') {
     for (const p of manifest?.settings.subagentConfig?.providers ?? []) {
-      providers.push({ profile: p, scope: 'subagent' });
+      const effectiveKey = p.apiKey?.trim() ? p.apiKey : primaryKeyById.get(p.id) ?? '';
+      providers.push({
+        profile: effectiveKey === p.apiKey ? p : { ...p, apiKey: effectiveKey },
+        scope: 'subagent',
+      });
     }
   }
 

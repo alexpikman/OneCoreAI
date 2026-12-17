@@ -1133,6 +1133,11 @@ export const SYSTEM_TEST_DESCRIPTIONS: Record<string, SystemTestDescriptor> = {
     descriptionRu: 'Проверяет расчёт прошедшего времени для активных операций, группировку трассировки по проектам и задачам и вывод инициатора, названия запроса и ожидаемого результата.',
     category: 'agent-streaming',
   },
+  'keyless providers avoid secret-missing errors and subagent scopes inherit primary provider keys with role override': {
+    titleRu: 'Локальные провайдеры без ключа не выдают ошибку секрета, а субагенты наследуют основной ключ',
+    descriptionRu: 'Проверяет статус secret-not-required для провайдеров с requiresKey=false, наследование основного API-ключа для subagent/roleId и приоритет собственного ключа роли.',
+    category: 'core-security',
+  },
 };
 
 export function inferSystemTestCategory(rawName: string): SystemTestCategoryId {

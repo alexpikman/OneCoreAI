@@ -6174,9 +6174,14 @@ export function createApiApp(
       providerResolutionEventCount += 1;
       const credentialStage = resolution.stage === 'provider-credentials';
       const configured = resolution.credentialConfigured === true;
+      const credentialRequired = resolution.credentialRequired !== false;
       const title = credentialStage ? 'Разрешение учётных данных провайдера' : 'Разрешение профиля провайдера';
       const summary = credentialStage
-        ? configured ? 'Секрет провайдера доступен.' : 'Секрет провайдера отсутствует или недоступен.'
+        ? configured
+          ? 'Секрет провайдера доступен.'
+          : !credentialRequired
+            ? 'Секрет провайдера не требуется.'
+            : 'Секрет провайдера отсутствует или недоступен.'
         : resolution.status === 'completed' ? 'Профиль провайдера найден.' : 'Профиль провайдера не найден или не настроен.';
       recordAgentEvent({
         category: 'api',
@@ -6196,6 +6201,7 @@ export function createApiApp(
           ...(resolution.providerFound !== undefined ? { providerFound: resolution.providerFound } : {}),
           ...(resolution.baseUrlConfigured !== undefined ? { baseUrlConfigured: resolution.baseUrlConfigured } : {}),
           ...(resolution.credentialConfigured !== undefined ? { credentialConfigured: resolution.credentialConfigured } : {}),
+          ...(resolution.credentialRequired !== undefined ? { credentialRequired: resolution.credentialRequired } : {}),
           reason: resolution.reason ?? null,
         },
         trace: {

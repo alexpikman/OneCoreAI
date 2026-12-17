@@ -328,7 +328,15 @@ export interface ProviderConnectionResolutionEvent {
   providerFound?: boolean;
   baseUrlConfigured?: boolean;
   credentialConfigured?: boolean;
-  reason?: 'invalid-provider-id' | 'settings-manifest-unavailable' | 'provider-profile-not-found' | 'provider-base-url-missing' | 'secret-missing' | 'secret-read-failed';
+  credentialRequired?: boolean;
+  reason?:
+    | 'invalid-provider-id'
+    | 'settings-manifest-unavailable'
+    | 'provider-profile-not-found'
+    | 'provider-base-url-missing'
+    | 'secret-missing'
+    | 'secret-not-required'
+    | 'secret-read-failed';
 }
 
 export async function getProviderConnection(
@@ -349,20 +357,22 @@ export async function getProviderConnection(
     reportResolution({ stage: 'provider-profile', status: 'failed', scope, providerFound: false, baseUrlConfigured: false, reason: 'settings-manifest-unavailable' });
     return null;
   }
-  let provider: { id: string; baseUrl: string } | undefined;
-  let secretRef = '';
+  let provider: { id: string; baseUrl: string; requiresKey?: boolean } | undefined;
+  const secretRefs: string[] = [];
+  const primaryProvider = manifest.settings.freeProviders.find((item) => item.id === providerId);
   if (scope === 'primary') {
-    provider = manifest.settings.freeProviders.find((item) => item.id === providerId);
-    secretRef = `settings:provider:${providerId}`;
+    provider = primaryProvider;
+    if (primaryProvider) secretRefs.push(`settings:provider:${providerId}`);
   } else {
     const roleKey = roleId && /^[a-zA-Z0-9._:-]{1,128}$/.test(roleId) ? roleId : '';
-    if (roleKey) {
-      provider = manifest.settings.subagentConfig?.providerProfilesByRole?.[roleKey]?.providers.find((item) => item.id === providerId);
-      secretRef = `settings:subagent-provider:${roleKey}:${providerId}`;
-    } else {
-      provider = manifest.settings.subagentConfig?.providers?.find((item) => item.id === providerId);
-      secretRef = `settings:subagent-provider:${providerId}`;
-    }
+    const roleProvider = roleKey
+      ? manifest.settings.subagentConfig?.providerProfilesByRole?.[roleKey]?.providers.find((item) => item.id === providerId)
+      : undefined;
+    const subProvider = manifest.settings.subagentConfig?.providers?.find((item) => item.id === providerId);
+    provider = roleProvider ?? subProvider ?? primaryProvider;
+    if (roleProvider && roleKey) secretRefs.push(`settings:subagent-provider:${roleKey}:${providerId}`);
+    if (subProvider) secretRefs.push(`settings:subagent-provider:${providerId}`);
+    if (primaryProvider) secretRefs.push(`settings:provider:${providerId}`);
   }
   if (!provider) {
     reportResolution({ stage: 'provider-profile', status: 'failed', scope, providerFound: false, baseUrlConfigured: false, reason: 'provider-profile-not-found' });
@@ -373,20 +383,30 @@ export async function getProviderConnection(
     return null;
   }
   reportResolution({ stage: 'provider-profile', status: 'completed', scope, providerFound: true, baseUrlConfigured: true });
-  let apiKey: string | null;
+  let apiKey: string | null = null;
   try {
-    apiKey = await getSecret(secretRef);
+    for (const secretRef of secretRefs) {
+      const candidate = await getSecret(secretRef);
+      if (candidate?.trim()) {
+        apiKey = candidate;
+        break;
+      }
+    }
   } catch (error) {
     reportResolution({ stage: 'provider-credentials', status: 'failed', scope, credentialConfigured: false, reason: 'secret-read-failed' });
     throw error;
   }
   const credentialConfigured = Boolean(apiKey?.trim());
+  const credentialRequired = provider.requiresKey !== false;
   reportResolution({
     stage: 'provider-credentials',
-    status: credentialConfigured ? 'completed' : 'failed',
+    status: credentialConfigured || !credentialRequired ? 'completed' : 'failed',
     scope,
     credentialConfigured,
-    ...(!credentialConfigured ? { reason: 'secret-missing' as const } : {}),
+    credentialRequired,
+    ...(!credentialConfigured
+      ? { reason: credentialRequired ? ('secret-missing' as const) : ('secret-not-required' as const) }
+      : {}),
   });
   return { baseUrl: provider.baseUrl.trim().replace(/\/+$/, ''), apiKey };
 }
@@ -394,17 +414,27 @@ export async function getProviderSecret(providerId: string, scope: 'primary' | '
   if (!/^[a-zA-Z0-9._:-]{1,128}$/.test(providerId)) return null;
   const manifest = readSettingsManifest();
   if (!manifest) return null;
+  const hasPrimary = manifest.settings.freeProviders.some((provider) => provider.id === providerId);
   if (scope === 'primary') {
-    if (!manifest.settings.freeProviders.some((provider) => provider.id === providerId)) return null;
+    if (!hasPrimary) return null;
     return getSecret(`settings:provider:${providerId}`);
   }
+  const secretRefs: string[] = [];
   const roleKey = roleId && /^[a-zA-Z0-9._:-]{1,128}$/.test(roleId) ? roleId : '';
-  if (roleKey) {
-    if (!manifest.settings.subagentConfig?.providerProfilesByRole?.[roleKey]?.providers.some((provider) => provider.id === providerId)) return null;
-    return getSecret(`settings:subagent-provider:${roleKey}:${providerId}`);
+  if (roleKey && manifest.settings.subagentConfig?.providerProfilesByRole?.[roleKey]?.providers.some((provider) => provider.id === providerId)) {
+    secretRefs.push(`settings:subagent-provider:${roleKey}:${providerId}`);
   }
-  if (!manifest.settings.subagentConfig?.providers?.some((provider) => provider.id === providerId)) return null;
-  return getSecret(`settings:subagent-provider:${providerId}`);
+  if (manifest.settings.subagentConfig?.providers?.some((provider) => provider.id === providerId)) {
+    secretRefs.push(`settings:subagent-provider:${providerId}`);
+  }
+  if (hasPrimary) {
+    secretRefs.push(`settings:provider:${providerId}`);
+  }
+  for (const secretRef of secretRefs) {
+    const candidate = await getSecret(secretRef);
+    if (candidate?.trim()) return candidate;
+  }
+  return null;
 }
 export async function getIntegrationSecret(kind: 'github' | 'cloud-fallback' | 'gateway', id = 'default'): Promise<string | null> {
   if (kind === 'github') return getSecret(GITHUB_TOKEN);

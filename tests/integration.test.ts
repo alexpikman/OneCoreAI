@@ -16846,7 +16846,259 @@ test('OperationsLogPage tracks elapsed time for running operations and groups tr
   assert.equal(betaBucket.tasks[0].steps[0].descriptor.expectedOrRequested, 'path=src/App.tsx');
 });
 
+test('keyless providers avoid secret-missing errors and subagent scopes inherit primary provider keys with role override', async () => {
+  const receivedAuthHeaders: Array<string | undefined> = [];
+  const mockServer = http.createServer((req, res) => {
+    receivedAuthHeaders.push(req.headers.authorization);
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({
+      choices: [{ message: { content: 'OK from mock provider' } }],
+    }));
+  });
+  await new Promise<void>((resolve) => mockServer.listen(0, '127.0.0.1', resolve));
+  const address = mockServer.address();
+  if (!address || typeof address === 'string') throw new Error('Mock server did not bind TCP port');
+  const baseUrl = `http://127.0.0.1:${address.port}/v1`;
 
+  try {
+    const saveRes = await jsonReq<{ ok?: boolean; error?: string }>('/api/settings', {
+      method: 'PUT',
+      body: JSON.stringify({
+        settings: {
+          appNavigationWidth: 260,
+          appSettings: { cloudFallbackKey: '' },
+          githubAccess: { tokenInput: '' },
+          activeProviderId: 'prov-cloud-inherit',
+          freeProviders: [
+            {
+              id: 'prov-local-keyless',
+              name: 'Local Keyless',
+              kind: 'ollama',
+              baseUrl,
+              apiKey: '',
+              requiresKey: false,
+              selectedModel: 'qwen2.5-coder:7b',
+              availableModels: ['qwen2.5-coder:7b'],
+              enabled: true,
+              status: 'connected',
+            },
+            {
+              id: 'prov-cloud-inherit',
+              name: 'Cloud Inherited',
+              kind: 'openrouter-free',
+              baseUrl,
+              apiKey: 'primary-secret-token-123',
+              requiresKey: true,
+              selectedModel: 'deepseek/deepseek-chat',
+              availableModels: ['deepseek/deepseek-chat'],
+              enabled: true,
+              status: 'connected',
+            },
+          ],
+          subagentConfig: {
+            enabled: true,
+            maxParallel: 2,
+            maxIterations: 3,
+            defaultRoleId: 'role-developer',
+            defaultProviderId: 'prov-cloud-inherit',
+            providerCategory: 'cloud',
+            providerSelectionByCategory: { cloud: 'prov-cloud-inherit' },
+            providers: [
+              {
+                id: 'prov-cloud-inherit',
+                name: 'Cloud Inherited',
+                kind: 'openrouter-free',
+                baseUrl,
+                apiKey: '',
+                requiresKey: true,
+                selectedModel: 'deepseek/deepseek-chat',
+                availableModels: ['deepseek/deepseek-chat'],
+                enabled: true,
+                status: 'connected',
+              },
+            ],
+            providerProfilesByRole: {
+              'role-developer': {
+                providerCategory: 'cloud',
+                providerSelectionByCategory: { cloud: 'prov-cloud-inherit' },
+                providers: [
+                  {
+                    id: 'prov-cloud-inherit',
+                    name: 'Cloud Inherited',
+                    kind: 'openrouter-free',
+                    baseUrl,
+                    apiKey: '',
+                    requiresKey: true,
+                    selectedModel: 'deepseek/deepseek-chat',
+                    availableModels: ['deepseek/deepseek-chat'],
+                    enabled: true,
+                    status: 'connected',
+                  },
+                ],
+              },
+            },
+            autoSummarizeResult: true,
+          },
+          gateways: [],
+        },
+      }),
+    });
+    assert.equal(saveRes.status, 200, saveRes.data.error);
 
+    // 1. Keyless provider (requiresKey: false) must not record secret-missing error
+    const keylessOpId = 'keyless-provider-resolution-op';
+    const keylessChat = await jsonReq<{ ok?: boolean; content?: string }>('/api/agents/chat', {
+      method: 'POST',
+      headers: { 'X-OneCore-Operation-Id': keylessOpId },
+      body: JSON.stringify({
+        mode: 'chat',
+        provider: { providerId: 'prov-local-keyless', model: 'qwen2.5-coder:7b' },
+        messages: [{ role: 'user', content: 'Тест локального провайдера без ключа' }],
+      }),
+    });
+    assert.equal(keylessChat.status, 200);
+    assert.equal(receivedAuthHeaders[0], undefined);
+    await flushAgentJournal();
+    const keylessEvents = readAgentJournal(5000).filter(
+      (event) => event.correlationId === keylessOpId,
+    );
+    const keylessCredEvent = keylessEvents.find(
+      (event) => event.trace?.stageId === 'provider-credentials-resolution',
+    );
+    assert.ok(keylessCredEvent);
+    assert.equal(keylessCredEvent.status, 'completed');
+    assert.equal(keylessCredEvent.details?.credentialConfigured, false);
+    assert.equal(keylessCredEvent.details?.credentialRequired, false);
+    assert.equal(keylessCredEvent.details?.reason, 'secret-not-required');
+    assert.notEqual(keylessCredEvent.summary, 'Секрет провайдера отсутствует или недоступен.');
 
+    // 2. Role-scoped subagent request without own key inherits primary key
+    const inheritedOpId = 'subagent-inherited-key-op';
+    const inheritedChat = await jsonReq<{ ok?: boolean; content?: string }>('/api/agents/chat', {
+      method: 'POST',
+      headers: { 'X-OneCore-Operation-Id': inheritedOpId },
+      body: JSON.stringify({
+        mode: 'chat',
+        provider: {
+          providerId: 'prov-cloud-inherit',
+          model: 'deepseek/deepseek-chat',
+          credentialScope: 'subagent',
+          roleId: 'role-developer',
+        },
+        messages: [{ role: 'user', content: 'Тест наследования ключа для роли субагента' }],
+      }),
+    });
+    assert.equal(inheritedChat.status, 200);
+    assert.equal(receivedAuthHeaders[1], 'Bearer primary-secret-token-123');
+    await flushAgentJournal();
+    const inheritedEvents = readAgentJournal(5000).filter(
+      (event) => event.correlationId === inheritedOpId,
+    );
+    const inheritedCredEvent = inheritedEvents.find(
+      (event) => event.trace?.stageId === 'provider-credentials-resolution',
+    );
+    assert.ok(inheritedCredEvent);
+    assert.equal(inheritedCredEvent.status, 'completed');
+    assert.equal(inheritedCredEvent.details?.credentialConfigured, true);
 
+    // 3. Model router treats role_profile provider as eligible via inherited key
+    const routeRes = await jsonReq<{
+      selected: { providerId: string; scope: string; eligible: boolean } | null;
+      candidates: Array<{ providerId: string; scope: string; eligible: boolean; reasons: string[] }>;
+    }>('/api/intelligence/model-router/resolve', {
+      method: 'POST',
+      body: JSON.stringify({
+        taskType: 'coding',
+        roleId: 'role-developer',
+        preferredProviderId: 'prov-cloud-inherit',
+      }),
+    });
+    assert.equal(routeRes.status, 200);
+    const roleCandidate = routeRes.data.candidates.find(
+      (c) => c.providerId === 'prov-cloud-inherit' && c.scope === 'role_profile',
+    );
+    assert.ok(roleCandidate);
+    assert.equal(roleCandidate.eligible, true);
+
+    // 4. Role-specific key overrides inherited primary key cleanly
+    const overrideRes = await jsonReq<{ ok?: boolean }>('/api/settings', {
+      method: 'PUT',
+      body: JSON.stringify({
+        settings: {
+          appNavigationWidth: 260,
+          appSettings: { cloudFallbackKey: '' },
+          githubAccess: { tokenInput: '' },
+          freeProviders: [
+            {
+              id: 'prov-cloud-inherit',
+              name: 'Cloud Inherited',
+              kind: 'openrouter-free',
+              baseUrl,
+              apiKey: '',
+              requiresKey: true,
+              selectedModel: 'deepseek/deepseek-chat',
+              availableModels: ['deepseek/deepseek-chat'],
+              enabled: true,
+              status: 'connected',
+            },
+          ],
+          subagentConfig: {
+            enabled: true,
+            maxParallel: 2,
+            maxIterations: 3,
+            defaultRoleId: 'role-developer',
+            defaultProviderId: 'prov-cloud-inherit',
+            providerCategory: 'cloud',
+            providerSelectionByCategory: { cloud: 'prov-cloud-inherit' },
+            providers: [],
+            providerProfilesByRole: {
+              'role-developer': {
+                providerCategory: 'cloud',
+                providerSelectionByCategory: { cloud: 'prov-cloud-inherit' },
+                providers: [
+                  {
+                    id: 'prov-cloud-inherit',
+                    name: 'Cloud Inherited',
+                    kind: 'openrouter-free',
+                    baseUrl,
+                    apiKey: 'role-override-secret-456',
+                    requiresKey: true,
+                    selectedModel: 'deepseek/deepseek-chat',
+                    availableModels: ['deepseek/deepseek-chat'],
+                    enabled: true,
+                    status: 'connected',
+                  },
+                ],
+              },
+            },
+            autoSummarizeResult: true,
+          },
+          gateways: [],
+        },
+      }),
+    });
+    assert.equal(overrideRes.status, 200);
+
+    const overrideOpId = 'subagent-role-override-key-op';
+    const overrideChat = await jsonReq<{ ok?: boolean }>('/api/agents/chat', {
+      method: 'POST',
+      headers: { 'X-OneCore-Operation-Id': overrideOpId },
+      body: JSON.stringify({
+        mode: 'chat',
+        provider: {
+          providerId: 'prov-cloud-inherit',
+          model: 'deepseek/deepseek-chat',
+          credentialScope: 'subagent',
+          roleId: 'role-developer',
+        },
+        messages: [{ role: 'user', content: 'Тест переопределения ключа ролью' }],
+      }),
+    });
+    assert.equal(overrideChat.status, 200);
+    assert.equal(receivedAuthHeaders[2], 'Bearer role-override-secret-456');
+  } finally {
+    await new Promise<void>((resolve, reject) =>
+      mockServer.close((error) => (error ? reject(error) : resolve())),
+    );
+  }
+});
