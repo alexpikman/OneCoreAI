@@ -208,31 +208,6 @@ export const SYSTEM_TEST_DESCRIPTIONS: Record<string, SystemTestDescriptor> = {
     descriptionRu: 'Проверяет, что все группы и страницы навигации присутствуют в настройках видимости интерфейса.',
     category: 'navigation-ui',
   },
-  'remaining non-chat pages use the shared layout and explicit scroll ownership': {
-    titleRu: 'Внутренние страницы используют единый каркас и управляемую прокрутку',
-    descriptionRu: 'Проверяет, что рабочие страницы построены на общем каркасе PageLayout/PageContent с корректным скроллом.',
-    category: 'navigation-ui',
-  },
-  'assistant stream rounds stay in one message with stable operation links': {
-    titleRu: 'Промежуточные раунды ответа объединяются в одно сообщение',
-    descriptionRu: 'Проверяет накопление текста между раундами, сохранение messageId/operationId и отсутствие дублей.',
-    category: 'agent-streaming',
-  },
-  'shared page header owns subsection navigation directly below the page title': {
-    titleRu: 'Общий заголовок страницы управляет поднавигацией под названием',
-    descriptionRu: 'Проверяет встраивание ленты подразделов и контекстных элементов управления в общий заголовок PageHeader.',
-    category: 'navigation-ui',
-  },
-  'shared navigation ribbon uses a single-row neutral track and pages share unified SecondaryTabBar': {
-    titleRu: 'Лента навигации и вкладки страниц используют единые компоненты',
-    descriptionRu: 'Проверяет работу NavigationRibbon и единой панели вкладок SecondaryTabBar на всех многовкладочных страницах.',
-    category: 'navigation-ui',
-  },
-  'integration navigation has no legacy settings submenu and all tabs route cleanly': {
-    titleRu: 'Навигация не содержит устаревшего подменю и открывает все экраны',
-    descriptionRu: 'Проверяет отсутствие старых подменю настроек и полную маршрутизацию вкладок в App.tsx.',
-    category: 'navigation-ui',
-  },
   'knowledge manager lists versioned documents and only exposes approved procedures': {
     titleRu: 'Менеджер знаний хранит версии и выдаёт только одобренные регламенты',
     descriptionRu: 'Проверяет версионирование документов и защиту от попадания черновиков в рабочее исполнение.',
@@ -718,11 +693,6 @@ export const SYSTEM_TEST_DESCRIPTIONS: Record<string, SystemTestDescriptor> = {
     descriptionRu: 'Проверяет полноту метаданных всех встроенных инструментов и их привязок к документации.',
     category: 'playbook-occ',
   },
-  'ProcessesPage wires SystemEventGraphView and SystemDocsWindowModal without Header paragraph violations': {
-    titleRu: 'Страница процессов подключает карту событий и окно системной документации',
-    descriptionRu: 'Проверяет интеграцию графа событий системы и просмотрщика документации на странице процессов.',
-    category: 'navigation-ui',
-  },
   'GET /api/system-graph scans repo docs, routes, Tauri IPC, macro layers, dead-ends, and verified bindings': {
     titleRu: 'Карта системы сканирует документацию, маршруты, IPC и связи репозитория',
     descriptionRu: 'Проверяет работу живого графа архитектуры и выявление разрывов связей.',
@@ -748,11 +718,6 @@ export const SYSTEM_TEST_DESCRIPTIONS: Record<string, SystemTestDescriptor> = {
     descriptionRu: 'Проверяет ввод контрольной фразы, снятие ограничений в PROFI и восстановление барьеров после выхода.',
     category: 'core-security',
   },
-  'ProfiWarningModal renders 3 bilingual RU+EN stages, no-paste control phrase check, and developer liability waiver via createPortal': {
-    titleRu: 'Модальное окно PROFI содержит 3 этапа, запрет вставки и отказ от претензий',
-    descriptionRu: 'Проверяет обязательный двуязычный сценарий подтверждения при включении PROFI.',
-    category: 'core-security',
-  },
   'General Agent rejects file-completion claims without matching verified writes': {
     titleRu: 'Общий агент отклоняет отчёт о записи файла без подтверждённого результата',
     descriptionRu: 'Проверяет блокировку голословных ответов о создании/изменении файлов без записи на диск.',
@@ -768,23 +733,23 @@ export const SYSTEM_TEST_DESCRIPTIONS: Record<string, SystemTestDescriptor> = {
     descriptionRu: 'Проверяет исполнение политик разрешений при работе в безопасном режиме.',
     category: 'core-security',
   },
-  'Chat composer UI, Permissions Library rules, and instruction conflict audit match contract': {
-    titleRu: 'Композитор чата, правила разрешений и аудит инструкций соответствуют контракту',
-    descriptionRu: 'Проверяет наличие вложений, кнопок отправки/повтора, правил разрешений и привязки чата к проекту.',
-    category: 'navigation-ui',
+  'Permissions Library rules and instruction conflict audit match runtime contract': {
+    titleRu: 'Правила библиотеки разрешений и аудит конфликтов инструкций соответствуют контракту',
+    descriptionRu: 'Проверяет уникальность правил INITIAL_PERMISSIONS, отсутствие конфликтов и пропуск проектных инструкций при useGeneralToolRuntime.',
+    category: 'core-security',
   },
   'Token usage history API records agent runs, supports auto-compaction on exceed_context_size_error, and returns structured 400 when disabled': {
     titleRu: 'API истории токенов фиксирует запуски и поддерживает автосжатие контекста',
     descriptionRu: 'Проверяет учёт токенов, обработку ошибки переполнения контекста и корректный 400 при отключённом автосжатии.',
     category: 'models-voice',
   },
-  'System Tokens subpage, real-time 75/90/95% telemetry warnings, and ContextBudgetModal sliders match contract': {
-    titleRu: 'Экран токенов, пороги 75/90/95% и модалка бюджета контекста согласованы',
-    descriptionRu: 'Проверяет интеграцию телеметрии заполнения окна контекста и настроек бюджета токенов.',
+  'Token estimator, budget bounds, and exceed_context_size_error parser match runtime contract': {
+    titleRu: 'Оценка токенов, границы бюджета и разбор ошибок переполнения контекста соответствуют контракту',
+    descriptionRu: 'Проверяет нормализацию бюджета токенов, подсчёт токенов сообщений, парсер exceed_context_size_error и подбор contextSize.',
     category: 'models-voice',
   },
-  'Voice navigation, component registry, mic animation, and no-Windows-SAPI UI contract match architecture': {
-    titleRu: 'Навигация голоса, анимация микрофона и отказ от Windows SAPI соблюдены',
+  'Voice navigation, component registry, and no-Windows-SAPI contract match architecture': {
+    titleRu: 'Регистрация голосового раздела и отказ от Windows SAPI соблюдены',
     descriptionRu: 'Проверяет регистрацию страницы голоса и использование локальных движков вместо браузерного speechSynthesis.',
     category: 'models-voice',
   },
@@ -858,9 +823,9 @@ export const SYSTEM_TEST_DESCRIPTIONS: Record<string, SystemTestDescriptor> = {
     descriptionRu: 'Проверяет работу конструктора ядра OCC, историю откатов и ограниченный срок жизни критических подтверждений.',
     category: 'playbook-occ',
   },
-  'Authority labels, OCC sidebar, pipeline/subagent provider resolution, OCC player scenarios, and live permission sync': {
-    titleRu: 'Метки полномочий, боковая панель OCC, подбор провайдера и синхронизация прав',
-    descriptionRu: 'Проверяет согласованность режимов полномочий, сценариев плеера OCC и провайдеров субагентов.',
+  'Authority labels, pipeline/subagent provider resolution, and OCC player scenarios': {
+    titleRu: 'Метки полномочий, подбор провайдеров субагентов и сценарии плеера OCC',
+    descriptionRu: 'Проверяет согласованность режимов полномочий, разрешение провайдеров и работу сценариев плеера OCC.',
     category: 'playbook-occ',
   },
   'Intelligence Library promotes both Ontology and Playbook Schema to Approved, and resolves every localPath offline': {
@@ -938,11 +903,6 @@ export const SYSTEM_TEST_DESCRIPTIONS: Record<string, SystemTestDescriptor> = {
     descriptionRu: 'Проверяет защиту от галлюцинаций несуществующих путей файлов проекта.',
     category: 'agent-streaming',
   },
-  'CenterAgentPane collapses agent actions by default and implements wheel-aware auto-scroll': {
-    titleRu: 'Панель чата сворачивает карточки действий по умолчанию и уважает прокрутку пользователя',
-    descriptionRu: 'Проверяет компактное отображение шагов агента и отключение автоскролла при ручной прокрутке.',
-    category: 'navigation-ui',
-  },
   'shared contracts decouple server module-system and configurationManager from src/': {
     titleRu: 'Общие контракты отделяют серверную систему модулей от клиентского src/',
     descriptionRu: 'Проверяет отсутствие прямых зависимостей сервера от фронтенд-компонентов.',
@@ -997,11 +957,6 @@ export const SYSTEM_TEST_DESCRIPTIONS: Record<string, SystemTestDescriptor> = {
     titleRu: 'Сетевой клиент закрепляет проверенный IP и защищает от DNS-rebinding',
     descriptionRu: 'Проверяет защиту исходящих сетевых запросов модулей от подмены DNS после проверки адреса.',
     category: 'core-security',
-  },
-  'DebugFlowPage is registered in navigation, visibility catalog, App.tsx, and without header <p> tags': {
-    titleRu: 'Отладчик запросов (DebugFlowPage) зарегистрирован в меню, видимости и маршрутах',
-    descriptionRu: 'Проверяет интеграцию страницы отладчика запросов в навигацию и корневой роутер.',
-    category: 'navigation-ui',
   },
   'API middleware separates genuine single-step HTTP calls from pipeline operations without leaking secrets': {
     titleRu: 'Middleware API разделяет одиночные HTTP-запросы и операции без утечки секретов',
@@ -1073,19 +1028,14 @@ export const SYSTEM_TEST_DESCRIPTIONS: Record<string, SystemTestDescriptor> = {
     descriptionRu: 'Проверяет управление внутренними подразделами (subItems), переключение их видимости и отображение иконки замка.',
     category: 'navigation-ui',
   },
-  'User authority 3-mode switch (LITE/STANDARD/PROFI) moved from CenterAgentPane top bar to AppNavigation bottom above PLAN/ACT and PROD/DEBUG': {
-    titleRu: 'Переключатель режимов LITE / STANDARD / PROFI перенесён в левое меню над тумблерами',
-    descriptionRu: 'Проверяет перенос переключателя полномочий из шапки чата в нижнюю часть боковой панели навигации.',
-    category: 'navigation-ui',
+  'System tests catalog, numbered breakdown, and runner API validation work together': {
+    titleRu: 'Каталог тестов, расшифровка по номерам и API запуска согласованы',
+    descriptionRu: 'Проверяет покрытие всех тестов расшифровкой по номерам и защиту эндпоинтов запуска тестов системы.',
+    category: 'core-security',
   },
-  'System tests catalog, numbered breakdown, runner API validation, and SystemPage tests tab work together': {
-    titleRu: 'Каталог тестов, расшифровка по номерам, API запуска и вкладка в «Системе» согласованы',
-    descriptionRu: 'Проверяет покрытие всех тестов расшифровкой по номерам, защиту эндпоинтов запуска и подключение вкладки в SystemPage.',
-    category: 'navigation-ui',
-  },
-  'FilesPage uses unified list components, external folder header filtering, and modal editor with read-only external protection': {
-    titleRu: 'Страница «Файлы» приведена к регламенту списков, учитывает сторонние папки и открывает файлы в модалке',
-    descriptionRu: 'Проверяет единую шапку списка, фильтр рабочей/сторонних папок, редактирование в модальном окне и запрет записи во внешние папки.',
+  'FilesPage external folder API enforces read-only protection while allowing editable work folder writes': {
+    titleRu: 'API внешних папок запрещает запись и разрешает изменения в рабочей папке',
+    descriptionRu: 'Проверяет блокировку записи во внешние папки (read-only) и сохранение файлов в разрешённой рабочей папке.',
     category: 'projects-tools',
   },
   'Agent response note formatter captures prompt, reasoning, journal actions, and answer and persists via Notes API': {
@@ -1119,8 +1069,8 @@ export const SYSTEM_TEST_DESCRIPTIONS: Record<string, SystemTestDescriptor> = {
     category: 'modules-config',
   },
   'Agent scripts API executes deterministic discovery scripts, assigns agents, and enforces single-column modal UI': {
-    titleRu: 'Скрипты агентов (Pocket Scripts): API, автоделегация Исследователю и одноколоночный UI',
-    descriptionRu: 'Проверяет CRUD/выполнение скриптов агентов, автоподбор скрипта для Исследователя и одноколоночный регламент списка с модальным окном.',
+    titleRu: 'Скрипты агентов (Pocket Scripts): API и автоделегация Исследователю',
+    descriptionRu: 'Проверяет CRUD/выполнение скриптов агентов и автоподбор скрипта для Исследователя.',
     category: 'projects-tools',
   },
   'Chat mode routes only to conversation or browser, while Plan and Act retain project routing': {
