@@ -200,11 +200,16 @@ export const AppNavigation: React.FC = () => {
     terminal: occPresentation.actionStatusTexts.terminal,
   }[agentActivity];
 
+  const modeIndicatorColor = agentMode === 'plan'
+    ? 'bg-amber-500'
+    : agentMode === 'act'
+      ? 'bg-blue-500'
+      : 'bg-emerald-500';
   const statusIndicator = {
-    ready: { label: 'Агент готов', className: 'bg-emerald-500 agent-status-pulse' },
-    generating: { label: 'Агент выполняет задачу', className: 'bg-blue-500 agent-status-pulse' },
-    loading: { label: 'Агент загружает модель', className: 'bg-amber-500 agent-status-pulse' },
-    stopped: { label: 'Агент остановлен', className: 'bg-zinc-400' },
+    ready: { label: 'Агент готов', className: `${modeIndicatorColor} agent-status-pulse` },
+    generating: { label: 'Агент выполняет задачу', className: `${modeIndicatorColor} agent-status-pulse` },
+    loading: { label: 'Агент загружает модель', className: modeIndicatorColor },
+    stopped: { label: 'Агент остановлен', className: 'bg-rose-500' },
     error: { label: 'Ошибка агента', className: 'bg-rose-500' },
   }[serverStatus];
 
