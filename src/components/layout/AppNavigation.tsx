@@ -18,6 +18,7 @@ import {
 } from '../../store/facades';
 import {
   getActiveNavigationGroupId,
+  getBuiltinGroupZoneId,
   isNavigationItemActive,
   type NavigationItem,
   type NavigationSubItem,
@@ -557,31 +558,40 @@ export const AppNavigation: React.FC = () => {
           <nav aria-label="Основные разделы" className="shrink-0 flex flex-col gap-1.5">
             <section className="shrink-0 rounded-2xl border border-zinc-200/70 bg-zinc-50/90 p-1.5 shadow-inner dark:border-zinc-800 dark:bg-zinc-900/70">
               <div className="flex flex-col gap-0.5">
-                {primaryNavigationGroups.map((group) => {
-                  const visibleGroupItems = group.items.filter(
-                    (item) =>
-                      showNav(`item.${item.id}`) &&
-                      (showNav(`item.${item.id}.icon`) || showNav(`item.${item.id}.label`)),
-                  );
-                  if (
-                    !showNav(`group.${group.id}`) ||
-                    (visibleGroupItems.length === 0 && group.kind !== 'custom') ||
-                    (!showNav(`group.${group.id}.icon`) && !showNav(`group.${group.id}.label`))
-                  ) {
-                    return null;
-                  }
-                  const active = activeNavGroup === group.id;
-                  const popupOpen = popupGroupId === group.id;
+                {(() => {
+                  const visiblePrimaryGroups = primaryNavigationGroups.filter((group) => {
+                    const visibleGroupItems = group.items.filter(
+                      (item) =>
+                        showNav(`item.${item.id}`) &&
+                        (showNav(`item.${item.id}.icon`) || showNav(`item.${item.id}.label`)),
+                    );
+                    return (
+                      showNav(`group.${group.id}`) &&
+                      (visibleGroupItems.length > 0 || group.kind === 'custom') &&
+                      (showNav(`group.${group.id}.icon`) || showNav(`group.${group.id}.label`))
+                    );
+                  });
 
-                  return (
-                    <React.Fragment key={group.id}>
-                      {group.id === 'knowledge' && (
-                        <div
-                          className="my-1 mx-[10px] h-px bg-zinc-200 dark:bg-zinc-800"
-                          aria-hidden="true"
-                        />
-                      )}
-                      <div className="flex items-center gap-1">
+                  return visiblePrimaryGroups.map((group, groupIndex) => {
+                    const active = activeNavGroup === group.id;
+                    const popupOpen = popupGroupId === group.id;
+                    const currZoneId = group.zoneId ?? getBuiltinGroupZoneId(group.id) ?? 'workspace';
+                    const prevGroup = groupIndex > 0 ? visiblePrimaryGroups[groupIndex - 1] : null;
+                    const prevZoneId = prevGroup
+                      ? (prevGroup.zoneId ?? getBuiltinGroupZoneId(prevGroup.id) ?? 'workspace')
+                      : null;
+                    const showZoneDivider = Boolean(prevZoneId && prevZoneId !== currZoneId);
+
+                    return (
+                      <React.Fragment key={group.id}>
+                        {showZoneDivider && (
+                          <div
+                            data-nav-zone-divider={`${prevZoneId}->${currZoneId}`}
+                            className="my-1 mx-[10px] h-px bg-zinc-200 dark:bg-zinc-800"
+                            aria-hidden="true"
+                          />
+                        )}
+                        <div className="flex items-center gap-1">
                       <button
                         type="button"
                         data-nav-group-trigger="true"
@@ -625,10 +635,11 @@ export const AppNavigation: React.FC = () => {
                           )}
                         />
                       </button>
-                    </div>
-                    </React.Fragment>
-                  );
-                })}
+                      </div>
+                      </React.Fragment>
+                    );
+                  });
+                })()}
               </div>
             </section>
 

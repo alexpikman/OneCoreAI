@@ -18,6 +18,7 @@
       "id": "context",
       "label": "Контекст",
       "icon": "folder",
+      "zoneId": "workspace",
       "items": [
         {
           "id": "projects",
@@ -44,12 +45,6 @@
           "visible": true
         },
         {
-          "id": "project-history",
-          "label": "История проекта",
-          "icon": "history",
-          "visible": true
-        },
-        {
           "id": "memory",
           "label": "Память",
           "icon": "brain",
@@ -61,6 +56,7 @@
       "id": "providers-group",
       "label": "Провайдеры",
       "icon": "plug",
+      "zoneId": "workspace",
       "visible": true,
       "items": [
         {
@@ -93,6 +89,7 @@
       "id": "models-group",
       "label": "Модели",
       "icon": "cpu",
+      "zoneId": "workspace",
       "items": [
         {
           "id": "llama-gguf",
@@ -118,6 +115,7 @@
       "id": "ai-agents",
       "label": "Агенты",
       "icon": "robot",
+      "zoneId": "workspace",
       "items": [
         {
           "id": "agent-roles",
@@ -164,9 +162,66 @@
       ]
     },
     {
+      "id": "integrations",
+      "label": "Интеграции",
+      "icon": "puzzle",
+      "zoneId": "user-settings",
+      "items": [
+        {
+          "id": "remote-connection",
+          "label": "Remote connection",
+          "icon": "terminal",
+          "visible": true
+        },
+        {
+          "id": "messenger-gateway",
+          "label": "Messaging Gateway",
+          "icon": "message",
+          "visible": true
+        },
+        {
+          "id": "terminal",
+          "label": "Терминал",
+          "icon": "terminal",
+          "visible": true
+        },
+        {
+          "id": "browser",
+          "label": "Браузер",
+          "icon": "world",
+          "visible": true
+        },
+        {
+          "id": "notes",
+          "label": "Заметки",
+          "icon": "book",
+          "visible": true
+        },
+        {
+          "id": "execution-env",
+          "label": "Execution Environments",
+          "icon": "cpu",
+          "visible": true
+        },
+        {
+          "id": "hooks-item",
+          "label": "Hooks",
+          "icon": "hook",
+          "visible": true
+        },
+        {
+          "id": "mcp",
+          "label": "MCP",
+          "icon": "plug",
+          "visible": true
+        }
+      ]
+    },
+    {
       "id": "settings",
       "label": "Настройки",
       "icon": "settings",
+      "zoneId": "user-settings",
       "items": [
         {
           "id": "interface",
@@ -221,64 +276,10 @@
       ]
     },
     {
-      "id": "integrations",
-      "label": "Интеграции",
-      "icon": "puzzle",
-      "items": [
-        {
-          "id": "remote-connection",
-          "label": "Remote connection",
-          "icon": "terminal",
-          "visible": true
-        },
-        {
-          "id": "messenger-gateway",
-          "label": "Messaging Gateway",
-          "icon": "message",
-          "visible": true
-        },
-        {
-          "id": "terminal",
-          "label": "Терминал",
-          "icon": "terminal",
-          "visible": true
-        },
-        {
-          "id": "browser",
-          "label": "Браузер",
-          "icon": "world",
-          "visible": true
-        },
-        {
-          "id": "notes",
-          "label": "Заметки",
-          "icon": "book",
-          "visible": true
-        },
-        {
-          "id": "execution-env",
-          "label": "Execution Environments",
-          "icon": "cpu",
-          "visible": true
-        },
-        {
-          "id": "hooks-item",
-          "label": "Hooks",
-          "icon": "hook",
-          "visible": true
-        },
-        {
-          "id": "mcp",
-          "label": "MCP",
-          "icon": "plug",
-          "visible": true
-        }
-      ]
-    },
-    {
       "id": "modules-group",
       "label": "Модули",
       "icon": "puzzle",
+      "zoneId": "admin",
       "items": [
         {
           "id": "modules",
@@ -289,40 +290,10 @@
       ]
     },
     {
-      "id": "logs",
-      "label": "Журналы",
-      "icon": "journal",
-      "items": [
-        {
-          "id": "operations-log",
-          "label": "Журнал операций",
-          "icon": "journal",
-          "visible": true
-        },
-        {
-          "id": "tasks-history",
-          "label": "История задач",
-          "icon": "clipboard",
-          "visible": true
-        },
-        {
-          "id": "error-registry",
-          "label": "Реестр ошибок",
-          "icon": "alert",
-          "visible": true
-        },
-        {
-          "id": "debug-flow",
-          "label": "Отладчик запросов",
-          "icon": "bug",
-          "visible": true
-        }
-      ]
-    },
-    {
       "id": "knowledge",
       "label": "Система",
       "icon": "brain",
+      "zoneId": "admin",
       "items": [
         {
           "id": "intelligence-library",
@@ -411,6 +382,44 @@
               "visible": true
             }
           ]
+        }
+      ]
+    },
+    {
+      "id": "logs",
+      "label": "Журналы",
+      "icon": "journal",
+      "zoneId": "logs",
+      "items": [
+        {
+          "id": "operations-log",
+          "label": "Журнал операций",
+          "icon": "journal",
+          "visible": true
+        },
+        {
+          "id": "tasks-history",
+          "label": "История задач",
+          "icon": "clipboard",
+          "visible": true
+        },
+        {
+          "id": "project-history",
+          "label": "История проекта",
+          "icon": "history",
+          "visible": true
+        },
+        {
+          "id": "error-registry",
+          "label": "Реестр ошибок",
+          "icon": "alert",
+          "visible": true
+        },
+        {
+          "id": "debug-flow",
+          "label": "Отладчик запросов",
+          "icon": "bug",
+          "visible": true
         }
       ]
     }

@@ -1,4 +1,9 @@
-import { NAV_GROUPS } from './appNavigation';
+import {
+  getBuiltinGroupZoneId,
+  NAV_GROUPS,
+  NAVIGATION_ZONE_IDS,
+  type NavigationZoneId,
+} from './appNavigation';
 import {
   BUILTIN_NAVIGATION_ICON_IDS,
   BUILTIN_NAVIGATION_REGISTRY,
@@ -47,6 +52,7 @@ export interface NavigationLayoutGroup {
   id: string;
   label: string;
   icon: string;
+  zoneId?: NavigationZoneId;
   kind?: 'builtin' | 'custom' | 'module';
   visible?: boolean;
   description?: string;
@@ -114,6 +120,7 @@ export function createDefaultNavigationLayout(): NavigationLayoutConfig {
       id: group.id,
       label: group.label,
       icon: group.icon,
+      ...(group.zoneId ? { zoneId: group.zoneId } : {}),
       items: group.items.map((item) => ({
         id: item.id,
         label: item.label,
@@ -173,7 +180,7 @@ export function validateNavigationLayout(value: unknown): NavigationLayoutValida
   for (const rawGroup of value.groups) {
     if (
       !isRecord(rawGroup) ||
-      !hasOnlyKeys(rawGroup, ['id', 'label', 'icon', 'kind', 'visible', 'description', 'subsections', 'items']) ||
+      !hasOnlyKeys(rawGroup, ['id', 'label', 'icon', 'zoneId', 'kind', 'visible', 'description', 'subsections', 'items']) ||
       typeof rawGroup.id !== 'string' ||
       !SAFE_ID.test(rawGroup.id) ||
       FORBIDDEN_KEYS.has(rawGroup.id) ||
@@ -183,6 +190,7 @@ export function validateNavigationLayout(value: unknown): NavigationLayoutValida
       typeof rawGroup.icon !== 'string' ||
       !SAFE_ICON.test(rawGroup.icon) ||
       !BUILTIN_NAVIGATION_ICON_IDS.includes(rawGroup.icon) ||
+      (rawGroup.zoneId !== undefined && (typeof rawGroup.zoneId !== 'string' || !NAVIGATION_ZONE_IDS.has(rawGroup.zoneId as NavigationZoneId))) ||
       (rawGroup.kind !== undefined && rawGroup.kind !== 'builtin' && rawGroup.kind !== 'custom' && rawGroup.kind !== 'module') ||
       (rawGroup.visible !== undefined && typeof rawGroup.visible !== 'boolean') ||
       (rawGroup.description !== undefined && (typeof rawGroup.description !== 'string' || rawGroup.description.length > 240)) ||
@@ -190,7 +198,7 @@ export function validateNavigationLayout(value: unknown): NavigationLayoutValida
     ) {
       diagnostics.push({
         code: 'invalid-group',
-        message: 'Раздел должен иметь безопасный id, название, иконку и список пунктов',
+        message: 'Раздел должен иметь безопасный id, название, иконку, допустимую зону и список пунктов',
         itemIds: [],
       });
       continue;
@@ -491,11 +499,13 @@ export function migrateNavigationLayout(value: unknown): unknown {
   const groupIds = new Set<string>();
   const itemIds = new Set<string>();
   let hasOutdatedDefaultLabel = false;
+  let hasAnyValidZoneId = false;
+  let hasMissingZoneIds = false;
 
   for (const rawGroup of value.groups) {
     if (
       !isRecord(rawGroup) ||
-      !hasOnlyKeys(rawGroup, ['id', 'label', 'icon', 'kind', 'visible', 'description', 'subsections', 'items']) ||
+      !hasOnlyKeys(rawGroup, ['id', 'label', 'icon', 'zoneId', 'kind', 'visible', 'description', 'subsections', 'items']) ||
       typeof rawGroup.id !== 'string' ||
       !SAFE_ID.test(rawGroup.id) ||
       typeof rawGroup.label !== 'string' ||
@@ -504,12 +514,19 @@ export function migrateNavigationLayout(value: unknown): unknown {
       typeof rawGroup.icon !== 'string' ||
       !SAFE_ICON.test(rawGroup.icon) ||
       (!BUILTIN_NAVIGATION_ICON_IDS.includes(rawGroup.icon) && !LEGACY_GROUP_IDS.has(rawGroup.id)) ||
+      (rawGroup.zoneId !== undefined && (typeof rawGroup.zoneId !== 'string' || !NAVIGATION_ZONE_IDS.has(rawGroup.zoneId as NavigationZoneId))) ||
       !Array.isArray(rawGroup.items)
     ) {
       return value;
     }
     if (groupIds.has(rawGroup.id)) return value;
     groupIds.add(rawGroup.id);
+
+    if (typeof rawGroup.zoneId === 'string' && NAVIGATION_ZONE_IDS.has(rawGroup.zoneId as NavigationZoneId)) {
+      hasAnyValidZoneId = true;
+    } else if (rawGroup.id !== 'chat-group') {
+      hasMissingZoneIds = true;
+    }
 
     if (resolveLabelUpgrade(LEGACY_GROUP_DEFAULT_LABELS[rawGroup.id], rawGroup.label) !== rawGroup.label) {
       hasOutdatedDefaultLabel = true;
@@ -547,6 +564,7 @@ export function migrateNavigationLayout(value: unknown): unknown {
     [...itemIds].some((id) => LEGACY_REMOVED_ITEMS.has(id)) ||
     BUILTIN_NAVIGATION_REGISTRY.some((binding) => !itemIds.has(binding.id)) ||
     !groupIds.has('modules-group') ||
+    hasMissingZoneIds ||
     hasOutdatedDefaultLabel;
 
   if (!hasLegacySignature) return value;
@@ -561,6 +579,7 @@ export function migrateNavigationLayout(value: unknown): unknown {
   const extractedToolItems: NavigationLayoutItem[] = [];
   const extractedModelItems: NavigationLayoutItem[] = [];
   let extractedMemoryItem: NavigationLayoutItem | null = null;
+  let extractedProjectHistoryItem: NavigationLayoutItem | null = null;
 
   const groups: NavigationLayoutGroup[] = [];
   for (const rawGroup of inputGroups) {
@@ -570,6 +589,8 @@ export function migrateNavigationLayout(value: unknown): unknown {
         ? 'integrations'
         : rawGroup.id;
     const nextGroupLabel = resolveLabelUpgrade(LEGACY_GROUP_DEFAULT_LABELS[rawGroup.id], rawGroup.label);
+    const defaultZoneId = nextGroupId === 'chat-group' ? undefined : (getBuiltinGroupZoneId(nextGroupId) ?? 'workspace');
+    const nextZoneId = nextGroupId === 'chat-group' ? undefined : (rawGroup.zoneId ?? defaultZoneId);
 
     const keptItems: NavigationLayoutItem[] = [];
     for (const rawItem of rawGroup.items) {
@@ -584,6 +605,10 @@ export function migrateNavigationLayout(value: unknown): unknown {
       }
       if (rawGroup.id === 'logs' && rawItem.id === 'memory') {
         extractedMemoryItem = normalizedItem;
+        continue;
+      }
+      if (!hasAnyValidZoneId && rawGroup.id === 'context' && rawItem.id === 'project-history') {
+        extractedProjectHistoryItem = normalizedItem;
         continue;
       }
       if (rawGroup.id === 'ai-agents' && rawItem.id === 'one-core-construct') {
@@ -607,11 +632,15 @@ export function migrateNavigationLayout(value: unknown): unknown {
     const existingGroup = groups.find((group) => group.id === nextGroupId);
     if (existingGroup) {
       existingGroup.items.push(...keptItems);
+      if (!existingGroup.zoneId && nextZoneId) {
+        existingGroup.zoneId = nextZoneId;
+      }
     } else {
       groups.push({
         id: nextGroupId,
         label: nextGroupLabel,
         icon: nextGroupIcon,
+        ...(nextZoneId ? { zoneId: nextZoneId } : {}),
         ...(rawGroup.kind ? { kind: rawGroup.kind } : {}),
         ...(rawGroup.visible !== undefined ? { visible: rawGroup.visible } : {}),
         ...(rawGroup.description ? { description: rawGroup.description } : {}),
@@ -629,6 +658,7 @@ export function migrateNavigationLayout(value: unknown): unknown {
       id: def.id,
       label: def.label,
       icon: def.icon,
+      ...(def.zoneId ? { zoneId: def.zoneId } : {}),
       items: [],
     };
     groups.push(created);
@@ -676,6 +706,18 @@ export function migrateNavigationLayout(value: unknown): unknown {
     }
   }
 
+  if (extractedProjectHistoryItem) {
+    const logs = ensureGroup('logs');
+    if (!logs.items.some((item) => item.id === 'project-history')) {
+      const tasksHistoryIndex = logs.items.findIndex((item) => item.id === 'tasks-history');
+      if (tasksHistoryIndex >= 0) {
+        logs.items.splice(tasksHistoryIndex + 1, 0, extractedProjectHistoryItem);
+      } else {
+        logs.items.push(extractedProjectHistoryItem);
+      }
+    }
+  }
+
   const presentIds = new Set(groups.flatMap((g) => g.items.map((i) => i.id)));
   for (const binding of BUILTIN_NAVIGATION_REGISTRY) {
     if (presentIds.has(binding.id)) continue;
@@ -697,9 +739,18 @@ export function migrateNavigationLayout(value: unknown): unknown {
     'chat-group', 'context', 'tools', 'providers-group', 'gguf-center', 'models-group',
     'ai-agents', 'settings', 'integrations', 'knowledge', 'modules-group', 'logs',
   ];
+  const previous10GroupDefaultOrder = [
+    'chat-group', 'context', 'providers-group', 'models-group', 'ai-agents',
+    'settings', 'integrations', 'modules-group', 'logs', 'knowledge',
+  ];
+  const isAscendingInOrder = (ids: readonly string[], order: readonly string[]) =>
+    ids.every((id) => order.includes(id)) &&
+    ids.every((id, index) => index === 0 || order.indexOf(id) > order.indexOf(ids[index - 1]));
+
   const legacyGroupOrder = inputGroups.map((group) => group.id);
-  const preservesStandardOrder = legacyGroupOrder.every((id) => legacyDefaultOrder.includes(id)) &&
-    legacyGroupOrder.every((id, index) => index === 0 || legacyDefaultOrder.indexOf(id) > legacyDefaultOrder.indexOf(legacyGroupOrder[index - 1]));
+  const preservesStandardOrder =
+    isAscendingInOrder(legacyGroupOrder, legacyDefaultOrder) ||
+    (!hasAnyValidZoneId && isAscendingInOrder(legacyGroupOrder, previous10GroupDefaultOrder));
 
   if (preservesStandardOrder) {
     const currentOrder = new Map<string, number>(NAV_GROUPS.map((group, index) => [group.id, index] as const));
@@ -717,6 +768,7 @@ export interface ResolvedNavigationLayoutGroup {
   id: string;
   label: string;
   icon: string;
+  zoneId?: NavigationZoneId;
   kind?: 'builtin' | 'custom' | 'module';
   visible?: boolean;
   description?: string;
@@ -756,6 +808,7 @@ export function resolveNavigationLayout(value: unknown): ResolvedNavigationLayou
       id: group.id,
       label: group.label,
       icon: group.icon,
+      ...(group.zoneId ? { zoneId: group.zoneId } : {}),
       ...(group.kind ? { kind: group.kind } : {}),
       ...(group.description ? { description: group.description } : {}),
       ...(group.subsections ? { subsections: group.subsections.filter((sub) => sub.visible !== false) } : {}),

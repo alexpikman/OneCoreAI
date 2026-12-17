@@ -9,6 +9,7 @@ import {
 } from 'react';
 import {
   filterDisabledModuleNavigationGroups,
+  getBuiltinGroupZoneId,
   NAV_GROUPS,
   type NavigationGroup,
   type NavigationItem,
@@ -96,10 +97,16 @@ function resolveNavigationSnapshot(layout: unknown): {
       };
     });
 
+    const resolvedZoneId =
+      group.id === 'chat-group'
+        ? undefined
+        : (group.zoneId ?? originalGroup?.zoneId ?? getBuiltinGroupZoneId(group.id) ?? 'workspace');
+
     return {
       id: group.id,
       label: group.label,
       icon: group.icon,
+      ...(resolvedZoneId ? { zoneId: resolvedZoneId } : {}),
       ...(group.kind ? { kind: group.kind } : {}),
       ...(group.subsections ? { subsections: group.subsections } : {}),
       ...(group.description

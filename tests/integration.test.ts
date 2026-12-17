@@ -866,6 +866,24 @@ test('page-level navigation shares the primary catalog and resolves active desti
   assert.equal(isNavigationItemActive(hooksItem, 'tools-hooks', 'ui-chat', 'ssh-keys', 'local', 'hooks'), true);
   assert.equal(getActiveNavigationGroup('dashboard', 'ui-chat'), 'Дашборд');
   assert.equal(getActiveNavigationGroupId('dashboard', 'ui-chat'), null);
+  assert.equal(getActiveNavigationGroup('project-history', 'ui-chat'), 'Журналы');
+  assert.deepEqual(
+    NAV_GROUPS.map((group) => [group.id, group.zoneId ?? null]),
+    [
+      ['chat-group', null],
+      ['context', 'workspace'],
+      ['providers-group', 'workspace'],
+      ['models-group', 'workspace'],
+      ['ai-agents', 'workspace'],
+      ['integrations', 'user-settings'],
+      ['settings', 'user-settings'],
+      ['modules-group', 'admin'],
+      ['knowledge', 'admin'],
+      ['logs', 'logs'],
+    ],
+  );
+  assert.equal(NAV_GROUPS.find((g) => g.id === 'logs')?.items.some((i) => i.id === 'project-history'), true);
+  assert.equal(NAV_GROUPS.find((g) => g.id === 'context')?.items.some((i) => i.id === 'project-history'), false);
 });
 
 test('navigation visibility catalog exactly matches rendered groups and destinations', () => {
@@ -8856,6 +8874,37 @@ test('navigation restructuring migration upgrades saved 10-group layouts safely 
   assert.ok(mergedIntegrations?.items.some((item) => item.id === 'terminal'));
   assert.ok(mergedIntegrations?.items.some((item) => item.id === 'mcp'));
 
+  // Pre-4-zone layout without zoneId (like previous 10-group structure) migrates zones, order, and project-history into logs
+  const preZone10GroupLayout = sharedCreateDefaultNavigationLayout();
+  preZone10GroupLayout.groups.forEach((group) => {
+    delete group.zoneId;
+  });
+  const settingsIdx = preZone10GroupLayout.groups.findIndex((g) => g.id === 'settings');
+  const integrationsIdx = preZone10GroupLayout.groups.findIndex((g) => g.id === 'integrations');
+  const [integrationsGrp] = preZone10GroupLayout.groups.splice(integrationsIdx, 1);
+  preZone10GroupLayout.groups.splice(settingsIdx, 0, integrationsGrp);
+  const logsIdx = preZone10GroupLayout.groups.findIndex((g) => g.id === 'logs');
+  const knowledgeIdx = preZone10GroupLayout.groups.findIndex((g) => g.id === 'knowledge');
+  const [logsGrp] = preZone10GroupLayout.groups.splice(logsIdx, 1);
+  preZone10GroupLayout.groups.splice(knowledgeIdx, 0, logsGrp);
+  const preZoneContext = preZone10GroupLayout.groups.find((g) => g.id === 'context')!;
+  const [histItem] = logsGrp.items.splice(logsGrp.items.findIndex((i) => i.id === 'project-history'), 1);
+  preZoneContext.items.push(histItem);
+
+  const upgradedFrom10Group = migrateNavigationLayout(preZone10GroupLayout) as NavigationLayoutConfig;
+  assert.equal(validateNavigationLayout(upgradedFrom10Group).valid, true);
+  assert.deepEqual(
+    upgradedFrom10Group.groups.map((g) => [g.id, g.zoneId ?? null]),
+    NAV_GROUPS.map((g) => [g.id, g.zoneId ?? null]),
+  );
+  assert.equal(upgradedFrom10Group.groups.find((g) => g.id === 'logs')?.items.some((i) => i.id === 'project-history'), true);
+  assert.equal(upgradedFrom10Group.groups.find((g) => g.id === 'context')?.items.some((i) => i.id === 'project-history'), false);
+
+  // Invalid zoneId is rejected by validator
+  const invalidZoneLayout = sharedCreateDefaultNavigationLayout();
+  (invalidZoneLayout.groups[1] as unknown as { zoneId: string }).zoneId = 'nonexistent-zone';
+  assert.equal(validateNavigationLayout(invalidZoneLayout).valid, false);
+
   // Invalid layout without object/groups stays rejected by validateNavigationLayout
   assert.equal(validateNavigationLayout(migrateNavigationLayout({ schemaVersion: 1, groups: [] })).valid, false);
 
@@ -15250,13 +15299,13 @@ test('Structure Editor supports reordering and hiding internal subItems and rend
 
   // Reject unknown or duplicate subItem ids, or subItems on custom pages
   const invalidUnknownSub = sharedCreateDefaultNavigationLayout();
-  invalidUnknownSub.groups[5].items.find((i) => i.id === 'system')!.subItems = [
+  invalidUnknownSub.groups.find((g) => g.id === 'settings')!.items.find((i) => i.id === 'system')!.subItems = [
     { id: 'sub-unknown', visible: true },
   ];
   assert.equal(sharedValidateNavigationLayout(invalidUnknownSub).valid, false);
 
   const invalidDuplicateSub = sharedCreateDefaultNavigationLayout();
-  invalidDuplicateSub.groups[5].items.find((i) => i.id === 'system')!.subItems = [
+  invalidDuplicateSub.groups.find((g) => g.id === 'settings')!.items.find((i) => i.id === 'system')!.subItems = [
     { id: 'sub-system-tokens', visible: true },
     { id: 'sub-system-tokens', visible: false },
   ];

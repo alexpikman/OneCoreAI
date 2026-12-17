@@ -675,7 +675,7 @@ export async function scanSystemWorkflowGraph(rootDir: string): Promise<SystemWo
       eventTrigger: 'user.navigate_group_or_tab',
       emittedEvents: ['store:setActiveTab', 'store:sync_subitem'],
       microFeatures: [
-        '9 верхнеуровневых групп NAV_GROUPS + единый источник ленты NavigationRibbon',
+        '4 смысловые зоны (Рабочая, Параметры и интеграции, Система и ядро, Журналы) + закреплённый Чат и разделители в NAV_GROUPS',
         'Гранулярное скрытие пунктов/иконок/лейблов через navigationVisibility',
         '3-колоночный layout без обёртки всей страницы в одну карточку',
       ],

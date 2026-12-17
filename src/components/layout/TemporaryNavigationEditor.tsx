@@ -15,7 +15,13 @@ import {
   ShieldAlert,
   Trash2,
 } from 'lucide-react';
-import { BUILTIN_MODULE_NAV_BINDINGS, NAV_GROUPS } from '../../../shared/contracts/appNavigation';
+import {
+  BUILTIN_MODULE_NAV_BINDINGS,
+  getBuiltinGroupZoneId,
+  NAV_GROUPS,
+  NAVIGATION_ZONES,
+  type NavigationZoneId,
+} from '../../../shared/contracts/appNavigation';
 import {
   BUILTIN_NAVIGATION_ICON_IDS,
   BUILTIN_NAVIGATION_REGISTRY,
@@ -123,6 +129,30 @@ const NAV_SUBITEMS_BY_ITEM_ID = new Map(
 const MODULE_BY_NAV_ID = new Map(
   BUILTIN_MODULE_NAV_BINDINGS.map((binding) => [binding.navId, binding.moduleId] as const),
 );
+const ZONE_META_BY_ID = new Map(NAVIGATION_ZONES.map((zone) => [zone.id, zone] as const));
+
+function resolveGroupZoneId(group: Pick<NavigationLayoutGroup, 'id' | 'zoneId'>): NavigationZoneId {
+  return group.zoneId ?? getBuiltinGroupZoneId(group.id) ?? 'workspace';
+}
+
+function findZoneInsertIndex(groups: readonly NavigationLayoutGroup[], targetZoneId: NavigationZoneId): number {
+  const targetZoneOrder = ZONE_META_BY_ID.get(targetZoneId)?.order ?? 1;
+  let lastSameZoneIdx = -1;
+  let firstLaterZoneIdx = -1;
+  groups.forEach((group, index) => {
+    if (group.id === 'chat-group') return;
+    const zId = resolveGroupZoneId(group);
+    const zOrder = ZONE_META_BY_ID.get(zId)?.order ?? 1;
+    if (zId === targetZoneId) {
+      lastSameZoneIdx = index;
+    } else if (firstLaterZoneIdx === -1 && zOrder > targetZoneOrder) {
+      firstLaterZoneIdx = index;
+    }
+  });
+  if (lastSameZoneIdx >= 0) return lastSameZoneIdx + 1;
+  if (firstLaterZoneIdx >= 0) return firstLaterZoneIdx;
+  return groups.length;
+}
 const DASHBOARD_BUILTIN_BLOCK_BY_SECTION: Record<string, string> = {
   'dashboard-system': 'block.system-health',
   'dashboard-ai': 'block.ai-infrastructure',
@@ -226,6 +256,7 @@ export const TemporaryNavigationEditor: React.FC = () => {
   // Create section state
   const [newSectionLabel, setNewSectionLabel] = useState('');
   const [newSectionIcon, setNewSectionIcon] = useState('folder');
+  const [newSectionZoneId, setNewSectionZoneId] = useState<NavigationZoneId>('workspace');
 
   // Create subsection state per group
   const [newSubsectionLabels, setNewSubsectionLabels] = useState<Record<string, string>>({});
@@ -419,17 +450,23 @@ export const TemporaryNavigationEditor: React.FC = () => {
       id,
       label: newSectionLabel.trim().slice(0, 80),
       icon: newSectionIcon,
+      zoneId: newSectionZoneId,
       kind: 'custom',
       visible: true,
       items: [],
       subsections: [],
     };
-    setLayout({ ...layout, groups: [...layout.groups, created] });
+    const nextGroups = [...layout.groups];
+    const insertAt = findZoneInsertIndex(nextGroups, newSectionZoneId);
+    nextGroups.splice(insertAt, 0, created);
+    setLayout({ ...layout, groups: nextGroups });
     setNewSectionLabel('');
     setNewPageGroupId(id);
     setNewPageSubsectionId('');
     setError('');
-    setMessage(`Раздел «${created.label}» добавлен в черновик. Нажмите «Проверить и применить».`);
+    setMessage(
+      `Раздел «${created.label}» добавлен в зону «${ZONE_META_BY_ID.get(newSectionZoneId)?.shortLabel ?? newSectionZoneId}». Нажмите «Проверить и применить».`,
+    );
   };
 
   const removeCustomSection = (groupId: string) => {
@@ -626,6 +663,21 @@ export const TemporaryNavigationEditor: React.FC = () => {
     );
   };
 
+  const changeGroupZone = (groupId: string, nextZoneId: NavigationZoneId) => {
+    if (groupId === 'chat-group' || !layout) return;
+    const targetGroup = layout.groups.find((group) => group.id === groupId);
+    if (!targetGroup) return;
+    const remainingGroups = layout.groups.filter((group) => group.id !== groupId);
+    const insertAt = findZoneInsertIndex(remainingGroups, nextZoneId);
+    const updatedGroup: NavigationLayoutGroup = { ...targetGroup, zoneId: nextZoneId };
+    remainingGroups.splice(insertAt, 0, updatedGroup);
+    setLayout({ ...layout, groups: remainingGroups });
+    setError('');
+    setMessage(
+      `Раздел «${targetGroup.label}» перенесён в зону «${ZONE_META_BY_ID.get(nextZoneId)?.shortLabel ?? nextZoneId}». Нажмите «Проверить и применить».`,
+    );
+  };
+
   const moveGroup = (groupId: string, direction: -1 | 1) => {
     if (groupId === 'chat-group') return;
     setLayout((current) => {
@@ -634,7 +686,13 @@ export const TemporaryNavigationEditor: React.FC = () => {
       const index = groups.findIndex((group) => group.id === groupId);
       const target = index + direction;
       if (index < 0 || target < 1 || target >= groups.length) return current;
-      [groups[index], groups[target]] = [groups[target], groups[index]];
+      const sourceZoneId = resolveGroupZoneId(groups[index]);
+      const targetZoneId = resolveGroupZoneId(groups[target]);
+      const movedGroup: NavigationLayoutGroup = sourceZoneId !== targetZoneId
+        ? { ...groups[index], zoneId: targetZoneId }
+        : groups[index];
+      groups[index] = groups[target];
+      groups[target] = movedGroup;
       return { ...current, groups };
     });
     setError('');
@@ -1030,7 +1088,7 @@ export const TemporaryNavigationEditor: React.FC = () => {
             )}
           </div>
           <p className="mt-1 text-xs text-zinc-600 dark:text-zinc-400">
-            Управляйте 5-уровневой структурой (Раздел → Подраздел → Страница → Блоки → Элементы блоков). Заблокированные элементы помечены красным замочком.
+            Управляйте 5-уровневой структурой (Зоны меню и разделители → Раздел → Подраздел → Страница → Блоки → Элементы блоков). Заблокированные элементы помечены красным замочком.
           </p>
           <p className="mt-1 text-[11px] text-zinc-500 dark:text-zinc-500">
             Текущая ревизия: {revision}. Изменения применяются атомарно через Configuration Engine (navigation + layout).
@@ -1167,6 +1225,16 @@ export const TemporaryNavigationEditor: React.FC = () => {
                     <option key={iconId} value={iconId}>{iconId}</option>
                   ))}
                 </select>
+                <select
+                  aria-label="Зона нового раздела"
+                  value={newSectionZoneId}
+                  onChange={(e) => setNewSectionZoneId(e.target.value as NavigationZoneId)}
+                  className="h-8 rounded-md border border-zinc-200 bg-white px-2 text-[11px] dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200"
+                >
+                  {NAVIGATION_ZONES.map((zone) => (
+                    <option key={zone.id} value={zone.id}>{zone.label}</option>
+                  ))}
+                </select>
                 <button
                   type="button"
                   onClick={addCustomSection}
@@ -1268,9 +1336,32 @@ export const TemporaryNavigationEditor: React.FC = () => {
               const chatRules = SYSTEM_GROUP_RULES[group.id];
               const canMoveUp = !isChatGroup && groupIndex > (layout.groups[0]?.id === 'chat-group' ? 1 : 0);
               const canMoveDown = !isChatGroup && groupIndex < layout.groups.length - 1;
+              const currentZoneId = !isChatGroup ? resolveGroupZoneId(group) : null;
+              const prevGroup = groupIndex > 0 ? layout.groups[groupIndex - 1] : null;
+              const prevNonChatZoneId = prevGroup && prevGroup.id !== 'chat-group'
+                ? resolveGroupZoneId(prevGroup)
+                : null;
+              const showZoneHeader = Boolean(currentZoneId && currentZoneId !== prevNonChatZoneId);
+              const zoneMeta = currentZoneId ? ZONE_META_BY_ID.get(currentZoneId) : undefined;
 
               return (
-                <div key={group.id} className="rounded-lg border border-zinc-200 bg-white/70 p-3 space-y-3 dark:border-zinc-800 dark:bg-zinc-950/40">
+                <React.Fragment key={group.id}>
+                  {showZoneHeader && zoneMeta && (
+                    <div className="pt-1">
+                      {prevNonChatZoneId && (
+                        <div className="mb-2 h-px bg-zinc-200 dark:bg-zinc-800" aria-hidden="true" />
+                      )}
+                      <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-zinc-200/80 bg-zinc-100/80 px-3 py-1.5 dark:border-zinc-800 dark:bg-zinc-900/70">
+                        <span className="text-[11px] font-semibold text-zinc-800 dark:text-zinc-200">
+                          {zoneMeta.label}
+                        </span>
+                        <span className="text-[10px] text-zinc-500 dark:text-zinc-400">
+                          {zoneMeta.description}
+                        </span>
+                      </div>
+                    </div>
+                  )}
+                <div className="rounded-lg border border-zinc-200 bg-white/70 p-3 space-y-3 dark:border-zinc-800 dark:bg-zinc-950/40">
                   <div className="flex flex-wrap items-center gap-2">
                     <div className="flex shrink-0 items-center gap-1">
                       <button
@@ -1309,8 +1400,20 @@ export const TemporaryNavigationEditor: React.FC = () => {
                       <SystemBadge reason={chatRules?.reorderLocked?.reason ?? 'Системный слот чата'} label="SYSTEM · слот" />
                     ) : (
                       isBuiltinGroup && (
-                        <SystemBadge reason="Встроенный раздел: удаление заблокировано, переименование/порядок/видимость/подразделы разрешены." label="SYSTEM · раздел" />
+                        <SystemBadge reason="Встроенный раздел: удаление заблокировано, переименование/зона/порядок/видимость/подразделы разрешены." label="SYSTEM · раздел" />
                       )
+                    )}
+                    {!isChatGroup && currentZoneId && (
+                      <select
+                        aria-label={`Зона группы ${group.label}`}
+                        value={currentZoneId}
+                        onChange={(event) => changeGroupZone(group.id, event.target.value as NavigationZoneId)}
+                        className="h-8 max-w-48 rounded-md border border-zinc-200 bg-white px-2 text-[11px] dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200"
+                      >
+                        {NAVIGATION_ZONES.map((zone) => (
+                          <option key={zone.id} value={zone.id}>{zone.shortLabel}</option>
+                        ))}
+                      </select>
                     )}
                     <select
                       aria-label={`Иконка группы ${group.label}`}
@@ -1714,6 +1817,7 @@ export const TemporaryNavigationEditor: React.FC = () => {
                     })}
                   </div>
                 </div>
+                </React.Fragment>
               );
             })}
           </div>

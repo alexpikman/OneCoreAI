@@ -27,7 +27,6 @@ export const LEFT_MENU_VISIBILITY: VisibilityGroup[] = [
       { id: 'item.tasks', label: 'Задачи' },
       { id: 'item.processes', label: 'Процессы' },
       { id: 'item.files', label: 'Файлы' },
-      { id: 'item.project-history', label: 'История проекта' },
       { id: 'item.memory', label: 'Память' },
     ]},
     { id: 'group.providers-group', label: 'Провайдеры', children: [
@@ -47,14 +46,6 @@ export const LEFT_MENU_VISIBILITY: VisibilityGroup[] = [
       { id: 'item.agent-tool-access', label: 'Доступ инструментов' },
       { id: 'item.starter-context', label: 'Стартовый контекст' },
     ]},
-    { id: 'group.settings', label: 'Настройки', children: [
-      { id: 'item.interface', label: 'Интерфейс' },
-      { id: 'item.voice', label: 'Голос' },
-      { id: 'item.security', label: 'Безопасность' },
-      { id: 'item.system', label: 'Система' },
-      { id: 'item.updates', label: 'Обновления' },
-      { id: 'item.storage', label: 'Хранение данных' },
-    ]},
     { id: 'group.integrations', label: 'Интеграции', children: [
       { id: 'item.terminal', label: 'Терминал' },
       { id: 'item.browser', label: 'Браузер' },
@@ -65,20 +56,29 @@ export const LEFT_MENU_VISIBILITY: VisibilityGroup[] = [
       { id: 'item.hooks-item', label: 'Hooks' },
       { id: 'item.mcp', label: 'MCP' },
     ]},
+    { id: 'group.settings', label: 'Настройки', children: [
+      { id: 'item.interface', label: 'Интерфейс' },
+      { id: 'item.voice', label: 'Голос' },
+      { id: 'item.security', label: 'Безопасность' },
+      { id: 'item.system', label: 'Система' },
+      { id: 'item.updates', label: 'Обновления' },
+      { id: 'item.storage', label: 'Хранение данных' },
+    ]},
     { id: 'group.modules-group', label: 'Модули', children: [
       { id: 'item.modules', label: 'Модули' },
-    ]},
-    { id: 'group.logs', label: 'Журналы', children: [
-      { id: 'item.operations-log', label: 'Журнал операций' },
-      { id: 'item.tasks-history', label: 'История задач' },
-      { id: 'item.error-registry', label: 'Реестр ошибок' },
-      { id: 'item.debug-flow', label: 'Отладчик запросов' },
     ]},
     { id: 'group.knowledge', label: 'Система', children: [
       { id: 'item.intelligence-library', label: 'Вся документация' },
       { id: 'item.one-core-construct', label: 'One Core Construct' },
       { id: 'item.diagnostics-tests', label: 'Диагностика и тесты' },
       { id: 'item.agent-scripts', label: 'Скрипты агентов' },
+    ]},
+    { id: 'group.logs', label: 'Журналы', children: [
+      { id: 'item.operations-log', label: 'Журнал операций' },
+      { id: 'item.tasks-history', label: 'История задач' },
+      { id: 'item.project-history', label: 'История проекта' },
+      { id: 'item.error-registry', label: 'Реестр ошибок' },
+      { id: 'item.debug-flow', label: 'Отладчик запросов' },
     ]},
   ]},
   { id: 'workspace-sidebar', label: 'Рабочая область левого меню', elements: [

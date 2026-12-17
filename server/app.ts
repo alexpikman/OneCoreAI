@@ -239,6 +239,7 @@ import {
 } from './module-system';
 import { BUILTIN_SERVER_MODULES, BUILTIN_UI_NAV_IDS } from '../modules/builtin';
 import type { BuiltinApprovalPreview } from '../modules/sdk';
+import { NAV_GROUPS } from '../shared/contracts/appNavigation';
 import { BUILTIN_NAVIGATION_ICON_IDS, BUILTIN_NAVIGATION_REGISTRY, getBuiltInComponentRegistry, validateBuiltInComponentRegistry } from '../shared/contracts/componentRegistry';
 import { createDefaultNavigationLayout, validateNavigationLayout, type NavigationLayoutConfig } from '../shared/contracts/navigationLayout';
 import { validateDashboardLayout } from '../shared/contracts/dashboardLayout';
@@ -3118,17 +3119,9 @@ export function createApiApp(
       const targetSubsectionIdRaw = req.body?.targetSubsectionId;
       const expectedRevisionValue = req.body?.expectedRevision;
       const targetPosition = req.body?.targetPosition;
-      const builtinTargetGroupIds = new Set([
-        'context',
-        'providers-group',
-        'models-group',
-        'ai-agents',
-        'settings',
-        'integrations',
-        'knowledge',
-        'logs',
-        'modules-group',
-      ]);
+      const builtinTargetGroupIds = new Set(
+        NAV_GROUPS.filter((group) => group.id !== 'chat-group').map((group) => group.id),
+      );
 
       if (typeof itemId !== 'string' || !itemId.trim()) {
         res.status(400).json({ ok: false, code: 'invalid_item_id', error: 'Требуется корректный itemId' });

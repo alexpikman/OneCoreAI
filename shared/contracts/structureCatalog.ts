@@ -51,11 +51,11 @@ export const BUILTIN_GROUP_IDS = [
   'providers-group',
   'models-group',
   'ai-agents',
-  'settings',
   'integrations',
+  'settings',
   'modules-group',
-  'logs',
   'knowledge',
+  'logs',
 ] as const;
 
 export const STANDALONE_SYSTEM_ROUTES: readonly StandaloneSystemRouteMeta[] = [

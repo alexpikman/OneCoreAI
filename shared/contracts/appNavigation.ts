@@ -84,10 +84,56 @@ export type NavigationItem = {
   subItems?: NavigationSubItem[];
 };
 
+export type NavigationZoneId = 'workspace' | 'user-settings' | 'admin' | 'logs';
+
+export interface NavigationZoneMeta {
+  id: NavigationZoneId;
+  order: number;
+  label: string;
+  shortLabel: string;
+  description: string;
+}
+
+export const NAVIGATION_ZONES: readonly NavigationZoneMeta[] = [
+  {
+    id: 'workspace',
+    order: 1,
+    label: '1. Рабочая зона пользователя',
+    shortLabel: 'Рабочая зона',
+    description: 'Повседневная работа с проектами, задачами, провайдерами, моделями и агентами.',
+  },
+  {
+    id: 'user-settings',
+    order: 2,
+    label: '2. Сопутствующие параметры и интеграции',
+    shortLabel: 'Параметры и интеграции',
+    description: 'Инструменты подключения, среды выполнения и пользовательские настройки.',
+  },
+  {
+    id: 'admin',
+    order: 3,
+    label: '3. Администрирование ядра и системы',
+    shortLabel: 'Система и ядро',
+    description: 'Модули платформы, документация связей, конструктор ядра One Core Construct, тесты и скрипты.',
+  },
+  {
+    id: 'logs',
+    order: 4,
+    label: '4. Журналы и история',
+    shortLabel: 'Журналы и логи',
+    description: 'Вся история операций, выполненных задач, изменений проектов, ошибок и трассировки.',
+  },
+];
+
+export const NAVIGATION_ZONE_IDS: ReadonlySet<NavigationZoneId> = new Set(
+  NAVIGATION_ZONES.map((zone) => zone.id),
+);
+
 export type NavigationGroup = {
   id: string;
   label: string;
   icon: string;
+  zoneId?: NavigationZoneId;
   kind?: 'builtin' | 'custom' | 'module';
   description?: string;
   subsections?: NavigationSubsection[];
@@ -103,10 +149,12 @@ export const NAV_GROUPS: NavigationGroup[] = [
       { id: 'chat', label: 'Чат', icon: 'message', tab: 'workstation' },
     ],
   },
+  // --- Зона 1: Пользовательская рабочая часть ---
   {
     id: 'context',
     label: 'Контекст',
     icon: 'folder',
+    zoneId: 'workspace',
     items: [
       {
         id: 'projects',
@@ -121,7 +169,6 @@ export const NAV_GROUPS: NavigationGroup[] = [
       { id: 'tasks', label: 'Задачи', icon: 'tasks', tab: 'tasks' },
       { id: 'processes', label: 'Процессы', icon: 'workflow', tab: 'processes' },
       { id: 'files', label: 'Файлы', icon: 'files', tab: 'files' },
-      { id: 'project-history', label: 'История проекта', icon: 'history', tab: 'project-history' },
       { id: 'memory', label: 'Память', icon: 'brain', tab: 'memory' },
     ],
   },
@@ -129,6 +176,7 @@ export const NAV_GROUPS: NavigationGroup[] = [
     id: 'providers-group',
     label: 'Провайдеры',
     icon: 'plug',
+    zoneId: 'workspace',
     items: [
       {
         id: 'provider-local',
@@ -175,6 +223,7 @@ export const NAV_GROUPS: NavigationGroup[] = [
     id: 'models-group',
     label: 'Модели',
     icon: 'cpu',
+    zoneId: 'workspace',
     description: 'Модели GGUF, установленные модели и голосовые модели.',
     items: [
       {
@@ -211,7 +260,8 @@ export const NAV_GROUPS: NavigationGroup[] = [
     id: 'ai-agents',
     label: 'Агенты',
     icon: 'robot',
-    description: 'General Agent, SUB Agents и One Core Construct.',
+    zoneId: 'workspace',
+    description: 'General Agent, SUB Agents, доступ инструментов и стартовый контекст.',
     items: [
       {
         id: 'agent-roles',
@@ -254,34 +304,12 @@ export const NAV_GROUPS: NavigationGroup[] = [
       },
     ],
   },
-  {
-    id: 'settings',
-    label: 'Настройки',
-    icon: 'settings',
-    items: [
-      { id: 'interface', label: 'Интерфейс', icon: 'palette', tab: 'settings', section: 'ui-chat' },
-      { id: 'voice', label: 'Голос', icon: 'mic', tab: 'settings', section: 'voice' },
-      { id: 'security', label: 'Безопасность', icon: 'lock', tab: 'security' },
-      {
-        id: 'system',
-        label: 'Система',
-        icon: 'settings',
-        tab: 'system',
-        subItems: [
-          { id: 'sub-system-install', label: 'Установка приложения', icon: 'download', tab: 'system', systemSection: 'installation' },
-          { id: 'sub-system-ai', label: 'AI и диагностика', icon: 'cpu', tab: 'system', systemSection: 'ai-config' },
-          { id: 'sub-system-tokens', label: 'Токены и контекст', icon: 'clipboard', tab: 'system', systemSection: 'tokens' },
-          { id: 'sub-system-tests', label: 'Тесты системы', icon: 'shield', tab: 'system', systemSection: 'tests' },
-        ],
-      },
-      { id: 'updates', label: 'Обновления', icon: 'refresh', tab: 'settings', section: 'updates' },
-      { id: 'storage', label: 'Хранение данных', icon: 'folder', tab: 'settings', section: 'storage' },
-    ],
-  },
+  // --- Зона 2: Сопутствующие параметры и интеграции пользователя ---
   {
     id: 'integrations',
     label: 'Интеграции',
     icon: 'puzzle',
+    zoneId: 'user-settings',
     items: [
       { id: 'terminal', label: 'Терминал', icon: 'terminal', tab: 'terminal' },
       { id: 'browser', label: 'Браузер', icon: 'world', tab: 'browser' },
@@ -317,9 +345,36 @@ export const NAV_GROUPS: NavigationGroup[] = [
     ],
   },
   {
+    id: 'settings',
+    label: 'Настройки',
+    icon: 'settings',
+    zoneId: 'user-settings',
+    items: [
+      { id: 'interface', label: 'Интерфейс', icon: 'palette', tab: 'settings', section: 'ui-chat' },
+      { id: 'voice', label: 'Голос', icon: 'mic', tab: 'settings', section: 'voice' },
+      { id: 'security', label: 'Безопасность', icon: 'lock', tab: 'security' },
+      {
+        id: 'system',
+        label: 'Система',
+        icon: 'settings',
+        tab: 'system',
+        subItems: [
+          { id: 'sub-system-install', label: 'Установка приложения', icon: 'download', tab: 'system', systemSection: 'installation' },
+          { id: 'sub-system-ai', label: 'AI и диагностика', icon: 'cpu', tab: 'system', systemSection: 'ai-config' },
+          { id: 'sub-system-tokens', label: 'Токены и контекст', icon: 'clipboard', tab: 'system', systemSection: 'tokens' },
+          { id: 'sub-system-tests', label: 'Тесты системы', icon: 'shield', tab: 'system', systemSection: 'tests' },
+        ],
+      },
+      { id: 'updates', label: 'Обновления', icon: 'refresh', tab: 'settings', section: 'updates' },
+      { id: 'storage', label: 'Хранение данных', icon: 'folder', tab: 'settings', section: 'storage' },
+    ],
+  },
+  // --- Зона 3: Административная часть ядра и разработчика ---
+  {
     id: 'modules-group',
     label: 'Модули',
     icon: 'puzzle',
+    zoneId: 'admin',
     description: 'Встроенные, сторонние и подключённые модули платформы.',
     items: [
       {
@@ -337,30 +392,11 @@ export const NAV_GROUPS: NavigationGroup[] = [
     ],
   },
   {
-    id: 'logs',
-    label: 'Журналы',
-    icon: 'journal',
-    items: [
-      { id: 'operations-log', label: 'Журнал операций', icon: 'journal', tab: 'operations-log' },
-      { id: 'tasks-history', label: 'История задач', icon: 'clipboard', tab: 'tasks-history' },
-      {
-        id: 'error-registry',
-        label: 'Реестр ошибок',
-        icon: 'alert',
-        tab: 'error-registry',
-        subItems: [
-          { id: 'sub-error-list', label: 'Список ошибок', icon: 'alert', tab: 'error-registry', errorRegistrySection: 'errors' },
-          { id: 'sub-error-tasks', label: 'Рекомендации и задачи', icon: 'tasks', tab: 'error-registry', errorRegistrySection: 'tasks' },
-        ],
-      },
-      { id: 'debug-flow', label: 'Отладчик запросов', icon: 'bug', tab: 'debug-flow' },
-    ],
-  },
-  {
     id: 'knowledge',
     label: 'Система',
     icon: 'brain',
-    description: 'Вся документация, конструктор ядра One Core Construct, диагностика и системные тесты.',
+    zoneId: 'admin',
+    description: 'Вся документация, конструктор ядра One Core Construct, диагностика, системные тесты и скрипты агентов.',
     items: [
       {
         id: 'intelligence-library',
@@ -417,7 +453,39 @@ export const NAV_GROUPS: NavigationGroup[] = [
       },
     ],
   },
+  // --- Зона 4: Журналы / логи (вся история) ---
+  {
+    id: 'logs',
+    label: 'Журналы',
+    icon: 'journal',
+    zoneId: 'logs',
+    items: [
+      { id: 'operations-log', label: 'Журнал операций', icon: 'journal', tab: 'operations-log' },
+      { id: 'tasks-history', label: 'История задач', icon: 'clipboard', tab: 'tasks-history' },
+      { id: 'project-history', label: 'История проекта', icon: 'history', tab: 'project-history' },
+      {
+        id: 'error-registry',
+        label: 'Реестр ошибок',
+        icon: 'alert',
+        tab: 'error-registry',
+        subItems: [
+          { id: 'sub-error-list', label: 'Список ошибок', icon: 'alert', tab: 'error-registry', errorRegistrySection: 'errors' },
+          { id: 'sub-error-tasks', label: 'Рекомендации и задачи', icon: 'tasks', tab: 'error-registry', errorRegistrySection: 'tasks' },
+        ],
+      },
+      { id: 'debug-flow', label: 'Отладчик запросов', icon: 'bug', tab: 'debug-flow' },
+    ],
+  },
 ];
+
+const BUILTIN_GROUP_ZONE_MAP = new Map<string, NavigationZoneId>(
+  NAV_GROUPS.filter((group): group is NavigationGroup & { zoneId: NavigationZoneId } => Boolean(group.zoneId))
+    .map((group) => [group.id, group.zoneId] as const),
+);
+
+export function getBuiltinGroupZoneId(groupId: string): NavigationZoneId | undefined {
+  return BUILTIN_GROUP_ZONE_MAP.get(groupId);
+}
 
 export const BUILTIN_MODULE_NAV_BINDINGS: ReadonlyArray<{ moduleId: string; navId: string }> = [
   { moduleId: 'terminal', navId: 'terminal' },
