@@ -107,12 +107,17 @@ interface SelectedRelease {
   assets: ReleaseAsset[];
 }
 
+export type LlamaCppBinaryBackend = 'cuda' | 'vulkan' | 'rocm' | 'metal' | 'cpu' | 'unknown';
+
 export interface LlamaCppInstallResult {
   executablePath: string;
   version: string;
   releaseUrl: string;
   variant: string;
   selected: boolean;
+  backend?: LlamaCppBinaryBackend;
+  cudaSupported?: boolean;
+  devices?: string[];
 }
 
 function getRuntimeRoot(): string {
@@ -312,11 +317,95 @@ function isInside(parent: string, candidate: string): boolean {
   return relative === '' || (!relative.startsWith('..') && !path.isAbsolute(relative));
 }
 
+export interface LlamaCppBinaryCapabilities {
+  backend: LlamaCppBinaryBackend;
+  cudaSupported: boolean;
+  vulkanSupported: boolean;
+  devices: string[];
+  cudaLibrariesFound: string[];
+}
+
+export function detectLlamaCppBinaryCapabilities(
+  versionOutput: string,
+  devicesOutput: string,
+  siblingFiles: string[] = [],
+): LlamaCppBinaryCapabilities {
+  const cudaLibrariesFound = siblingFiles.filter((fileName) =>
+    /^(?:ggml-cuda|cudart64_|cublas64_|cublasLt64_|libggml-cuda|libcudart|libcublas)/i.test(fileName),
+  );
+  const vulkanLibrariesFound = siblingFiles.filter((fileName) =>
+    /^(?:ggml-vulkan|libggml-vulkan|vulkan-1)/i.test(fileName),
+  );
+  const rocmLibrariesFound = siblingFiles.filter((fileName) =>
+    /^(?:ggml-hip|libggml-hip|amdhip64)/i.test(fileName),
+  );
+
+  const devices: string[] = [];
+  for (const rawLine of devicesOutput.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    if (/^(?:CUDA|Vulkan|ROCm|HIP|Metal|SYCL|OpenCL)\d*:/i.test(line) || /^Device\s+\d+:/i.test(line)) {
+      devices.push(line.slice(0, 200));
+    }
+  }
+
+  const combinedText = `${versionOutput}\n${devicesOutput}`;
+  const hasCudaDevice = devices.some((d) => /^CUDA\d*:/i.test(d)) ||
+    /ggml_cuda_init:\s*found\s+[1-9]\d*\s+CUDA\s+devices?/i.test(combinedText) ||
+    /\bwith\s+CUDA\b|\bcuBLAS\b/i.test(versionOutput);
+  const hasVulkanDevice = devices.some((d) => /^Vulkan\d*:/i.test(d)) ||
+    /ggml_vulkan:\s*Found\s+[1-9]\d*/i.test(combinedText) ||
+    /\bwith\s+Vulkan\b/i.test(versionOutput);
+  const hasRocmDevice = devices.some((d) => /^(?:ROCm|HIP)\d*:/i.test(d)) ||
+    /\bwith\s+(?:HIP|ROCm)\b/i.test(versionOutput);
+  const hasMetalDevice = devices.some((d) => /^Metal\d*:/i.test(d)) ||
+    /\bwith\s+Metal\b|\bggml_metal_init\b/i.test(combinedText);
+
+  const cudaSupported = hasCudaDevice || cudaLibrariesFound.length > 0;
+  const vulkanSupported = hasVulkanDevice || vulkanLibrariesFound.length > 0;
+
+  let backend: LlamaCppBinaryBackend = 'unknown';
+  if (cudaSupported) {
+    backend = 'cuda';
+  } else if (vulkanSupported) {
+    backend = 'vulkan';
+  } else if (hasRocmDevice || rocmLibrariesFound.length > 0) {
+    backend = 'rocm';
+  } else if (hasMetalDevice) {
+    backend = 'metal';
+  } else if (devicesOutput.trim() || siblingFiles.length > 0) {
+    backend = 'cpu';
+  }
+
+  return {
+    backend,
+    cudaSupported,
+    vulkanSupported,
+    devices,
+    cudaLibrariesFound,
+  };
+}
+
+function listSiblingFiles(candidate: string): string[] {
+  const hasDir = candidate.includes('/') || candidate.includes('\\') || path.isAbsolute(candidate);
+  if (!hasDir) return [];
+  try {
+    return fs.readdirSync(path.dirname(path.resolve(candidate)));
+  } catch {
+    return [];
+  }
+}
+
 export async function getLlamaCppInstallationStatus(configuredPath: string): Promise<{
   installed: boolean;
   downloaded: boolean;
   executablePath: string | null;
   version: string | null;
+  backend: LlamaCppBinaryBackend;
+  cudaSupported: boolean;
+  vulkanSupported: boolean;
+  devices: string[];
+  cudaLibrariesFound: string[];
 }> {
   const runtimeRoot = getRuntimeRoot();
   const downloadsDir = path.join(runtimeRoot, 'downloads');
@@ -324,6 +413,7 @@ export async function getLlamaCppInstallationStatus(configuredPath: string): Pro
   const downloaded = fs.existsSync(downloadsDir) &&
     fs.readdirSync(downloadsDir).some((name) => /\.(zip|tar\.gz)$/i.test(name));
   const configured = configuredPath.trim();
+  const configuredIsExplicitPath = Boolean(configured && (configured.includes('/') || configured.includes('\\') || path.isAbsolute(configured)));
   const binaryName = process.platform === 'win32' ? 'llama-server.exe' : 'llama-server';
   const pathCandidates = (process.env.PATH || '')
     .split(path.delimiter)
@@ -339,33 +429,64 @@ export async function getLlamaCppInstallationStatus(configuredPath: string): Pro
     ? []
     : ['/usr/local/bin', '/usr/bin', '/opt/homebrew/bin'].map((directory) => path.join(directory, binaryName));
   const candidates = [
-    ...(configured ? [configured] : []),
+    ...(configuredIsExplicitPath ? [configured] : []),
     findExecutable(versionsDir),
     ...appDirectories,
     ...systemDirectories,
     ...pathCandidates,
-    ...(configured && !configured.includes('/') && !configured.includes('\\') ? [configured] : []),
+    ...(configured && !configuredIsExplicitPath ? [configured] : []),
   ].filter((candidate, index, all): candidate is string => Boolean(candidate) && all.indexOf(candidate) === index);
 
   for (const candidate of candidates) {
     try {
-      const result = await execFileAsync(candidate, ['--version'], {
-        windowsHide: true, timeout: 15_000, maxBuffer: 1024 * 1024, encoding: 'utf8',
-      });
+      const candidateHasDir = candidate.includes('/') || candidate.includes('\\') || path.isAbsolute(candidate);
+      const execOptions = {
+        ...(candidateHasDir ? { cwd: path.dirname(path.resolve(candidate)) } : {}),
+        windowsHide: true,
+        timeout: 15_000,
+        maxBuffer: 1024 * 1024,
+        encoding: 'utf8' as const,
+      };
+      const result = await execFileAsync(candidate, ['--version'], execOptions);
       const version = (result.stdout || result.stderr || '').trim().slice(0, 240);
       if (!version) continue;
+
+      let devicesOutput = '';
+      try {
+        const devicesResult = await execFileAsync(candidate, ['--list-devices'], {
+          ...execOptions,
+          timeout: 10_000,
+        });
+        devicesOutput = `${devicesResult.stdout || ''}\n${devicesResult.stderr || ''}`;
+      } catch {
+        // Older llama-server builds may not support --list-devices; fall back to libraries & version output.
+      }
+
+      const siblingFiles = listSiblingFiles(candidate);
+      const capabilities = detectLlamaCppBinaryCapabilities(version, devicesOutput, siblingFiles);
       return {
         installed: true,
         downloaded: true,
         executablePath: candidate,
         version,
+        ...capabilities,
       };
     } catch {
       // Continue through PATH, system and application candidates.
     }
   }
 
-  return { installed: false, downloaded, executablePath: candidates[0] || null, version: null };
+  return {
+    installed: false,
+    downloaded,
+    executablePath: candidates[0] || null,
+    version: null,
+    backend: 'unknown',
+    cudaSupported: false,
+    vulkanSupported: false,
+    devices: [],
+    cudaLibrariesFound: [],
+  };
 }
 
 function readDownloadedRelease(runtimeRoot: string): SelectedRelease {
@@ -471,11 +592,13 @@ async function persistInstalledPath(
   version: string,
   selected: SelectedRelease,
   runtimeRoot: string,
+  forceSelect = true,
 ): Promise<LlamaCppInstallResult> {
   const manifest = await readInternalAppSettings();
   const currentPath = manifest?.settings.appSettings.llamaServerPath?.trim() || 'llama-server';
   const currentResolved = path.resolve(currentPath);
   const keepManualOverride =
+    !forceSelect &&
     currentPath !== 'llama-server' &&
     currentPath !== executablePath &&
     !isInside(runtimeRoot, currentResolved);
@@ -486,16 +609,20 @@ async function persistInstalledPath(
       appSettings: { ...manifest.settings.appSettings, llamaServerPath: executablePath },
     });
   }
+  const probe = await getLlamaCppInstallationStatus(executablePath);
   return {
     executablePath,
     version,
     releaseUrl: selected.release.html_url,
     variant: selected.variant,
     selected: !keepManualOverride,
+    backend: probe.backend,
+    cudaSupported: probe.cudaSupported,
+    devices: probe.devices,
   };
 }
 
-async function installLlamaCppRuntimeInternal(): Promise<LlamaCppInstallResult> {
+async function installLlamaCppRuntimeInternal(forceSelect = true): Promise<LlamaCppInstallResult> {
   if (process.platform !== 'win32' || process.arch !== 'x64') {
     throw new Error('Автоматическая установка llama.cpp пока поддерживает Windows x64. Ручной путь к llama-server остаётся доступен.');
   }
@@ -528,7 +655,7 @@ async function installLlamaCppRuntimeInternal(): Promise<LlamaCppInstallResult> 
       });
       const version = (result.stdout || result.stderr || selected.release.tag_name).trim().slice(0, 240);
       if (version) {
-        const installed = await persistInstalledPath(existingExecutable, version, selected, runtimeRoot);
+        const installed = await persistInstalledPath(existingExecutable, version, selected, runtimeRoot, forceSelect);
         updateLlamaCppOperationProgress({ active: false, action: null, phase: 'completed', message: `Уже установлено ${version}. Исполняемый файл: ${existingExecutable}`, sourcePath: downloadsDir, targetPath: existingExecutable, percent: 100 });
         return installed;
       }
@@ -552,6 +679,7 @@ async function installLlamaCppRuntimeInternal(): Promise<LlamaCppInstallResult> 
     }
     updateLlamaCppOperationProgress({ phase: 'checking', message: 'Проверяю llama-server.exe и определяю версию…', targetPath: executable });
     const versionResult = await execFileAsync(executable, ['--version'], {
+      cwd: path.dirname(executable),
       windowsHide: true, timeout: 15_000, maxBuffer: 1024 * 1024, encoding: 'utf8',
     });
     const version = (versionResult.stdout || versionResult.stderr || selected.release.tag_name).trim().slice(0, 240);
@@ -567,7 +695,7 @@ async function installLlamaCppRuntimeInternal(): Promise<LlamaCppInstallResult> 
     }
     fs.rmSync(backupDir, { recursive: true, force: true });
     const installedExecutable = path.join(versionDir, path.relative(extractedDir, executable));
-    const result = await persistInstalledPath(installedExecutable, version, selected, runtimeRoot);
+    const result = await persistInstalledPath(installedExecutable, version, selected, runtimeRoot, forceSelect);
     updateLlamaCppOperationProgress({ active: false, action: null, phase: 'completed', message: `Установлено ${version}. Исполняемый файл: ${installedExecutable}`, sourcePath: downloadsDir, targetPath: installedExecutable, percent: 100 });
     return result;
   } finally {
@@ -709,9 +837,10 @@ export async function installLlamaCppArchive(archivePath: string): Promise<Llama
   }
 }
 
-export function installLlamaCppRuntime(): Promise<LlamaCppInstallResult> {
+export function installLlamaCppRuntime(options?: { forceSelect?: boolean }): Promise<LlamaCppInstallResult> {
   if (activeInstall) return activeInstall;
-  activeInstall = installLlamaCppRuntimeInternal().catch((error) => {
+  const forceSelect = options?.forceSelect ?? true;
+  activeInstall = installLlamaCppRuntimeInternal(forceSelect).catch((error) => {
     updateLlamaCppOperationProgress({ active: false, action: null, phase: 'error', message: error instanceof Error ? error.message : 'Ошибка установки.' });
     throw error;
   }).finally(() => { activeInstall = null; });

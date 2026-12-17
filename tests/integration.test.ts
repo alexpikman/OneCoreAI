@@ -67,7 +67,8 @@ import { readAgentToolPolicy, resolveAgentToolPolicyPath, resolveToolAccessInMod
 import { buildAgentToolsRegistry } from '../server/orchestration/toolsRegistry';
 import { runAutoScriptForSubagent } from '../server/agentScriptsManager';
 import { warmOllamaModel } from '../server/ollamaRuntime';
-import { buildLlamaCppArgs, stopLlamaCppServer } from '../server/llamaCppRuntime';
+import { buildLlamaCppArgs, parseLlamaCppGpuTelemetry, stopLlamaCppServer } from '../server/llamaCppRuntime';
+import { detectLlamaCppBinaryCapabilities } from '../server/llamaCppInstaller';
 import { stopVoiceServer } from '../server/voiceServerRuntime';
 import { listLlamaRequestHistory, recordLlamaRequest } from '../server/llamaRequestHistory';
 import { recommendModelForHardware, type HardwareProfile } from '../server/hardware';
@@ -557,6 +558,69 @@ test('llama.cpp runtime builds an explicit loopback command and validates infere
   );
 });
 
+test('detectLlamaCppBinaryCapabilities distinguishes CUDA, Vulkan, and CPU binaries', () => {
+  const cudaByDevices = detectLlamaCppBinaryCapabilities(
+    'version: 5100 (abc123)',
+    'Available devices:\nCUDA0: NVIDIA GeForce RTX 4060 (8188 MiB, 7200 MiB free)',
+    ['llama-server.exe'],
+  );
+  assert.equal(cudaByDevices.backend, 'cuda');
+  assert.equal(cudaByDevices.cudaSupported, true);
+  assert.equal(cudaByDevices.vulkanSupported, false);
+  assert.deepEqual(cudaByDevices.devices, ['CUDA0: NVIDIA GeForce RTX 4060 (8188 MiB, 7200 MiB free)']);
+
+  const cudaByDlls = detectLlamaCppBinaryCapabilities(
+    'version: 5100 (abc123)',
+    '',
+    ['llama-server.exe', 'ggml-cuda.dll', 'cudart64_12.dll', 'cublas64_12.dll'],
+  );
+  assert.equal(cudaByDlls.backend, 'cuda');
+  assert.equal(cudaByDlls.cudaSupported, true);
+  assert.equal(cudaByDlls.cudaLibrariesFound.length, 3);
+
+  const vulkanOnly = detectLlamaCppBinaryCapabilities(
+    'version: 5100 (abc123)',
+    'Vulkan0: NVIDIA GeForce RTX 4060',
+    ['llama-server.exe', 'ggml-vulkan.dll'],
+  );
+  assert.equal(vulkanOnly.backend, 'vulkan');
+  assert.equal(vulkanOnly.cudaSupported, false);
+  assert.equal(vulkanOnly.vulkanSupported, true);
+
+  const cpuOnly = detectLlamaCppBinaryCapabilities(
+    'version: 5100 (abc123)',
+    'Available devices:',
+    ['llama-server.exe', 'ggml-cpu.dll'],
+  );
+  assert.equal(cpuOnly.backend, 'cpu');
+  assert.equal(cpuOnly.cudaSupported, false);
+  assert.equal(cpuOnly.vulkanSupported, false);
+});
+
+test('parseLlamaCppGpuTelemetry extracts backend, offloaded layers, VRAM, CPU fallback, and CUDA errors', () => {
+  const cudaTelemetry = parseLlamaCppGpuTelemetry([
+    'ggml_cuda_init: found 1 CUDA devices:',
+    '  Device 0: NVIDIA GeForce RTX 4060, compute capability 8.9, VMM: yes',
+    'llm_load_tensors: offloaded 33/33 layers to GPU',
+    'llm_load_tensors: CUDA0 model buffer size =  4320.50 MiB',
+    'llama_kv_cache_init: CUDA0 KV buffer size =   512.00 MiB',
+  ].join('\n'));
+  assert.equal(cudaTelemetry.activeBackend, 'cuda');
+  assert.equal(cudaTelemetry.deviceName, 'NVIDIA GeForce RTX 4060');
+  assert.equal(cudaTelemetry.offloadedLayers, 33);
+  assert.equal(cudaTelemetry.totalLayers, 33);
+  assert.equal(cudaTelemetry.vramAllocatedMb, 4832.5);
+  assert.equal(cudaTelemetry.cudaError, null);
+
+  const cpuFallback = parseLlamaCppGpuTelemetry('llm_load_tensors: offloaded 0/33 layers to GPU');
+  assert.equal(cpuFallback.activeBackend, 'cpu');
+  assert.equal(cpuFallback.offloadedLayers, 0);
+  assert.equal(cpuFallback.totalLayers, 33);
+
+  const cudaOom = parseLlamaCppGpuTelemetry('CUDA error: out of memory\ncudaMalloc failed');
+  assert.match(cudaOom.cudaError || '', /out of memory/i);
+});
+
 test('LlamaServer request history persists token usage and runtime load snapshots', () => {
   const startedAt = new Date().toISOString();
   const record = {
@@ -653,6 +717,31 @@ test('llama.cpp API reports stopped state and rejects start without an active GG
   assert.match(modelPreviewText, /org\/model/);
   assert.equal(modelPreviewText.includes('secret'), false);
   assert.equal(modelPreviewText.includes('private'), false);
+
+  const checksRes = await jsonReq<{
+    ok: boolean;
+    backend?: string;
+    cudaSupported?: boolean;
+    devices?: string[];
+    cudaLibrariesFound?: string[];
+  }>('/api/models/llama-cpp/checks');
+  assert.equal(checksRes.status, 200);
+  assert.equal(checksRes.data.ok, true);
+  assert.ok(typeof checksRes.data.backend === 'string');
+  assert.equal(typeof checksRes.data.cudaSupported, 'boolean');
+  assert.ok(Array.isArray(checksRes.data.devices));
+  assert.ok(Array.isArray(checksRes.data.cudaLibrariesFound));
+
+  const diagRes = await jsonReq<{
+    llamaServer?: { backend: string; cudaSupported: boolean };
+    inferenceSettings?: { gpuBackend: string; gpuLayers: number | null } | null;
+    runtime?: { status: string; installedBackend?: string };
+  }>('/api/models/llama-cpp/diagnostics');
+  assert.equal(diagRes.status, 200);
+  assert.ok(diagRes.data.llamaServer);
+  assert.ok('inferenceSettings' in diagRes.data);
+  assert.equal(diagRes.data.runtime?.status, 'error');
+  assert.ok(typeof diagRes.data.runtime?.installedBackend === 'string');
 });
 
 test('local model library discovers valid GGUF files copied into the models directory', async () => {

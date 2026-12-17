@@ -12,6 +12,24 @@ interface LlamaRuntimeSnapshot {
   modelPath: string | null;
   baseUrl: string;
   error: string | null;
+  requestedGpuBackend?: 'auto' | 'cuda' | 'vulkan' | 'cpu';
+  requestedGpuLayers?: number | null;
+  installedBackend?: 'cuda' | 'vulkan' | 'rocm' | 'metal' | 'cpu' | 'unknown';
+  gpu?: {
+    activeBackend: 'cuda' | 'vulkan' | 'rocm' | 'metal' | 'cpu' | 'unknown';
+    deviceName: string | null;
+    offloadedLayers: number | null;
+    totalLayers: number | null;
+    vramAllocatedMb: number | null;
+    cudaError: string | null;
+  };
+}
+
+interface LlamaChecksSnapshot {
+  installed: boolean;
+  backend: 'cuda' | 'vulkan' | 'rocm' | 'metal' | 'cpu' | 'unknown';
+  cudaSupported: boolean;
+  devices: string[];
 }
 
 type CheckState = 'ok' | 'pending' | 'error' | 'off';
@@ -29,10 +47,11 @@ const StatusLine: React.FC<{
   title: string;
   detail: string;
   state: CheckState;
-}> = ({ title, detail, state }) => {
+  className?: string;
+}> = ({ title, detail, state, className }) => {
   const Icon = state === 'ok' ? CheckCircle2 : state === 'pending' ? Loader2 : state === 'error' ? AlertCircle : Circle;
   return (
-    <div className="flex min-w-0 items-start gap-2.5 rounded-lg border border-zinc-200 bg-white/80 px-3 py-2.5 dark:border-zinc-800 dark:bg-zinc-900/60">
+    <div className={cn('flex min-w-0 items-start gap-2.5 rounded-lg border border-zinc-200 bg-white/80 px-3 py-2.5 dark:border-zinc-800 dark:bg-zinc-900/60', className)}>
       <Icon className={cn(
         'mt-0.5 h-4 w-4 shrink-0',
         state === 'ok' ? 'text-emerald-600 dark:text-emerald-400' :
@@ -55,8 +74,10 @@ export const LlamaCppDiagnostics: React.FC = () => {
     refreshLlamaCppStatus,
     freeProviders,
     activeProviderId,
+    inferenceSettings,
   } = useOneCoreStore();
   const [runtime, setRuntime] = useState<LlamaRuntimeSnapshot | null>(null);
+  const [checks, setChecks] = useState<LlamaChecksSnapshot | null>(null);
   const [runtimeError, setRuntimeError] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
 
@@ -74,9 +95,32 @@ export const LlamaCppDiagnostics: React.FC = () => {
           modelPath: data.modelPath ?? null,
           baseUrl: data.baseUrl ?? '',
           error: data.error ?? null,
+          requestedGpuBackend: data.requestedGpuBackend,
+          requestedGpuLayers: data.requestedGpuLayers,
+          installedBackend: data.installedBackend,
+          gpu: data.gpu,
         });
         setRuntimeError(null);
       }),
+      includeModels
+        ? fetch('/api/models/llama-cpp/checks').then(async (response) => {
+            const data = await response.json() as {
+              ok?: boolean;
+              installed?: boolean;
+              backend?: LlamaChecksSnapshot['backend'];
+              cudaSupported?: boolean;
+              devices?: string[];
+            };
+            if (response.ok && data.ok) {
+              setChecks({
+                installed: Boolean(data.installed),
+                backend: data.backend ?? 'unknown',
+                cudaSupported: Boolean(data.cudaSupported),
+                devices: Array.isArray(data.devices) ? data.devices : [],
+              });
+            }
+          }).catch(() => undefined)
+        : Promise.resolve(),
     ]);
     if (statusResult.status === 'rejected') {
       setRuntimeError(statusResult.reason instanceof Error ? statusResult.reason.message : 'Не удалось проверить llama-server.');
@@ -111,6 +155,49 @@ export const LlamaCppDiagnostics: React.FC = () => {
     : serverLoading ? 'pending'
       : serverReady ? 'ok' : 'off';
 
+  const gpuInfo = runtime?.gpu;
+  const binaryBackend = runtime?.installedBackend ?? checks?.backend ?? 'unknown';
+  const cudaMissingForSetting =
+    inferenceSettings.gpuBackend === 'cuda' &&
+    checks?.installed &&
+    binaryBackend !== 'unknown' &&
+    !checks.cudaSupported;
+  const gpuOffloadActive = Boolean(
+    serverReady &&
+    gpuInfo &&
+    ((gpuInfo.offloadedLayers ?? 0) > 0 || gpuInfo.activeBackend === 'cuda' || gpuInfo.activeBackend === 'vulkan' || gpuInfo.activeBackend === 'metal'),
+  );
+  const gpuCheckState: CheckState = gpuInfo?.cudaError || cudaMissingForSetting
+    ? 'error'
+    : serverLoading
+      ? 'pending'
+      : gpuOffloadActive
+        ? 'ok'
+        : 'off';
+  const gpuCheckTitle = gpuInfo?.cudaError
+    ? '5. GPU-ускорение: ошибка CUDA'
+    : cudaMissingForSetting
+      ? '5. GPU-ускорение: сборка без CUDA'
+      : gpuOffloadActive
+        ? `5. GPU-ускорение: ${gpuInfo?.activeBackend.toUpperCase()} (${gpuInfo?.offloadedLayers ?? '?'}/${gpuInfo?.totalLayers ?? '?'} слоёв)`
+        : serverReady
+          ? '5. GPU-ускорение: работает на CPU'
+          : `5. GPU-ускорение: сборка ${binaryBackend === 'unknown' ? 'не проверена' : binaryBackend.toUpperCase()}`;
+  const gpuCheckDetail = gpuInfo?.cudaError
+    ? gpuInfo.cudaError
+    : cudaMissingForSetting
+      ? `Выбран режим CUDA, но бинарник собран как ${binaryBackend.toUpperCase()}. Установите CUDA-сборку в настройках LlamaServer.`
+      : serverReady && gpuInfo
+        ? [
+            `Режим: ${gpuInfo.activeBackend.toUpperCase()}`,
+            gpuInfo.deviceName ? `GPU: ${gpuInfo.deviceName}` : null,
+            gpuInfo.offloadedLayers !== null && gpuInfo.totalLayers !== null
+              ? `Слои на GPU: ${gpuInfo.offloadedLayers}/${gpuInfo.totalLayers}`
+              : null,
+            gpuInfo.vramAllocatedMb !== null ? `VRAM буферы: ${gpuInfo.vramAllocatedMb} MiB` : null,
+          ].filter(Boolean).join(' · ')
+        : `Настройка: ${inferenceSettings.gpuBackend} (-ngl ${inferenceSettings.gpuBackend === 'cpu' ? 0 : inferenceSettings.gpuLayers ?? 'auto'})${checks?.devices.length ? ` · Устройства: ${checks.devices.join(', ')}` : ''}`;
+
   const agentDetail = !activeProvider
     ? 'Активный провайдер не выбран.'
     : !agentUsesLlama
@@ -126,7 +213,7 @@ export const LlamaCppDiagnostics: React.FC = () => {
       <div className="mb-3 flex items-center justify-between gap-3">
         <div>
           <h3 className="text-[11px] font-semibold text-zinc-900 dark:text-zinc-100">Состояние локального ИИ</h3>
-          <p className="mt-0.5 text-[10px] text-zinc-500 dark:text-zinc-400">Четыре независимых уровня проверки · обновление каждые 3 секунды</p>
+          <p className="mt-0.5 text-[10px] text-zinc-500 dark:text-zinc-400">Пять независимых уровней проверки · обновление каждые 3 секунды</p>
         </div>
         <button
           type="button"
@@ -167,6 +254,12 @@ export const LlamaCppDiagnostics: React.FC = () => {
           title={`4. Модель агента: ${agentModelMatches ? 'подключена' : 'не подключена'}`}
           state={agentModelMatches ? 'ok' : 'off'}
           detail={agentDetail}
+        />
+        <StatusLine
+          className="sm:col-span-2"
+          title={gpuCheckTitle}
+          state={gpuCheckState}
+          detail={gpuCheckDetail}
         />
       </div>
     </section>

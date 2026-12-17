@@ -168,6 +168,16 @@ export const SYSTEM_TEST_DESCRIPTIONS: Record<string, SystemTestDescriptor> = {
     descriptionRu: 'Проверяет привязку llama-server к localhost и валидацию параметров инференса перед запуском.',
     category: 'models-voice',
   },
+  'detectLlamaCppBinaryCapabilities distinguishes CUDA, Vulkan, and CPU binaries': {
+    titleRu: 'Определение возможностей бинарника llama.cpp (CUDA, Vulkan, CPU)',
+    descriptionRu: 'Проверяет распознавание бэкенда сборки llama-server по --list-devices и соседним DLL/библиотекам CUDA/Vulkan.',
+    category: 'models-voice',
+  },
+  'parseLlamaCppGpuTelemetry extracts backend, offloaded layers, VRAM, CPU fallback, and CUDA errors': {
+    titleRu: 'Разбор телеметрии GPU llama-server (слои, VRAM, ошибки CUDA)',
+    descriptionRu: 'Проверяет извлечение активного GPU-бэкенда, числа выгруженных слоёв, объёма VRAM и ошибок CUDA из логов запуска.',
+    category: 'models-voice',
+  },
   'LlamaServer request history persists token usage and runtime load snapshots': {
     titleRu: 'История LlamaServer сохраняет токены и снимки нагрузки',
     descriptionRu: 'Проверяет запись статистики токенов и состояния сервера при запросах к локальной модели.',

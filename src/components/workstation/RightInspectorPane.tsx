@@ -33,9 +33,11 @@ export const RightInspectorPane: React.FC<RightInspectorPaneProps> = ({ mobileOp
     setIncludeTerminalOutput,
     inferenceSettings,
     updateInferenceSettings,
+    applyGpuSettingsAndRestartIfNeeded,
     localModels,
     activeModelId,
     serverStatus,
+    llamaGpuInfo,
     toggleServerPower,
     tokensPerSec,
     vramUsedGb,
@@ -642,7 +644,16 @@ export const RightInspectorPane: React.FC<RightInspectorPaneProps> = ({ mobileOp
                 </div>
 
                 <div className="text-[11px] text-zinc-500 dark:text-zinc-400 font-mono">
-                  {inferenceSettings.detectedBackend} · {activeModel?.quant ?? '—'} ·{' '}
+                  {serverStatus !== 'stopped' && llamaGpuInfo && llamaGpuInfo.activeBackend !== 'unknown'
+                    ? llamaGpuInfo.activeBackend.toUpperCase()
+                    : inferenceSettings.detectedBackend}
+                  {serverStatus !== 'stopped' &&
+                  llamaGpuInfo?.offloadedLayers !== null &&
+                  llamaGpuInfo?.offloadedLayers !== undefined &&
+                  llamaGpuInfo?.totalLayers
+                    ? ` (${llamaGpuInfo.offloadedLayers}/${llamaGpuInfo.totalLayers} сл.)`
+                    : ''}{' '}
+                  · {activeModel?.quant ?? '—'} ·{' '}
                   <span className="tabular-nums">
                     {tokensPerSec > 0 ? `${tokensPerSec} tok/s` : hardwareProfile ? `${hardwareProfile.cpu.cores} ядер` : 'ожидание'}
                   </span>
@@ -708,7 +719,7 @@ export const RightInspectorPane: React.FC<RightInspectorPaneProps> = ({ mobileOp
             <select
               value={inferenceSettings.gpuBackend}
               onChange={(e) =>
-                updateInferenceSettings({ gpuBackend: e.target.value as GpuBackend })
+                void applyGpuSettingsAndRestartIfNeeded({ gpuBackend: e.target.value as GpuBackend })
               }
               className={cn('w-full h-8 px-2.5 border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 text-xs text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-blue-500', tokens.inputRadius)}
             >
@@ -776,7 +787,7 @@ export const RightInspectorPane: React.FC<RightInspectorPaneProps> = ({ mobileOp
             <select
               value={inferenceSettings.gpuLayers === null ? 'auto' : 'manual'}
               onChange={(e) =>
-                updateInferenceSettings({
+                void applyGpuSettingsAndRestartIfNeeded({
                   gpuLayers: e.target.value === 'auto' ? null : 20,
                 })
               }
@@ -795,6 +806,16 @@ export const RightInspectorPane: React.FC<RightInspectorPaneProps> = ({ mobileOp
               onChange={(e) =>
                 updateInferenceSettings({ gpuLayers: parseInt(e.target.value, 10) })
               }
+              onPointerUp={() => {
+                if (inferenceSettings.gpuLayers !== null) {
+                  void applyGpuSettingsAndRestartIfNeeded({ gpuLayers: inferenceSettings.gpuLayers });
+                }
+              }}
+              onKeyUp={() => {
+                if (inferenceSettings.gpuLayers !== null) {
+                  void applyGpuSettingsAndRestartIfNeeded({ gpuLayers: inferenceSettings.gpuLayers });
+                }
+              }}
               className="w-full accent-blue-600 disabled:opacity-40"
             />
           </div>}

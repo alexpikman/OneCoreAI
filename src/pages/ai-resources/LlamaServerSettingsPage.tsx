@@ -7,7 +7,7 @@ import { SecondaryTabBar } from '../../components/layout/SecondaryTabBar';
 import { LlamaServerTelemetryView } from '../../components/settings/LlamaServerTelemetryView';
 import { LlamaServerWorkspace } from '../../components/settings/LlamaServerWorkspace';
 import { useOneCoreStore } from '../../store/useOneCoreStore';
-import type { GpuBackend, SettingsSectionId } from '../../types/onecore';
+import type { GpuBackend, LlamaCppBinaryBackend, SettingsSectionId } from '../../types/onecore';
 import { apiFetch as fetch } from '../../utils/apiFetch';
 import { cn } from '../../utils/cn';
 import { getPageUiTokens } from '../../utils/uiStyle';
@@ -26,6 +26,11 @@ interface LlamaCppChecks {
   running: boolean;
   version: string | null;
   executablePath: string | null;
+  backend: LlamaCppBinaryBackend;
+  cudaSupported: boolean;
+  vulkanSupported: boolean;
+  devices: string[];
+  cudaLibrariesFound: string[];
 }
 
 export const LlamaServerSettingsPage: React.FC = () => {
@@ -38,6 +43,10 @@ export const LlamaServerSettingsPage: React.FC = () => {
     saveSettings,
     inferenceSettings,
     updateInferenceSettings,
+    applyGpuSettingsAndRestartIfNeeded,
+    llamaGpuInfo,
+    serverStatus,
+    refreshLlamaCppStatus,
     freeProviders,
     updateFreeProvider,
   } = useOneCoreStore();
@@ -91,6 +100,8 @@ export const LlamaServerSettingsPage: React.FC = () => {
     }>
   >([]);
   const [llamaChecksError, setLlamaChecksError] = useState<string | null>(null);
+  const [llamaGpuApplying, setLlamaGpuApplying] = useState(false);
+  const [llamaGpuNotice, setLlamaGpuNotice] = useState<{ kind: 'success' | 'error'; text: string } | null>(null);
   const archiveInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -113,6 +124,11 @@ export const LlamaServerSettingsPage: React.FC = () => {
         running?: boolean;
         version?: string | null;
         executablePath?: string | null;
+        backend?: LlamaCppBinaryBackend;
+        cudaSupported?: boolean;
+        vulkanSupported?: boolean;
+        devices?: string[];
+        cudaLibrariesFound?: string[];
         error?: string;
       };
       try {
@@ -130,13 +146,19 @@ export const LlamaServerSettingsPage: React.FC = () => {
         running: Boolean(data.running),
         version: data.version ?? null,
         executablePath: data.executablePath ?? null,
+        backend: data.backend ?? 'unknown',
+        cudaSupported: Boolean(data.cudaSupported),
+        vulkanSupported: Boolean(data.vulkanSupported),
+        devices: Array.isArray(data.devices) ? data.devices : [],
+        cudaLibrariesFound: Array.isArray(data.cudaLibrariesFound) ? data.cudaLibrariesFound : [],
       });
+      await refreshLlamaCppStatus();
     } catch (error) {
       setLlamaChecksError(error instanceof Error ? error.message : 'Не удалось проверить llama-server.');
     } finally {
       setLlamaChecksLoading(false);
     }
-  }, []);
+  }, [refreshLlamaCppStatus]);
 
   useEffect(() => {
     void refreshLlamaChecks();
@@ -206,6 +228,8 @@ export const LlamaServerSettingsPage: React.FC = () => {
         version?: string;
         variant?: string;
         selected?: boolean;
+        backend?: string;
+        cudaSupported?: boolean;
         error?: string;
       };
       try {
@@ -222,6 +246,7 @@ export const LlamaServerSettingsPage: React.FC = () => {
         const saved = await saveSettings();
         if (!saved.ok) throw new Error(saved.error || 'Не удалось сохранить путь к llama-server.');
       }
+      const backendLabel = data.backend && data.backend !== 'unknown' ? ` (${data.backend.toUpperCase()})` : '';
       const successText =
         endpoint === 'download'
           ? `Скачан архив llama.cpp: ${data.version || data.variant || 'релиз'}.`
@@ -229,8 +254,8 @@ export const LlamaServerSettingsPage: React.FC = () => {
             ? 'Скачанный архив llama.cpp удалён.'
             : endpoint === 'install'
               ? data.selected
-                ? `Установлено: ${data.version || data.variant}. Путь к llama-server сохранён.`
-                : `Установлено: ${data.version || data.variant}. Ручной путь сохранён без изменений.`
+                ? `Установлено: ${data.version || data.variant}${backendLabel}. Путь к llama-server сохранён.`
+                : `Установлено: ${data.version || data.variant}${backendLabel}. Ручной путь сохранён без изменений.`
               : endpoint === 'uninstall'
                 ? 'Установленный runtime удалён. Архив сохранён.'
                 : endpoint === 'start'
@@ -641,6 +666,35 @@ export const LlamaServerSettingsPage: React.FC = () => {
                             Версия: {llamaChecks.version}
                           </p>
                         )}
+                        {llamaChecks?.installed && (
+                          <div className="mt-2 space-y-1 text-[10px] text-zinc-600 dark:text-zinc-300">
+                            <div>
+                              Бэкенд сборки:{' '}
+                              <strong
+                                className={cn(
+                                  'font-semibold',
+                                  llamaChecks.cudaSupported
+                                    ? 'text-emerald-600 dark:text-emerald-400'
+                                    : llamaChecks.backend === 'cpu'
+                                      ? 'text-amber-600 dark:text-amber-400'
+                                      : 'text-zinc-800 dark:text-zinc-100',
+                                )}
+                              >
+                                {llamaChecks.backend === 'unknown' ? 'Не определён' : llamaChecks.backend.toUpperCase()}
+                              </strong>
+                              {llamaChecks.devices.length > 0 && (
+                                <span className="ml-2 text-zinc-500 dark:text-zinc-400">
+                                  · Устройства: {llamaChecks.devices.join(', ')}
+                                </span>
+                              )}
+                            </div>
+                            {inferenceSettings.gpuBackend === 'cuda' && llamaChecks.backend !== 'unknown' && !llamaChecks.cudaSupported && (
+                              <p className="text-rose-600 dark:text-rose-400" role="alert">
+                                Выбран режим NVIDIA CUDA, но текущий бинарник собран без CUDA ({llamaChecks.backend.toUpperCase()}). Переустановите CUDA-сборку выше или выберите корректный путь к llama-server.
+                              </p>
+                            )}
+                          </div>
+                        )}
                         {llamaChecksError && (
                           <p role="alert" className="mt-2 text-xs text-rose-600 dark:text-rose-400">
                             {llamaChecksError}
@@ -830,12 +884,144 @@ export const LlamaServerSettingsPage: React.FC = () => {
 
           </section>
 
-          <div className="flex items-center gap-2">
-            <Cpu className="w-4 h-4 text-blue-500" />
-            <h2 className="font-display text-sm font-semibold text-zinc-900 dark:text-zinc-100">
-              Параметры llama.cpp runtime
-            </h2>
-          </div>
+          <section className="space-y-4 rounded-xl border border-zinc-200 bg-zinc-50/70 p-4 dark:border-zinc-800 dark:bg-zinc-950/40">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Cpu className="w-4 h-4 text-blue-500" />
+                <h2 className="font-display text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+                  Параметры llama.cpp runtime
+                </h2>
+              </div>
+              <button
+                type="button"
+                disabled={llamaGpuApplying}
+                onClick={async () => {
+                  setLlamaGpuApplying(true);
+                  setLlamaGpuNotice(null);
+                  const res = await applyGpuSettingsAndRestartIfNeeded({
+                    gpuBackend: inferenceSettings.gpuBackend,
+                    gpuLayers: inferenceSettings.gpuLayers,
+                    maxVramGb: inferenceSettings.maxVramGb,
+                    maxRamGb: inferenceSettings.maxRamGb,
+                  });
+                  setLlamaGpuApplying(false);
+                  if (!res.ok) {
+                    setLlamaGpuNotice({ kind: 'error', text: res.error || 'Не удалось применить параметры GPU.' });
+                  } else {
+                    setLlamaGpuNotice({
+                      kind: 'success',
+                      text: res.restarted
+                        ? 'Параметры GPU сохранены, llama-server перезапущен.'
+                        : 'Параметры GPU сохранены и будут использованы при следующем запуске llama-server.',
+                    });
+                    await refreshLlamaChecks();
+                  }
+                }}
+                className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50 px-3 text-xs font-semibold text-blue-700 hover:bg-blue-100 disabled:opacity-50 dark:border-blue-900 dark:bg-blue-950/40 dark:text-blue-300 dark:hover:bg-blue-950"
+              >
+                {llamaGpuApplying
+                  ? 'Применение…'
+                  : llamaChecks?.running || serverStatus === 'ready'
+                    ? 'Сохранить и перезапустить'
+                    : 'Сохранить параметры GPU'}
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div>
+                <label className="block text-xs text-zinc-500 mb-1">
+                  Режим GPU Layers (-ngl)
+                </label>
+                <select
+                  value={inferenceSettings.gpuLayers === null ? 'auto' : 'manual'}
+                  disabled={inferenceSettings.gpuBackend === 'cpu'}
+                  onChange={(e) =>
+                    updateInferenceSettings({
+                      gpuLayers: e.target.value === 'auto' ? null : 33,
+                    })
+                  }
+                  className={cn(
+                    'w-full h-9 px-2.5 border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950 text-xs text-zinc-900 dark:text-zinc-100 disabled:opacity-50',
+                    tokens.inputRadius,
+                  )}
+                >
+                  <option value="auto">Авто — подбор llama-server (--n-gpu-layers auto)</option>
+                  <option value="manual">Вручную (указать количество слоёв)</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs text-zinc-500 mb-1">
+                  Слоёв на GPU (0–999)
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  max={999}
+                  step={1}
+                  disabled={inferenceSettings.gpuBackend === 'cpu' || inferenceSettings.gpuLayers === null}
+                  value={inferenceSettings.gpuBackend === 'cpu' ? 0 : inferenceSettings.gpuLayers ?? ''}
+                  placeholder={inferenceSettings.gpuBackend === 'cpu' ? '0 (CPU)' : 'auto'}
+                  onChange={(e) => {
+                    const parsed = Number(e.target.value);
+                    if (Number.isFinite(parsed)) {
+                      updateInferenceSettings({ gpuLayers: Math.max(0, Math.min(999, Math.round(parsed))) });
+                    }
+                  }}
+                  className={cn(
+                    'w-full h-9 px-3 border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950 font-mono text-xs text-zinc-900 dark:text-zinc-100 tabular-nums disabled:opacity-50',
+                    tokens.inputRadius,
+                  )}
+                />
+              </div>
+            </div>
+
+            <div className="rounded-lg border border-zinc-200 bg-white px-3 py-2.5 text-[11px] text-zinc-600 dark:border-zinc-800 dark:bg-zinc-900/60 dark:text-zinc-300 space-y-1">
+              <div>
+                Параметр запуска:{' '}
+                <code className="font-mono text-zinc-900 dark:text-zinc-100">
+                  --n-gpu-layers {inferenceSettings.gpuBackend === 'cpu' ? '0' : inferenceSettings.gpuLayers ?? 'auto'}
+                </code>
+              </div>
+              <div>
+                Фактический runtime:{' '}
+                {serverStatus === 'stopped' ? (
+                  <span className="text-zinc-500 dark:text-zinc-400">llama-server остановлен</span>
+                ) : llamaGpuInfo ? (
+                  <span>
+                    Backend: <strong>{llamaGpuInfo.activeBackend.toUpperCase()}</strong>
+                    {llamaGpuInfo.deviceName ? ` (${llamaGpuInfo.deviceName})` : ''}
+                    {llamaGpuInfo.offloadedLayers !== null && llamaGpuInfo.totalLayers !== null
+                      ? ` · Слои на GPU: ${llamaGpuInfo.offloadedLayers}/${llamaGpuInfo.totalLayers}`
+                      : ''}
+                    {llamaGpuInfo.vramAllocatedMb !== null
+                      ? ` · VRAM буферы: ${llamaGpuInfo.vramAllocatedMb} MiB`
+                      : ''}
+                  </span>
+                ) : (
+                  <span className="text-zinc-500 dark:text-zinc-400">ожидание данных процесса</span>
+                )}
+              </div>
+              {llamaGpuInfo?.cudaError && (
+                <p className="text-rose-600 dark:text-rose-400" role="alert">
+                  Ошибка CUDA: {llamaGpuInfo.cudaError}
+                </p>
+              )}
+            </div>
+
+            {llamaGpuNotice && (
+              <p
+                role="status"
+                className={cn(
+                  'text-xs',
+                  llamaGpuNotice.kind === 'error'
+                    ? 'text-rose-600 dark:text-rose-400'
+                    : 'text-emerald-700 dark:text-emerald-400',
+                )}
+              >
+                {llamaGpuNotice.text}
+              </p>
+            )}
+          </section>
 
 
           <div className="pt-4 border-t border-zinc-200 dark:border-zinc-800 space-y-3 opacity-75">

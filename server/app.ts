@@ -3852,6 +3852,7 @@ export function createApiApp(
           nodeVersion: process.version,
         },
         llamaServer: installation,
+        inferenceSettings: settings?.inferenceSettings ?? null,
         runtime: {
           status: runtime.status,
           pid: runtime.pid,
@@ -3859,6 +3860,10 @@ export function createApiApp(
           modelPath: runtime.modelPath,
           baseUrl: runtime.baseUrl,
           error: runtime.error,
+          requestedGpuBackend: runtime.requestedGpuBackend ?? null,
+          requestedGpuLayers: runtime.requestedGpuLayers ?? null,
+          installedBackend: runtime.installedBackend ?? installation.backend,
+          gpu: runtime.gpu ?? null,
           output: runtime.output,
         },
         hardware,
@@ -4019,7 +4024,8 @@ export function createApiApp(
       return;
     }
     try {
-      const result = await installLlamaCppRuntime();
+      const keepManualPath = req.body?.keepManualPath === true;
+      const result = await installLlamaCppRuntime({ forceSelect: !keepManualPath });
       res.json({ ok: true, ...result });
     } catch (error) {
       res.status(400).json({ ok: false, error: error instanceof Error ? error.message : 'Не удалось установить llama.cpp.' });

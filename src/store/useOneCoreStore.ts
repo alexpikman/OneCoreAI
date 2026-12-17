@@ -82,6 +82,8 @@ import type {
   InferenceSettings,
   InstructionsSectionId,
   IntelligenceSectionId,
+  LlamaCppBinaryBackend,
+  LlamaCppGpuInfo,
   LlamaModelsSectionId,
   LocalModel,
   McpServerConfig,
@@ -353,6 +355,8 @@ interface OneCoreStore {
   serverStatus: ServerStatus;
   projectMemoryModelPaths: Record<string, string[]>;
   llamaServerError: string | null;
+  llamaGpuInfo: LlamaCppGpuInfo | null;
+  llamaInstalledBackend: LlamaCppBinaryBackend | null;
   canCancelActiveChat: boolean;
   agentActivity: AgentActivity;
   tokensPerSec: number;
@@ -567,6 +571,9 @@ interface OneCoreStore {
   removeModelFromProjectMemory: (localPath: string, projectId: string) => Promise<{ ok: boolean; error?: string }>;
 
   updateInferenceSettings: (patch: Partial<InferenceSettings>) => void;
+  applyGpuSettingsAndRestartIfNeeded: (
+    patch: Partial<Pick<InferenceSettings, 'gpuBackend' | 'gpuLayers' | 'maxVramGb' | 'maxRamGb'>>,
+  ) => Promise<{ ok: boolean; restarted?: boolean; error?: string }>;
   updateAppSettings: (patch: Partial<AppSettings>) => void;
   updateSystemConfig: (patch: Partial<SystemConfig>) => void;
   updateTokenBudget: (patch: Partial<TokenBudgetSettings>) => void;
@@ -1099,6 +1106,8 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
   serverStatus: 'stopped',
   projectMemoryModelPaths: {},
   llamaServerError: null,
+  llamaGpuInfo: null,
+  llamaInstalledBackend: null,
   canCancelActiveChat: false,
   agentActivity: 'idle',
   tokensPerSec: 0,
@@ -1318,12 +1327,21 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
         ok?: boolean;
         status?: ServerStatus;
         error?: string | null;
+        installedBackend?: LlamaCppBinaryBackend;
+        gpu?: LlamaCppGpuInfo;
       };
       if (!res.ok || !data.ok) throw new Error(data.error || `HTTP ${res.status}`);
-      set({
+      set((s) => ({
         serverStatus: data.status ?? 'stopped',
         llamaServerError: data.error ?? null,
-      });
+        llamaGpuInfo: data.gpu ?? null,
+        llamaInstalledBackend: data.installedBackend ?? s.llamaInstalledBackend,
+        ...(typeof data.gpu?.vramAllocatedMb === 'number' && data.gpu.vramAllocatedMb > 0
+          ? { vramUsedGb: Number((data.gpu.vramAllocatedMb / 1024).toFixed(2)) }
+          : data.status === 'stopped'
+            ? { vramUsedGb: 0 }
+            : {}),
+      }));
     } catch (error) {
       set({
         serverStatus: 'error',
@@ -5234,6 +5252,66 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
     set((s) => ({
       inferenceSettings: { ...s.inferenceSettings, ...patch },
     })),
+
+  applyGpuSettingsAndRestartIfNeeded: async (patch) => {
+    const prev = get().inferenceSettings;
+    const nextBackend = patch.gpuBackend ?? prev.gpuBackend;
+    const nextLayers = patch.gpuLayers !== undefined ? patch.gpuLayers : prev.gpuLayers;
+    const gpuChanged = nextBackend !== prev.gpuBackend || nextLayers !== prev.gpuLayers;
+
+    set((s) => ({
+      inferenceSettings: { ...s.inferenceSettings, ...patch },
+    }));
+    const saved = await get().saveSettings();
+    if (!saved.ok) return saved;
+
+    const current = get();
+    if (
+      gpuChanged &&
+      ['ready', 'loading', 'error'].includes(current.serverStatus)
+    ) {
+      set({ serverStatus: 'loading', llamaServerError: null });
+      try {
+        const stopRes = await fetch('/api/models/llama-cpp/stop', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({}),
+        });
+        const stopData = (await stopRes.json()) as { ok?: boolean; error?: string };
+        if (!stopRes.ok || !stopData.ok) {
+          throw new Error(stopData.error || `HTTP ${stopRes.status}`);
+        }
+        const startRes = await fetch('/api/models/llama-cpp/start', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({}),
+        });
+        const startData = (await startRes.json()) as {
+          ok?: boolean;
+          status?: ServerStatus;
+          error?: string;
+          installedBackend?: LlamaCppBinaryBackend;
+          gpu?: LlamaCppGpuInfo;
+        };
+        if (!startRes.ok || !startData.ok) {
+          throw new Error(startData.error || `HTTP ${startRes.status}`);
+        }
+        set({
+          serverStatus: startData.status ?? 'ready',
+          llamaServerError: null,
+          llamaGpuInfo: startData.gpu ?? null,
+          llamaInstalledBackend: startData.installedBackend ?? current.llamaInstalledBackend,
+        });
+        return { ok: true, restarted: true };
+      } catch (err) {
+        const message =
+          err instanceof Error ? err.message : 'Не удалось перезапустить llama-server с новыми параметрами GPU.';
+        set({ serverStatus: 'error', llamaServerError: message });
+        return { ok: false, error: message };
+      }
+    }
+    return { ok: true, restarted: false };
+  },
 
   updateAppSettings: (patch) =>
     set((s) => ({

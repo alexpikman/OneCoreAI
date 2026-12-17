@@ -5,9 +5,18 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { listLocalModels, scanLocalModels } from './modelsManager';
 import { detectHardware } from './hardware';
 import { readAppSettings } from './settingsManager';
-import { getLlamaCppInstallationStatus } from './llamaCppInstaller';
+import { getLlamaCppInstallationStatus, type LlamaCppBinaryBackend } from './llamaCppInstaller';
 
 export type LlamaCppRuntimeStatus = 'stopped' | 'loading' | 'ready' | 'error';
+
+export interface LlamaCppGpuRuntimeInfo {
+  activeBackend: 'cuda' | 'vulkan' | 'rocm' | 'metal' | 'cpu' | 'unknown';
+  deviceName: string | null;
+  offloadedLayers: number | null;
+  totalLayers: number | null;
+  vramAllocatedMb: number | null;
+  cudaError: string | null;
+}
 
 export interface LlamaCppRuntimeSnapshot {
   status: LlamaCppRuntimeStatus;
@@ -17,6 +26,10 @@ export interface LlamaCppRuntimeSnapshot {
   baseUrl: string;
   error: string | null;
   output: string;
+  requestedGpuBackend?: 'auto' | 'cuda' | 'vulkan' | 'cpu';
+  requestedGpuLayers?: number | null;
+  installedBackend?: LlamaCppBinaryBackend;
+  gpu?: LlamaCppGpuRuntimeInfo;
 }
 
 interface LlamaCppLaunchOptions {
@@ -65,9 +78,88 @@ export function buildLlamaCppArgs(options: LlamaCppLaunchOptions): string[] {
   ];
 }
 
+export function parseLlamaCppGpuTelemetry(output: string): LlamaCppGpuRuntimeInfo {
+  let activeBackend: LlamaCppGpuRuntimeInfo['activeBackend'] = 'unknown';
+  let deviceName: string | null = null;
+  let offloadedLayers: number | null = null;
+  let totalLayers: number | null = null;
+  let vramSum = 0;
+  let hasVramSample = false;
+  let cudaError: string | null = null;
+
+  const lines = output.split(/\r?\n/);
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!line) continue;
+
+    if (/ggml_cuda_init:\s*found\s+[1-9]\d*\s+CUDA\s+devices?/i.test(line)) {
+      activeBackend = 'cuda';
+    } else if (/ggml_vulkan:\s*Found\s+[1-9]\d*/i.test(line)) {
+      if (activeBackend === 'unknown') activeBackend = 'vulkan';
+    } else if (/ggml_metal_init/i.test(line)) {
+      if (activeBackend === 'unknown') activeBackend = 'metal';
+    }
+
+    const cudaDeviceMatch = line.match(/^Device\s+\d+:\s*([^,\r\n]+)/i);
+    if (cudaDeviceMatch && !deviceName) {
+      deviceName = cudaDeviceMatch[1].trim();
+      if (activeBackend === 'unknown') activeBackend = 'cuda';
+    }
+
+    const prefixedDeviceMatch = line.match(/^(CUDA|Vulkan|ROCm|HIP|Metal)\d*:\s*([^(\r\n]+)/i);
+    if (prefixedDeviceMatch && !deviceName) {
+      const kind = prefixedDeviceMatch[1].toLowerCase();
+      deviceName = prefixedDeviceMatch[2].trim();
+      if (kind === 'cuda') activeBackend = 'cuda';
+      else if (kind === 'vulkan') activeBackend = 'vulkan';
+      else if (kind === 'rocm' || kind === 'hip') activeBackend = 'rocm';
+      else if (kind === 'metal') activeBackend = 'metal';
+    }
+
+    const offloadMatch = line.match(/offloaded\s+(\d+)\s*\/\s*(\d+)\s+layers\s+to\s+GPU/i);
+    if (offloadMatch) {
+      offloadedLayers = Number(offloadMatch[1]);
+      totalLayers = Number(offloadMatch[2]);
+    }
+
+    const vramMatch = line.match(/(?:CUDA|Vulkan|ROCm|HIP|Metal)\d*\s+(?:model|KV|compute)\s+buffer\s+size\s*=\s*([\d.]+)\s*MiB/i);
+    if (vramMatch) {
+      const mb = Number(vramMatch[1]);
+      if (Number.isFinite(mb) && mb > 0) {
+        vramSum += mb;
+        hasVramSample = true;
+      }
+    }
+
+    if (
+      !cudaError &&
+      /CUDA error|cudaMalloc\s+failed|ggml_cuda_init:.*failed|no CUDA-capable device|out of memory/i.test(line)
+    ) {
+      cudaError = line.slice(0, 240);
+    }
+  }
+
+  if (offloadedLayers !== null && totalLayers !== null && totalLayers > 0 && offloadedLayers === 0 && activeBackend === 'unknown') {
+    activeBackend = 'cpu';
+  }
+
+  return {
+    activeBackend,
+    deviceName,
+    offloadedLayers,
+    totalLayers,
+    vramAllocatedMb: hasVramSample ? Number(vramSum.toFixed(1)) : null,
+    cudaError,
+  };
+}
+
 function appendOutput(chunk: unknown): void {
   outputTail = (outputTail + String(chunk)).slice(-8_000);
-  runtime = { ...runtime, output: outputTail };
+  runtime = {
+    ...runtime,
+    output: outputTail,
+    gpu: parseLlamaCppGpuTelemetry(outputTail),
+  };
 }
 
 function resolveEndpoint(baseUrl: string): { baseUrl: string; healthUrl: string; port: number } {
@@ -212,7 +304,13 @@ async function startInternal(signal: AbortSignal, autoStart = false): Promise<Ll
   const executable = resolveExecutable(installation.executablePath);
   if (signal.aborted) throw new Error('Запуск llama-server отменён.');
   const inference = settings?.inferenceSettings;
-  const gpuLayers = inference?.gpuBackend === 'cpu'
+  const requestedGpuBackend = inference?.gpuBackend ?? 'auto';
+  if (requestedGpuBackend === 'cuda' && installation.backend !== 'unknown' && !installation.cudaSupported) {
+    throw new Error(
+      `Выбран GPU backend CUDA, но установленный бинарник llama-server (${executable}) собран без поддержки CUDA (${installation.backend.toUpperCase()}). Установите CUDA-сборку в настройках LlamaServer.`,
+    );
+  }
+  const gpuLayers = requestedGpuBackend === 'cpu'
     ? 0
     : typeof inference?.gpuLayers === 'number' && Number.isInteger(inference.gpuLayers)
       ? inference.gpuLayers
@@ -256,10 +354,24 @@ async function startInternal(signal: AbortSignal, autoStart = false): Promise<Ll
     baseUrl: endpoint.baseUrl,
     error: null,
     output: '',
+    requestedGpuBackend,
+    requestedGpuLayers: launchGpuLayers,
+    installedBackend: installation.backend,
+    gpu: parseLlamaCppGpuTelemetry(''),
   };
+
+  const executableHasDir = executable.includes('/') || executable.includes('\\') || path.isAbsolute(executable);
+  const executableDir = executableHasDir ? path.dirname(path.resolve(executable)) : '';
+  const spawnEnv = executableDir
+    ? {
+        ...process.env,
+        PATH: [executableDir, process.env.PATH || ''].filter(Boolean).join(path.delimiter),
+      }
+    : process.env;
 
   const spawned = spawn(executable, args, {
     cwd: path.dirname(selected.localPath),
+    env: spawnEnv,
     windowsHide: true,
     stdio: ['ignore', 'pipe', 'pipe'],
   });

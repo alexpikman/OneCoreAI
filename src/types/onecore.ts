@@ -216,6 +216,15 @@ export type OperationsLogViewId = 'all' | 'errors' | 'warnings' | 'execution' | 
 
 export type AgentMode = 'chat' | 'plan' | 'act';
 export type GpuBackend = 'auto' | 'cuda' | 'vulkan' | 'cpu';
+export type LlamaCppBinaryBackend = 'cuda' | 'vulkan' | 'rocm' | 'metal' | 'cpu' | 'unknown';
+export interface LlamaCppGpuInfo {
+  activeBackend: LlamaCppBinaryBackend;
+  deviceName: string | null;
+  offloadedLayers: number | null;
+  totalLayers: number | null;
+  vramAllocatedMb: number | null;
+  cudaError: string | null;
+}
 export type ServerStatus = 'ready' | 'generating' | 'loading' | 'stopped' | 'error';
 export type AgentActivity = 'idle' | 'thinking' | 'reading' | 'editing' | 'writing' | 'terminal';
 export type UpdateCheckStatus = 'idle' | 'checking' | 'current' | 'available' | 'error';
