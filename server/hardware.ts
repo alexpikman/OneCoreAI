@@ -73,8 +73,175 @@ export interface ModelRecommendation {
   allowManualOverride: boolean;
 }
 
+export interface LiveGpuMetrics {
+  vendor: 'nvidia' | 'amd' | 'apple' | 'intel' | 'unknown';
+  name: string;
+  utilizationPct: number | null;
+  temperatureC: number | null;
+  vramTotalGb: number;
+  vramUsedGb: number;
+  vramFreeGb: number;
+  vramUsedPct: number;
+}
+
+export interface LiveResourceMetrics {
+  timestamp: string;
+  cpu: {
+    model: string;
+    cores: number;
+    usagePct: number | null;
+    loadAvg1m: number;
+  };
+  ram: {
+    totalGb: number;
+    usedGb: number;
+    freeGb: number;
+    usedPct: number;
+  };
+  gpus: LiveGpuMetrics[];
+}
+
 function bytesToGb(bytes: number): number {
   return Number((bytes / (1024 * 1024 * 1024)).toFixed(2));
+}
+
+interface CpuTickSample {
+  idle: number;
+  total: number;
+}
+
+let prevCpuSample: CpuTickSample | null = null;
+
+function readCpuTicks(): CpuTickSample {
+  const cpus = os.cpus();
+  let idle = 0;
+  let total = 0;
+  for (const cpu of cpus) {
+    idle += cpu.times.idle;
+    total += cpu.times.user + cpu.times.nice + cpu.times.sys + cpu.times.idle + cpu.times.irq;
+  }
+  return { idle, total };
+}
+
+async function sampleCpuUsagePct(): Promise<number | null> {
+  if (!prevCpuSample) {
+    prevCpuSample = readCpuTicks();
+    await new Promise((resolve) => setTimeout(resolve, 120));
+  }
+  const next = readCpuTicks();
+  const totalDelta = next.total - prevCpuSample.total;
+  const idleDelta = next.idle - prevCpuSample.idle;
+  prevCpuSample = next;
+  if (totalDelta <= 0) return null;
+  const pct = ((totalDelta - idleDelta) / totalDelta) * 100;
+  return Math.max(0, Math.min(100, Math.round(pct)));
+}
+
+async function probeLiveNvidiaGpus(): Promise<LiveGpuMetrics[]> {
+  try {
+    const { stdout } = await execFileAsync(
+      'nvidia-smi',
+      [
+        '--query-gpu=name,utilization.gpu,temperature.gpu,memory.total,memory.used,memory.free',
+        '--format=csv,noheader,nounits',
+      ],
+      { timeout: 1500 },
+    );
+    const lines = stdout
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean);
+    return lines.map((line) => {
+      const [nameRaw, utilRaw, tempRaw, totalMbRaw, usedMbRaw, freeMbRaw] = line.split(',').map((s) => s.trim());
+      const totalMb = Number(totalMbRaw) || 0;
+      const usedMb = Number(usedMbRaw) || 0;
+      const freeMb = Number(freeMbRaw) || Math.max(0, totalMb - usedMb);
+      const util = Number(utilRaw);
+      const temp = Number(tempRaw);
+      return {
+        vendor: 'nvidia',
+        name: nameRaw || 'NVIDIA GPU',
+        utilizationPct: Number.isFinite(util) ? Math.max(0, Math.min(100, Math.round(util))) : null,
+        temperatureC: Number.isFinite(temp) ? Math.round(temp) : null,
+        vramTotalGb: Number((totalMb / 1024).toFixed(2)),
+        vramUsedGb: Number((usedMb / 1024).toFixed(2)),
+        vramFreeGb: Number((freeMb / 1024).toFixed(2)),
+        vramUsedPct: totalMb > 0 ? Math.min(100, Math.round((usedMb / totalMb) * 100)) : 0,
+      };
+    });
+  } catch {
+    return [];
+  }
+}
+
+async function probeLiveAmdGpus(): Promise<LiveGpuMetrics[]> {
+  if (os.platform() === 'linux') {
+    try {
+      const drmDir = '/sys/class/drm';
+      if (fs.existsSync(drmDir)) {
+        const cards = fs.readdirSync(drmDir).filter((d) => /^card\d+$/.test(d));
+        const gpus: LiveGpuMetrics[] = [];
+        for (const card of cards) {
+          const totalPath = `${drmDir}/${card}/device/mem_info_vram_total`;
+          const usedPath = `${drmDir}/${card}/device/mem_info_vram_used`;
+          const busyPath = `${drmDir}/${card}/device/gpu_busy_percent`;
+          if (!fs.existsSync(totalPath)) continue;
+          const total = Number(fs.readFileSync(totalPath, 'utf-8').trim()) || 0;
+          const used = fs.existsSync(usedPath) ? Number(fs.readFileSync(usedPath, 'utf-8').trim()) || 0 : 0;
+          const busyRaw = fs.existsSync(busyPath) ? Number(fs.readFileSync(busyPath, 'utf-8').trim()) : Number.NaN;
+          if (total > 0) {
+            gpus.push({
+              vendor: 'amd',
+              name: `AMD Radeon (${card})`,
+              utilizationPct: Number.isFinite(busyRaw) ? Math.max(0, Math.min(100, Math.round(busyRaw))) : null,
+              temperatureC: null,
+              vramTotalGb: bytesToGb(total),
+              vramUsedGb: bytesToGb(used),
+              vramFreeGb: bytesToGb(Math.max(0, total - used)),
+              vramUsedPct: Math.min(100, Math.round((used / total) * 100)),
+            });
+          }
+        }
+        if (gpus.length > 0) return gpus;
+      }
+    } catch {
+      // ignore
+    }
+  }
+  return [];
+}
+
+export async function getLiveResourceMetrics(): Promise<LiveResourceMetrics> {
+  const cpus = os.cpus();
+  const cpuModel = cpus[0]?.model?.trim() || `${os.arch()} CPU`;
+  const cores = cpus.length || 1;
+  const totalMem = os.totalmem();
+  const freeMem = os.freemem();
+  const usedMem = Math.max(0, totalMem - freeMem);
+  const totalRamGb = bytesToGb(totalMem);
+  const freeRamGb = bytesToGb(freeMem);
+  const usedRamGb = bytesToGb(usedMem);
+  const ramUsedPct = totalMem > 0 ? Math.min(100, Math.round((usedMem / totalMem) * 100)) : 0;
+
+  const [usagePct, nvidiaGpus] = await Promise.all([sampleCpuUsagePct(), probeLiveNvidiaGpus()]);
+  const gpus = nvidiaGpus.length > 0 ? nvidiaGpus : await probeLiveAmdGpus();
+
+  return {
+    timestamp: new Date().toISOString(),
+    cpu: {
+      model: cpuModel,
+      cores,
+      usagePct,
+      loadAvg1m: Number((os.loadavg()[0] ?? 0).toFixed(2)),
+    },
+    ram: {
+      totalGb: totalRamGb,
+      usedGb: usedRamGb,
+      freeGb: freeRamGb,
+      usedPct: ramUsedPct,
+    },
+    gpus,
+  };
 }
 
 function detectDiskSpace(targetDir: string): { totalBytes: number; freeBytes: number } {

@@ -3,7 +3,7 @@ import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import { browseDirectory, createDirectory, tryNativeFolderPicker } from './fsBrowse';
-import { detectHardware, recommendModelForHardware } from './hardware';
+import { detectHardware, getLiveResourceMetrics, recommendModelForHardware } from './hardware';
 import {
   activateLocalModel,
   deleteLocalModel,
@@ -3564,6 +3564,27 @@ export function createApiApp(
       res.json({ ok: true, hardware: profile });
     } catch (err) {
       res.status(500).json({ ok: false, error: err instanceof Error ? err.message : 'Ошибка детекта железа' });
+    }
+  });
+
+  app.get('/api/hardware/live', async (_req, res) => {
+    try {
+      const metrics = await getLiveResourceMetrics();
+      const llama = getLlamaCppStatus();
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({
+        ok: true,
+        metrics,
+        llama: {
+          status: llama.status,
+          pid: llama.pid,
+          modelId: llama.modelId,
+          installedBackend: llama.installedBackend ?? null,
+          gpu: llama.gpu ?? null,
+        },
+      });
+    } catch (err) {
+      res.status(500).json({ ok: false, error: err instanceof Error ? err.message : 'Ошибка чтения метрик ПК' });
     }
   });
 

@@ -1,910 +1,1069 @@
-import React, { useEffect, useState } from 'react';
-import { Activity, Archive, MessageSquarePlus, Search, Bot, ChevronDown, CheckCircle2, Cpu, Download, FileText, FilePenLine, MonitorDown, Moon, Power, RefreshCw, RotateCcw, ShieldCheck, SlidersHorizontal, Sun, Trash2, TerminalSquare, GitBranch, Server, Github, History, Layers, Play, X, XCircle } from 'lucide-react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  Activity,
+  AlertCircle,
+  ArrowRight,
+  Bot,
+  CheckCircle2,
+  ChevronDown,
+  Clock3,
+  Cpu,
+  FileCode2,
+  HardDrive,
+  MemoryStick,
+  Radio,
+  Sparkles,
+  Square,
+  Terminal,
+  Trash2,
+  Wrench,
+  X,
+} from 'lucide-react';
 import { useOneCoreStore } from '../../store/useOneCoreStore';
-import { usePWAInstall } from '../../hooks/usePWAInstall';
-import type { GpuBackend } from '../../types/onecore';
+import type {
+  AgentJournalEvent,
+  LlamaCppBinaryBackend,
+  LlamaCppGpuInfo,
+  LiveResourceMetrics,
+  ServerStatus,
+} from '../../types/onecore';
+import { apiFetch } from '../../utils/apiFetch';
+import { connectAgentJournalStream } from '../../utils/agentJournalStream';
+import { formatTraceDuration, isTerminalJournalStatus } from '../../utils/journalTraceTree';
 import { cn } from '../../utils/cn';
 import { getUiTokens } from '../../utils/uiStyle';
-import { requestDeleteWarning } from '../../utils/deleteWarning';
-import { CheckpointHistoryControl } from '../layout/CheckpointHistoryControl';
-
-const BACKEND_OPTIONS: { value: GpuBackend; label: string }[] = [
-  { value: 'auto', label: 'Авто (CUDA / Vulkan → CPU)' },
-  { value: 'cuda', label: 'NVIDIA CUDA 12.4' },
-  { value: 'vulkan', label: 'Vulkan 1.3 (Любой GPU)' },
-  { value: 'cpu', label: 'Только CPU AVX2' },
-];
 
 interface RightInspectorPaneProps {
   mobileOpen?: boolean;
   onCloseMobile?: () => void;
 }
 
-export const RightInspectorPane: React.FC<RightInspectorPaneProps> = ({ mobileOpen = false, onCloseMobile }) => {
+interface LiveHardwareApiResponse {
+  ok?: boolean;
+  metrics?: LiveResourceMetrics;
+  llama?: {
+    status?: ServerStatus;
+    pid?: number | null;
+    modelId?: string | null;
+    installedBackend?: LlamaCppBinaryBackend | null;
+    gpu?: LlamaCppGpuInfo | null;
+  };
+}
+
+interface ConsolidatedStep {
+  key: string;
+  id: string;
+  operationId: string;
+  parentOperationId?: string;
+  timestamp: string;
+  category: AgentJournalEvent['category'];
+  status: AgentJournalEvent['status'];
+  title: string;
+  summary: string;
+  source: string;
+  durationMs?: number;
+  actorFrom: string;
+  actorTo: string;
+  stepKindLabel: string;
+  badgeTone: 'blue' | 'violet' | 'amber' | 'emerald' | 'rose' | 'zinc';
+  isSubagentChild: boolean;
+  isPocketScript: boolean;
+  toolName?: string;
+  inputSummary?: string;
+  outputSummary?: string;
+  tokensLabel?: string;
+  details?: Record<string, string | number | boolean | null>;
+}
+
+interface OperationTurnGroup {
+  rootOperationId: string;
+  title: string;
+  startedAt: string;
+  latestAt: string;
+  status: AgentJournalEvent['status'];
+  durationMs: number | null;
+  steps: ConsolidatedStep[];
+  modelName?: string;
+}
+
+function formatClockTime(iso: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return '';
+  return date.toLocaleTimeString('ru-RU', {
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+  });
+}
+
+function consolidateEventsToSteps(events: AgentJournalEvent[]): ConsolidatedStep[] {
+  const sorted = [...events].sort((a, b) => a.timestamp.localeCompare(b.timestamp));
+  const map = new Map<string, ConsolidatedStep>();
+  const order: string[] = [];
+
+  for (const event of sorted) {
+    const stageId = event.trace?.stageId;
+    const key = stageId ? `${event.operationId}::${stageId}` : event.id;
+    const isPocketScript =
+      event.source === 'agent-scripts' ||
+      event.trace?.toolName === 'run_agent_script' ||
+      event.details?.tool === 'run_agent_script' ||
+      event.title.startsWith('Pocket Script:');
+    const toolName =
+      event.trace?.toolName ??
+      (typeof event.details?.tool === 'string' ? event.details.tool : undefined);
+    const isSubagentChild = Boolean(
+      event.parentOperationId ||
+        event.category === 'subagent' ||
+        event.operationId.startsWith('subagent-'),
+    );
+
+    let actorFrom = 'Система';
+    let actorTo = 'Агент';
+    let stepKindLabel = 'Событие';
+    let badgeTone: ConsolidatedStep['badgeTone'] = 'zinc';
+
+    if (isPocketScript) {
+      actorFrom = isSubagentChild ? 'Исследователь' : 'Агент';
+      actorTo = 'Pocket Script';
+      stepKindLabel = 'Скрипт';
+      badgeTone = 'amber';
+    } else if (event.trace?.stepKind === 'subagent-handoff') {
+      actorFrom = 'Основной агент';
+      actorTo = event.trace.handoffTarget || 'Субагент';
+      stepKindLabel = 'Делегирование';
+      badgeTone = 'violet';
+    } else if (event.trace?.stepKind === 'subagent-return') {
+      actorFrom = event.trace.actorId || 'Субагент';
+      actorTo = event.trace.handoffTarget || 'Основной агент';
+      stepKindLabel = 'Возврат';
+      badgeTone = 'emerald';
+    } else if (event.category === 'subagent') {
+      actorFrom = 'Оркестратор';
+      actorTo = event.trace?.handoffTarget || event.title.replace(/^Субагент:\s*/i, '');
+      stepKindLabel = 'Субагент';
+      badgeTone = 'violet';
+    } else if (event.category === 'tool' || event.trace?.stepKind === 'tool-call') {
+      actorFrom = isSubagentChild ? 'Субагент' : 'Основной агент';
+      actorTo = toolName || event.title;
+      stepKindLabel = 'Инструмент';
+      badgeTone = 'blue';
+    } else if (event.category === 'terminal') {
+      actorFrom = isSubagentChild ? 'Субагент' : 'Агент';
+      actorTo = 'Терминал';
+      stepKindLabel = 'Терминал';
+      badgeTone = 'amber';
+    } else if (event.category === 'git') {
+      actorFrom = 'Агент';
+      actorTo = 'Git';
+      stepKindLabel = 'Git';
+      badgeTone = 'amber';
+    } else if (event.category === 'model' || event.trace?.stepKind === 'model-round') {
+      actorFrom = isSubagentChild ? 'Субагент' : 'Агент';
+      actorTo = event.trace?.modelId || 'Модель';
+      stepKindLabel = event.trace?.round ? `Модель · р.${event.trace.round}` : 'Модель';
+      badgeTone = 'zinc';
+    } else if (event.category === 'agent') {
+      actorFrom = 'Оркестратор';
+      actorTo = event.trace?.actorId || 'Агент';
+      stepKindLabel = 'Агент';
+      badgeTone = 'blue';
+    }
+
+    if (event.status === 'failed' || event.status === 'interrupted') {
+      badgeTone = 'rose';
+    }
+
+    const tokensLabel =
+      typeof event.trace?.totalTokens === 'number'
+        ? `${event.trace.totalTokens.toLocaleString('ru-RU')} tok${
+            typeof event.trace.tokensPerSecond === 'number' && event.trace.tokensPerSecond > 0
+              ? ` · ${event.trace.tokensPerSecond} t/s`
+              : ''
+          }`
+        : undefined;
+
+    const existing = map.get(key);
+    if (!existing) {
+      order.push(key);
+      map.set(key, {
+        key,
+        id: event.id,
+        operationId: event.operationId,
+        parentOperationId: event.parentOperationId,
+        timestamp: event.timestamp,
+        category: event.category,
+        status: event.status,
+        title: event.trace?.stageLabel ?? event.title,
+        summary: event.summary,
+        source: event.source,
+        durationMs: event.durationMs,
+        actorFrom,
+        actorTo,
+        stepKindLabel,
+        badgeTone,
+        isSubagentChild,
+        isPocketScript,
+        toolName,
+        inputSummary: event.trace?.inputSummary,
+        outputSummary: event.trace?.outputSummary,
+        tokensLabel,
+        details: event.details,
+      });
+    } else {
+      const startMs = Date.parse(existing.timestamp);
+      const endMs = Date.parse(event.timestamp);
+      const computedDuration =
+        typeof event.durationMs === 'number'
+          ? event.durationMs
+          : Number.isFinite(startMs) && Number.isFinite(endMs) && endMs >= startMs
+            ? endMs - startMs
+            : existing.durationMs;
+      map.set(key, {
+        ...existing,
+        id: event.id,
+        status: event.status,
+        title: event.trace?.stageLabel ?? (event.title || existing.title),
+        summary: event.summary || existing.summary,
+        durationMs: computedDuration,
+        badgeTone: event.status === 'failed' || event.status === 'interrupted' ? 'rose' : existing.badgeTone,
+        inputSummary: event.trace?.inputSummary ?? existing.inputSummary,
+        outputSummary: event.trace?.outputSummary ?? existing.outputSummary,
+        tokensLabel: tokensLabel ?? existing.tokensLabel,
+        details: event.details ?? existing.details,
+      });
+    }
+  }
+
+  return order.map((key) => map.get(key)!);
+}
+
+function groupStepsIntoTurns(
+  steps: ConsolidatedStep[],
+  allEvents: AgentJournalEvent[],
+): OperationTurnGroup[] {
+  const parentByOp = new Map<string, string>();
+  for (const event of allEvents) {
+    if (event.parentOperationId && event.parentOperationId !== event.operationId) {
+      parentByOp.set(event.operationId, event.parentOperationId);
+    }
+  }
+
+  const resolveRootOp = (opId: string): string => {
+    let cur = opId;
+    const seen = new Set<string>([cur]);
+    while (parentByOp.has(cur)) {
+      const next = parentByOp.get(cur)!;
+      if (seen.has(next)) break;
+      seen.add(next);
+      cur = next;
+    }
+    return cur;
+  };
+
+  const groups = new Map<string, ConsolidatedStep[]>();
+  for (const step of steps) {
+    const rootId = resolveRootOp(step.operationId);
+    const list = groups.get(rootId) ?? [];
+    list.push(step);
+    groups.set(rootId, list);
+  }
+
+  const turns: OperationTurnGroup[] = [];
+  for (const [rootOperationId, groupSteps] of groups.entries()) {
+    const orderedSteps = [...groupSteps].sort((a, b) => a.timestamp.localeCompare(b.timestamp));
+    const startedAt = orderedSteps[0]?.timestamp ?? '';
+    const latestAt = orderedSteps[orderedSteps.length - 1]?.timestamp ?? startedAt;
+    const hasFailed = orderedSteps.some((s) => s.status === 'failed' || s.status === 'interrupted');
+    const hasCancelled = !hasFailed && orderedSteps.some((s) => s.status === 'cancelled');
+    const rootClosed = orderedSteps.some(
+      (s) =>
+        s.operationId === rootOperationId &&
+        s.category === 'agent' &&
+        isTerminalJournalStatus(s.status),
+    );
+    const hasRunning = !hasFailed && !hasCancelled && !rootClosed && orderedSteps.some((s) => s.status === 'running');
+    const status: AgentJournalEvent['status'] = hasFailed
+      ? 'failed'
+      : hasCancelled
+        ? 'cancelled'
+        : hasRunning
+          ? 'running'
+          : 'completed';
+
+    const rootAgentStep = orderedSteps.find(
+      (s) => s.operationId === rootOperationId && s.category === 'agent',
+    );
+    const modelStep = orderedSteps.find((s) => s.category === 'model');
+    const startMs = Date.parse(startedAt);
+    const endMs = Date.parse(latestAt);
+    const durationMs =
+      typeof rootAgentStep?.durationMs === 'number'
+        ? rootAgentStep.durationMs
+        : Number.isFinite(startMs) && Number.isFinite(endMs) && endMs >= startMs
+          ? endMs - startMs
+          : null;
+
+    turns.push({
+      rootOperationId,
+      title: rootAgentStep?.title || orderedSteps[0]?.title || 'Запрос агенту',
+      startedAt,
+      latestAt,
+      status,
+      durationMs,
+      steps: orderedSteps,
+      modelName: modelStep?.actorTo,
+    });
+  }
+
+  return turns.sort((a, b) => b.latestAt.localeCompare(a.latestAt));
+}
+
+export const RightInspectorPane: React.FC<RightInspectorPaneProps> = ({
+  mobileOpen = false,
+  onCloseMobile,
+}) => {
   const {
-    files,
-    checkpoints,
-    sshHosts,
-    sshSettings,
-    toggleFileContext,
-    includeProjectTree,
-    setIncludeProjectTree,
-    includeTerminalOutput,
-    setIncludeTerminalOutput,
-    inferenceSettings,
-    updateInferenceSettings,
-    applyGpuSettingsAndRestartIfNeeded,
-    localModels,
-    activeModelId,
-    serverStatus,
-    llamaGpuInfo,
-    toggleServerPower,
-    tokensPerSec,
-    vramUsedGb,
-    ramUsedGb,
-    chatVisibility,
-    navigationVisibility,
     uiStyle,
     freeProviders,
     modelCategory,
     providerSelectionByCategory,
-    subagentRuns,
-    subagentConfig,
-    launchSubagent,
-    clearCompletedSubagents,
-    hardwareProfile,
-    projects,
-    activeProjectId,
-    projectWorkspace,
     activeProviderId,
-    modelSource,
-    modelCapabilityReport,
-    modelCapabilityStatus,
-    checkModelCapabilities,
-    lastTokenUsage,
+    localModels,
+    activeModelId,
+    serverStatus,
+    llamaGpuInfo,
+    tokensPerSec,
+    vramUsedGb,
+    ramUsedGb,
+    hardwareProfile,
+    inferenceSettings,
     sessions,
     activeSessionId,
-    setActiveSession,
-    createNewSession,
-    archiveSession,
-    restoreSession,
-    deleteSession,
-    latestUpdate,
-    openSettingsSection,
-    setActiveTab,
-    theme,
-    toggleTheme,
+    agentActivity,
   } = useOneCoreStore();
 
-  const { isInstallable, isInstalled, install } = usePWAInstall();
-
-  const [quickSubagentPrompt, setQuickSubagentPrompt] = useState('');
-  const [sessionQuery, setSessionQuery] = useState('');
-  const [archivedChatsOpen, setArchivedChatsOpen] = useState(false);
-  const [previewArchivedChatId, setPreviewArchivedChatId] = useState<string | null>(null);
   const tokens = getUiTokens(uiStyle);
-  const showRight = (key: string) => navigationVisibility[key] !== false;
-  const activeModel = localModels.find((m) => m.id === activeModelId);
-  const activeProject = projects.find((project) => project.id === activeProjectId) ?? null;
-  const activeProvider = freeProviders.find((provider) => provider.id === activeProviderId);
-  const activeSession = sessions.find((session) => session.id === activeSessionId);
-  const sessionUsageMessages = activeSession?.messages.filter((message) => typeof message.tokenUsage?.totalTokens === 'number') ?? [];
-  const sessionTokenTotal = sessionUsageMessages.reduce((total, message) => total + (message.tokenUsage?.totalTokens ?? 0), 0);
-  const runtimeProvider = freeProviders.find(
-    (provider) => provider.id === providerSelectionByCategory['llama-server'],
+  const activeSession = sessions.find((s) => s.id === activeSessionId) ?? null;
+  const activeModel = localModels.find((m) => m.id === activeModelId) ?? null;
+  const selectedCategoryProviderId = providerSelectionByCategory[modelCategory] || activeProviderId;
+  const activeProvider =
+    freeProviders.find((p) => p.id === selectedCategoryProviderId) ??
+    freeProviders.find((p) => p.id === activeProviderId) ??
+    null;
+
+  const isLocalProviderUrl = Boolean(
+    activeProvider?.baseUrl &&
+      /^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])/i.test(activeProvider.baseUrl.trim()),
   );
-  const runtimeConnected =
-    modelCategory === 'llama-server' &&
-    runtimeProvider?.kind === 'llama-cpp' &&
-    runtimeProvider.status === 'connected';
+  const isLocalModelActive =
+    modelCategory === 'llama-server' ||
+    activeProvider?.kind === 'llama-cpp' ||
+    activeProvider?.kind === 'ollama' ||
+    activeProvider?.kind === 'lmstudio' ||
+    isLocalProviderUrl;
+
+  const [liveResources, setLiveResources] = useState<LiveResourceMetrics | null>(null);
+  const [liveLlama, setLiveLlama] = useState<LiveHardwareApiResponse['llama'] | null>(null);
+  const [journalEvents, setJournalEvents] = useState<AgentJournalEvent[]>([]);
+  const [sseConnected, setSseConnected] = useState(false);
+  const [scope, setScope] = useState<'session' | 'all'>('session');
+  const [clearedAfterIso, setClearedAfterIso] = useState<string | null>(null);
+  const [nowTick, setNowTick] = useState(() => Date.now());
+
+  const shouldPollHardware =
+    isLocalModelActive ||
+    serverStatus === 'ready' ||
+    serverStatus === 'generating' ||
+    serverStatus === 'loading';
+
+  const fetchLiveResources = useCallback(async (signal?: AbortSignal) => {
+    try {
+      const response = await apiFetch('/api/hardware/live', { signal });
+      if (!response.ok) return;
+      const data = (await response.json()) as LiveHardwareApiResponse;
+      if (data.ok && data.metrics) {
+        setLiveResources(data.metrics);
+      }
+      if (data.ok && data.llama) {
+        setLiveLlama(data.llama);
+      }
+    } catch {
+      // Non-fatal; next poll interval will retry
+    }
+  }, []);
 
   useEffect(() => {
-    const currentReportMatches =
-      modelCapabilityReport?.projectId === activeProjectId &&
-      modelCapabilityReport?.providerId === activeProvider?.id &&
-      modelCapabilityReport?.modelId === (modelSource === 'llama-server' ? activeModel?.filename : activeProvider?.selectedModel);
-    if (
-      activeProvider &&
-      !currentReportMatches &&
-      modelCapabilityStatus !== 'checking' &&
-      modelCapabilityStatus !== 'error'
-    ) {
-      void checkModelCapabilities();
+    if (!shouldPollHardware) return;
+    const controller = new AbortController();
+    void fetchLiveResources(controller.signal);
+    const intervalMs = serverStatus === 'generating' || serverStatus === 'loading' ? 2000 : 4000;
+    const timer = window.setInterval(() => {
+      void fetchLiveResources(controller.signal);
+    }, intervalMs);
+    return () => {
+      controller.abort();
+      window.clearInterval(timer);
+    };
+  }, [shouldPollHardware, serverStatus, fetchLiveResources]);
+
+  useEffect(() => {
+    let active = true;
+    const controller = new AbortController();
+
+    const syncJournal = () =>
+      apiFetch('/api/agent-journal', { signal: controller.signal })
+        .then(async (response) => {
+          if (!response.ok) throw new Error(`HTTP ${response.status}`);
+          return response.json() as Promise<{ ok?: boolean; events?: AgentJournalEvent[] }>;
+        })
+        .then((data) => {
+          if (!active || !data.ok || !Array.isArray(data.events)) return;
+          setJournalEvents((current) => {
+            const merged = new Map<string, AgentJournalEvent>();
+            data.events!.forEach((event) => merged.set(event.id, event));
+            current.forEach((event) => merged.set(event.id, event));
+            return [...merged.values()]
+              .sort((a, b) => a.timestamp.localeCompare(b.timestamp))
+              .slice(-400);
+          });
+        })
+        .catch(() => undefined);
+
+    void syncJournal();
+
+    const disconnect = connectAgentJournalStream({
+      onEvent: (event) => {
+        if (!active) return;
+        setJournalEvents((current) => {
+          const merged = new Map(current.map((item) => [item.id, item]));
+          merged.set(event.id, event);
+          return [...merged.values()]
+            .sort((a, b) => a.timestamp.localeCompare(b.timestamp))
+            .slice(-400);
+        });
+      },
+      onConnectionChange: (connected) => {
+        if (active) setSseConnected(connected);
+      },
+      onReconnectSync: () => syncJournal(),
+    });
+
+    return () => {
+      active = false;
+      controller.abort();
+      disconnect();
+    };
+  }, []);
+
+  const sessionOperationIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const message of activeSession?.messages ?? []) {
+      if (message.operationId) ids.add(message.operationId);
     }
-  }, [
-    activeProvider?.id,
-    activeProvider?.selectedModel,
-    activeModel?.filename,
-    modelSource,
-    activeProjectId,
-    modelCapabilityReport?.providerId,
-    modelCapabilityReport?.modelId,
-    modelCapabilityStatus,
-    checkModelCapabilities,
-  ]);
+    return ids;
+  }, [activeSession?.messages]);
 
-  const includedTokens =
-    files.filter((f) => f.inContext).reduce((acc, f) => acc + f.tokensEstimate, 0) +
-    (includeProjectTree ? 180 : 0) +
-    (includeTerminalOutput ? 120 : 0);
+  const scopedEvents = useMemo(() => {
+    const afterClear = clearedAfterIso
+      ? journalEvents.filter((event) => event.timestamp > clearedAfterIso)
+      : journalEvents;
 
-  const vramPct =
-    inferenceSettings.maxVramGb > 0
-      ? Math.min(100, Math.round((vramUsedGb / inferenceSettings.maxVramGb) * 100))
-      : 0;
+    const relevant = afterClear.filter((event) =>
+      ['agent', 'model', 'tool', 'subagent', 'terminal', 'git', 'project'].includes(event.category),
+    );
+
+    if (scope === 'all' || !activeSessionId) {
+      return relevant;
+    }
+
+    const matchingRootOps = new Set<string>(sessionOperationIds);
+    for (const event of relevant) {
+      if (event.sessionId === activeSessionId) {
+        matchingRootOps.add(event.operationId);
+      }
+    }
+
+    let expanded = true;
+    while (expanded) {
+      expanded = false;
+      for (const event of relevant) {
+        if (
+          event.parentOperationId &&
+          matchingRootOps.has(event.parentOperationId) &&
+          !matchingRootOps.has(event.operationId)
+        ) {
+          matchingRootOps.add(event.operationId);
+          expanded = true;
+        }
+      }
+    }
+
+    return relevant.filter(
+      (event) =>
+        event.sessionId === activeSessionId ||
+        matchingRootOps.has(event.operationId) ||
+        (event.parentOperationId ? matchingRootOps.has(event.parentOperationId) : false),
+    );
+  }, [journalEvents, clearedAfterIso, scope, activeSessionId, sessionOperationIds]);
+
+  const steps = useMemo(() => consolidateEventsToSteps(scopedEvents), [scopedEvents]);
+  const turns = useMemo(() => groupStepsIntoTurns(steps, scopedEvents), [steps, scopedEvents]);
+
+  const hasActiveRun = useMemo(
+    () => serverStatus === 'generating' || agentActivity !== 'idle' || turns.some((t) => t.status === 'running'),
+    [serverStatus, agentActivity, turns],
+  );
+
+  useEffect(() => {
+    if (!hasActiveRun) return;
+    const timer = window.setInterval(() => setNowTick(Date.now()), 500);
+    return () => window.clearInterval(timer);
+  }, [hasActiveRun]);
+
+  const toolUsageSummary = useMemo(() => {
+    let researcherRuns = 0;
+    let researcherRunning = false;
+    let pocketScripts = 0;
+    let pocketScriptsRunning = false;
+    const tools = new Map<string, { count: number; running: boolean; failed: boolean }>();
+
+    for (const step of steps) {
+      if (step.isPocketScript) {
+        pocketScripts += 1;
+        if (step.status === 'running') pocketScriptsRunning = true;
+      } else if (step.category === 'subagent') {
+        researcherRuns += 1;
+        if (step.status === 'running') researcherRunning = true;
+      } else if (step.toolName) {
+        const cur = tools.get(step.toolName) ?? { count: 0, running: false, failed: false };
+        cur.count += 1;
+        if (step.status === 'running') cur.running = true;
+        if (step.status === 'failed') cur.failed = true;
+        tools.set(step.toolName, cur);
+      }
+    }
+
+    return {
+      researcherRuns,
+      researcherRunning,
+      pocketScripts,
+      pocketScriptsRunning,
+      toolEntries: [...tools.entries()].sort((a, b) => b[1].count - a[1].count),
+    };
+  }, [steps]);
+
+  const effectiveGpuInfo = liveLlama?.gpu ?? llamaGpuInfo;
+  const effectiveLlamaStatus = liveLlama?.status ?? serverStatus;
+  const cpuPct = liveResources?.cpu.usagePct ?? null;
+  const cpuCores = liveResources?.cpu.cores ?? hardwareProfile?.cpu.cores ?? null;
+  const ramTotalGb = liveResources?.ram.totalGb ?? inferenceSettings.maxRamGb ?? 0;
+  const ramUsedActualGb = liveResources?.ram.usedGb ?? ramUsedGb;
   const ramPct =
-    inferenceSettings.maxRamGb > 0
-      ? Math.min(100, Math.round((ramUsedGb / inferenceSettings.maxRamGb) * 100))
-      : 0;
+    liveResources?.ram.usedPct ??
+    (ramTotalGb > 0 ? Math.min(100, Math.round((ramUsedActualGb / ramTotalGb) * 100)) : 0);
 
-  const statusLabel =
+  const primaryLiveGpu = liveResources?.gpus[0] ?? null;
+  const fallbackProfileGpu = hardwareProfile?.gpus[0] ?? null;
+  const gpuName =
+    primaryLiveGpu?.name ??
+    effectiveGpuInfo?.deviceName ??
+    fallbackProfileGpu?.name ??
+    null;
+  const gpuVramTotalGb =
+    primaryLiveGpu?.vramTotalGb ??
+    fallbackProfileGpu?.vramTotalGb ??
+    inferenceSettings.maxVramGb ??
+    0;
+  const gpuVramUsedGb =
+    primaryLiveGpu?.vramUsedGb ??
+    (typeof effectiveGpuInfo?.vramAllocatedMb === 'number' && effectiveGpuInfo.vramAllocatedMb > 0
+      ? Number((effectiveGpuInfo.vramAllocatedMb / 1024).toFixed(2))
+      : effectiveLlamaStatus === 'stopped'
+        ? 0
+        : vramUsedGb);
+  const gpuVramPct =
+    primaryLiveGpu?.vramUsedPct ??
+    (gpuVramTotalGb > 0 ? Math.min(100, Math.round((gpuVramUsedGb / gpuVramTotalGb) * 100)) : 0);
+
+  const modelVramGb =
+    typeof effectiveGpuInfo?.vramAllocatedMb === 'number' && effectiveGpuInfo.vramAllocatedMb > 0
+      ? Number((effectiveGpuInfo.vramAllocatedMb / 1024).toFixed(2))
+      : null;
+
+  const localStatusBadge =
     serverStatus === 'generating'
-      ? 'Генерация'
-      : serverStatus === 'loading'
-        ? 'Загрузка в память'
-        : serverStatus === 'error'
-          ? 'Ошибка'
-          : serverStatus === 'stopped'
-            ? 'Остановлен'
-            : 'Модель выбрана';
-
-  const activeDownloads = localModels.filter((m) => m.status === 'downloading');
-
-  const handleLaunchQuickSubagent = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!quickSubagentPrompt.trim()) return;
-    launchSubagent({ prompt: quickSubagentPrompt });
-    setQuickSubagentPrompt('');
-  };
+      ? { label: 'Генерация', tone: 'bg-blue-500/15 text-blue-600 dark:text-blue-300' }
+      : effectiveLlamaStatus === 'loading'
+        ? { label: 'Загрузка', tone: 'bg-amber-500/15 text-amber-600 dark:text-amber-300' }
+        : effectiveLlamaStatus === 'error'
+          ? { label: 'Ошибка', tone: 'bg-rose-500/15 text-rose-600 dark:text-rose-300' }
+          : effectiveLlamaStatus === 'ready'
+            ? { label: 'Готов', tone: 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-300' }
+            : { label: 'Остановлен', tone: 'bg-zinc-500/15 text-zinc-500 dark:text-zinc-400' };
 
   return (
     <aside
       id="chat-right-inspector"
       className={cn(
-        'shrink-0 min-h-0 border flex flex-col overflow-y-auto rounded-2xl shadow-[0_4px_20px_-2px_rgba(30,41,59,0.06)]',
+        'shrink-0 min-h-0 border flex flex-col overflow-hidden rounded-2xl shadow-[0_4px_20px_-2px_rgba(30,41,59,0.06)]',
         mobileOpen
-          ? 'fixed right-3 top-3 bottom-3 z-50 max-h-none w-[min(20rem,calc(100vw-24px))] lg:static lg:inset-auto lg:z-auto lg:max-h-none lg:w-[288px] xl:w-[312px]'
-          : 'hidden lg:flex lg:max-h-none lg:w-[288px] xl:w-[312px]',
+          ? 'fixed right-3 top-3 bottom-3 z-50 max-h-none w-[min(22rem,calc(100vw-24px))] lg:static lg:inset-auto lg:z-auto lg:max-h-none lg:w-[304px] xl:w-[336px]'
+          : 'hidden lg:flex lg:max-h-none lg:w-[304px] xl:w-[336px]',
         uiStyle === 'mica-windows' && 'mica-panel',
         tokens.sidebarBg,
         'border-slate-200/80 dark:border-zinc-800',
       )}
     >
-      {mobileOpen && (
-        <div className="flex shrink-0 items-center justify-between border-b border-zinc-200 px-4 py-2.5 dark:border-zinc-800 lg:hidden">
-          <span className="text-xs font-semibold text-zinc-800 dark:text-zinc-100">Панели чата</span>
-          <button
-            type="button"
-            onClick={onCloseMobile}
-            aria-label="Закрыть панели чата"
-            className="inline-flex h-7 w-7 items-center justify-center rounded-lg text-zinc-500 hover:bg-zinc-100 dark:hover:bg-zinc-800"
-          >
-            <X className="h-4 w-4" />
-          </button>
-        </div>
-      )}
-      {showRight('right.checkpoints') && (
-        <div className="flex items-center justify-between border-b border-zinc-200 px-4 py-2.5 dark:border-zinc-800">
-          {showRight('right.checkpoints.title') && showRight('right.checkpoints.title.label') && (
-            <span className="text-[11px] font-semibold text-zinc-600 dark:text-zinc-300">
-              Checkpoints <span className="font-mono text-zinc-400">({checkpoints.length})</span>
-            </span>
-          )}
-          {showRight('right.checkpoints.open') && (
-            <CheckpointHistoryControl
-              showIcon={showRight('right.checkpoints.icon') && showRight('right.checkpoints.icon.icon')}
-            />
-          )}
-        </div>
-      )}
-      {chatVisibility.showSessionHistory && (
-        <>
-      <details open className="border-b border-zinc-200 dark:border-zinc-800/90 group">
-        <summary className="flex cursor-pointer list-none items-center justify-between gap-2 px-4 py-3 hover:bg-zinc-100/70 dark:hover:bg-zinc-800/50">
-          <span className="inline-flex items-center gap-2 text-xs font-semibold text-zinc-800 dark:text-zinc-100"><History className="h-3.5 w-3.5 text-zinc-500" />История диалогов <span className="font-mono text-[10px] text-zinc-400">({sessions.filter((session) => !session.archivedAt).length})</span></span>
-          <ChevronDown className="h-3.5 w-3.5 text-zinc-500 transition-transform group-open:rotate-180" />
-        </summary>
-        <div className="px-3 pb-3">
-          <div className="mb-2 flex flex-wrap items-center justify-between gap-1">
-            <button type="button" onClick={createNewSession} title="Новый чат" aria-label="Новый чат" className="inline-flex h-7 items-center gap-1 rounded-lg px-2 text-[11px] font-medium text-blue-600 hover:bg-blue-50 dark:text-blue-300 dark:hover:bg-blue-950/40"><MessageSquarePlus className="h-3.5 w-3.5" />Новый чат</button>
-            <button type="button" onClick={() => setActiveTab('agent-journal')} title="Открыть подробную историю диалогов" className="inline-flex h-7 items-center gap-1 rounded-lg px-2 text-[11px] font-medium text-zinc-600 hover:bg-zinc-100 dark:text-zinc-300 dark:hover:bg-zinc-800"><FileText className="h-3.5 w-3.5" />Полная история</button>
-          </div>
-          <div className="relative mb-2"><Search className="absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-zinc-400" /><input value={sessionQuery} onChange={(event) => setSessionQuery(event.target.value)} placeholder="Поиск по чатам..." className="h-8 w-full rounded-lg border border-zinc-200 bg-white pl-8 pr-2 text-xs text-zinc-800 placeholder:text-zinc-400 focus:border-blue-500 focus:outline-none dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-200" /></div>
-          <div className="max-h-64 space-y-1 overflow-y-auto">
-            {sessions.filter((session) => !session.archivedAt && (!sessionQuery.trim() || session.title.toLowerCase().includes(sessionQuery.trim().toLowerCase()) || session.messages.some((message) => message.content.toLowerCase().includes(sessionQuery.trim().toLowerCase())))).map((session) => {
-              const active = session.id === activeSessionId;
-              return <div key={session.id} className={cn('flex items-center gap-1 rounded-lg border px-1.5 transition-colors', active ? 'border-zinc-300 bg-white dark:border-zinc-700 dark:bg-zinc-900' : 'border-transparent hover:bg-zinc-100 dark:hover:bg-zinc-800/60')}><button type="button" onClick={() => setActiveSession(session.id)} aria-current={active ? 'true' : undefined} className="min-w-0 flex-1 py-2 text-left"><span className="block truncate text-xs font-medium text-zinc-900 dark:text-zinc-100">{session.title}</span><span className="mt-0.5 block text-[10px] text-zinc-500 dark:text-zinc-400">{session.updatedAt} · {session.messages.length} сообщ.</span></button><button type="button" onClick={() => void archiveSession(session.id)} title="Переместить в архив" aria-label={`Архивировать чат: ${session.title}`} className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-zinc-400 hover:bg-blue-50 hover:text-blue-600 dark:hover:bg-blue-950/50 dark:hover:text-blue-300"><Archive className="h-3.5 w-3.5" /></button></div>;
-            })}
-            {sessions.filter((session) => !session.archivedAt && (!sessionQuery.trim() || session.title.toLowerCase().includes(sessionQuery.trim().toLowerCase()) || session.messages.some((message) => message.content.toLowerCase().includes(sessionQuery.trim().toLowerCase())))).length === 0 && <p className="py-3 text-center text-[11px] text-zinc-500">Чатов не найдено</p>}
-          </div>
-        </div>
-      </details>
-      <div className="border-b border-zinc-200 dark:border-zinc-800/90">
-        <button type="button" onClick={() => setArchivedChatsOpen((open) => !open)} aria-expanded={archivedChatsOpen} className="w-full flex items-center justify-between gap-2 px-4 py-3 text-left hover:bg-zinc-100/70 dark:hover:bg-zinc-800/50">
-          <span className="inline-flex items-center gap-2 text-xs font-semibold text-zinc-800 dark:text-zinc-100">
-            <Archive className="h-3.5 w-3.5 text-zinc-500" />
-            Архив чатов
-            <span className="font-mono text-[10px] text-zinc-400">({sessions.filter((session) => Boolean(session.archivedAt)).length})</span>
+      {/* Header */}
+      <div className="flex shrink-0 items-center justify-between gap-2 border-b border-zinc-200 px-3.5 py-2.5 dark:border-zinc-800">
+        <div className="flex min-w-0 items-center gap-2">
+          <Activity className="h-4 w-4 shrink-0 text-blue-500" />
+          <span className="truncate text-xs font-semibold text-zinc-900 dark:text-zinc-100">
+            Монитор агента
           </span>
-          <ChevronDown className={cn('h-3.5 w-3.5 text-zinc-500 transition-transform', archivedChatsOpen && 'rotate-180')} />
-        </button>
-        {archivedChatsOpen && (
-          <div className="px-3 pb-3 space-y-2">
-            {sessions.filter((session) => Boolean(session.archivedAt)).length === 0 ? (
-              <p className="px-1 py-2 text-[11px] text-zinc-500 dark:text-zinc-400">Архив пока пуст.</p>
-            ) : sessions.filter((session) => Boolean(session.archivedAt)).map((session) => {
-              const previewOpen = previewArchivedChatId === session.id;
-              return (
-                <div key={session.id} className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white/70 dark:bg-zinc-900/60 overflow-hidden">
-                  <div className="flex items-center gap-2 p-2">
-                    <button type="button" onClick={() => setPreviewArchivedChatId(previewOpen ? null : session.id)} aria-expanded={previewOpen} className="min-w-0 flex-1 text-left">
-                      <span className="block truncate text-xs font-medium text-zinc-800 dark:text-zinc-100">{session.title}</span>
-                      <span className="mt-0.5 block text-[10px] text-zinc-500 dark:text-zinc-400">{session.messages.length} сообщ. · {session.archivedAt ? new Date(session.archivedAt).toLocaleDateString('ru-RU') : ''}</span>
-                    </button>
-                    <button type="button" onClick={() => void restoreSession(session.id)} title="Восстановить чат" aria-label={`Восстановить чат: ${session.title}`} className="h-7 w-7 shrink-0 inline-flex items-center justify-center rounded-lg text-zinc-500 hover:bg-blue-50 hover:text-blue-600 dark:hover:bg-blue-950/50 dark:hover:text-blue-300"><RotateCcw className="h-3.5 w-3.5" /></button>
-                    <button type="button" onClick={async () => { const confirmed = await requestDeleteWarning({ variant: 'simple', title: 'Удалить архивный чат?', description: 'Переписка будет удалена без возможности восстановления.', itemName: session.title }); if (confirmed) void deleteSession(session.id); }} title="Удалить архивный чат" aria-label={`Удалить архивный чат: ${session.title}`} className="h-7 w-7 shrink-0 inline-flex items-center justify-center rounded-lg text-zinc-400 hover:bg-red-50 hover:text-red-600 dark:hover:bg-red-950/40 dark:hover:text-red-300"><Trash2 className="h-3.5 w-3.5" /></button>
-                  </div>
-                  {previewOpen && (
-                    <div className="border-t border-zinc-200 dark:border-zinc-800 p-2 space-y-2">
-                      <div className="max-h-64 overflow-y-auto space-y-2">
-                        {session.messages.map((message) => (
-                          <div key={message.id} className="rounded-lg bg-zinc-50 dark:bg-zinc-950/70 p-2">
-                            <div className="mb-1 text-[10px] font-semibold text-zinc-500 dark:text-zinc-400">{message.role === 'user' ? 'Вы' : message.role === 'assistant' ? 'ONE CORE AI' : message.role}</div>
-                            <p className="whitespace-pre-wrap break-words text-[11px] leading-relaxed text-zinc-700 dark:text-zinc-300">{message.content}</p>
-                          </div>
-                        ))}
-                      </div>
-                      <p className="text-[10px] text-zinc-400">Просмотр архива — без возобновления диалога.</p>
-                    </div>
-                  )}
-                </div>
-              );
-            })}
-          </div>
-        )}
+        </div>
+        <div className="flex items-center gap-1.5">
+          <span
+            className={cn(
+              'inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold',
+              sseConnected
+                ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-300'
+                : 'bg-zinc-200/70 text-zinc-500 dark:bg-zinc-800 dark:text-zinc-400',
+            )}
+          >
+            <Radio className={cn('h-2.5 w-2.5', sseConnected && 'animate-pulse')} />
+            {sseConnected ? 'LIVE' : 'OFFLINE'}
+          </span>
+          {mobileOpen && (
+            <button
+              type="button"
+              onClick={onCloseMobile}
+              aria-label="Закрыть монитор агента"
+              className="inline-flex h-7 w-7 items-center justify-center rounded-lg text-zinc-500 hover:bg-zinc-100 dark:hover:bg-zinc-800 lg:hidden"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          )}
+        </div>
       </div>
 
-        </>
-      )}
-      <details className="border-b border-zinc-200 dark:border-zinc-800/90 group">
-        <summary className="flex cursor-pointer list-none items-center justify-between gap-2 px-4 py-3 text-left text-xs font-semibold text-zinc-800 hover:bg-zinc-100/70 dark:text-zinc-100 dark:hover:bg-zinc-800/50"><span>Быстрые действия</span><ChevronDown className="h-3.5 w-3.5 shrink-0 text-zinc-500 transition-transform group-open:rotate-180" /></summary>
-        <div className="min-h-0">
-      {/* Section 1.5: Быстрые действия (перенесено из верхней шапки) */}
-      {showRight('right.quick-actions') && <div className="p-4 border-b border-zinc-200 dark:border-zinc-800/90 space-y-2.5">
-        <div className="flex items-center justify-between gap-2">
-          {showRight('right.quick-actions.title') && <span className="text-xs font-semibold text-zinc-900 dark:text-zinc-100 inline-flex items-center gap-1.5">
-            {showRight('right.quick-actions.title.icon') && <Bot className="w-3.5 h-3.5 text-blue-500" />}
-            {showRight('right.quick-actions.title.label') && <span>Быстрые действия</span>}
-          </span>}
-        </div>
-        <div className="flex flex-wrap gap-2">
-          {showRight('right.quick-actions.update') && latestUpdate?.isNewer && (
-            <button
-              type="button"
-              onClick={() => openSettingsSection('updates')}
-              title={`Доступна версия ${latestUpdate.version}`}
-              className="flex-1 min-w-[120px] h-9 px-3 inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/20 text-xs font-medium whitespace-nowrap"
-            >
-              <Download className="w-3.5 h-3.5" />
-              <span>Обновление {latestUpdate.version}</span>
-            </button>
+      {/* Section 1: PC Resources (for local model) */}
+      <div className="shrink-0 border-b border-zinc-200 px-3.5 py-3 dark:border-zinc-800">
+        <div className="mb-2 flex items-center justify-between gap-2">
+          <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-zinc-800 dark:text-zinc-100">
+            <Cpu className="h-3.5 w-3.5 text-blue-500" />
+            <span>Ресурсы ПК</span>
+          </span>
+          {isLocalModelActive || effectiveLlamaStatus !== 'stopped' ? (
+            <span className={cn('rounded-full px-2 py-0.5 text-[10px] font-semibold', localStatusBadge.tone)}>
+              {localStatusBadge.label}
+            </span>
+          ) : (
+            <span className="rounded-full bg-zinc-200/70 px-2 py-0.5 text-[10px] font-medium text-zinc-600 dark:bg-zinc-800 dark:text-zinc-400">
+              Облачная модель
+            </span>
           )}
-          {showRight('right.quick-actions.install') && isInstallable && !isInstalled && (
-            <button
-              type="button"
-              onClick={install}
-              className="flex-1 min-w-[120px] h-9 px-3 inline-flex items-center gap-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-medium transition-colors whitespace-nowrap shrink-0"
-            >
-              <MonitorDown className="w-3.5 h-3.5" />
-              <span>Установить</span>
-            </button>
-          )}
-          {showRight('right.quick-actions.chat') && <button
-            type="button"
-            onClick={() => setActiveTab('workstation')}
-            title="Открыть чат агента"
-            aria-label="Открыть чат агента"
-            className="h-9 w-9 shrink-0 inline-flex items-center justify-center rounded-lg border border-zinc-200 dark:border-zinc-800 text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800/70 transition-colors"
-          >
-            <Bot className="w-4 h-4" />
-          </button>}
-
-          {/* Кнопка переключения темы */}
-          {showRight('right.quick-actions.theme') && <button
-            type="button"
-            onClick={toggleTheme}
-            title={theme === 'dark' ? 'Включить светлую тему' : 'Включить тёмную тему'}
-            aria-label="Переключить тему оформления"
-            className="h-9 w-9 shrink-0 inline-flex items-center justify-center rounded-lg border border-zinc-200 dark:border-zinc-800 text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800/70 transition-colors"
-          >
-            {theme === 'dark' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
-          </button>}
-
         </div>
-      </div>}
 
-      <details className="border-b border-zinc-200 dark:border-zinc-800/90 group">
-        <summary className="flex cursor-pointer list-none items-center justify-between gap-2 px-4 py-3 text-left text-xs font-semibold text-zinc-800 hover:bg-zinc-100/70 dark:text-zinc-100 dark:hover:bg-zinc-800/50"><span>Субагенты</span><ChevronDown className="h-3.5 w-3.5 shrink-0 text-zinc-500 transition-transform group-open:rotate-180" /></summary>
-        <div className="min-h-0">
-        </div>
-      </details>
-      {/* Section 2.5: OneCore Subagents Parallel Runner */}
-      {chatVisibility.showSubagentsPanel && showRight('right.subagents') && (
-        <div className="p-4 border-b border-zinc-200 dark:border-zinc-800/90 space-y-2.5">
-          <div className="flex items-center justify-between gap-2">
-            {showRight('right.subagents.title') && <span className="text-xs font-semibold text-zinc-900 dark:text-zinc-100 inline-flex items-center gap-1.5">
-              {showRight('right.subagents.title.icon') && <Bot className="w-3.5 h-3.5 text-blue-500" />}
-              {showRight('right.subagents.title.label') && <span>Субагенты</span>}
-              <span className="font-mono tabular-nums text-[11px] text-zinc-500">
-                ({subagentRuns.length})
-              </span>
-            </span>}
-            {showRight('right.subagents.clear') && subagentRuns.some((r) => r.status === 'completed') && (
-              <button
-                type="button"
-                onClick={clearCompletedSubagents}
-                className="text-[11px] text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-200"
-              >
-                Очистить
-              </button>
+        {isLocalModelActive || effectiveLlamaStatus !== 'stopped' ? (
+          <div className="space-y-2">
+            {/* Active local model summary */}
+            <div className={cn('border px-2.5 py-2 text-[11px]', tokens.cardRadius, tokens.cardBg, tokens.cardBorder)}>
+              <div className="flex items-center justify-between gap-2">
+                <span className="truncate font-medium text-zinc-900 dark:text-zinc-100">
+                  {activeModel?.name ?? activeProvider?.selectedModel ?? 'Локальная модель'}
+                </span>
+                <span className="shrink-0 font-mono text-[10.5px] tabular-nums text-blue-600 dark:text-blue-400">
+                  {tokensPerSec > 0 ? `${tokensPerSec} tok/s` : '—'}
+                </span>
+              </div>
+              <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 font-mono text-[10px] text-zinc-500 dark:text-zinc-400">
+                <span>
+                  {effectiveLlamaStatus !== 'stopped' &&
+                  effectiveGpuInfo &&
+                  effectiveGpuInfo.activeBackend !== 'unknown'
+                    ? effectiveGpuInfo.activeBackend.toUpperCase()
+                    : inferenceSettings.detectedBackend}
+                </span>
+                {effectiveLlamaStatus !== 'stopped' &&
+                  effectiveGpuInfo?.offloadedLayers !== null &&
+                  effectiveGpuInfo?.offloadedLayers !== undefined &&
+                  effectiveGpuInfo?.totalLayers && (
+                    <span>
+                      · {effectiveGpuInfo.offloadedLayers}/{effectiveGpuInfo.totalLayers} сл.
+                    </span>
+                  )}
+                {modelVramGb !== null && effectiveLlamaStatus !== 'stopped' && (
+                  <span>· модель {modelVramGb} GB</span>
+                )}
+              </div>
+            </div>
+
+            {/* CPU */}
+            <div>
+              <div className="mb-1 flex items-center justify-between text-[10.5px]">
+                <span className="inline-flex items-center gap-1 text-zinc-500 dark:text-zinc-400">
+                  <Cpu className="h-3 w-3" />
+                  <span>CPU{cpuCores ? ` (${cpuCores} яд.)` : ''}</span>
+                </span>
+                <span className="font-mono tabular-nums text-zinc-800 dark:text-zinc-200">
+                  {cpuPct !== null
+                    ? `${cpuPct}%`
+                    : liveResources?.cpu.loadAvg1m !== undefined
+                      ? `load ${liveResources.cpu.loadAvg1m}`
+                      : '—'}
+                </span>
+              </div>
+              <div className="h-1.5 overflow-hidden rounded-full bg-zinc-200 dark:bg-zinc-800">
+                <div
+                  className={cn(
+                    'h-full transition-all duration-300',
+                    (cpuPct ?? 0) > 85 ? 'bg-amber-500' : 'bg-blue-500',
+                  )}
+                  style={{ width: `${cpuPct ?? 0}%` }}
+                />
+              </div>
+            </div>
+
+            {/* RAM */}
+            <div>
+              <div className="mb-1 flex items-center justify-between text-[10.5px]">
+                <span className="inline-flex items-center gap-1 text-zinc-500 dark:text-zinc-400">
+                  <MemoryStick className="h-3 w-3" />
+                  <span>RAM (ОС)</span>
+                </span>
+                <span className="font-mono tabular-nums text-zinc-800 dark:text-zinc-200">
+                  {ramUsedActualGb} / {ramTotalGb} GB ({ramPct}%)
+                </span>
+              </div>
+              <div className="h-1.5 overflow-hidden rounded-full bg-zinc-200 dark:bg-zinc-800">
+                <div
+                  className={cn(
+                    'h-full transition-all duration-300',
+                    ramPct > 88 ? 'bg-amber-500' : 'bg-emerald-500',
+                  )}
+                  style={{ width: `${ramPct}%` }}
+                />
+              </div>
+            </div>
+
+            {/* GPU / VRAM */}
+            {gpuName && gpuVramTotalGb > 0 ? (
+              <div>
+                <div className="mb-1 flex items-center justify-between gap-2 text-[10.5px]">
+                  <span className="inline-flex min-w-0 items-center gap-1 text-zinc-500 dark:text-zinc-400">
+                    <HardDrive className="h-3 w-3 shrink-0" />
+                    <span className="truncate" title={gpuName}>
+                      VRAM · {gpuName}
+                    </span>
+                  </span>
+                  <span className="shrink-0 font-mono tabular-nums text-zinc-800 dark:text-zinc-200">
+                    {gpuVramUsedGb} / {gpuVramTotalGb} GB
+                    {primaryLiveGpu?.utilizationPct !== null && primaryLiveGpu?.utilizationPct !== undefined
+                      ? ` · ${primaryLiveGpu.utilizationPct}%`
+                      : ''}
+                    {primaryLiveGpu?.temperatureC !== null && primaryLiveGpu?.temperatureC !== undefined
+                      ? ` · ${primaryLiveGpu.temperatureC}°C`
+                      : ''}
+                  </span>
+                </div>
+                <div className="h-1.5 overflow-hidden rounded-full bg-zinc-200 dark:bg-zinc-800">
+                  <div
+                    className={cn(
+                      'h-full transition-all duration-300',
+                      gpuVramPct > 90 ? 'bg-amber-500' : 'bg-violet-500',
+                    )}
+                    style={{ width: `${gpuVramPct}%` }}
+                  />
+                </div>
+              </div>
+            ) : (
+              <div className="text-[10.5px] text-zinc-500 dark:text-zinc-400">
+                GPU не обнаружен — локальный инференс работает на CPU / RAM.
+              </div>
             )}
           </div>
+        ) : (
+          <div className={cn('border px-2.5 py-2 text-[11px] text-zinc-500 dark:text-zinc-400', tokens.cardRadius, tokens.cardBg, tokens.cardBorder)}>
+            <div className="truncate font-medium text-zinc-800 dark:text-zinc-200">
+              {activeProvider?.name ?? 'Провайдер'} · {activeProvider?.selectedModel ?? 'Модель не выбрана'}
+            </div>
+            <div className="mt-0.5 text-[10.5px]">
+              Локальные ресурсы ПК не задействованы (модель выполняется в облаке).
+            </div>
+          </div>
+        )}
+      </div>
 
-          {showRight('right.subagents.launch') && <form onSubmit={handleLaunchQuickSubagent} className="flex gap-1.5">
-            <input
-              type="text"
-              value={quickSubagentPrompt}
-              onChange={(e) => setQuickSubagentPrompt(e.target.value)}
-              placeholder={subagentConfig.enabled ? 'Параллельная подзадача...' : 'Субагенты отключены в настройках'}
-              className={cn(
-                'flex-1 min-w-0 h-8 px-2.5 border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950 text-[11.5px] text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-blue-500',
-                tokens.inputRadius,
-              )}
-            />
-            <button
-              type="submit"
-              disabled={!subagentConfig.enabled || !quickSubagentPrompt.trim()}
-              title="Запустить субагента"
-              className={cn(
-                'h-8 px-2.5 disabled:opacity-45 text-[11px] font-medium inline-flex items-center gap-1 shrink-0',
-                tokens.inputRadius,
-                tokens.accentButton,
-              )}
-            >
-              <Play className="w-3 h-3" />
-            </button>
-          </form>}
-
-          {showRight('right.subagents.runs') && subagentRuns.length > 0 && (
-            <div className="space-y-1.5 max-h-40 overflow-y-auto">
-              {subagentRuns.slice(0, 4).map((run) => (
-                <div
-                  key={run.id}
-                  className={cn('p-2 border text-[11px] space-y-1', tokens.cardRadius, tokens.cardBg, tokens.cardBorder)}
+      {/* Section 2: Agent <-> System & Tools Live Communication */}
+      <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+        <div className="shrink-0 border-b border-zinc-200 px-3.5 py-2.5 dark:border-zinc-800">
+          <div className="flex items-center justify-between gap-2">
+            <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-zinc-800 dark:text-zinc-100">
+              <Wrench className="h-3.5 w-3.5 text-blue-500" />
+              <span>Агент и система (Live)</span>
+            </span>
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                onClick={() => setScope('session')}
+                className={cn(
+                  'rounded px-1.5 py-0.5 text-[10px] font-medium transition-colors',
+                  scope === 'session'
+                    ? 'bg-blue-600 text-white'
+                    : 'text-zinc-500 hover:bg-zinc-100 dark:text-zinc-400 dark:hover:bg-zinc-800',
+                )}
+              >
+                Чат
+              </button>
+              <button
+                type="button"
+                onClick={() => setScope('all')}
+                className={cn(
+                  'rounded px-1.5 py-0.5 text-[10px] font-medium transition-colors',
+                  scope === 'all'
+                    ? 'bg-blue-600 text-white'
+                    : 'text-zinc-500 hover:bg-zinc-100 dark:text-zinc-400 dark:hover:bg-zinc-800',
+                )}
+              >
+                Все
+              </button>
+              {turns.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setClearedAfterIso(new Date().toISOString())}
+                  title="Очистить видимую ленту"
+                  aria-label="Очистить видимую ленту"
+                  className="inline-flex h-6 w-6 items-center justify-center rounded text-zinc-400 hover:bg-zinc-100 hover:text-zinc-700 dark:hover:bg-zinc-800 dark:hover:text-zinc-200"
                 >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="font-medium text-zinc-900 dark:text-zinc-100 truncate">
-                      {run.title}
-                    </span>
-                    <span
-                      className={cn(
-                        'font-mono tabular-nums shrink-0',
-                        run.status === 'completed'
-                          ? 'text-emerald-600 dark:text-emerald-400'
-                          : 'text-blue-600 dark:text-blue-400',
-                      )}
-                    >
-                      {run.progressPct}%
-                    </span>
-                  </div>
-                  <div className="text-[10.5px] text-zinc-500 dark:text-zinc-400 truncate">
-                    {run.roleName} · {run.modelName}
-                  </div>
-                </div>
+                  <Trash2 className="h-3 w-3" />
+                </button>
+              )}
+            </div>
+          </div>
+
+          {/* Tool & Researcher & Pocket Script summary chips */}
+          {(toolUsageSummary.researcherRuns > 0 ||
+            toolUsageSummary.pocketScripts > 0 ||
+            toolUsageSummary.toolEntries.length > 0) && (
+            <div className="mt-2 flex flex-wrap gap-1">
+              {toolUsageSummary.researcherRuns > 0 && (
+                <span
+                  className={cn(
+                    'inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[10px] font-medium',
+                    toolUsageSummary.researcherRunning
+                      ? 'border-violet-400 bg-violet-500/15 text-violet-700 dark:text-violet-300'
+                      : 'border-violet-200 bg-violet-50/70 text-violet-700 dark:border-violet-900/60 dark:bg-violet-950/30 dark:text-violet-300',
+                  )}
+                >
+                  <Bot className="h-2.5 w-2.5" />
+                  <span>Исследователь ×{toolUsageSummary.researcherRuns}</span>
+                </span>
+              )}
+              {toolUsageSummary.pocketScripts > 0 && (
+                <span
+                  className={cn(
+                    'inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[10px] font-medium',
+                    toolUsageSummary.pocketScriptsRunning
+                      ? 'border-amber-400 bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                      : 'border-amber-200 bg-amber-50/70 text-amber-700 dark:border-amber-900/60 dark:bg-amber-950/30 dark:text-amber-300',
+                  )}
+                >
+                  <Sparkles className="h-2.5 w-2.5" />
+                  <span>Pocket Script ×{toolUsageSummary.pocketScripts}</span>
+                </span>
+              )}
+              {toolUsageSummary.toolEntries.slice(0, 6).map(([toolName, stat]) => (
+                <span
+                  key={toolName}
+                  className={cn(
+                    'inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 font-mono text-[10px]',
+                    stat.failed
+                      ? 'border-rose-300 bg-rose-500/10 text-rose-700 dark:border-rose-900/60 dark:text-rose-300'
+                      : stat.running
+                        ? 'border-blue-400 bg-blue-500/15 text-blue-700 dark:text-blue-300'
+                        : 'border-zinc-200 bg-zinc-50 text-zinc-700 dark:border-zinc-800 dark:bg-zinc-900/60 dark:text-zinc-300',
+                  )}
+                >
+                  <span>{toolName}</span>
+                  <span className="opacity-70">×{stat.count}</span>
+                </span>
               ))}
             </div>
           )}
         </div>
-      )}
 
-      <details className="border-b border-zinc-200 dark:border-zinc-800/90 group">
-        <summary className="flex cursor-pointer list-none items-center justify-between gap-2 px-4 py-3 text-left text-xs font-semibold text-zinc-800 hover:bg-zinc-100/70 dark:text-zinc-100 dark:hover:bg-zinc-800/50"><span>Проект и доступы</span><ChevronDown className="h-3.5 w-3.5 shrink-0 text-zinc-500 transition-transform group-open:rotate-180" /></summary>
-        <div className="min-h-0">
-        </div>
-      </details>
-      {/* Project workspace and effective application permissions */}
-      {showRight('right.project') && <div className="p-4 border-b border-zinc-200 dark:border-zinc-800/90 space-y-3">
-        <div className="flex items-center justify-between gap-2">
-          {showRight('right.project.title') && <span className="text-xs font-semibold text-zinc-900 dark:text-zinc-100 inline-flex items-center gap-1.5">
-            {showRight('right.project.title.icon') && <ShieldCheck className="w-3.5 h-3.5 text-blue-500" />}
-            {showRight('right.project.title.label') && 'Проект и доступы'}
-          </span>}
-          {showRight('right.project.status') && <span className={cn('text-[10px] px-1.5 py-0.5 rounded', activeProject ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-400' : 'bg-zinc-100 text-zinc-500 dark:bg-zinc-800')}>
-            {activeProject ? 'Подключён' : 'Не выбран'}
-          </span>}
-        </div>
-        {activeProject ? (
-          <>
-            {showRight('right.project.details') && <div className="min-w-0">
-              <div className="text-xs font-medium text-zinc-900 dark:text-zinc-100 truncate">{activeProject.name}</div>
-              <div className="text-[10.5px] text-zinc-500 truncate" title={activeProject.folderPath}>{activeProject.folderPath}</div>
-            </div>}
-            {showRight('right.project.details') && <div className="grid grid-cols-2 gap-1.5 text-[11px]">
-              <div className={cn('p-2 border', tokens.cardRadius, tokens.cardBg, tokens.cardBorder)}>
-                <div className="text-zinc-500">Задачи</div>
-                <div className="font-mono text-sm tabular-nums text-zinc-900 dark:text-zinc-100">{projectWorkspace.tasks.length}</div>
-              </div>
-              <div className={cn('p-2 border', tokens.cardRadius, tokens.cardBg, tokens.cardBorder)}>
-                <div className="text-zinc-500">Прогресс плана</div>
-                <div className="font-mono text-sm tabular-nums text-zinc-900 dark:text-zinc-100">{projectWorkspace.plan?.progress ?? 0}%</div>
-              </div>
-            </div>}
-            {showRight('right.project.tools') && <div className="grid grid-cols-7 gap-2">
-              {([
-                { label: 'Чтение файлов', icon: FileText, available: true, connected: activeProject.allowedTools?.includes('read_file') ?? true },
-                { label: 'Изменение файлов', icon: FilePenLine, available: true, connected: activeProject.allowedTools?.includes('write_file') ?? true },
-                { label: 'Удаление файлов (EXPERT с подтверждением / PROFI)', icon: Trash2, available: true, connected: Boolean(activeProject.folderPath) },
-                { label: 'Терминал', icon: TerminalSquare, available: true, connected: activeProject.allowedTools?.includes('run_command') ?? true },
-                { label: 'Git', icon: GitBranch, available: true, connected: activeProject.allowedTools?.includes('git') ?? true },
-                { label: 'SSH (не подключено к инструментам проектного агента)', icon: Server, available: false, connected: false },
-                { label: 'GitHub (прямые действия агента не реализованы)', icon: Github, available: false, connected: false },
-              ] as Array<{ label: string; icon: React.ComponentType<{ className?: string }>; available: boolean; connected: boolean }>).map(({ label, icon: Icon, available, connected }) => (
-                <div key={label} className="flex justify-center">
-                  <span title={`${label}: ${!available ? 'не поддерживается' : connected ? 'подключено и разрешено' : 'поддерживается, но не подключено'}`} aria-label={`${label}: ${!available ? 'не поддерживается' : connected ? 'подключено и разрешено' : 'поддерживается, но не подключено'}`} className={cn('inline-flex h-8 w-8 items-center justify-center rounded-lg border transition-colors', connected ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400' : available ? 'border-zinc-200 bg-zinc-100/70 text-zinc-400 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-500' : 'border-transparent text-zinc-300 opacity-40 dark:text-zinc-700')}>
-                    <Icon className="h-4 w-4" />
-                  </span>
-                </div>
-              ))}
-            </div>}
-            {showRight('right.project.hint') && <p className="text-[10px] text-zinc-500 leading-relaxed">
-              Подсвеченные — подключено и разрешено (удаление файлов доступно в EXPERT с подтверждением и PROFI). Бледные — не подключено к инструментам проектного агента (SSH и прямые GitHub-действия).
-            </p>}
-          </>
-        ) : (
-          <p className="text-[11px] text-zinc-500">Выберите проект, чтобы агент получил его задачи, план, файлы и разрешения.</p>
-        )}
-      </div>
-
-      }
-      <details className="border-b border-zinc-200 dark:border-zinc-800/90 group">
-        <summary className="flex cursor-pointer list-none items-center justify-between gap-2 px-4 py-3 text-left text-xs font-semibold text-zinc-800 hover:bg-zinc-100/70 dark:text-zinc-100 dark:hover:bg-zinc-800/50"><span>Возможности модели</span><ChevronDown className="h-3.5 w-3.5 shrink-0 text-zinc-500 transition-transform group-open:rotate-180" /></summary>
-        <div className="min-h-0">
-        </div>
-      </details>
-      {/* Model self-report is not an application permission grant */}
-      {showRight('right.capabilities') && <div className="p-4 border-b border-zinc-200 dark:border-zinc-800/90 space-y-2.5">
-        <div className="flex items-center justify-between gap-2">
-          {showRight('right.capabilities.title') && <span className="text-xs font-semibold text-zinc-900 dark:text-zinc-100 inline-flex items-center gap-1.5">
-            {showRight('right.capabilities.title.icon') && <Bot className="w-3.5 h-3.5 text-blue-500" />}
-            {showRight('right.capabilities.title.label') && 'Возможности модели'}
-          </span>}
-          {showRight('right.capabilities.refresh') && <button type="button" onClick={() => void checkModelCapabilities()} disabled={modelCapabilityStatus === 'checking' || !activeProvider} className="inline-flex items-center gap-1 text-[10.5px] text-blue-600 dark:text-blue-400 disabled:opacity-40">
-            <RefreshCw className={cn('w-3 h-3', modelCapabilityStatus === 'checking' && 'animate-spin')} />
-            Проверить
-          </button>}
-        </div>
-        {showRight('right.capabilities.report') && <>
-        <div className="text-[10.5px] text-zinc-500 truncate">{activeProvider?.name ?? 'Провайдер не выбран'} · {modelSource === 'llama-server' ? activeModel?.filename ?? 'Runtime-модель' : activeProvider?.selectedModel ?? 'Модель не выбрана'}</div>
-        {modelCapabilityReport ? (
-          <>
-            <div className="flex items-center justify-between text-[11px]">
-              <span className="text-zinc-500">Окно контекста по самооценке</span>
-              <span className="font-mono tabular-nums text-zinc-800 dark:text-zinc-200">{modelCapabilityReport.contextWindowTokens?.toLocaleString('ru-RU') ?? 'Неизвестно'} tok</span>
+        {/* Live Scrollable Feed */}
+        <div className="flex-1 min-h-0 overflow-y-auto px-3 py-2.5 space-y-2.5">
+          {turns.length === 0 ? (
+            <div className="rounded-xl border border-dashed border-zinc-200 bg-zinc-50/50 p-4 text-center dark:border-zinc-800 dark:bg-zinc-900/40">
+              <Bot className="mx-auto mb-1.5 h-5 w-5 text-zinc-400" />
+              <p className="text-[11.5px] font-medium text-zinc-700 dark:text-zinc-300">
+                Ожидание активности агента
+              </p>
+              <p className="mt-1 text-[10.5px] leading-relaxed text-zinc-500 dark:text-zinc-400">
+                Отправьте сообщение агенту — здесь в реальном времени отобразятся вызовы инструментов, Pocket Script и работа субагента-исследователя.
+              </p>
             </div>
-            <div className="text-[10px] uppercase tracking-wide text-zinc-400">Заявлено самой моделью · не гарантия</div>
-            {([
-              ['Чтение файлов', 'readFiles'],
-              ['Изменение файлов', 'writeFiles'],
-              ['Удаление файлов', 'deleteFiles'],
-              ['Выполнение команд', 'runCommands'],
-              ['Git', 'git'],
-              ['SSH', 'ssh'],
-              ['GitHub', 'github'],
-              ['Веб-доступ', 'web'],
-              ['Function calling', 'functionCalling'],
-              ['Vision', 'vision'],
-            ] as const).map(([label, key]) => {
-              const claim = modelCapabilityReport.selfReported[key];
-              const appTool = modelCapabilityReport.application[key];
+          ) : (
+            turns.slice(0, 20).map((turn, turnIndex) => {
+              const isRunningTurn = turn.status === 'running';
+              const turnStartMs = Date.parse(turn.startedAt);
+              const liveDurationMs =
+                isRunningTurn && Number.isFinite(turnStartMs)
+                  ? Math.max(0, nowTick - turnStartMs)
+                  : turn.durationMs;
+
               return (
-                <div key={key} className="py-1 border-b border-zinc-100 dark:border-zinc-800/70 space-y-0.5">
-                  <div className="flex items-center justify-between gap-2 text-[11px]">
-                    <span className="text-zinc-600 dark:text-zinc-400">{label}</span>
-                    <span className={cn('font-medium', claim === true ? 'text-emerald-600 dark:text-emerald-400' : claim === false ? 'text-rose-500' : 'text-zinc-400')}>
-                      {claim === true ? 'Модель: да' : claim === false ? 'Модель: нет' : 'Модель: ?'}
-                    </span>
-                  </div>
-                  <div className="text-[10px] text-zinc-500">
-                    OneCoreAI: {appTool.available ? 'доступно' : 'недоступно'} · {appTool.reason}
-                  </div>
-                </div>
-              );
-            })}
-            <p className="text-[10px] text-zinc-500 leading-relaxed">{modelCapabilityReport.notes}</p>
-            <p className="text-[10px] text-zinc-500">Проверено: {new Date(modelCapabilityReport.checkedAt).toLocaleString('ru-RU')}</p>
-          </>
-        ) : (
-          <p className="text-[10.5px] text-zinc-500">
-            {modelCapabilityStatus === 'checking' ? 'Модель отвечает на проверочный запрос…' : modelCapabilityStatus === 'error' ? 'Проверка не удалась. Возможности модели неизвестны.' : 'Самооценка ещё не запрашивалась.'}
-          </p>
-        )}
-        <p className="text-[10px] text-zinc-500 leading-relaxed">
-          Самооценка не выдаёт разрешений. Реальные доступы определяются инструментами OneCoreAI и политикой проекта.
-        </p>
-        </>}
-      </div>
-
-      }
-      <details className="border-b border-zinc-200 dark:border-zinc-800/90 group">
-        <summary className="flex cursor-pointer list-none items-center justify-between gap-2 px-4 py-3 text-left text-xs font-semibold text-zinc-800 hover:bg-zinc-100/70 dark:text-zinc-100 dark:hover:bg-zinc-800/50"><span>Токены и память</span><ChevronDown className="h-3.5 w-3.5 shrink-0 text-zinc-500 transition-transform group-open:rotate-180" /></summary>
-        <div className="min-h-0">
-        </div>
-      </details>
-      {/* Token usage and memory telemetry */}
-      {showRight('right.tokens') && <div className="p-4 border-b border-zinc-200 dark:border-zinc-800/90 space-y-2.5">
-        {showRight('right.tokens.title') && <div className="text-xs font-semibold text-zinc-900 dark:text-zinc-100 inline-flex items-center gap-1.5">
-          {showRight('right.tokens.title.icon') && <Layers className="w-3.5 h-3.5 text-zinc-500" />}
-          {showRight('right.tokens.title.label') && 'Токены и память'}
-        </div>}
-        {showRight('right.tokens.usage') && <div className="grid grid-cols-2 gap-1.5 text-[11px]">
-          <div className={cn('p-2 border', tokens.cardRadius, tokens.cardBg, tokens.cardBorder)}>
-            <div className="text-zinc-500">{lastTokenUsage?.promptTokens === null ? 'Вход (оценка)' : 'Вход'}</div>
-            <div className="font-mono text-sm tabular-nums text-zinc-900 dark:text-zinc-100">{lastTokenUsage ? (lastTokenUsage.promptTokens?.toLocaleString('ru-RU') ?? `~${lastTokenUsage.estimatedPromptTokens.toLocaleString('ru-RU')}`) : '—'}</div>
-          </div>
-          <div className={cn('p-2 border', tokens.cardRadius, tokens.cardBg, tokens.cardBorder)}>
-            <div className="text-zinc-500">Выход</div>
-            <div className="font-mono text-sm tabular-nums text-zinc-900 dark:text-zinc-100">{lastTokenUsage?.completionTokens?.toLocaleString('ru-RU') ?? '—'}</div>
-          </div>
-        </div>}
-        {showRight('right.tokens.context') && <>
-        <div className="flex items-center justify-between text-[11px]">
-          <span className="text-zinc-500">Последний запрос</span>
-          <span className="font-mono tabular-nums">{lastTokenUsage?.totalTokens?.toLocaleString('ru-RU') ?? 'нет данных'} tok</span>
-        </div>
-        <div className="flex items-center justify-between text-[11px]">
-          <span className="text-zinc-500">За текущую сессию</span>
-          <span className="font-mono tabular-nums">{sessionUsageMessages.length ? sessionTokenTotal.toLocaleString('ru-RU') : 'нет данных'} tok</span>
-        </div>
-        <div className="flex items-center justify-between text-[11px]">
-          <span className="text-zinc-500">Оценка файлового контекста</span>
-          <span className="font-mono tabular-nums">~{includedTokens.toLocaleString('ru-RU')} tok</span>
-        </div>
-        <div className="flex items-center justify-between text-[11px]">
-          <span className="text-zinc-500">Настроенное окно</span>
-          <span className="font-mono tabular-nums">{inferenceSettings.contextSize.toLocaleString('ru-RU')} tok</span>
-        </div>
-        <div className="text-[10px] text-zinc-500">Точный usage зависит от ответа провайдера; оценка файлового контекста приблизительная.</div>
-        </>
-        }
-        {showRight('right.tokens.memory') && (runtimeConnected ? (
-          <div className="space-y-1">
-            <div className="flex items-center justify-between text-[11px]">
-              <span className="text-zinc-500">Оценка VRAM модели</span>
-              <span className="font-mono tabular-nums">~{serverStatus === 'stopped' ? '0.0' : vramUsedGb} GB</span>
-            </div>
-            <div className="flex items-center justify-between text-[11px]">
-              <span className="text-zinc-500">Занято RAM системы (ОС)</span>
-              <span className="font-mono tabular-nums">{ramUsedGb} GB</span>
-            </div>
-            <div className="text-[10px] text-zinc-500">Фактическая память процесса модели пока не измеряется: VRAM — оценка по профилю модели, RAM — общий расход ОС.</div>
-          </div>
-        ) : (
-          <div className="text-[10px] text-zinc-500">Память облачной модели приложению не видна.</div>
-        ))}
-      </div>
-
-      }
-      <details className="border-b border-zinc-200 dark:border-zinc-800/90 group">
-        <summary className="flex cursor-pointer list-none items-center justify-between gap-2 px-4 py-3 text-left text-xs font-semibold text-zinc-800 hover:bg-zinc-100/70 dark:text-zinc-100 dark:hover:bg-zinc-800/50"><span>Локальный рантайм</span><ChevronDown className="h-3.5 w-3.5 shrink-0 text-zinc-500 transition-transform group-open:rotate-180" /></summary>
-        <div className="min-h-0">
-        </div>
-      </details>
-      {/* Local runtime telemetry */}
-      {chatVisibility.showTelemetry && showRight('right.runtime') && runtimeConnected && (
-        <div className="p-4 border-b border-zinc-200 dark:border-zinc-800/90 space-y-3">
-          <div className="flex items-center justify-between gap-2">
-                {showRight('right.runtime.title') && <span className="text-xs font-semibold text-zinc-900 dark:text-zinc-100 inline-flex items-center gap-1.5">
-                  {showRight('right.runtime.title.icon') && <Activity className="w-3.5 h-3.5 text-zinc-500" />}
-                  {showRight('right.runtime.title.label') && 'Локальный рантайм'}
-                </span>}
-                {showRight('right.runtime.power') && <button
-                  type="button"
-                  onClick={toggleServerPower}
+                <details
+                  key={turn.rootOperationId}
+                  open={turnIndex === 0 || isRunningTurn}
                   className={cn(
-                    'px-2 py-1 rounded text-[11px] font-medium inline-flex items-center gap-1 transition-colors',
-                    serverStatus === 'stopped'
-                      ? 'bg-emerald-600 text-white hover:bg-emerald-500'
-                      : 'bg-zinc-200/80 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-300 hover:text-rose-500',
+                    'rounded-xl border overflow-hidden',
+                    isRunningTurn
+                      ? 'border-blue-400/70 bg-blue-50/40 dark:border-blue-600/50 dark:bg-blue-950/20'
+                      : turn.status === 'failed'
+                        ? 'border-rose-300/80 bg-rose-50/30 dark:border-rose-900/50 dark:bg-rose-950/10'
+                        : 'border-zinc-200/80 bg-white/70 dark:border-zinc-800 dark:bg-zinc-900/40',
                   )}
                 >
-                  <Power className="w-3 h-3" />
-                  <span>{serverStatus === 'stopped' ? 'Запуск' : 'Стоп'}</span>
-                </button>}
-          </div>
-
-          {showRight('right.runtime.model') && <div className={cn('p-3 border space-y-2.5', tokens.cardRadius, tokens.cardBg, tokens.cardBorder)}>
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-medium text-zinc-900 dark:text-zinc-100 truncate">
-                    {activeModel?.name ?? 'Модель не выбрана'}
-                  </span>
-                  <span
-                    className={cn(
-                      'text-[11px] font-medium shrink-0',
-                      serverStatus === 'stopped'
-                        ? 'text-zinc-500'
-                        : serverStatus === 'error'
-                          ? 'text-rose-500'
-                          : serverStatus === 'generating'
-                            ? 'text-blue-600 dark:text-blue-400'
-                            : 'text-emerald-600 dark:text-emerald-400',
-                    )}
-                  >
-                    {statusLabel}
-                  </span>
-                </div>
-
-                <div className="text-[11px] text-zinc-500 dark:text-zinc-400 font-mono">
-                  {serverStatus !== 'stopped' && llamaGpuInfo && llamaGpuInfo.activeBackend !== 'unknown'
-                    ? llamaGpuInfo.activeBackend.toUpperCase()
-                    : inferenceSettings.detectedBackend}
-                  {serverStatus !== 'stopped' &&
-                  llamaGpuInfo?.offloadedLayers !== null &&
-                  llamaGpuInfo?.offloadedLayers !== undefined &&
-                  llamaGpuInfo?.totalLayers
-                    ? ` (${llamaGpuInfo.offloadedLayers}/${llamaGpuInfo.totalLayers} сл.)`
-                    : ''}{' '}
-                  · {activeModel?.quant ?? '—'} ·{' '}
-                  <span className="tabular-nums">
-                    {tokensPerSec > 0 ? `${tokensPerSec} tok/s` : hardwareProfile ? `${hardwareProfile.cpu.cores} ядер` : 'ожидание'}
-                  </span>
-                </div>
-
-                {showRight('right.runtime.telemetry') && <>
-                <div>
-                  <div className="flex items-center justify-between text-[11px] mb-1">
-                    <span className="text-zinc-500 dark:text-zinc-400">Оценка VRAM модели</span>
-                    <span className="font-mono tabular-nums text-zinc-800 dark:text-zinc-200">
-                      {inferenceSettings.maxVramGb > 0
-                        ? `~${serverStatus === 'stopped' ? '0.0' : vramUsedGb} / ${inferenceSettings.maxVramGb} GB`
-                        : 'GPU не обнаружен'}
-                    </span>
-                  </div>
-                  <div className="h-1.5 rounded-full bg-zinc-200 dark:bg-zinc-800 overflow-hidden">
-                    <div
-                      className={cn(
-                        'h-full transition-all duration-300',
-                        vramPct > 90 ? 'bg-amber-500' : 'bg-blue-600',
+                  <summary className="flex cursor-pointer list-none items-center gap-2 px-2.5 py-2 text-[11px] hover:bg-zinc-100/60 dark:hover:bg-zinc-800/40">
+                    <span className="shrink-0">
+                      {isRunningTurn ? (
+                        <Radio className="h-3.5 w-3.5 animate-pulse text-blue-500" />
+                      ) : turn.status === 'failed' || turn.status === 'interrupted' ? (
+                        <AlertCircle className="h-3.5 w-3.5 text-rose-500" />
+                      ) : turn.status === 'cancelled' ? (
+                        <Square className="h-3.5 w-3.5 text-zinc-400" />
+                      ) : (
+                        <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500" />
                       )}
-                      style={{ width: `${serverStatus === 'stopped' ? 0 : vramPct}%` }}
-                    />
-                  </div>
-                </div>
-
-                <div>
-                  <div className="flex items-center justify-between text-[11px] mb-1">
-                    <span className="text-zinc-500 dark:text-zinc-400">System RAM (ОС)</span>
-                    <span className="font-mono tabular-nums text-zinc-800 dark:text-zinc-200">
-                      {ramUsedGb} / {inferenceSettings.maxRamGb} GB
                     </span>
+                    <div className="min-w-0 flex-1">
+                      <div className="truncate font-semibold text-zinc-900 dark:text-zinc-100">
+                        {turn.title}
+                      </div>
+                      <div className="flex items-center gap-1.5 text-[10px] text-zinc-500 dark:text-zinc-400">
+                        <span>{turn.steps.length} шагов</span>
+                        {liveDurationMs !== null && (
+                          <>
+                            <span>·</span>
+                            <span className="inline-flex items-center gap-0.5 font-mono tabular-nums">
+                              <Clock3 className="h-2.5 w-2.5" />
+                              {formatTraceDuration(liveDurationMs)}
+                            </span>
+                          </>
+                        )}
+                      </div>
+                    </div>
+                    <ChevronDown className="h-3.5 w-3.5 shrink-0 text-zinc-400" />
+                  </summary>
+
+                  <div className="space-y-1.5 border-t border-zinc-200/70 px-2.5 py-2 dark:border-zinc-800/70">
+                    {turn.steps.map((step) => {
+                      const toneClasses = {
+                        blue: 'border-blue-200/80 bg-blue-50/50 dark:border-blue-900/50 dark:bg-blue-950/20',
+                        violet: 'border-violet-200/80 bg-violet-50/50 dark:border-violet-900/50 dark:bg-violet-950/20',
+                        amber: 'border-amber-200/80 bg-amber-50/50 dark:border-amber-900/50 dark:bg-amber-950/20',
+                        emerald: 'border-emerald-200/80 bg-emerald-50/50 dark:border-emerald-900/50 dark:bg-emerald-950/20',
+                        rose: 'border-rose-300/80 bg-rose-50/60 dark:border-rose-900/60 dark:bg-rose-950/25',
+                        zinc: 'border-zinc-200/70 bg-zinc-50/70 dark:border-zinc-800 dark:bg-zinc-950/40',
+                      }[step.badgeTone];
+
+                      return (
+                        <details
+                          key={step.key}
+                          className={cn(
+                            'rounded-lg border px-2 py-1.5 text-[10.5px]',
+                            step.isSubagentChild && 'ml-2.5',
+                            toneClasses,
+                          )}
+                        >
+                          <summary className="flex cursor-pointer list-none items-start gap-1.5">
+                            <span className="mt-0.5 shrink-0">
+                              {step.status === 'running' ? (
+                                <Radio className="h-3 w-3 animate-pulse text-blue-500" />
+                              ) : step.status === 'failed' || step.status === 'interrupted' ? (
+                                <AlertCircle className="h-3 w-3 text-rose-500" />
+                              ) : step.isPocketScript ? (
+                                <Sparkles className="h-3 w-3 text-amber-500" />
+                              ) : step.category === 'terminal' ? (
+                                <Terminal className="h-3 w-3 text-amber-600 dark:text-amber-400" />
+                              ) : step.category === 'subagent' || step.badgeTone === 'violet' ? (
+                                <Bot className="h-3 w-3 text-violet-600 dark:text-violet-400" />
+                              ) : step.toolName ? (
+                                <FileCode2 className="h-3 w-3 text-blue-600 dark:text-blue-400" />
+                              ) : (
+                                <CheckCircle2 className="h-3 w-3 text-emerald-500" />
+                              )}
+                            </span>
+
+                            <div className="min-w-0 flex-1">
+                              <div className="flex items-center justify-between gap-1">
+                                <span className="inline-flex min-w-0 items-center gap-1 font-medium text-zinc-900 dark:text-zinc-100">
+                                  <span className="truncate">{step.actorFrom}</span>
+                                  <ArrowRight className="h-2.5 w-2.5 shrink-0 text-zinc-400" />
+                                  <span className="truncate font-mono text-[10px]">{step.actorTo}</span>
+                                </span>
+                                <span className="shrink-0 font-mono text-[9.5px] tabular-nums text-zinc-400">
+                                  {typeof step.durationMs === 'number'
+                                    ? formatTraceDuration(step.durationMs)
+                                    : formatClockTime(step.timestamp)}
+                                </span>
+                              </div>
+                              <div className="mt-0.5 line-clamp-2 text-[10px] leading-snug text-zinc-600 dark:text-zinc-300">
+                                {step.inputSummary || step.summary}
+                              </div>
+                              {step.tokensLabel && (
+                                <div className="mt-0.5 font-mono text-[9.5px] text-zinc-400">
+                                  {step.tokensLabel}
+                                </div>
+                              )}
+                            </div>
+                          </summary>
+
+                          <div className="mt-1.5 space-y-1 border-t border-zinc-200/60 pt-1.5 text-[10px] text-zinc-600 dark:border-zinc-800/70 dark:text-zinc-300">
+                            <div>
+                              <span className="text-zinc-400">Этап: </span>
+                              <span className="font-medium">{step.title}</span>
+                              <span className="text-zinc-400"> · {formatClockTime(step.timestamp)}</span>
+                            </div>
+                            {step.inputSummary && (
+                              <div className="break-all">
+                                <span className="text-zinc-400">Запрос: </span>
+                                <span className="font-mono">{step.inputSummary}</span>
+                              </div>
+                            )}
+                            {(step.outputSummary || step.summary) && (
+                              <div className="break-words">
+                                <span className="text-zinc-400">Ответ системы: </span>
+                                <span>{step.outputSummary || step.summary}</span>
+                              </div>
+                            )}
+                            {step.details && Object.keys(step.details).length > 0 && (
+                              <div className="flex flex-wrap gap-x-2 gap-y-0.5 font-mono text-[9.5px] text-zinc-500 dark:text-zinc-400">
+                                {Object.entries(step.details)
+                                  .filter(([, val]) => val !== null && val !== undefined && val !== '')
+                                  .slice(0, 5)
+                                  .map(([k, val]) => (
+                                    <span key={k}>
+                                      {k}={String(val)}
+                                    </span>
+                                  ))}
+                              </div>
+                            )}
+                          </div>
+                        </details>
+                      );
+                    })}
                   </div>
-                  <div className="h-1.5 rounded-full bg-zinc-200 dark:bg-zinc-800 overflow-hidden">
-                    <div
-                      className="h-full bg-zinc-500 dark:bg-zinc-400 transition-all duration-300"
-                      style={{ width: `${ramPct}%` }}
-                    />
-                  </div>
-                </div>
-                </>}
-          </div>}
+                </details>
+              );
+            })
+          )}
         </div>
-      )}
-
-      <details className="border-b border-zinc-200 dark:border-zinc-800/90 group">
-        <summary className="flex cursor-pointer list-none items-center justify-between gap-2 px-4 py-3 text-left text-xs font-semibold text-zinc-800 hover:bg-zinc-100/70 dark:text-zinc-100 dark:hover:bg-zinc-800/50"><span>Параметры инференса</span><ChevronDown className="h-3.5 w-3.5 shrink-0 text-zinc-500 transition-transform group-open:rotate-180" /></summary>
-        <div className="min-h-0">
-        </div>
-      </details>
-      {/* Section 2: Quick Inference Settings */}
-      {chatVisibility.showInferenceControls && showRight('right.inference') && runtimeConnected && (
-        <div className="p-4 border-b border-zinc-200 dark:border-zinc-800/90 space-y-3">
-          {showRight('right.inference.title') && <div className="flex items-center gap-1.5 text-xs font-semibold text-zinc-900 dark:text-zinc-100">
-            {showRight('right.inference.title.icon') && <SlidersHorizontal className="w-3.5 h-3.5 text-zinc-500" />}
-            {showRight('right.inference.title.label') && <span>Параметры инференса</span>}
-          </div>}
-
-          {showRight('right.inference.gpu') && <div>
-            <label className="block text-[11px] text-zinc-500 dark:text-zinc-400 mb-1">
-              Ускорение GPU (Windows)
-            </label>
-            <select
-              value={inferenceSettings.gpuBackend}
-              onChange={(e) =>
-                void applyGpuSettingsAndRestartIfNeeded({ gpuBackend: e.target.value as GpuBackend })
-              }
-              className={cn('w-full h-8 px-2.5 border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 text-xs text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-blue-500', tokens.inputRadius)}
-            >
-              {BACKEND_OPTIONS.map((opt) => (
-                <option key={opt.value} value={opt.value}>
-                  {opt.label}
-                </option>
-              ))}
-            </select>
-          </div>}
-
-          {showRight('right.inference.temperature') && <div>
-            <div className="flex items-center justify-between text-[11px] mb-1">
-              <span className="text-zinc-500 dark:text-zinc-400">Temperature</span>
-              <span className="font-mono tabular-nums text-zinc-800 dark:text-zinc-200">
-                {inferenceSettings.temperature.toFixed(2)}
-              </span>
-            </div>
-            <input
-              type="range"
-              min={0}
-              max={1.2}
-              step={0.05}
-              value={inferenceSettings.temperature}
-              onChange={(e) =>
-                updateInferenceSettings({ temperature: parseFloat(e.target.value) })
-              }
-              className="w-full accent-blue-600"
-            />
-          </div>}
-
-          {showRight('right.inference.context') && <div>
-            <div className="flex items-center justify-between text-[11px] mb-1">
-              <span className="text-zinc-500 dark:text-zinc-400">Контекстное окно (n_ctx)</span>
-              <span className="font-mono tabular-nums text-zinc-800 dark:text-zinc-200">
-                {inferenceSettings.contextSize.toLocaleString('ru-RU')}
-              </span>
-            </div>
-            <div className="grid grid-cols-4 gap-1">
-              {[4096, 8192, 16384, 32768].map((ctx) => (
-                <button
-                  key={ctx}
-                  type="button"
-                  onClick={() => updateInferenceSettings({ contextSize: ctx })}
-                  className={cn(
-                    'py-1 rounded text-[11px] font-mono tabular-nums border transition-colors',
-                    inferenceSettings.contextSize === ctx
-                      ? tokens.activeHighlight
-                      : 'border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 text-zinc-600 dark:text-zinc-400',
-                  )}
-                >
-                  {ctx / 1024}K
-                </button>
-              ))}
-            </div>
-          </div>}
-
-          {showRight('right.inference.layers') && <div>
-            <div className="mb-1 flex items-center justify-between text-[11px]">
-              <span className="text-zinc-500 dark:text-zinc-400">GPU Layers (-ngl)</span>
-              <span className="font-mono tabular-nums text-zinc-800 dark:text-zinc-200">
-                {inferenceSettings.gpuBackend === 'cpu' ? 0 : inferenceSettings.gpuLayers ?? 'Авто'}
-              </span>
-            </div>
-            <select
-              value={inferenceSettings.gpuLayers === null ? 'auto' : 'manual'}
-              onChange={(e) =>
-                void applyGpuSettingsAndRestartIfNeeded({
-                  gpuLayers: e.target.value === 'auto' ? null : 20,
-                })
-              }
-              className={cn('mb-2 h-8 w-full border border-zinc-200 bg-white px-2.5 text-xs text-zinc-900 focus:border-blue-500 focus:outline-none dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-100', tokens.inputRadius)}
-            >
-              <option value="auto">Авто — подбор llama-server</option>
-              <option value="manual">Вручную</option>
-            </select>
-            <input
-              type="range"
-              min={0}
-              max={99}
-              step={1}
-              disabled={inferenceSettings.gpuBackend === 'cpu' || inferenceSettings.gpuLayers === null}
-              value={inferenceSettings.gpuBackend === 'cpu' ? 0 : inferenceSettings.gpuLayers ?? 20}
-              onChange={(e) =>
-                updateInferenceSettings({ gpuLayers: parseInt(e.target.value, 10) })
-              }
-              onPointerUp={() => {
-                if (inferenceSettings.gpuLayers !== null) {
-                  void applyGpuSettingsAndRestartIfNeeded({ gpuLayers: inferenceSettings.gpuLayers });
-                }
-              }}
-              onKeyUp={() => {
-                if (inferenceSettings.gpuLayers !== null) {
-                  void applyGpuSettingsAndRestartIfNeeded({ gpuLayers: inferenceSettings.gpuLayers });
-                }
-              }}
-              className="w-full accent-blue-600 disabled:opacity-40"
-            />
-          </div>}
-        </div>
-      )}
-
-      <details className="border-b border-zinc-200 dark:border-zinc-800/90 group">
-        <summary className="flex cursor-pointer list-none items-center justify-between gap-2 px-4 py-3 text-left text-xs font-semibold text-zinc-800 hover:bg-zinc-100/70 dark:text-zinc-100 dark:hover:bg-zinc-800/50"><span>Файлы контекста</span><ChevronDown className="h-3.5 w-3.5 shrink-0 text-zinc-500 transition-transform group-open:rotate-180" /></summary>
-        <div className="min-h-0">
-        </div>
-      </details>
-      {/* Section 3: Active Context */}
-      {chatVisibility.showActiveContext && showRight('right.active-context') && (
-        <div className="p-4 flex-1">
-          <div className="flex items-center justify-between mb-2.5">
-            {showRight('right.active-context.title') && <span className="text-xs font-semibold text-zinc-900 dark:text-zinc-100 inline-flex items-center gap-1.5">
-              {showRight('right.active-context.title.icon') && <Layers className="w-3.5 h-3.5 text-zinc-500" />}
-              {showRight('right.active-context.title.label') && 'Файлы контекста'}
-            </span>}
-            <span className="font-mono text-[11px] text-zinc-500 tabular-nums">
-              ~{includedTokens} / {inferenceSettings.contextSize} tok
-            </span>
-          </div>
-
-          <div className="space-y-1.5 mb-3">
-            {showRight('right.active-context.tree') && <label className={cn('flex items-center justify-between gap-2 px-2 py-1.5 border border-zinc-200/70 dark:border-zinc-800/70 bg-white dark:bg-zinc-900/50 text-xs cursor-pointer', tokens.cardRadius)}>
-              <span className="flex items-center gap-2 text-zinc-700 dark:text-zinc-300">
-                <input
-                  type="checkbox"
-                  checked={includeProjectTree}
-                  onChange={(e) => setIncludeProjectTree(e.target.checked)}
-                  className="accent-blue-600 rounded"
-                />
-                <span>Дерево проекта</span>
-              </span>
-              <span className="font-mono text-[11px] text-zinc-400 tabular-nums">180</span>
-            </label>}
-
-            {showRight('right.active-context.terminal') && <label className={cn('flex items-center justify-between gap-2 px-2 py-1.5 border border-zinc-200/70 dark:border-zinc-800/70 bg-white dark:bg-zinc-900/50 text-xs cursor-pointer', tokens.cardRadius)}>
-              <span className="flex items-center gap-2 text-zinc-700 dark:text-zinc-300">
-                <input
-                  type="checkbox"
-                  checked={includeTerminalOutput}
-                  onChange={(e) => setIncludeTerminalOutput(e.target.checked)}
-                  className="accent-blue-600 rounded"
-                />
-                <span>Вывод терминала</span>
-              </span>
-              <span className="font-mono text-[11px] text-zinc-400 tabular-nums">120</span>
-            </label>}
-          </div>
-
-          {showRight('right.active-context.files') && <>
-          <div className="text-[11px] font-medium text-zinc-500 dark:text-zinc-400 mb-1.5">
-            Открытые файлы в промпте
-          </div>
-          <div className="space-y-1">
-            {files.map((file) => (
-              <label
-                key={file.path}
-                className="flex items-center justify-between gap-2 px-2 py-1 rounded hover:bg-zinc-200/50 dark:hover:bg-zinc-800/50 text-xs cursor-pointer"
-              >
-                <span className="flex items-center gap-2 min-w-0">
-                  <input
-                    type="checkbox"
-                    checked={file.inContext}
-                    onChange={() => toggleFileContext(file.path)}
-                    className="accent-blue-600 rounded shrink-0"
-                  />
-                  <span className="font-mono text-[11.5px] text-zinc-700 dark:text-zinc-300 truncate">
-                    {file.name}
-                  </span>
-                </span>
-                <span className="font-mono text-[11px] text-zinc-400 tabular-nums shrink-0">
-                  {file.tokensEstimate}
-                </span>
-              </label>
-            ))}
-          </div>
-          </>}
-
-          {showRight('right.active-context.hardware') && <div className="mt-4 pt-3 border-t border-zinc-200 dark:border-zinc-800/80 text-[11px] text-zinc-500 dark:text-zinc-400 flex items-center gap-1.5">
-            <Cpu className="w-3.5 h-3.5 shrink-0" />
-            <span className="truncate">{inferenceSettings.detectedGpuName}</span>
-          </div>}
-        </div>
-      )}
-        </div>
-      </details>
+      </div>
     </aside>
   );
 };

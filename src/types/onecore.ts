@@ -225,6 +225,32 @@ export interface LlamaCppGpuInfo {
   vramAllocatedMb: number | null;
   cudaError: string | null;
 }
+export interface LiveGpuMetrics {
+  vendor: 'nvidia' | 'amd' | 'apple' | 'intel' | 'unknown';
+  name: string;
+  utilizationPct: number | null;
+  temperatureC: number | null;
+  vramTotalGb: number;
+  vramUsedGb: number;
+  vramFreeGb: number;
+  vramUsedPct: number;
+}
+export interface LiveResourceMetrics {
+  timestamp: string;
+  cpu: {
+    model: string;
+    cores: number;
+    usagePct: number | null;
+    loadAvg1m: number;
+  };
+  ram: {
+    totalGb: number;
+    usedGb: number;
+    freeGb: number;
+    usedPct: number;
+  };
+  gpus: LiveGpuMetrics[];
+}
 export type ServerStatus = 'ready' | 'generating' | 'loading' | 'stopped' | 'error';
 export type AgentActivity = 'idle' | 'thinking' | 'reading' | 'editing' | 'writing' | 'terminal';
 export type UpdateCheckStatus = 'idle' | 'checking' | 'current' | 'available' | 'error';
