@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { readAgentJournal, type AgentJournalEvent } from '../agentJournal';
 import { listKnowledgeDocuments } from '../knowledgeManager';
-import { listOperations, type OperationRecord } from '../operationRegistry';
+import { listOperations } from '../operationRegistry';
 import { listProjects } from '../projectsManager';
 import { readAppSettings } from '../settingsManager';
 import { ROLE_CONTRACTS } from './roleContracts';

@@ -23,12 +23,26 @@ import type {
   SystemSectionId,
   ToolsHooksSectionId,
 } from '../../shared/contracts/navigationTypes';
+import type {
+  ChatModeId,
+  ChatModePolicy,
+  ChatModeSlashCommandsPolicy,
+  ChatModesConfig,
+  ChatModeToolsPolicy,
+  ChatModeTriPolicy,
+} from '../../shared/contracts/chatModes';
 
 export type {
   AgentTeamFocusId,
   AgentTeamSectionId,
   AiProviderCategory,
   AppTab,
+  ChatModeId,
+  ChatModePolicy,
+  ChatModeSlashCommandsPolicy,
+  ChatModesConfig,
+  ChatModeToolsPolicy,
+  ChatModeTriPolicy,
   DiagnosticsSectionId,
   DirectoriesSectionId,
   ErrorRegistrySectionId,
@@ -1078,6 +1092,7 @@ export interface PersistedAppSettings {
   providerQuotaAlerts?: ProviderQuotaAlertSettings;
   systemConfig?: import('../data/systemConfig').SystemConfig;
   tokenBudget?: TokenBudgetSettings;
+  chatModesConfig?: ChatModesConfig;
   theme: 'dark' | 'light';
   uiStyle: UiStylePreset;
   pageHeaderStyle?: PageHeaderStyle;

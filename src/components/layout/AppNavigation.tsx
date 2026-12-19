@@ -34,6 +34,7 @@ import { WorkspaceControlsModal, type WorkspaceModalSection } from './WorkspaceC
 import { LlamaStartupControl } from './LlamaStartupControl';
 import { CheckpointHistoryControl } from './CheckpointHistoryControl';
 import type { AgentMode, GeneralAgentAuthorityMode } from '../../types/onecore';
+import { hexToRgba } from '../../../shared/contracts/chatModes';
 
 const AGENT_WORK_MODES: Array<{
   id: AgentMode;
@@ -144,7 +145,7 @@ export const AppNavigation: React.FC = () => {
     setGeneralAgentAuthorityMode,
     openProfiModal,
   } = useAgentsFacade();
-  const { agentMode, setAgentMode, debugMode, toggleDebugMode, agentActivity, createNewSession } = useChatFacade();
+  const { agentMode, setAgentMode, chatModesConfig, debugMode, toggleDebugMode, agentActivity, createNewSession } = useChatFacade();
   const { projects, activeProjectId, files, projectWorkspace, projectLogs } = useProjectsFacade();
   const { occPresentation } = useSystemFacade();
 
@@ -200,17 +201,13 @@ export const AppNavigation: React.FC = () => {
     terminal: occPresentation.actionStatusTexts.terminal,
   }[agentActivity];
 
-  const modeIndicatorColor = agentMode === 'plan'
-    ? 'bg-amber-500'
-    : agentMode === 'act'
-      ? 'bg-blue-500'
-      : 'bg-emerald-500';
+  const activeModeAccentHex = chatModesConfig.modes[agentMode].accentHex;
   const statusIndicator = {
-    ready: { label: 'Агент готов', className: `${modeIndicatorColor} agent-status-pulse` },
-    generating: { label: 'Агент выполняет задачу', className: `${modeIndicatorColor} agent-status-pulse` },
-    loading: { label: 'Агент загружает модель', className: `${modeIndicatorColor} agent-status-pulse` },
-    stopped: { label: 'Агент остановлен', className: 'bg-rose-500' },
-    error: { label: 'Ошибка агента', className: 'bg-rose-500' },
+    ready: { label: 'Агент готов', className: 'agent-status-pulse', color: activeModeAccentHex },
+    generating: { label: 'Агент выполняет задачу', className: 'agent-status-pulse', color: activeModeAccentHex },
+    loading: { label: 'Агент загружает модель', className: 'agent-status-pulse', color: activeModeAccentHex },
+    stopped: { label: 'Агент остановлен', className: 'bg-rose-500', color: undefined },
+    error: { label: 'Ошибка агента', className: 'bg-rose-500', color: undefined },
   }[serverStatus];
 
   useEffect(() => {
@@ -395,6 +392,7 @@ export const AppNavigation: React.FC = () => {
                     {showNav('brand.role.icon') && (
                       <span
                         className={cn('h-2 w-2 shrink-0 rounded-full', statusIndicator.className)}
+                        style={statusIndicator.color ? { backgroundColor: statusIndicator.color } : undefined}
                         title={statusIndicator.label}
                         aria-label={statusIndicator.label}
                       />
@@ -429,24 +427,22 @@ export const AppNavigation: React.FC = () => {
             <div
               role="radiogroup"
               aria-label="Режим работы чата"
-              className={cn(
-                'relative grid h-4 w-full grid-cols-3 items-center rounded-full border-т transition-colors',
-                agentMode === 'act'
-                  ? 'border-blue-500/40 bg-blue-500/10'
-                  : agentMode === 'plan'
-                    ? 'border-amber-500/40 bg-amber-500/10'
-                    : 'border-emerald-500/40 bg-emerald-500/10',
-              )}
+              style={{
+                borderColor: hexToRgba(activeModeAccentHex, 0.4),
+                backgroundColor: hexToRgba(activeModeAccentHex, 0.1),
+              }}
+              className="relative grid h-4 w-full grid-cols-3 items-center rounded-full border transition-colors"
             >
               <span
                 aria-hidden="true"
+                style={{ backgroundColor: activeModeAccentHex }}
                 className={cn(
                   'pointer-events-none absolute h-3 w-[calc(33.333%-4px)] rounded-full shadow-sm transition-transform duration-200',
                   agentMode === 'chat'
-                    ? 'translate-x-[2px] bg-emerald-600'
+                    ? 'translate-x-[2px]'
                     : agentMode === 'plan'
-                      ? 'translate-x-[calc(100%+6px)] bg-amber-500'
-                      : 'translate-x-[calc(200%+10px)] bg-blue-600',
+                      ? 'translate-x-[calc(100%+6px)]'
+                      : 'translate-x-[calc(200%+10px)]',
                 )}
               />
               {AGENT_WORK_MODES.map((item) => {

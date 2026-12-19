@@ -59,6 +59,7 @@ import {
   getProviderConnection,
   type ProviderConnectionResolutionEvent,
   readAppSettings,
+  readCurrentChatModesConfig,
   readCurrentSystemConfig,
   readVoiceSettingsSnapshot,
   saveAppSettings,
@@ -67,6 +68,10 @@ import {
   setProviderSecret,
   setSubagentProviderSecret,
 } from './settingsManager';
+import {
+  hasAnyModeToolsEnabled,
+  normalizeChatModesConfig,
+} from '../shared/contracts/chatModes';
 import {
   captureProviderResponseQuota,
   checkAllFallbackProviders,
@@ -93,7 +98,6 @@ import {
   runWithAgentOperationContext,
   sanitizeJournalText,
   subscribeAgentJournal,
-  type AgentTraceMetadata,
 } from './agentJournal';
 import { cancelOperation, finishOperation, getOperation, getOperationSignal, listOperations, startOperation } from './operationRegistry';
 import { hubService } from './hubService';
@@ -145,7 +149,7 @@ import {
   submitPlaybookDecision,
 } from './orchestration/playbookEngine';
 import { listBuiltinPayloadSchemaIds } from './orchestration/playbookSchemaRegistry';
-import { getEffectiveRoleContracts, resolveRoleContract, ROLE_CONTRACTS } from './orchestration/roleContracts';
+import { getEffectiveRoleContracts, resolveRoleContract } from './orchestration/roleContracts';
 import { listCapabilityContracts } from './orchestration/capabilityContracts';
 import { resolveExecutionIntent } from './orchestration/controlLayer';
 import {
@@ -3961,7 +3965,7 @@ export function createApiApp(
     }
   });
 
-  app.post('/api/models/llama-cpp/start', async (req, res) => {
+  app.post('/api/models/llama-cpp/start', async (_req, res) => {
     updateLlamaCppOperationProgress({ active: true, action: 'start', phase: 'starting', message: 'Запускаю llama-server…', sourcePath: null, targetPath: null, percent: null });
     try {
       const state = await startLlamaCppServer();
@@ -5207,19 +5211,22 @@ export function createApiApp(
     if (prompt === '/undo' && !requireSideEffectApproval(req, res, 'project.undo', req.params.id)) return;
     try {
       const prompt = typeof req.body?.prompt === 'string' ? req.body.prompt : '';
-      if (req.body?.mode === 'chat') {
+      const mode: 'chat' | 'plan' | 'act' =
+        req.body?.mode === 'chat' ? 'chat' : req.body?.mode === 'plan' ? 'plan' : 'act';
+      const chatModesConfig = readCurrentChatModesConfig();
+      const modePolicy = chatModesConfig.modes[mode];
+      if (!modePolicy.projectRouting) {
         res.status(403).json({
           ok: false,
-          error: 'В режиме CHAT выполнение проектных задач и инструментов отключено. Переключите режим на PLAN или ACT.',
+          error: `В режиме ${mode.toUpperCase()} маршрутизация к проектным задачам и инструментам отключена настройками режима.`,
         });
         return;
       }
-      const mode = req.body?.mode === 'plan' ? 'plan' : 'act';
       const provider = req.body?.provider;
       const providerConnection = provider && typeof provider.providerId === 'string'
         ? await getProviderConnection(provider.providerId, provider.credentialScope === 'subagent' ? 'subagent' : 'primary', typeof provider.roleId === 'string' ? provider.roleId : undefined)
         : null;
-      if (mode === 'plan' && provider && providerConnection && typeof provider.model === 'string') {
+      if ((mode === 'plan' || (mode === 'chat' && modePolicy.tools.writeAndEditFiles === 'deny')) && provider && providerConnection && typeof provider.model === 'string') {
         const systemConfig = normalizeSystemConfig((await readAppSettings())?.settings.systemConfig);
         const controller = new AbortController();
         const operationSignal = res.locals.operationSignal as AbortSignal | undefined;
@@ -5242,6 +5249,8 @@ export function createApiApp(
           const planMessageId = typeof res.locals.messageId === 'string' ? res.locals.messageId : undefined;
           const agentResult = await executeGeneralAgentTask({
             projectId: req.params.id,
+            mode,
+            chatModesConfig,
             sessionId: planSessionId,
             messageId: planMessageId,
             knowledgeRoot: path.join(rootDir, 'docs', 'knowledge'),
@@ -5396,6 +5405,7 @@ export function createApiApp(
           projectId: req.params.id,
           prompt,
           mode,
+          chatModesConfig,
           operationId: String(res.locals.operationId ?? '') || undefined,
           parentOperationId: String(res.locals.parentOperationId ?? '') || undefined,
           correlationId: String(res.locals.correlationId ?? '') || undefined,
@@ -6250,15 +6260,25 @@ export function createApiApp(
     }
     const settingsManifest = await readAppSettings();
     const systemConfig = normalizeSystemConfig(settingsManifest?.settings.systemConfig);
+    const chatModesConfig = normalizeChatModesConfig(settingsManifest?.settings.chatModesConfig);
     const authorityMode = resolveVerifiedAuthorityMode(req.body?.authorityMode, settingsManifest?.settings);
     const mode = req.body?.mode === 'act' ? 'act' : req.body?.mode === 'chat' ? 'chat' : 'plan';
+    const modePolicy = chatModesConfig.modes[mode];
+    const modeHasTools = hasAnyModeToolsEnabled(modePolicy);
+    if (!modePolicy.textChat && !modeHasTools && !modePolicy.webSearchAndBrowse) {
+      res.status(403).json({
+        ok: false,
+        error: `В режиме ${mode.toUpperCase()} отключены текстовый диалог, веб-поиск и все инструменты. Включите хотя бы одну возможность на странице «Режимы чата».`,
+      });
+      return;
+    }
     const rawMessages = Array.isArray(req.body?.messages) ? req.body.messages : [];
     const customSubagents = Array.isArray(req.body?.customSubagents)
       ? (req.body.customSubagents as CustomSubagentBlueprint[])
       : [];
     const streamResponse = req.body?.stream === true;
 
-    if ((mode !== 'chat' && !projectId && authorityMode !== 'profi') || !provider || !providerConnection || typeof provider.model !== 'string' || rawMessages.length === 0) {
+    if (((modeHasTools || modePolicy.projectRouting) && !projectId && authorityMode !== 'profi') || !provider || !providerConnection || typeof provider.model !== 'string' || rawMessages.length === 0) {
       res.status(400).json({ ok: false, error: 'Не заданы projectId, provider или messages' });
       return;
     }
@@ -6403,7 +6423,8 @@ export function createApiApp(
         knowledgeRoot: path.join(rootDir, 'docs', 'knowledge'),
         mode,
         authorityMode,
-        coordinatorMode: mode === 'act',
+        chatModesConfig,
+        coordinatorMode: modePolicy.tools.teamExecution !== 'deny',
         customSubagents,
         providerId: typeof provider.providerId === 'string' ? provider.providerId : undefined,
         credentialScope: provider.credentialScope === 'subagent' ? 'subagent' : 'primary',
@@ -8672,7 +8693,7 @@ export function createApiApp(
     }
   });
 
-  app.post('/api/voice/server/stop', async (req, res) => {
+  app.post('/api/voice/server/stop', async (_req, res) => {
     try {
       const server = await stopVoiceServer();
       const probe = await probeVoiceRuntime();

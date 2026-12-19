@@ -49,6 +49,7 @@ import { MarkdownLite } from '../agent/MarkdownLite';
 import { TerminalBlock } from '../agent/TerminalBlock';
 import { ModelMascot } from '../agent/ModelMascot';
 import type { AgentJournalEvent, ChatAttachment } from '../../types/onecore';
+import { hexToRgba } from '../../../shared/contracts/chatModes';
 
 const QUICK_PROMPTS = [
   '/search function',
@@ -286,6 +287,7 @@ export const CenterAgentPane: React.FC<CenterAgentPaneProps> = ({ onToggleInspec
     centerPaneMode,
     setCenterPaneMode,
     agentMode,
+    chatModesConfig,
     generalAgentConfig,
     confirmCriticalAction,
     rejectCriticalAction,
@@ -1188,26 +1190,33 @@ export const CenterAgentPane: React.FC<CenterAgentPaneProps> = ({ onToggleInspec
                 : Number.isFinite(activityStartedAt)
                   ? Math.max(0, (isMessageActive ? Date.now() : activityFinishedAt) - activityStartedAt)
                   : 0;
+            const messageModePolicy = chatModesConfig.modes[msg.mode ?? agentMode];
+            const assistantModeStyle = msg.role === 'assistant'
+              ? {
+                  borderLeftColor: messageModePolicy.accentHex,
+                  ...(messageModePolicy.applyTintToResponse
+                    ? {
+                        borderColor: hexToRgba(messageModePolicy.accentHex, 0.28),
+                        borderLeftColor: messageModePolicy.accentHex,
+                        backgroundColor: hexToRgba(messageModePolicy.accentHex, 0.07),
+                      }
+                    : {}),
+                }
+              : undefined;
             return (
               <div
                 key={msg.id}
                 data-chat-message-index={index}
                 data-chat-message-id={msg.id}
                 aria-label={msg.role === 'user' ? 'Сообщение пользователя' : 'Ответ агента'}
+                style={assistantModeStyle}
                 className={cn(
                   'max-w-4xl mx-auto border border-l-[3px] p-4 shadow-[0_2px_10px_-5px_rgba(45,65,95,0.18)] transition-[background-color,border-color,box-shadow] duration-200',
                   tokens.cardRadius,
                   msg.role === 'user' ? tokens.userBubbleBg : tokens.assistantBubbleBg,
                   msg.role === 'user'
                     ? 'ml-auto mr-0 max-w-3xl border-blue-200/80 border-l-blue-500 shadow-[0_3px_14px_-8px_rgba(37,99,235,0.28)] dark:border-blue-900/60'
-                    : cn(
-                        'mx-auto',
-                        agentMode === 'plan'
-                          ? 'border-l-amber-500'
-                          : agentMode === 'act'
-                            ? 'border-l-blue-500'
-                            : 'border-l-emerald-500',
-                      ),
+                    : 'mx-auto',
                   isMessageActive && 'ring-1 ring-blue-300/50 dark:ring-blue-500/20',
                 )}
               >
@@ -2120,15 +2129,22 @@ export const CenterAgentPane: React.FC<CenterAgentPaneProps> = ({ onToggleInspec
                   }
                 }}
                 placeholder={
-                  agentMode === 'chat'
-                    ? 'Режим CHAT: текстовый диалог и веб-поиск (/web, /browse)...'
-                    : agentMode === 'plan'
-                      ? activeProject
-                        ? 'Режим PLAN: анализ и исследование проекта без изменений...'
-                        : 'Режим PLAN: обсуждение архитектуры и планирование...'
-                      : activeProject
-                        ? 'Режим ACT: спросите что угодно или поручите задачу проекту...'
-                        : 'Напишите сообщение или задачу — проект нужен только для работы с файлами...'
+                  (() => {
+                    const activePolicy = chatModesConfig.modes[agentMode];
+                    if (agentMode === 'chat') {
+                      return activePolicy.webSearchAndBrowse
+                        ? 'Режим CHAT: текстовый диалог и веб-поиск (/web, /browse)...'
+                        : 'Режим CHAT: текстовый диалог...';
+                    }
+                    if (agentMode === 'plan') {
+                      return activeProject
+                        ? 'Режим PLAN: анализ и исследование проекта согласно правилам режима...'
+                        : 'Режим PLAN: обсуждение архитектуры и планирование...';
+                    }
+                    return activeProject
+                      ? 'Режим ACT: спросите что угодно или поручите задачу проекту...'
+                      : 'Напишите сообщение или задачу — проект нужен только для работы с файлами...';
+                  })()
                 }
                 className="flex-1 resize-none bg-transparent text-sm text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 focus:outline-none px-1.5 py-1"
               />

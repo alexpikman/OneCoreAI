@@ -16,7 +16,15 @@ import {
 } from './projectAgent';
 import { assertProjectToolAllowed, isProjectToolAllowed } from './permissionManager';
 import { listKnowledgeDocuments, readApprovedKnowledgeDocument } from './knowledgeManager';
-import { readAppSettings, readCurrentSystemConfig } from './settingsManager';
+import { readAppSettings, readCurrentChatModesConfig, readCurrentSystemConfig } from './settingsManager';
+import {
+  createDefaultChatModesConfig,
+  hasAnyModeToolsEnabled,
+  normalizeChatModesConfig,
+  type ChatModePolicy,
+  type ChatModeTriPolicy,
+  type ChatModesConfig,
+} from '../shared/contracts/chatModes';
 import { resolveModelRouteWithSecrets } from './orchestration/modelRouter';
 import { captureProviderResponseQuota } from './providerQuota';
 import { normalizeSystemConfig, type SystemConfig } from '../src/data/systemConfig';
@@ -280,12 +288,6 @@ type AgentProvider = {
   temperature?: number;
 };
 
-type ToolSchemaProperty = {
-  type: 'string' | 'integer' | 'number' | 'boolean' | 'array';
-  description?: string;
-  items?: { type: 'string' };
-};
-
 type AgentTool = {
   type: 'function';
   function: {
@@ -335,16 +337,6 @@ function resolveEffectivePermissions(rawPermissions?: PermissionRule[]): Effecti
   };
 }
 
-const PLAN_READ_ONLY_TOOL_IDS = new Set([
-  'list_project_files',
-  'read_project_file',
-  'search_project_code',
-  'run_agent_script',
-  'open_project_file',
-  'list_knowledge_documents',
-  'read_knowledge_document',
-]);
-
 const WORKER_TOOL_CAPABILITY: Record<string, string> = {
   list_project_files: 'list_files',
   read_project_file: 'read_file',
@@ -358,21 +350,68 @@ const WORKER_TOOL_CAPABILITY: Record<string, string> = {
   run_project_command: 'run_command_proposal',
 };
 
-function buildTools(options: {
+function resolveModeToolDecision(toolName: string, modePolicy: ChatModePolicy): ChatModeTriPolicy {
+  switch (toolName) {
+    case 'list_project_files':
+    case 'search_project_code':
+      return modePolicy.tools.listAndSearchFiles ? 'allow' : 'deny';
+    case 'read_project_file':
+      return modePolicy.tools.readProjectFiles ? 'allow' : 'deny';
+    case 'open_project_file':
+      return modePolicy.tools.openProjectFiles ? 'allow' : 'deny';
+    case 'run_agent_script':
+      return modePolicy.tools.runAgentScripts ? 'allow' : 'deny';
+    case 'list_knowledge_documents':
+    case 'read_knowledge_document':
+      return modePolicy.tools.readKnowledgeBase ? 'allow' : 'deny';
+    case 'write_project_file':
+    case 'edit_project_file':
+      return modePolicy.tools.writeAndEditFiles;
+    case 'delete_project_file':
+      return modePolicy.tools.deleteProjectFiles;
+    case 'run_project_command':
+      return modePolicy.tools.runTerminalCommands;
+    case 'run_project_git':
+      return modePolicy.tools.gitRead || modePolicy.tools.gitMutate !== 'deny' ? 'allow' : 'deny';
+    case 'create_custom_subagent':
+      return modePolicy.tools.createSubagents;
+    case 'delegate_subagent_task':
+      return modePolicy.tools.delegateSubagents;
+    case 'run_approved_team_execution':
+      return modePolicy.tools.teamExecution;
+    case 'list_directory':
+    case 'read_any_file':
+    case 'write_any_file':
+    case 'delete_any_file':
+    case 'exec_system_command':
+      return modePolicy.tools.hostSystemTools;
+    default:
+      if (hasRegisteredBuiltinModuleTool(toolName)) {
+        return modePolicy.tools.builtinModuleTools;
+      }
+      return 'deny';
+  }
+}
+
+export function buildTools(options: {
   projectId: string;
   knowledgeRoot?: string;
-  mode: 'chat' | 'plan' | 'act';
+  mode: AgentMode;
   authorityMode: GeneralAgentAuthorityMode;
-  permissions: EffectivePermissionPolicies;
+  permissions?: EffectivePermissionPolicies;
   canRunTeamExecution?: boolean;
   policy?: AgentToolPolicyDocument;
+  chatModesConfig?: ChatModesConfig;
   allowedCapabilities?: string[];
   enforceCapabilityScope?: boolean;
   workerContextOnly?: boolean;
   allowAgentScripts?: boolean;
 }): AgentTool[] {
-  const { projectId, knowledgeRoot, mode, authorityMode, permissions, canRunTeamExecution } = options;
-  if (mode === 'chat') return [];
+  const { projectId, knowledgeRoot, mode, authorityMode, canRunTeamExecution } = options;
+  const permissions = options.permissions ?? resolveEffectivePermissions();
+  const chatModesConfig = options.chatModesConfig ?? createDefaultChatModesConfig();
+  const modePolicy = chatModesConfig.modes[mode];
+  if (!hasAnyModeToolsEnabled(modePolicy)) return [];
   const policy = options.policy ?? readAgentToolPolicy();
   const tools: AgentTool[] = [];
   const contextModuleActive = isBuiltinModuleActive('builtin.context');
@@ -387,12 +426,13 @@ function buildTools(options: {
     opts?: { requiresProject?: boolean },
   ): boolean => {
     if (opts?.requiresProject && !hasProject) return false;
+    if (resolveModeToolDecision(toolId, modePolicy) === 'deny') return false;
     const res = resolveToolAccessInMode(toolId, authorityMode, { policy });
     if (res.decision === 'deny') return false;
     if (res.overridden) {
       if (mode === 'plan') {
         if (res.allowInPlanOverridden) return Boolean(res.allowInPlan);
-        return Boolean(res.allowInPlan);
+        return Boolean(res.allowInPlan) || baselineCondition;
       }
       return true;
     }
@@ -408,7 +448,7 @@ function buildTools(options: {
   const canSearchProject =
     hasProject && canReadProject && (isGodOrPro || isProjectToolAllowed(projectId, 'search_code'));
 
-  if (canIncludeTool('list_project_files', canReadProject, { requiresProject: true })) {
+  if (canIncludeTool('list_project_files', modePolicy.tools.listAndSearchFiles && canReadProject, { requiresProject: true })) {
     tools.push({
       type: 'function',
       function: {
@@ -424,7 +464,7 @@ function buildTools(options: {
     });
   }
 
-  if (canIncludeTool('read_project_file', canReadProject, { requiresProject: true })) {
+  if (canIncludeTool('read_project_file', modePolicy.tools.readProjectFiles && canReadProject, { requiresProject: true })) {
     tools.push({
       type: 'function',
       function: {
@@ -444,7 +484,7 @@ function buildTools(options: {
     });
   }
 
-  if (canIncludeTool('search_project_code', canSearchProject, { requiresProject: true })) {
+  if (canIncludeTool('search_project_code', modePolicy.tools.listAndSearchFiles && canSearchProject, { requiresProject: true })) {
     tools.push({
       type: 'function',
       function: {
@@ -463,7 +503,7 @@ function buildTools(options: {
   }
 
   if (knowledgeRoot && knowledgeModuleActive) {
-    if (canIncludeTool('list_knowledge_documents', true)) {
+    if (canIncludeTool('list_knowledge_documents', modePolicy.tools.readKnowledgeBase)) {
       tools.push({
         type: 'function',
         function: {
@@ -478,7 +518,7 @@ function buildTools(options: {
         },
       });
     }
-    if (canIncludeTool('read_knowledge_document', true)) {
+    if (canIncludeTool('read_knowledge_document', modePolicy.tools.readKnowledgeBase)) {
       tools.push({
         type: 'function',
         function: {
@@ -498,7 +538,7 @@ function buildTools(options: {
   }
 
   const baselineTeamExec = Boolean(
-    mode === 'act' &&
+    modePolicy.tools.teamExecution !== 'deny' &&
       canRunTeamExecution &&
       agentsModuleActive &&
       canReadProject &&
@@ -523,12 +563,12 @@ function buildTools(options: {
   }
 
   // Standard PLAN callers expect strictly the 5 base read/knowledge tools unless policy explicitly allows others in PLAN.
-  const standardPlanBaselineGate = isGodOrPro || mode === 'act';
+  const standardPlanBaselineGate = isGodOrPro || mode !== 'plan';
 
   if (
     canIncludeTool(
       'run_agent_script',
-      (standardPlanBaselineGate || Boolean(options.allowAgentScripts)) && canReadProject,
+      modePolicy.tools.runAgentScripts && (standardPlanBaselineGate || Boolean(options.allowAgentScripts)) && canReadProject,
       { requiresProject: true },
     )
   ) {
@@ -557,7 +597,13 @@ function buildTools(options: {
     });
   }
 
-  if (canIncludeTool('open_project_file', standardPlanBaselineGate && canReadProject, { requiresProject: true })) {
+  if (
+    canIncludeTool(
+      'open_project_file',
+      modePolicy.tools.openProjectFiles && standardPlanBaselineGate && canReadProject,
+      { requiresProject: true },
+    )
+  ) {
     tools.push({
       type: 'function',
       function: {
@@ -577,11 +623,11 @@ function buildTools(options: {
 
   const canWriteProject =
     hasProject &&
-    mode === 'act' &&
+    modePolicy.tools.writeAndEditFiles !== 'deny' &&
     (authorityMode === 'profi' ||
       (permissions.fsWrite !== 'deny' && (isGodOrPro || isProjectToolAllowed(projectId, 'write_file'))));
 
-  if (canIncludeTool('write_project_file', standardPlanBaselineGate && canWriteProject, { requiresProject: true })) {
+  if (canIncludeTool('write_project_file', canWriteProject, { requiresProject: true })) {
     tools.push({
       type: 'function',
       function: {
@@ -603,7 +649,7 @@ function buildTools(options: {
     });
   }
 
-  if (canIncludeTool('edit_project_file', standardPlanBaselineGate && canWriteProject, { requiresProject: true })) {
+  if (canIncludeTool('edit_project_file', canWriteProject, { requiresProject: true })) {
     tools.push({
       type: 'function',
       function: {
@@ -626,12 +672,12 @@ function buildTools(options: {
     });
   }
 
-  if (canIncludeTool('delete_project_file', standardPlanBaselineGate && isGodOrPro && mode === 'act' && hasProject, { requiresProject: true })) {
+  if (canIncludeTool('delete_project_file', modePolicy.tools.deleteProjectFiles !== 'deny' && isGodOrPro && hasProject, { requiresProject: true })) {
     tools.push({
       type: 'function',
       function: {
         name: 'delete_project_file',
-        description: 'Delete a project file. In GOD mode, ALWAYS pauses for explicit user confirmation.',
+        description: 'Delete a project file. In GOD mode or confirm policy, pauses for explicit user confirmation.',
         parameters: {
           type: 'object',
           properties: {
@@ -646,18 +692,18 @@ function buildTools(options: {
 
   const canRunShellTool =
     hasProject &&
-    mode === 'act' &&
+    modePolicy.tools.runTerminalCommands !== 'deny' &&
     (authorityMode === 'profi' ||
       authorityMode === 'god' ||
       (isProjectToolAllowed(projectId, 'run_command') && permissions.shellExec !== 'deny'));
 
-  if (canIncludeTool('run_project_command', standardPlanBaselineGate && canRunShellTool, { requiresProject: true })) {
+  if (canIncludeTool('run_project_command', canRunShellTool, { requiresProject: true })) {
     tools.push({
       type: 'function',
       function: {
         name: 'run_project_command',
         description:
-          'Execute a terminal command inside the project folder. Never restart or stop the running OneCoreAI app/server or reload its browser during the active task; restart commands are blocked because they interrupt this generation. In GOD mode or when policy is ask, pauses for user confirmation before running.',
+          'Execute a terminal command inside the project folder. Never restart or stop the running OneCoreAI app/server or reload its browser during the active task; restart commands are blocked because they interrupt this generation. In GOD mode or when policy requires confirm, pauses for user confirmation before running.',
         parameters: {
           type: 'object',
           properties: {
@@ -671,16 +717,15 @@ function buildTools(options: {
   }
 
   const baselineGitAllowed =
-    standardPlanBaselineGate &&
     hasProject &&
-    mode === 'act' &&
+    (modePolicy.tools.gitRead || modePolicy.tools.gitMutate !== 'deny') &&
     (isGodOrPro || isProjectToolAllowed(projectId, 'git'));
   if (canIncludeTool('run_project_git', baselineGitAllowed, { requiresProject: true })) {
     tools.push({
       type: 'function',
       function: {
         name: 'run_project_git',
-        description: 'Run Git action in project (status, diff, log, commit, fetch, push, init). Mutating Git actions pause for user confirmation in GOD/Standard mode.',
+        description: 'Run Git action in project (status, diff, log, commit, fetch, push, init). Mutating Git actions pause for user confirmation when required by policy.',
         parameters: {
           type: 'object',
           properties: {
@@ -694,14 +739,12 @@ function buildTools(options: {
     });
   }
 
-  const canUseSubagents =
+  const canUseSubagentsBase =
     !options.workerContextOnly &&
-    mode === 'act' &&
     agentsModuleActive &&
-    (authorityMode === 'profi' ||
-      (permissions.subagentExec !== 'deny' && (isGodOrPro || mode === 'act')));
+    (authorityMode === 'profi' || permissions.subagentExec !== 'deny');
 
-  if (canIncludeTool('create_custom_subagent', standardPlanBaselineGate && canUseSubagents)) {
+  if (canIncludeTool('create_custom_subagent', canUseSubagentsBase && modePolicy.tools.createSubagents !== 'deny')) {
     tools.push({
       type: 'function',
       function: {
@@ -728,7 +771,7 @@ function buildTools(options: {
     });
   }
 
-  if (canIncludeTool('delegate_subagent_task', standardPlanBaselineGate && canUseSubagents)) {
+  if (canIncludeTool('delegate_subagent_task', canUseSubagentsBase && modePolicy.tools.delegateSubagents !== 'deny')) {
     tools.push({
       type: 'function',
       function: {
@@ -831,13 +874,18 @@ function buildTools(options: {
   };
 
   for (const hostToolId of PROFI_HOST_SUBTOOL_IDS) {
-    if (mode === 'act' && canIncludeTool(hostToolId, authorityMode === 'profi')) {
-      tools.push(profiHostToolDefs[hostToolId]);
+    if (
+      modePolicy.tools.hostSystemTools !== 'deny' &&
+      canIncludeTool(hostToolId, authorityMode === 'profi' || mode !== 'act')
+    ) {
+      if (authorityMode === 'profi' || resolveToolAccessInMode(hostToolId, authorityMode, { policy }).decision !== 'deny') {
+        tools.push(profiHostToolDefs[hostToolId]);
+      }
     }
   }
 
-  if (mode === 'act') {
-    const moduleTools = getActiveBuiltinAgentTools({ mode, authorityMode });
+  if (modePolicy.tools.builtinModuleTools !== 'deny') {
+    const moduleTools = getActiveBuiltinAgentTools({ mode: 'act', authorityMode });
     for (const modTool of moduleTools) {
       const modPolicy = resolveToolAccessInMode(modTool.function.name, authorityMode, { policy });
       if (modPolicy.decision === 'deny') continue;
@@ -1557,7 +1605,7 @@ export async function execSystemCommandDirect(
   });
 }
 
-async function runScopedSubagentTurn(input: {
+export async function runScopedSubagentTurn(input: {
   blueprint: CustomSubagentBlueprint;
   objective: string;
   projectId: string;
@@ -1565,9 +1613,10 @@ async function runScopedSubagentTurn(input: {
   provider: AgentProvider;
   providerId?: string;
   providerFallbacks?: Array<{ providerId: string; baseUrl: string; apiKey: string; model: string; temperature?: number }>;
-  mode: 'plan' | 'act';
+  mode: AgentMode;
   authorityMode: GeneralAgentAuthorityMode;
   permissions: EffectivePermissionPolicies;
+  chatModesConfig?: ChatModesConfig;
   pendingConfirmations: CriticalActionConfirmationRequest[];
   operationId?: string;
   correlationId?: string;
@@ -1597,6 +1646,7 @@ async function runScopedSubagentTurn(input: {
     mode,
     authorityMode,
     permissions,
+    chatModesConfig: rawChatModesConfig,
     pendingConfirmations,
     operationId,
     correlationId,
@@ -1605,6 +1655,8 @@ async function runScopedSubagentTurn(input: {
     signal,
     systemConfig,
   } = input;
+  const chatModesConfig = rawChatModesConfig ?? createDefaultChatModesConfig();
+  const modePolicy = chatModesConfig.modes[mode];
   const subOpId = `subagent-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
   const effectiveCorrelationId = correlationId || operationId || subOpId;
   const subStartedAt = Date.now();
@@ -1677,13 +1729,17 @@ async function runScopedSubagentTurn(input: {
 
   try {
     const allowedSet = new Set(blueprint.allowedCapabilities);
-    const canSubagentWrite = !blueprint.readOnly && allowedSet.has('write_file') && mode === 'act';
+    const canSubagentWrite =
+      !blueprint.readOnly &&
+      allowedSet.has('write_file') &&
+      modePolicy.tools.writeAndEditFiles !== 'deny';
     const subTools = buildTools({
       projectId,
       knowledgeRoot,
-      mode: canSubagentWrite ? 'act' : 'plan',
+      mode,
       authorityMode: authorityMode === 'profi' ? 'profi' : authorityMode === 'god' ? 'god' : 'standard',
       permissions,
+      chatModesConfig,
       allowAgentScripts: true,
     }).filter((tool) => {
       const n = tool.function.name;
@@ -2081,6 +2137,12 @@ async function runScopedSubagentTurn(input: {
         });
         try {
           const args = parseArguments(rawArgsText, { finishReason: subFinishReason, toolName });
+          const subModeDecision = resolveModeToolDecision(toolName, modePolicy);
+          if (!hasAnyModeToolsEnabled(modePolicy) || subModeDecision === 'deny') {
+            throw new Error(
+              `Доступ субагента к инструменту «${toolName}» запрещён настройками режима ${mode.toUpperCase()}.`,
+            );
+          }
           const subToolPolicy = resolveToolAccessInMode(toolName, authorityMode);
           if (subToolPolicy.decision === 'deny') {
             throw new Error(
@@ -2100,8 +2162,46 @@ async function runScopedSubagentTurn(input: {
           } else if (toolName === 'read_project_file' && projectId && allowedSet.has('read_file')) {
             const rawPath = typeof args.path === 'string' ? args.path : '';
             const norm = normalizeProjectRelPathCandidate(projectId, rawPath);
-            if (authorityMode === 'standard' && ENV_SECRET_PATH_RE.test(norm) && permissions.secEnv === 'deny') {
-              throw new Error(`Доступ к секретам/конфигу ${norm} запрещён Библиотекой разрешений.`);
+            if (ENV_SECRET_PATH_RE.test(norm)) {
+              if (modePolicy.tools.secretsAccess === 'deny') {
+                throw new Error(`Доступ субагента к секретам/конфигу «${norm}» запрещён настройками режима ${mode.toUpperCase()}.`);
+              }
+              if (modePolicy.tools.secretsAccess === 'confirm') {
+                const req = createPendingCriticalConfirmation({
+                  projectId,
+                  toolName: 'read_project_file',
+                  toolArgs: { path: norm },
+                  rule: {
+                    id: 'chat-mode-secrets-access',
+                    actionType: 'system_path',
+                    riskLevel: 'critical',
+                    titleRu: `Режим ${mode.toUpperCase()}: подтверждение доступа к секретам`,
+                    titleEn: 'Chat mode secrets access confirmation',
+                    descriptionRu: `Настройки режима ${mode.toUpperCase()} требуют подтверждения перед чтением «${norm}».`,
+                    descriptionEn: `Mode policy requires confirmation before reading secrets file ${norm}.`,
+                    examples: [norm],
+                  },
+                  targetSummary: norm,
+                  operationId,
+                });
+                pendingConfirmations.push(req);
+                subToolOutSummary = `Ожидает подтверждения чтения секрета: ${norm}`;
+                subMessages.push({
+                  role: 'tool',
+                  tool_call_id: callId,
+                  content: JSON.stringify({
+                    ok: false,
+                    requiresConfirmation: true,
+                    confirmationId: req.id,
+                    ruleId: req.ruleId,
+                    message: `Чтение секретного файла «${norm}» ожидает подтверждения пользователя.`,
+                  }),
+                });
+                continue;
+              }
+              if (authorityMode === 'standard' && permissions.secEnv === 'deny') {
+                throw new Error(`Доступ к секретам/конфигу ${norm} запрещён Библиотекой разрешений.`);
+              }
             }
             const file = authorityMode === 'god' || authorityMode === 'profi'
               ? readProjectFileWithoutGate(projectId, norm, signal)
@@ -2176,6 +2276,37 @@ async function runScopedSubagentTurn(input: {
               } else {
                 throw new Error('Выход за пределы корня проекта запрещён Библиотекой разрешений.');
               }
+            } else if (ENV_SECRET_PATH_RE.test(normPath) && modePolicy.tools.secretsAccess === 'deny') {
+              throw new Error(`Запись секретного файла «${normPath}» запрещена настройками режима ${mode.toUpperCase()}.`);
+            } else if (
+              modePolicy.tools.writeAndEditFiles === 'confirm' ||
+              (ENV_SECRET_PATH_RE.test(normPath) && modePolicy.tools.secretsAccess === 'confirm')
+            ) {
+              const isSecretConfirm = ENV_SECRET_PATH_RE.test(normPath) && modePolicy.tools.secretsAccess === 'confirm';
+              const req = createPendingCriticalConfirmation({
+                projectId,
+                toolName: 'write_project_file',
+                toolArgs: { path: normPath, content: effectiveContent, summary, expectedSha256: existingSha256 },
+                rule: {
+                  id: isSecretConfirm ? 'chat-mode-secrets-access' : 'chat-mode-write-file',
+                  actionType: 'file_write',
+                  riskLevel: isSecretConfirm ? 'critical' : 'high',
+                  titleRu: `Режим ${mode.toUpperCase()}: подтверждение записи файла субагентом`,
+                  titleEn: 'Chat mode: confirm subagent file write',
+                  descriptionRu: `Настройки режима ${mode.toUpperCase()} требуют подтверждения перед записью ${normPath}.`,
+                  descriptionEn: `Mode policy requires confirmation before writing ${normPath}.`,
+                  examples: [normPath],
+                },
+                targetSummary: normPath,
+                operationId,
+              });
+              pendingConfirmations.push(req);
+              subToolOutSummary = `Ожидает подтверждения записи: ${normPath}`;
+              subMessages.push({
+                role: 'tool',
+                tool_call_id: callId,
+                content: JSON.stringify({ ok: false, requiresConfirmation: true, confirmationId: req.id, ruleId: req.ruleId, message: `Запись «${normPath}» ожидает подтверждения пользователя.` }),
+              });
             } else if (authorityMode === 'god') {
               const risk = evaluateCriticalActionRisk({
                 toolName: 'write_project_file',
@@ -2497,6 +2628,7 @@ async function executeTool(options: {
   sessionId?: string;
   messageId?: string;
   systemConfig: SystemConfig;
+  chatModesConfig?: ChatModesConfig;
   runTeamExecution?: (objective: string) => Promise<TeamExecutionResult>;
   allowedCapabilities?: string[];
   enforceCapabilityScope?: boolean;
@@ -2531,17 +2663,21 @@ async function executeTool(options: {
     sessionId,
     messageId,
     systemConfig,
+    chatModesConfig: rawChatModesConfig,
     runTeamExecution,
     allowedCapabilities,
     enforceCapabilityScope,
   } = options;
 
   if (signal?.aborted) throw new Error('Запрос отменён.');
-  if (mode === 'chat') {
-    throw new Error(`Инструмент «${name}» недоступен в режиме CHAT: разрешено только общение и браузер.`);
+  const chatModesConfig = rawChatModesConfig ?? createDefaultChatModesConfig();
+  const modePolicy = chatModesConfig.modes[mode];
+  const modeDecision = resolveModeToolDecision(name, modePolicy);
+  if (!hasAnyModeToolsEnabled(modePolicy)) {
+    throw new Error(`Инструмент «${name}» недоступен в режиме ${mode.toUpperCase()}: инструменты режима отключены.`);
   }
-  if (mode === 'plan' && !PLAN_READ_ONLY_TOOL_IDS.has(name)) {
-    throw new Error(`Инструмент «${name}» недоступен в режиме PLAN: разрешены только операции чтения.`);
+  if (modeDecision === 'deny') {
+    throw new Error(`Инструмент «${name}» запрещён настройками режима ${mode.toUpperCase()}.`);
   }
   if (enforceCapabilityScope) {
     const requiredCapability = WORKER_TOOL_CAPABILITY[name];
@@ -2572,6 +2708,48 @@ async function executeTool(options: {
     const objective = typeof args.objective === 'string' ? args.objective.trim() : '';
     if (!objective || objective.length > 8000) {
       throw new Error('Для командного выполнения укажите цель длиной от 1 до 8000 символов.');
+    }
+    if (modeDecision === 'confirm') {
+      const req = createPendingCriticalConfirmation({
+        projectId: projectId || '__global__',
+        toolName: 'run_approved_team_execution',
+        toolArgs: { objective },
+        rule: {
+          id: 'chat-mode-team-execution',
+          actionType: 'bulk_operation',
+          riskLevel: 'high',
+          titleRu: `Режим ${mode.toUpperCase()}: подтверждение запуска команды`,
+          titleEn: 'Chat mode: confirm team execution',
+          descriptionRu: `Настройки режима ${mode.toUpperCase()} требуют подтверждения перед запуском командного workflow.`,
+          descriptionEn: `Mode policy requires confirmation before running team execution.`,
+          examples: [objective.slice(0, 120)],
+        },
+        targetSummary: objective.slice(0, 180),
+        operationId,
+        executionContext: {
+          mode,
+          authorityMode,
+          providerId,
+          knowledgeRoot,
+          sessionId,
+          messageId,
+          correlationId,
+          permissions,
+        },
+      });
+      pendingConfirmations.push(req);
+      return {
+        content: JSON.stringify({
+          ok: false,
+          requiresConfirmation: true,
+          confirmationId: req.id,
+          ruleId: req.ruleId,
+          message: `Запуск команды агентов в режиме ${mode.toUpperCase()} ожидает подтверждения пользователя.`,
+        }),
+        readFiles: [],
+        openedFiles: [],
+        searchedFiles: [],
+      };
     }
     const result = await runTeamExecution(objective);
     return {
@@ -2656,6 +2834,44 @@ async function executeTool(options: {
     }
     const rawPath = typeof args.path === 'string' ? args.path.trim() : '';
     if (!rawPath || rawPath.length > 1024) throw new Error('Не задан корректный относительный путь файла.');
+    const normalizedSecretCheckPath = rawPath.replace(/\\/g, '/').replace(/^\.\//, '');
+    if (ENV_SECRET_PATH_RE.test(normalizedSecretCheckPath)) {
+      if (modePolicy.tools.secretsAccess === 'deny') {
+        throw new Error(`Доступ к секретам/конфигу «${rawPath}» запрещён настройками режима ${mode.toUpperCase()}.`);
+      }
+      if (modePolicy.tools.secretsAccess === 'confirm') {
+        const req = createPendingCriticalConfirmation({
+          projectId,
+          toolName: name,
+          toolArgs: { ...args, path: rawPath },
+          rule: {
+            id: 'chat-mode-secrets-access',
+            actionType: 'system_path',
+            riskLevel: 'critical',
+            titleRu: `Режим ${mode.toUpperCase()}: подтверждение чтения секрета`,
+            titleEn: 'Chat mode: confirm secret file read',
+            descriptionRu: `Настройки режима ${mode.toUpperCase()} требуют подтверждения перед доступом к ${rawPath}.`,
+            descriptionEn: `Mode policy requires confirmation before accessing ${rawPath}.`,
+            examples: [rawPath],
+          },
+          targetSummary: rawPath,
+          operationId,
+        });
+        pendingConfirmations.push(req);
+        return {
+          content: JSON.stringify({
+            ok: false,
+            requiresConfirmation: true,
+            confirmationId: req.id,
+            ruleId: req.ruleId,
+            message: `Чтение секретного файла «${rawPath}» ожидает подтверждения пользователя.`,
+          }),
+          readFiles: [],
+          openedFiles: [],
+          searchedFiles: [],
+        };
+      }
+    }
 
     if (authorityMode === 'god') {
       const risk = evaluateCriticalActionRisk({ toolName: name, args: { ...args, path: rawPath }, authorityMode });
@@ -2835,10 +3051,6 @@ async function executeTool(options: {
 
     if (name === 'write_project_file') {
     if (!projectId) throw new Error('Проект не подключён.');
-    const allowWriteInPlan = Boolean(toolPolicy.allowInPlanOverridden && toolPolicy.allowInPlan);
-    if (mode !== 'act' && !allowWriteInPlan) {
-      throw new Error('Запись файлов доступна только в режиме ACT.');
-    }
     if (!toolPolicy.overridden && authorityMode !== 'profi' && permissions.fsWrite === 'deny') {
       throw new Error('Запись файлов запрещена Библиотекой разрешений (perm-fs-write = deny).');
     }
@@ -2854,6 +3066,9 @@ async function executeTool(options: {
         ? 'Дополнение файла агентом'
         : 'Сохранение файла агентом';
     const normPath = normalizeProjectRelPathCandidate(projectId, rawPath);
+    if (ENV_SECRET_PATH_RE.test(normPath) && modePolicy.tools.secretsAccess === 'deny') {
+      throw new Error(`Запись файла секретов «${normPath}» запрещена настройками режима ${mode.toUpperCase()}.`);
+    }
     const existingSha256 = getProjectFileSha256(projectId, normPath);
     const effectiveContent = (() => {
       if (!appendMode || existingSha256 === null) return content;
@@ -2862,6 +3077,43 @@ async function executeTool(options: {
         : readProjectFile(projectId, normPath, signal);
       return currentFile.content + content;
     })();
+
+    if (
+      modeDecision === 'confirm' ||
+      (ENV_SECRET_PATH_RE.test(normPath) && modePolicy.tools.secretsAccess === 'confirm')
+    ) {
+      const isSecretConfirm = ENV_SECRET_PATH_RE.test(normPath) && modePolicy.tools.secretsAccess === 'confirm';
+      const req = createPendingCriticalConfirmation({
+        projectId,
+        toolName: 'write_project_file',
+        toolArgs: { path: normPath, content: effectiveContent, summary, expectedSha256: existingSha256 },
+        rule: {
+          id: isSecretConfirm ? 'chat-mode-secrets-access' : 'chat-mode-write-file',
+          actionType: 'file_write',
+          riskLevel: isSecretConfirm ? 'critical' : 'high',
+          titleRu: `Режим ${mode.toUpperCase()}: подтверждение записи файла`,
+          titleEn: 'Chat mode: confirm file write',
+          descriptionRu: `Настройки режима ${mode.toUpperCase()} требуют подтверждения перед записью ${normPath}.`,
+          descriptionEn: `Mode policy requires confirmation before writing ${normPath}.`,
+          examples: [normPath],
+        },
+        targetSummary: normPath,
+        operationId,
+      });
+      pendingConfirmations.push(req);
+      return {
+        content: JSON.stringify({
+          ok: false,
+          requiresConfirmation: true,
+          confirmationId: req.id,
+          ruleId: req.ruleId,
+          message: `Режим ${mode.toUpperCase()}: запись «${normPath}» ожидает подтверждения пользователя.`,
+        }),
+        readFiles: [],
+        openedFiles: [],
+        searchedFiles: [],
+      };
+    }
 
     if (toolPolicy.overridden && toolPolicy.decision === 'confirm') {
       const req = createPendingCriticalConfirmation({
@@ -3023,9 +3275,6 @@ async function executeTool(options: {
 
   if (name === 'edit_project_file') {
     if (!projectId) throw new Error('Проект не подключён.');
-    if (mode !== 'act') {
-      throw new Error('Редактирование файлов доступно только в режиме ACT.');
-    }
     if (authorityMode !== 'profi' && permissions.fsWrite === 'deny') {
       throw new Error('Запись файлов запрещена Библиотекой разрешений (perm-fs-write = deny).');
     }
@@ -3041,6 +3290,9 @@ async function executeTool(options: {
     if (!oldText) throw new Error('Параметр oldText не должен быть пустым.');
 
     const normPath = normalizeProjectRelPathCandidate(projectId, rawPath);
+    if (ENV_SECRET_PATH_RE.test(normPath) && modePolicy.tools.secretsAccess === 'deny') {
+      throw new Error(`Редактирование секретного файла «${normPath}» запрещено настройками режима ${mode.toUpperCase()}.`);
+    }
     if (authorityMode === 'standard' && isOutsideProjectPath(normPath)) {
       throw new Error('Выход за пределы корня проекта запрещён Библиотекой разрешений (perm-sec-outside).');
     }
@@ -3059,6 +3311,43 @@ async function executeTool(options: {
       ? currentFile.content.split(oldText).join(newText)
       : currentFile.content.replace(oldText, () => newText);
     const expectedSha256 = getProjectFileSha256(projectId, currentFile.path);
+
+    if (
+      modeDecision === 'confirm' ||
+      (ENV_SECRET_PATH_RE.test(currentFile.path) && modePolicy.tools.secretsAccess === 'confirm')
+    ) {
+      const isSecretConfirm = ENV_SECRET_PATH_RE.test(currentFile.path) && modePolicy.tools.secretsAccess === 'confirm';
+      const req = createPendingCriticalConfirmation({
+        projectId,
+        toolName: 'write_project_file',
+        toolArgs: { path: currentFile.path, content: updatedContent, summary, expectedSha256 },
+        rule: {
+          id: isSecretConfirm ? 'chat-mode-secrets-access' : 'chat-mode-edit-file',
+          actionType: 'file_write',
+          riskLevel: isSecretConfirm ? 'critical' : 'high',
+          titleRu: `Режим ${mode.toUpperCase()}: подтверждение редактирования файла`,
+          titleEn: 'Chat mode: confirm file edit',
+          descriptionRu: `Настройки режима ${mode.toUpperCase()} требуют подтверждения перед изменением ${currentFile.path}.`,
+          descriptionEn: `Mode policy requires confirmation before editing ${currentFile.path}.`,
+          examples: [currentFile.path],
+        },
+        targetSummary: currentFile.path,
+        operationId,
+      });
+      pendingConfirmations.push(req);
+      return {
+        content: JSON.stringify({
+          ok: false,
+          requiresConfirmation: true,
+          confirmationId: req.id,
+          ruleId: req.ruleId,
+          message: `Режим ${mode.toUpperCase()}: изменение «${currentFile.path}» ожидает подтверждения пользователя.`,
+        }),
+        readFiles: [currentFile.path],
+        openedFiles: [],
+        searchedFiles: [],
+      };
+    }
 
     if (authorityMode === 'god') {
       const risk = evaluateCriticalActionRisk({
@@ -3182,14 +3471,17 @@ async function executeTool(options: {
     };
   }
 
-  if (name === 'delete_project_file' && (bypassProjectGate || toolPolicy.overridden) && (mode === 'act' || Boolean(toolPolicy.allowInPlanOverridden && toolPolicy.allowInPlan))) {
+  if (name === 'delete_project_file' && (bypassProjectGate || toolPolicy.overridden)) {
     if (!projectId) throw new Error('Проект не подключён.');
     const rawPath = typeof args.path === 'string' ? args.path.trim() : '';
     const normPath = normalizeProjectRelPathCandidate(projectId, rawPath);
+    if (ENV_SECRET_PATH_RE.test(normPath) && modePolicy.tools.secretsAccess === 'deny') {
+      throw new Error(`Удаление секретного файла «${normPath}» запрещено настройками режима ${mode.toUpperCase()}.`);
+    }
 
-    const shouldConfirmDelete = toolPolicy.overridden
-      ? toolPolicy.decision === 'confirm'
-      : authorityMode === 'god';
+    const shouldConfirmDelete = modeDecision === 'confirm' ||
+      (ENV_SECRET_PATH_RE.test(normPath) && modePolicy.tools.secretsAccess === 'confirm') ||
+      (toolPolicy.overridden ? toolPolicy.decision === 'confirm' : authorityMode === 'god');
 
     if (shouldConfirmDelete) {
       const risk = evaluateCriticalActionRisk({
@@ -3234,7 +3526,7 @@ async function executeTool(options: {
     };
   }
 
-  if (name === 'run_project_command' && (mode === 'act' || Boolean(toolPolicy.allowInPlanOverridden && toolPolicy.allowInPlan))) {
+  if (name === 'run_project_command') {
     if (!projectId) throw new Error('Проект не подключён.');
     if (!bypassProjectGate && !toolPolicy.overridden) {
       assertProjectToolAllowed(projectId, 'run_command');
@@ -3245,7 +3537,8 @@ async function executeTool(options: {
     const command = typeof args.command === 'string' ? args.command.trim() : '';
     if (!command) throw new Error('Не указана команда терминала.');
 
-    const shouldConfirmCmd = authorityMode === 'god'
+    const shouldConfirmCmd = modeDecision === 'confirm'
+      || authorityMode === 'god'
       || (toolPolicy.overridden
         ? toolPolicy.decision === 'confirm'
         : authorityMode === 'standard' && permissions.shellExec === 'ask');
@@ -3301,14 +3594,22 @@ async function executeTool(options: {
     };
   }
 
-  if (name === 'run_project_git' && (mode === 'act' || Boolean(toolPolicy.allowInPlanOverridden && toolPolicy.allowInPlan))) {
+  if (name === 'run_project_git') {
     if (!projectId) throw new Error('Проект не подключён.');
     if (!bypassProjectGate && !toolPolicy.overridden) assertProjectToolAllowed(projectId, 'git');
     const action = typeof args.action === 'string' ? args.action.trim().toLowerCase() : 'status';
     const message = typeof args.message === 'string' ? args.message : undefined;
-    const shouldConfirmGit = toolPolicy.overridden
-      ? toolPolicy.decision === 'confirm'
-      : authorityMode !== 'profi';
+    const isGitReadAction = action === 'status' || action === 'diff' || action === 'log';
+    if (isGitReadAction && !modePolicy.tools.gitRead) {
+      throw new Error(`Чтение состояния Git (${action}) отключено настройками режима ${mode.toUpperCase()}.`);
+    }
+    if (!isGitReadAction && modePolicy.tools.gitMutate === 'deny') {
+      throw new Error(`Мутирующие операции Git (${action}) отключены настройками режима ${mode.toUpperCase()}.`);
+    }
+    const shouldConfirmGit = !isGitReadAction && (
+      modePolicy.tools.gitMutate === 'confirm' ||
+      (toolPolicy.overridden ? toolPolicy.decision === 'confirm' : authorityMode !== 'profi')
+    );
     if (shouldConfirmGit) {
       const risk = evaluateCriticalActionRisk({
         toolName: 'run_project_git',
@@ -3356,14 +3657,43 @@ async function executeTool(options: {
     if (authorityMode !== 'profi' && permissions.subagentExec === 'deny') {
       throw new Error('Создание субагентов отключено в Библиотеке разрешений (perm-subagent-exec = deny).');
     }
-    if (mode !== 'act') {
-      throw new Error('Создание субагентов доступно только в режиме ACT.');
-    }
     const subName = typeof args.name === 'string' ? args.name.trim() : '';
     const purpose = typeof args.purpose === 'string' ? args.purpose.trim() : '';
     const instructions = typeof args.instructions === 'string' ? args.instructions.trim() : '';
     if (!subName || !purpose || !instructions) {
       throw new Error('Для создания субагента нужны name, purpose и instructions.');
+    }
+    if (modeDecision === 'confirm') {
+      const req = createPendingCriticalConfirmation({
+        projectId: projectId || '__global__',
+        toolName: 'create_custom_subagent',
+        toolArgs: args,
+        rule: {
+          id: 'chat-mode-create-subagent',
+          actionType: 'bulk_operation',
+          riskLevel: 'high',
+          titleRu: `Режим ${mode.toUpperCase()}: подтверждение создания субагента`,
+          titleEn: 'Chat mode: confirm subagent creation',
+          descriptionRu: `Настройки режима ${mode.toUpperCase()} требуют подтверждения перед созданием субагента «${subName}».`,
+          descriptionEn: `Mode policy requires confirmation before creating subagent ${subName}.`,
+          examples: [subName],
+        },
+        targetSummary: subName,
+        operationId,
+      });
+      pendingConfirmations.push(req);
+      return {
+        content: JSON.stringify({
+          ok: false,
+          requiresConfirmation: true,
+          confirmationId: req.id,
+          ruleId: req.ruleId,
+          message: `Создание субагента «${subName}» ожидает подтверждения пользователя.`,
+        }),
+        readFiles: [],
+        openedFiles: [],
+        searchedFiles: [],
+      };
     }
     const readOnly = typeof args.readOnly === 'boolean' ? args.readOnly : true;
     const rawCaps = Array.isArray(args.allowedCapabilities)
@@ -3422,13 +3752,53 @@ async function executeTool(options: {
     if (authorityMode !== 'profi' && permissions.subagentExec === 'deny') {
       throw new Error('Запуск субагентов отключён в Библиотеке разрешений (perm-subagent-exec = deny).');
     }
-    if (mode !== 'act') {
-      throw new Error('Делегирование задач субагентам доступно только в режиме ACT.');
-    }
     const targetRef = typeof args.subagentIdOrName === 'string' ? args.subagentIdOrName.trim() : '';
     const objective = typeof args.objective === 'string' ? args.objective.trim() : '';
     if (!targetRef || !objective) {
       throw new Error('Укажите subagentIdOrName и objective для делегирования задачи.');
+    }
+    if (modeDecision === 'confirm') {
+      const req = createPendingCriticalConfirmation({
+        projectId: projectId || '__global__',
+        toolName: 'delegate_subagent_task',
+        toolArgs: { subagentIdOrName: targetRef, objective },
+        rule: {
+          id: 'chat-mode-delegate-subagent',
+          actionType: 'bulk_operation',
+          riskLevel: 'high',
+          titleRu: `Режим ${mode.toUpperCase()}: подтверждение делегирования субагенту`,
+          titleEn: 'Chat mode: confirm subagent delegation',
+          descriptionRu: `Настройки режима ${mode.toUpperCase()} требуют подтверждения перед запуском субагента «${targetRef}».`,
+          descriptionEn: `Mode policy requires confirmation before delegating to ${targetRef}.`,
+          examples: [targetRef],
+        },
+        targetSummary: `${targetRef}: ${objective.slice(0, 120)}`,
+        operationId,
+        executionContext: {
+          mode,
+          authorityMode,
+          providerId,
+          model: provider.model,
+          knowledgeRoot,
+          sessionId,
+          messageId,
+          correlationId,
+          permissions,
+        },
+      });
+      pendingConfirmations.push(req);
+      return {
+        content: JSON.stringify({
+          ok: false,
+          requiresConfirmation: true,
+          confirmationId: req.id,
+          ruleId: req.ruleId,
+          message: `Делегирование задачи субагенту «${targetRef}» ожидает подтверждения пользователя.`,
+        }),
+        readFiles: [],
+        openedFiles: [],
+        searchedFiles: [],
+      };
     }
     const blueprint = subagentsPool.find(
       (item) => item.id === targetRef || item.name.toLowerCase() === targetRef.toLowerCase(),
@@ -3452,6 +3822,7 @@ async function executeTool(options: {
       mode,
       authorityMode,
       permissions,
+      chatModesConfig,
       pendingConfirmations,
       operationId,
       correlationId,
@@ -3492,7 +3863,7 @@ async function executeTool(options: {
       name === 'exec_system_command') &&
     (authorityMode === 'profi' || toolPolicy.overridden)
   ) {
-    if (toolPolicy.decision === 'confirm') {
+    if (modeDecision === 'confirm' || toolPolicy.decision === 'confirm') {
       const targetSummary =
         name === 'exec_system_command'
           ? String(args.command ?? '').trim().slice(0, 180)
@@ -3552,6 +3923,44 @@ async function executeTool(options: {
 
     if (name === 'read_any_file') {
       const target = resolveHostPath(typeof args.path === 'string' ? args.path : '');
+      const normalizedTarget = target.replace(/\\/g, '/');
+      if (ENV_SECRET_PATH_RE.test(normalizedTarget)) {
+        if (modePolicy.tools.secretsAccess === 'deny') {
+          throw new Error(`Доступ к секретам/конфигу «${target}» запрещён настройками режима ${mode.toUpperCase()}.`);
+        }
+        if (modePolicy.tools.secretsAccess === 'confirm') {
+          const req = createPendingCriticalConfirmation({
+            projectId: projectId || '__global__',
+            toolName: 'read_any_file',
+            toolArgs: args,
+            rule: {
+              id: 'chat-mode-secrets-access',
+              actionType: 'system_path',
+              riskLevel: 'critical',
+              titleRu: `Режим ${mode.toUpperCase()}: подтверждение чтения секрета`,
+              titleEn: 'Chat mode: confirm secret file read',
+              descriptionRu: `Настройки режима ${mode.toUpperCase()} требуют подтверждения перед доступом к ${target}.`,
+              descriptionEn: `Mode policy requires confirmation before reading ${target}.`,
+              examples: [target],
+            },
+            targetSummary: target,
+            operationId,
+          });
+          pendingConfirmations.push(req);
+          return {
+            content: JSON.stringify({
+              ok: false,
+              requiresConfirmation: true,
+              confirmationId: req.id,
+              ruleId: req.ruleId,
+              message: `Чтение секретного файла «${target}» ожидает подтверждения пользователя.`,
+            }),
+            readFiles: [],
+            openedFiles: [],
+            searchedFiles: [],
+          };
+        }
+      }
       const scopeId = `host:${projectId || 'global'}`;
       let rawContent: string;
       if (sessionId) {
@@ -3621,6 +4030,42 @@ async function executeTool(options: {
 
     if (name === 'write_any_file') {
       const target = resolveHostPath(typeof args.path === 'string' ? args.path : '');
+      const normalizedTarget = target.replace(/\\/g, '/');
+      if (ENV_SECRET_PATH_RE.test(normalizedTarget) && modePolicy.tools.secretsAccess === 'deny') {
+        throw new Error(`Запись секретного файла «${target}» запрещена настройками режима ${mode.toUpperCase()}.`);
+      }
+      if (ENV_SECRET_PATH_RE.test(normalizedTarget) && modePolicy.tools.secretsAccess === 'confirm') {
+        const req = createPendingCriticalConfirmation({
+          projectId: projectId || '__global__',
+          toolName: 'write_any_file',
+          toolArgs: args,
+          rule: {
+            id: 'chat-mode-secrets-access',
+            actionType: 'file_write',
+            riskLevel: 'critical',
+            titleRu: `Режим ${mode.toUpperCase()}: подтверждение записи секрета`,
+            titleEn: 'Chat mode: confirm secret file write',
+            descriptionRu: `Настройки режима ${mode.toUpperCase()} требуют подтверждения перед записью ${target}.`,
+            descriptionEn: `Mode policy requires confirmation before writing ${target}.`,
+            examples: [target],
+          },
+          targetSummary: target,
+          operationId,
+        });
+        pendingConfirmations.push(req);
+        return {
+          content: JSON.stringify({
+            ok: false,
+            requiresConfirmation: true,
+            confirmationId: req.id,
+            ruleId: req.ruleId,
+            message: `Запись секретного файла «${target}» ожидает подтверждения пользователя.`,
+          }),
+          readFiles: [],
+          openedFiles: [],
+          searchedFiles: [],
+        };
+      }
       const content = typeof args.content === 'string' ? args.content : '';
       const appendMode = args.append === true;
       fs.mkdirSync(path.dirname(target), { recursive: true });
@@ -3645,6 +4090,42 @@ async function executeTool(options: {
 
     if (name === 'delete_any_file') {
       const target = resolveHostPath(typeof args.path === 'string' ? args.path : '');
+      const normalizedTarget = target.replace(/\\/g, '/');
+      if (ENV_SECRET_PATH_RE.test(normalizedTarget) && modePolicy.tools.secretsAccess === 'deny') {
+        throw new Error(`Удаление секретного файла «${target}» запрещено настройками режима ${mode.toUpperCase()}.`);
+      }
+      if (ENV_SECRET_PATH_RE.test(normalizedTarget) && modePolicy.tools.secretsAccess === 'confirm') {
+        const req = createPendingCriticalConfirmation({
+          projectId: projectId || '__global__',
+          toolName: 'delete_any_file',
+          toolArgs: args,
+          rule: {
+            id: 'chat-mode-secrets-access',
+            actionType: 'file_delete',
+            riskLevel: 'critical',
+            titleRu: `Режим ${mode.toUpperCase()}: подтверждение удаления секрета`,
+            titleEn: 'Chat mode: confirm secret file deletion',
+            descriptionRu: `Настройки режима ${mode.toUpperCase()} требуют подтверждения перед удалением ${target}.`,
+            descriptionEn: `Mode policy requires confirmation before deleting ${target}.`,
+            examples: [target],
+          },
+          targetSummary: target,
+          operationId,
+        });
+        pendingConfirmations.push(req);
+        return {
+          content: JSON.stringify({
+            ok: false,
+            requiresConfirmation: true,
+            confirmationId: req.id,
+            ruleId: req.ruleId,
+            message: `Удаление секретного файла «${target}» ожидает подтверждения пользователя.`,
+          }),
+          readFiles: [],
+          openedFiles: [],
+          searchedFiles: [],
+        };
+      }
       if (fs.existsSync(target)) fs.unlinkSync(target);
       invalidateSessionFileCache(sessionId);
       return {
@@ -3682,11 +4163,44 @@ async function executeTool(options: {
   }
 
   if (hasRegisteredBuiltinModuleTool(name)) {
+    if (modeDecision === 'confirm') {
+      const targetSummary = JSON.stringify(args).slice(0, 160);
+      const req = createPendingCriticalConfirmation({
+        projectId: projectId || '__global__',
+        toolName: name,
+        toolArgs: args,
+        rule: {
+          id: `chat-mode-module-${name}`,
+          actionType: 'bulk_operation',
+          riskLevel: 'high',
+          titleRu: `Режим ${mode.toUpperCase()}: подтверждение инструмента модуля`,
+          titleEn: 'Chat mode: confirm module tool',
+          descriptionRu: `Настройки режима ${mode.toUpperCase()} требуют подтверждения перед вызовом ${name}.`,
+          descriptionEn: `Mode policy requires confirmation before running module tool ${name}.`,
+          examples: [name],
+        },
+        targetSummary: targetSummary || name,
+        operationId,
+      });
+      pendingConfirmations.push(req);
+      return {
+        content: JSON.stringify({
+          ok: false,
+          requiresConfirmation: true,
+          confirmationId: req.id,
+          ruleId: req.ruleId,
+          message: `Инструмент модуля «${name}» ожидает подтверждения пользователя.`,
+        }),
+        readFiles: [],
+        openedFiles: [],
+        searchedFiles: [],
+      };
+    }
     const result = await executeRegisteredBuiltinModuleTool({
       toolName: name,
       rawArgs: args,
       projectId,
-      mode,
+      mode: mode === 'act' ? 'act' : 'plan',
       authorityMode,
       signal,
       timeoutMs: systemConfig.unlimited.toolExecutionTimeoutMs ? 3600000 : systemConfig.toolExecutionTimeoutMs,
@@ -3800,6 +4314,7 @@ export async function executeGeneralAgentTask(input: {
   messages: ChatMessage[];
   mode?: 'chat' | 'plan' | 'act';
   authorityMode?: GeneralAgentAuthorityMode;
+  chatModesConfig?: ChatModesConfig;
   customSubagents?: CustomSubagentBlueprint[];
   contextSize?: number;
   tokenBudget?: Partial<TokenBudgetSettings>;
@@ -3868,7 +4383,9 @@ export async function executeGeneralAgentTask(input: {
   const hasUnlockedHostTool = PROFI_HOST_SUBTOOL_IDS.some(
     (id) => resolveToolAccessInMode(id, authorityMode, { policy: policyDoc }).decision !== 'deny',
   );
-  if (mode !== 'chat' && !projectId && authorityMode !== 'profi' && !hasUnlockedHostTool) {
+  const preloadedChatModesConfig = input.chatModesConfig ?? readCurrentChatModesConfig();
+  const modeHasAnyToolsForProjectGate = hasAnyModeToolsEnabled(preloadedChatModesConfig.modes[mode]);
+  if (modeHasAnyToolsForProjectGate && !projectId && authorityMode !== 'profi' && !hasUnlockedHostTool) {
     throw new Error('Для анализа кода необходимо подключить проект.');
   }
   let baseUrl = input.provider.baseUrl.trim().replace(/\/+$/, '');
@@ -4029,6 +4546,9 @@ export async function executeGeneralAgentTask(input: {
   const sysContextStartedAt = Date.now();
   const settingsManifest = await readAppSettings();
   const systemConfig = normalizeSystemConfig(settingsManifest?.settings.systemConfig);
+  const chatModesConfig = input.chatModesConfig ?? normalizeChatModesConfig(settingsManifest?.settings.chatModesConfig);
+  const modePolicy = chatModesConfig.modes[mode];
+  const modeHasTools = hasAnyModeToolsEnabled(modePolicy);
   const routeScope = input.credentialScope === 'subagent' ? (input.roleId ? 'role_profile' : 'subagent') : 'primary';
   const routeResolution = activeProviderId
     ? await resolveModelRouteWithSecrets({
@@ -4138,7 +4658,8 @@ export async function executeGeneralAgentTask(input: {
       mutationTargetInSentence.test(clause),
     );
   const fileMutationRequested =
-    mode === 'act' && (requestedFilePaths.length > 0 || hasClauseLevelFileMutationIntent);
+    modePolicy.tools.writeAndEditFiles !== 'deny' &&
+    (requestedFilePaths.length > 0 || hasClauseLevelFileMutationIntent);
   const normalizeEvidencePath = (filePath: string) =>
     filePath.trim().replace(/\\/g, '/').replace(/^\.\//, '').replace(/\/+/g, '/');
   const normalizeReadPath = (filePath: string) => {
@@ -4281,10 +4802,16 @@ export async function executeGeneralAgentTask(input: {
         tokenBudget.maxInitialContextChars,
         Math.max(1500, Math.floor((configuredContextSize - effectiveReserveForContext) * 1.3)),
       );
+  const canReadProjectContextInMode =
+    modeHasTools &&
+    (modePolicy.tools.listAndSearchFiles ||
+      modePolicy.tools.readProjectFiles ||
+      modePolicy.tools.openProjectFiles ||
+      modePolicy.tools.runAgentScripts);
   const initialContext = resumeCheckpoint
     ? { context: 'Контекст проекта восстановлен из сохранённого состояния.', readFiles: [] as string[] }
-    : mode === 'chat'
-      ? { context: 'Режим CHAT: только текстовый диалог без доступа к файлам и инструментам проекта.', readFiles: [] as string[] }
+    : !canReadProjectContextInMode
+      ? { context: `Режим ${mode.toUpperCase()}: инструменты чтения проекта отключены настройками режима.`, readFiles: [] as string[] }
       : input.provisionedContext
         ? { context: input.provisionedContext.context, readFiles: [] as string[] }
         : contextModuleActive
@@ -4300,7 +4827,7 @@ export async function executeGeneralAgentTask(input: {
           : Math.max(0, input.provisionedContext.maxTotalChars - input.provisionedContext.initialChars),
       }
     : undefined;
-  const knowledgeCatalog = !input.workerContextOnly && input.knowledgeRoot && knowledgeModuleActive
+  const knowledgeCatalog = !input.workerContextOnly && input.knowledgeRoot && knowledgeModuleActive && modePolicy.tools.readKnowledgeBase
     ? listKnowledgeDocuments(input.knowledgeRoot).filter((document) => document.status === 'approved')
     : [];
   const teamExecutionProcedure = knowledgeCatalog.find((document) => document.id === 'procedure.team-execution');
@@ -4309,9 +4836,9 @@ export async function executeGeneralAgentTask(input: {
     try {
       const coordinatorDocument = readApprovedKnowledgeDocument(input.knowledgeRoot, 'role.coordinator');
       coordinatorRoleGuidance = [
-        '## Контракт Координатора (основной агент в Act)',
+        `## Контракт Координатора (режим ${mode.toUpperCase()})`,
         coordinatorDocument.content,
-        'Этот документ задаёт поведение и распределение работы. Фактические права инструментов определяются режимом Act, уровнем доступа и разрешениями проекта. Для многоэтапной задачи используй существующий командный контур Manager → Dispatcher → Worker → Manager; простую задачу выполняй самостоятельно.',
+        'Этот документ задаёт поведение и распределение работы. Фактические права инструментов определяются настройками режима, уровнем доступа и разрешениями проекта. Для многоэтапной задачи используй существующий командный контур Manager → Dispatcher → Worker → Manager; простую задачу выполняй самостоятельно.',
       ].join('\n\n');
     } catch {
       coordinatorRoleGuidance = '';
@@ -4319,7 +4846,7 @@ export async function executeGeneralAgentTask(input: {
   }
   const canRunTeamExecution = Boolean(
     !input.workerContextOnly &&
-    mode === 'act' &&
+    modePolicy.tools.teamExecution !== 'deny' &&
     input.runTeamExecution &&
     projectId &&
     isBuiltinModuleActive('builtin.context') &&
@@ -4340,37 +4867,42 @@ export async function executeGeneralAgentTask(input: {
   initialContext.readFiles.forEach((file) => readFiles.add(file));
 
   const largeFileChunkingGuidance =
-    mode === 'act'
+    modePolicy.tools.writeAndEditFiles !== 'deny'
       ? '\n\n## Размер вызовов записи файлов\nПри создании или обновлении крупных файлов (> ~10–12 КБ или > ~200 строк, например больших HTML-страниц со стилями/скриптами) разбивай запись на компактные части: сначала запиши каркас/первую часть через write_project_file, затем дописывай остальные части через write_project_file с append: true или через edit_project_file, чтобы JSON аргументов не обрезался по лимиту длины вывода.'
       : '';
+  const canUseModeSubagents =
+    !input.workerContextOnly &&
+    agentsModuleActive &&
+    (modePolicy.tools.createSubagents !== 'deny' || modePolicy.tools.delegateSubagents !== 'deny') &&
+    (authorityMode === 'profi' || permissions.subagentExec !== 'deny');
   const subagentExecutionGuidance =
-    !input.workerContextOnly && agentsModuleActive && mode === 'act' && (authorityMode === 'profi' || permissions.subagentExec !== 'deny')
+    canUseModeSubagents && modePolicy.tools.writeAndEditFiles !== 'deny'
       ? '\n\n## Автоматическое выполнение и создание файлов\nНикогда не выводи код в ответ с просьбой к пользователю создать файл вручную. Для точечного изменения существующих или больших файлов предпочитай edit_project_file (oldText -> newText) вместо полной перезаписи. Когда требуется создать или полностью перезаписать файл с кодом либо выполнить промежуточную подзадачу, используй write_project_file напрямую или создай файлового субагента через create_custom_subagent (allowedCapabilities: ["list_files", "read_file", "write_file"], readOnly: false), поручи ему задачу через delegate_subagent_task и дождись фактического сохранения файла на диске в реальном времени. Не утверждай, что файл создан или изменён, пока инструмент не подтвердил запись через Verification Gate. Ошибку записи называй ошибкой; если операция ожидает подтверждения, сообщай об ожидании, а не об успехе.'
       : '';
 
   const projectDiscoveryGuidance = input.workerContextOnly
     ? '\n\n## Изолированное обнаружение Worker\nРаботай в границах назначенной задачи и TaskContextPackage. Сначала используй переданные evidence, вывод Pocket Script (если инжектирован) и файлы. Дополнительное чтение выполняй только через разрешённые инструменты и только для критериев этой задачи. Не создавай и не запускай субагентов.'
-    : projectId && contextModuleActive
-      ? agentsModuleActive && mode === 'act' && (authorityMode === 'profi' || permissions.subagentExec !== 'deny')
+    : projectId && contextModuleActive && canReadProjectContextInMode
+      ? canUseModeSubagents
         ? '\n\n## Обязательное обнаружение проекта перед чтением исходников\nНачальный контекст содержит только проверенный список путей. Для незнакомой области проекта сначала делегируй исследование read-only субагенту «Исследователь» (researcher) с capabilities ["list_files", "search_code", "read_file"]: система автоматически выполнит назначенный ему быстрый скрипт (Pocket Script) и передаст срез проекта субагенту на фильтрацию, чтобы вернуть тебе компактный file manifest (релевантные пути, связи импортов/вызовов и пробелы контекста). После результата самостоятельно прочитай только файлы, необходимые для критериев задачи. При необходимости также доступен прямой инструмент run_agent_script. Если делегирование недоступно или не удалось, используй run_agent_script / list_project_files / search_project_code и продолжай без массового чтения.'
         : '\n\n## Обнаружение проекта\nНачальный контекст содержит только список проверенных путей, а не содержимое исходников. Перед чтением определи минимальный набор файлов через list_project_files и search_project_code (или run_agent_script, если разрешён). Читай только релевантные файлы. Не имитируй делегирование: если субагентные инструменты недоступны в текущем режиме, выполняй точечное обнаружение самостоятельно.'
       : '';
 
   const authorityInstructions =
-    mode === 'chat'
-      ? '\n\n## Режим: CHAT (Текстовый диалог)\nИнструменты проекта, терминал, субагенты и редактирование файлов отключены политикой режима CHAT. Отвечай текстом и не заявляй о чтении или изменении файлов проекта.'
+    !modeHasTools
+      ? `\n\n## Режим: ${mode.toUpperCase()} (Текстовый диалог)\nИнструменты проекта, терминал, субагенты и редактирование файлов отключены политикой режима ${mode.toUpperCase()}. Отвечай текстом и не заявляй о чтении или изменении файлов проекта.`
       : input.workerContextOnly
         ? `\n\n## Граница полномочий Worker\nНесмотря на общий уровень полномочий сессии, доступны только capabilities этой делегированной задачи: ${(input.allowedCapabilities ?? []).join(', ') || 'none'}. Не используй инструменты вне этого списка и не делегируй работу.`
         : authorityMode === 'profi'
-          ? `\n\n## Режим полномочий: PROFI (Максимум без ограничений)\nТебе открыт полный системный доступ (${projectId ? 'включая текущий проект и ' : ''}любые пути на диске и команды ОС). Все операции выполняются напрямую без остановок на подтверждение.${subagentExecutionGuidance}`
+          ? `\n\n## Режим полномочий: PROFI (${mode.toUpperCase()})\nТебе открыт системный доступ в рамках разрешений режима ${mode.toUpperCase()} (${projectId ? 'включая текущий проект и ' : ''}разрешённые пути и команды ОС).${subagentExecutionGuidance}`
           : authorityMode === 'god'
-            ? `\n\n## Режим полномочий: EXPERT (Опасный с подтверждением)\nУ тебя нет жёсткой узкой роли — ты главный оркестратор. Ты можешь свободно открывать и читать файлы (open_project_file, read_project_file, list_project_files, search_project_code), создавать кастомных субагентов с точными правами и инструкциями (create_custom_subagent) и делегировать им задачи (delegate_subagent_task), а в ACT — сохранять файлы через write_project_file или через субагента с правом write_file.\nКРИТИЧЕСКОЕ ПРАВИЛО БЕЗОПАСНОСТИ EXPERT: при попытке любого действия с риском краха или необратимых изменений (удаление файлов, команды терминала, изменение .env/секретов/package.json/settings.json/server.ts, git commit/push/fetch/reset, выход за пределы папки проекта) инструмент поставит действие на паузу (requiresConfirmation: true) и будет ждать явного подтверждения пользователя. В этом случае НЕ пытайся обойти запрет — чётко сообщи пользователю, какое действие ждёт его подтверждения.${subagentExecutionGuidance}`
-            : mode === 'act'
-              ? `\n\n## Режим: STANDARD ACT (Безопасный)\nУчитывается Библиотека разрешений (чтение: ${permissions.fsRead}, запись: ${permissions.fsWrite}, субагенты: ${permissions.subagentExec}, терминал: ${permissions.shellExec}, секреты: ${permissions.secEnv}).${subagentExecutionGuidance}`
-              : '\n\n## Режим: STANDARD PLAN (Безопасный)\nДоступны только инструменты чтения и исследования (read-only). Не утверждай о внесении изменений.';
+            ? `\n\n## Режим полномочий: EXPERT (Опасный с подтверждением · ${mode.toUpperCase()})\nУ тебя нет жёсткой узкой роли — ты главный оркестратор. Доступные инструменты определяются настройками режима ${mode.toUpperCase()}.\nКРИТИЧЕСКОЕ ПРАВИЛО БЕЗОПАСНОСТИ EXPERT: при попытке любого действия с риском краха или необратимых изменений либо при политике «Подтверждение» инструмент поставит действие на паузу (requiresConfirmation: true) и будет ждать явного подтверждения пользователя. В этом случае НЕ пытайся обойти запрет — чётко сообщи пользователю, какое действие ждёт его подтверждения.${subagentExecutionGuidance}`
+            : modePolicy.tools.writeAndEditFiles !== 'deny'
+              ? `\n\n## Режим: STANDARD ${mode.toUpperCase()} (Безопасный)\nУчитываются настройки режима ${mode.toUpperCase()} и Библиотека разрешений (чтение: ${permissions.fsRead}, запись: ${permissions.fsWrite}, субагенты: ${permissions.subagentExec}, терминал: ${permissions.shellExec}, секреты: ${permissions.secEnv}).${subagentExecutionGuidance}`
+              : `\n\n## Режим: STANDARD ${mode.toUpperCase()} (Read-only)\nДоступны только разрешённые инструменты чтения и исследования. Не утверждай о внесении изменений.`;
 
   const customSubagentsNotice =
-    !input.workerContextOnly && agentsModuleActive && subagentsPool.length > 0
+    !input.workerContextOnly && agentsModuleActive && modePolicy.tools.delegateSubagents !== 'deny' && subagentsPool.length > 0
       ? `\n\nДоступные кастомные субагенты: ${JSON.stringify(subagentsPool.map(({ id, name, purpose, allowedCapabilities, readOnly }) => ({ id, name, purpose, allowedCapabilities, readOnly })))}`
       : '';
 
@@ -4426,12 +4958,13 @@ export async function executeGeneralAgentTask(input: {
     authorityMode,
     permissions,
     canRunTeamExecution,
+    chatModesConfig,
     allowedCapabilities: input.allowedCapabilities,
     enforceCapabilityScope: input.enforceCapabilityScope,
     workerContextOnly: input.workerContextOnly,
   });
-  if (mode !== 'chat' && tools.length === 0) {
-    throw new Error('В разрешениях проекта или Библиотеке разрешений отключены доступные инструменты.');
+  if (modeHasTools && tools.length === 0) {
+    throw new Error('В настройках режима, разрешениях проекта или Библиотеке разрешений отключены доступные инструменты.');
   }
 
   emitTrace(
@@ -5641,6 +6174,7 @@ export async function executeGeneralAgentTask(input: {
           operationId: input.operationId,
           correlationId: input.correlationId ?? input.operationId,
           systemConfig,
+          chatModesConfig,
           runTeamExecution: canRunTeamExecution ? input.runTeamExecution : undefined,
           allowedCapabilities: input.allowedCapabilities,
           enforceCapabilityScope: input.enforceCapabilityScope,

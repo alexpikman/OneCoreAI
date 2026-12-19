@@ -5,6 +5,7 @@ import type { LocalModel, ServerStatus } from '../../types/onecore';
 import { apiFetch } from '../../utils/apiFetch';
 import { notifyError, notifyInfo, notifySuccess } from '../../utils/notifications';
 import { cn } from '../../utils/cn';
+import { hexToRgba } from '../../../shared/contracts/chatModes';
 
 export const STARTUP_DELAY_MAX_SECONDS = 300;
 
@@ -146,6 +147,7 @@ export const LlamaStartupControl: React.FC<LlamaStartupControlProps> = ({ visibl
     appSettings,
     serverStatus,
     agentMode,
+    chatModesConfig,
   } = useOneCoreStore();
   const { countdown, launching } = useLlamaStartupState();
   const startupChecked = useRef(false);
@@ -172,6 +174,8 @@ export const LlamaStartupControl: React.FC<LlamaStartupControlProps> = ({ visibl
     ? `Запуск llama-server через ${countdown} сек. Нажмите, чтобы открыть параметры агента и запуска`
     : 'Параметры основного Агента «OneCoreAI» и запуск llama-server';
 
+  const activeModeAccentHex = chatModesConfig.modes[agentMode].accentHex;
+
   return (
     <button
       type="button"
@@ -182,20 +186,13 @@ export const LlamaStartupControl: React.FC<LlamaStartupControlProps> = ({ visibl
       }}
       title={buttonTitle}
       aria-label={buttonTitle}
+      style={{
+        borderColor: hexToRgba(activeModeAccentHex, 0.5),
+        backgroundColor: hexToRgba(activeModeAccentHex, 0.1),
+        color: activeModeAccentHex,
+      }}
       className={cn(
-        'relative inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border transition-colors focus-visible:outline-none focus-visible:ring-2',
-        agentMode === 'plan'
-          ? 'border-amber-500/50 bg-amber-500/10 text-amber-600 dark:text-amber-400 focus-visible:ring-amber-500/70'
-          : agentMode === 'act'
-            ? 'border-blue-500/50 bg-blue-500/10 text-blue-600 dark:text-blue-400 focus-visible:ring-blue-500/70'
-            : 'border-emerald-500/50 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 focus-visible:ring-emerald-500/70',
-        countdown === null && serverStatus !== 'ready' && serverStatus !== 'generating' && (
-          agentMode === 'plan'
-            ? 'hover:bg-amber-500/15'
-            : agentMode === 'act'
-              ? 'hover:bg-blue-500/15'
-              : 'hover:bg-emerald-500/15'
-        ),
+        'relative inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border transition-all hover:brightness-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/70',
       )}
     >
       {launching

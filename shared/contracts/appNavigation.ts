@@ -363,6 +363,7 @@ export const NAV_GROUPS: NavigationGroup[] = [
           { id: 'sub-system-ai', label: 'AI и диагностика', icon: 'cpu', tab: 'system', systemSection: 'ai-config' },
           { id: 'sub-system-tokens', label: 'Токены и контекст', icon: 'clipboard', tab: 'system', systemSection: 'tokens' },
           { id: 'sub-system-tests', label: 'Тесты системы', icon: 'shield', tab: 'system', systemSection: 'tests' },
+          { id: 'sub-system-chat-modes', label: 'Режимы чата', icon: 'palette', tab: 'system', systemSection: 'chat-modes' },
         ],
       },
       { id: 'updates', label: 'Обновления', icon: 'refresh', tab: 'settings', section: 'updates' },

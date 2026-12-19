@@ -9,6 +9,7 @@ export function useChatFacade() {
       chatHistoryLoaded: s.chatHistoryLoaded,
       chatHistoryError: s.chatHistoryError,
       agentMode: s.agentMode,
+      chatModesConfig: s.chatModesConfig,
       debugMode: s.debugMode,
       debugSteps: s.debugSteps,
       canCancelActiveChat: s.canCancelActiveChat,

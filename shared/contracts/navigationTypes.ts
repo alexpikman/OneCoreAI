@@ -64,7 +64,7 @@ export type SettingsSectionId =
   | 'voice-models'
   | 'fallbacks';
 
-export type SystemSectionId = 'installation' | 'ai-config' | 'tokens' | 'tests';
+export type SystemSectionId = 'installation' | 'ai-config' | 'tokens' | 'tests' | 'chat-modes';
 export type ModulesSectionId = 'builtin' | 'external' | 'connected';
 export type ErrorRegistrySectionId = 'errors' | 'tasks';
 export type GeneralAgentTabId = 'permissions' | 'directives' | 'instructions' | 'roles' | 'tools';

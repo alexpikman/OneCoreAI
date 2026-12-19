@@ -77,7 +77,6 @@ import type {
   GgufHubTabId,
   GitHubAccessSettings,
   ProfiActivationAudit,
-  GpuBackend,
   HardwareProfile,
   InferenceSettings,
   InstructionsSectionId,
@@ -109,7 +108,6 @@ import type {
   ProjectWorkspaceData,
   PersistedAppSettings,
   ProviderFallbackCheckResult,
-  ProviderModelFallbackCheck,
   ProviderQuotaAlertSettings,
   ScriptSectionId,
   ServerStatus,
@@ -148,6 +146,15 @@ import type {
 import { fetchLatestRelease } from '../utils/appUpdates';
 import { DEFAULT_NAVIGATION_VISIBILITY } from '../data/navigationVisibility';
 import { DEFAULT_SYSTEM_CONFIG, normalizeSystemConfig, type SystemConfig } from '../data/systemConfig';
+import {
+  createDefaultChatModesConfig,
+  hasAnyModeToolsEnabled,
+  normalizeChatModePolicy,
+  normalizeChatModesConfig,
+  type ChatModeId,
+  type ChatModePolicy,
+  type ChatModesConfig,
+} from '../../shared/contracts/chatModes';
 import { DEFAULT_VOICE_CONFIG, normalizeVoiceConfig } from '../data/voiceModelsCatalog';
 import { DEFAULT_OCC_PRESENTATION } from '../data/occDefaults';
 import {
@@ -366,6 +373,7 @@ interface OneCoreStore {
   inferenceSettings: InferenceSettings;
   appSettings: AppSettings;
   systemConfig: SystemConfig;
+  chatModesConfig: ChatModesConfig;
   tokenBudget: TokenBudgetSettings;
   tokenUsageHistory: TokenUsageHistoryEntry[];
   contextBudgetAdvisory: ContextBudgetAdvisoryState | null;
@@ -576,6 +584,14 @@ interface OneCoreStore {
   ) => Promise<{ ok: boolean; restarted?: boolean; error?: string }>;
   updateAppSettings: (patch: Partial<AppSettings>) => void;
   updateSystemConfig: (patch: Partial<SystemConfig>) => void;
+  updateChatModePolicy: (
+    mode: ChatModeId,
+    patch: Partial<Omit<ChatModePolicy, 'slashCommands' | 'tools'>> & {
+      slashCommands?: Partial<ChatModePolicy['slashCommands']>;
+      tools?: Partial<ChatModePolicy['tools']>;
+    },
+  ) => void;
+  resetChatModesConfig: (mode?: ChatModeId) => void;
   updateTokenBudget: (patch: Partial<TokenBudgetSettings>) => void;
   refreshTokenUsageHistory: () => Promise<void>;
   clearTokenUsageHistory: () => Promise<void>;
@@ -1145,6 +1161,7 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
   },
 
   systemConfig: DEFAULT_SYSTEM_CONFIG,
+  chatModesConfig: createDefaultChatModesConfig(),
   tokenBudget: { ...DEFAULT_TOKEN_BUDGET },
   tokenUsageHistory: [],
   contextBudgetAdvisory: null,
@@ -2127,6 +2144,7 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
             : 10,
         },
         systemConfig: normalizeSystemConfig(saved.systemConfig),
+        chatModesConfig: normalizeChatModesConfig(saved.chatModesConfig),
         tokenBudget: normalizeTokenBudget(saved.tokenBudget),
         roles: saved.roles,
         generalAgentConfig: (() => {
@@ -2283,6 +2301,7 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
       },
       appSettings: state.appSettings,
       systemConfig: state.systemConfig,
+      chatModesConfig: state.chatModesConfig,
       tokenBudget: state.tokenBudget,
       roles: state.roles,
       generalAgentConfig: state.generalAgentConfig,
@@ -2983,15 +3002,36 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
       !options?.forceGeneralAgent &&
       /(?:только анализ|только отч[её]т|без изменений|ничего не менять|менять ничего не нужно|не меняй|не изменяй|не вноси прав|не трогай файлы|read[- ]only|analysis only)/i.test(trimmed);
     const selectedMode = options?.mode ?? state.agentMode;
-    const mode: AgentMode = selectedMode === 'chat' ? 'chat' : isReadOnlyProjectRequest ? 'plan' : selectedMode;
+    const selectedModePolicy = state.chatModesConfig.modes[selectedMode];
+    const mode: AgentMode =
+      selectedMode === 'chat'
+        ? 'chat'
+        : isReadOnlyProjectRequest && selectedModePolicy.autoDowngradeReadOnlyToPlan
+          ? 'plan'
+          : selectedMode;
+    const modePolicy = state.chatModesConfig.modes[mode];
     const detectedRoute = options?.forceGeneralAgent
       ? { kind: (targetProjectId ? 'project' : 'chat') as 'project' | 'chat' }
       : routeAgentPrompt(trimmed);
-    const route = restrictAgentRouteForMode(detectedRoute, mode);
+    const route = restrictAgentRouteForMode(detectedRoute, mode, modePolicy);
+    const isSlashPrompt = /^\/+/.test(trimmed);
+    const slashName = isSlashPrompt ? trimmed.split(/\s+/)[0].toLowerCase() : '';
+    const isSlashAllowedInMode = (cmdName: string): boolean => {
+      if (cmdName === '/web' || cmdName === '/browse') return modePolicy.webSearchAndBrowse;
+      if (cmdName === '/search') return modePolicy.slashCommands.search;
+      if (cmdName === '/git') return modePolicy.slashCommands.git;
+      if (cmdName === '/run') return modePolicy.slashCommands.run;
+      if (cmdName === '/undo') return modePolicy.slashCommands.undo;
+      if (cmdName === '/subagent') return modePolicy.slashCommands.subagent;
+      if (cmdName === '/memory' || cmdName === '/skill' || cmdName === '/env' || cmdName === '/provider') {
+        return modePolicy.slashCommands.memoryAndSkills;
+      }
+      return mode !== 'chat';
+    };
     const commandPrompt =
       route.kind === 'browser' && !trimmed.startsWith('/')
         ? `/${route.browserAction === 'read' ? 'browse' : 'web'} ${route.query || trimmed}`
-        : mode === 'chat' && /^\/+/.test(trimmed) && !/^\/(?:web|browse)\b/i.test(trimmed)
+        : mode === 'chat' && isSlashPrompt && !isSlashAllowedInMode(slashName) && !hasAnyModeToolsEnabled(modePolicy)
           ? trimmed.replace(/^\/+/, '')
           : trimmed;
 
@@ -3180,6 +3220,12 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
       const arg = restParts.join(' ').trim();
 
       if (cmd === '/web' || cmd === '/browse') {
+        if (!modePolicy.webSearchAndBrowse) {
+          pushReply(`Поиск и чтение веб-страниц (${cmd}) отключены настройками режима ${mode.toUpperCase()}.`, {
+            roleName: 'Браузер',
+          });
+          return;
+        }
         if (!arg) {
           pushReply(
             cmd === '/web'
@@ -3311,11 +3357,28 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
       }
 
       if (cmd === '/subagent') {
+        if (!modePolicy.slashCommands.subagent || modePolicy.tools.delegateSubagents === 'deny') {
+          pushReply(`Команда \`/subagent\` отключена настройками режима **${mode.toUpperCase()}**.`, {
+            roleName: `Политика режима ${mode.toUpperCase()}`,
+          });
+          return;
+        }
         if (!arg) {
           pushReply('Укажите задачу для субагента: `/subagent Проверь код проекта`');
           return;
         }
         await get().launchSubagent({ prompt: arg });
+        return;
+      }
+
+      if ((cmd === '/search' && !modePolicy.slashCommands.search)
+        || (cmd === '/git' && !modePolicy.slashCommands.git)
+        || (cmd === '/run' && !modePolicy.slashCommands.run)
+        || (cmd === '/undo' && !modePolicy.slashCommands.undo)
+        || ((cmd === '/memory' || cmd === '/env' || cmd === '/provider' || cmd === '/skill') && !modePolicy.slashCommands.memoryAndSkills)) {
+        pushReply(`Команда \`${cmd}\` отключена настройками режима **${mode.toUpperCase()}**.`, {
+          roleName: `Политика режима ${mode.toUpperCase()}`,
+        });
         return;
       }
 
@@ -3383,6 +3446,14 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
         pushReply(`Новый навык **«${arg}»** добавлен в \`SKILL.md\`.`);
         return;
       }
+    }
+
+    const modeHasTools = hasAnyModeToolsEnabled(modePolicy);
+    if (!modePolicy.textChat && route.kind === 'chat' && !modeHasTools) {
+      pushReply(`Текстовый диалог отключён настройками режима **${mode.toUpperCase()}**.`, {
+        roleName: `Политика режима ${mode.toUpperCase()}`,
+      });
+      return;
     }
 
     const effectiveTokenBudget = normalizeTokenBudget({
@@ -3467,7 +3538,7 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
       .slice(-6)
       .some((message) => message.role === 'user' && routeAgentPrompt(message.content).kind === 'project');
     const useDirectGeneralChat =
-      mode === 'chat' ||
+      (!modeHasTools && !modePolicy.projectRouting) ||
       (
         Boolean(activeProj) &&
         route.kind === 'chat' &&
@@ -3479,7 +3550,7 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
         isClearlyGeneralChatPrompt(trimmed)
       );
     const useGeneralToolRuntime =
-      mode !== 'chat' &&
+      modeHasTools &&
       !trimmed.startsWith('/') &&
       !pureGreeting &&
       route.kind !== 'browser' &&
@@ -3543,16 +3614,16 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
       ' Всегда отвечай строго на ПОСЛЕДНЕЕ сообщение пользователя; не возвращайся к более ранним прерванным или завершившимся с ошибкой запросам из истории, если пользователь прямо не попросил повторить или продолжить их.';
     const toolRuntimeInstruction = pureGreeting
       ? `${agentPersonaPrefix}. Пользователь прислал короткое приветствие или разговорную реплику.${latestMessageRule} Ответь коротко, естественно и по делу, без чтения файлов и без анализа репозитория.`
-      : mode === 'chat'
-        ? `${agentPersonaPrefix} в режиме CHAT. Веди текстовый диалог; для поиска и чтения публичных веб-страниц используй только браузерные команды /web и /browse. Не анализируй файлы проекта, не вызывай инструменты проекта, терминал, Git или субагентов.${latestMessageRule}`
+      : !modeHasTools && !modePolicy.projectRouting
+        ? `${agentPersonaPrefix} в режиме ${mode.toUpperCase()}. Веди текстовый диалог${modePolicy.webSearchAndBrowse ? '; для поиска и чтения публичных веб-страниц используй только браузерные команды /web и /browse' : ''}. Не анализируй файлы проекта, не вызывай инструменты проекта, терминал, Git или субагентов.${latestMessageRule}`
         : useDirectGeneralChat
           ? `${agentPersonaPrefix}. Пользователь задал самостоятельный общий вопрос, не относящийся к подключённому проекту. Отвечай напрямую по теме вопроса, не анализируй и не используй файлы подключённого проекта.${latestMessageRule}`
       : authorityMode === 'profi'
-        ? `${agentPersonaPrefix} в максимальном неограниченном режиме PROFI (без навязанной роли). ${activeProj ? `Активный проект: «${activeProj.name}» (${activeProj.folderPath}).` : 'Можно работать даже без выбранного проекта.'} Используй реальные function tools (open_project_file, read_project_file, list_project_files, search_project_code, edit_project_file, write_project_file, delete_project_file, run_project_command, run_project_git, create_custom_subagent, delegate_subagent_task, list_directory, read_any_file, write_any_file, delete_any_file, exec_system_command). Для точечных правок существующих файлов предпочитай edit_project_file.${latestMessageRule}`
+        ? `${agentPersonaPrefix} в максимальном неограниченном режиме PROFI (режим чата ${mode.toUpperCase()}). ${activeProj ? `Активный проект: «${activeProj.name}» (${activeProj.folderPath}).` : 'Можно работать даже без выбранного проекта.'} Используй только фактически переданные и разрешённые настройками режима ${mode.toUpperCase()} function tools. Для точечных правок существующих файлов предпочитай edit_project_file.${latestMessageRule}`
         : authorityMode === 'god'
-          ? `${agentPersonaPrefix} в режиме EXPERT (опасный с подтверждением, без навязанной роли). Подключён проект «${activeProj?.name}». У тебя есть полный доступ к открытию и чтению файлов (open_project_file, read_project_file, list_project_files, search_project_code), созданию кастомных субагентов с правами и задачами (create_custom_subagent, delegate_subagent_task), а также в режиме ACT к edit_project_file, write_project_file, delete_project_file, run_project_command и run_project_git. Для точечного изменения существующего файла предпочитай edit_project_file; для создания нового файла используй write_project_file или субагента (capabilities: ["list_files", "read_file", "write_file"], readOnly: false), не предлагая пользователю создавать файл вручную. Опасные действия, угрожающие крахом (удаление, терминал, секреты/ключевые конфиги, мутирующий git, пути вне проекта), система автоматически ставит на паузу и ждёт подтверждения пользователя. Не имитируй вызовы инструментов текстом.${latestMessageRule}`
+          ? `${agentPersonaPrefix} в режиме EXPERT (режим чата ${mode.toUpperCase()}). Подключён проект «${activeProj?.name}». Используй только фактически доступные в текущем режиме function tools; для точечных правок предпочитай edit_project_file, при необходимости подтверждения система автоматически поставит действие на паузу. Не имитируй вызовы инструментов текстом.${latestMessageRule}`
           : useGeneralToolRuntime
-            ? `${agentPersonaPrefix} в режиме LITE (${mode.toUpperCase()}). Подключён проект «${activeProj?.name}». Используй реальные function tools (${mode === 'act' ? 'open_project_file, read_project_file, list_project_files, search_project_code, edit_project_file, write_project_file, create_custom_subagent, delegate_subagent_task, run_project_command, run_project_git в рамках Библиотеки разрешений' : 'list_project_files, read_project_file, search_project_code'}). В ACT для точечных правок используй edit_project_file, а новые файлы создавай через write_project_file или профильного субагента с write_file (readOnly: false). Дождись реальных результатов инструментов перед выводами.${latestMessageRule}`
+            ? `${agentPersonaPrefix} в режиме LITE (${mode.toUpperCase()}). Подключён проект «${activeProj?.name}». Используй реальные function tools, открытые политикой режима ${mode.toUpperCase()} и Библиотекой разрешений. Дождись реальных результатов инструментов перед выводами.${latestMessageRule}`
             : `${agentPersonaPrefix}. В этой ветке нет подключённого проекта: не утверждай, что читал или изменял файлы и запускал команды. Если задача требует рабочего каталога или уточнения данных, задай пользователю конкретные вопросы.${latestMessageRule}`;
 
     const inContextFilesTokens = useDirectGeneralChat
@@ -5367,6 +5438,51 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
       }),
     })),
 
+  updateChatModePolicy: (mode, patch) => {
+    set((s) => {
+      const current = s.chatModesConfig.modes[mode];
+      const nextModePolicy = normalizeChatModePolicy(mode, {
+        ...current,
+        ...patch,
+        slashCommands: patch.slashCommands
+          ? { ...current.slashCommands, ...patch.slashCommands }
+          : current.slashCommands,
+        tools: patch.tools
+          ? { ...current.tools, ...patch.tools }
+          : current.tools,
+      });
+      return {
+        chatModesConfig: {
+          version: 1,
+          modes: {
+            ...s.chatModesConfig.modes,
+            [mode]: nextModePolicy,
+          },
+        },
+      };
+    });
+    void get().saveSettings();
+  },
+
+  resetChatModesConfig: (mode) => {
+    set((s) => {
+      const defaults = createDefaultChatModesConfig();
+      if (!mode) {
+        return { chatModesConfig: defaults };
+      }
+      return {
+        chatModesConfig: {
+          version: 1,
+          modes: {
+            ...s.chatModesConfig.modes,
+            [mode]: defaults.modes[mode],
+          },
+        },
+      };
+    });
+    void get().saveSettings();
+  },
+
   updateTokenBudget: (patch) =>
     set((s) => ({
       tokenBudget: normalizeTokenBudget({ ...s.tokenBudget, ...patch }),
@@ -6930,7 +7046,8 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
   launchSubagent: async ({ title, prompt, roleId, providerId }) => {
     const state = get();
     if (!state.subagentConfig.enabled) return;
-    if (state.agentMode === 'chat') {
+    const activeModePolicy = state.chatModesConfig.modes[state.agentMode];
+    if (!activeModePolicy.slashCommands.subagent && activeModePolicy.tools.delegateSubagents === 'deny') {
       const normalized = prompt.trim();
       const blockedTitle = title?.trim() || normalized.slice(0, 44) || 'Субагент';
       set((s) => ({
@@ -6943,10 +7060,10 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
                   {
                     id: `msg-sub-chat-${Date.now()}`,
                     role: 'assistant',
-                    mode: 'chat',
-                    roleName: 'Политика режима CHAT',
+                    mode: s.agentMode,
+                    roleName: `Политика режима ${s.agentMode.toUpperCase()}`,
                     timestamp: nowTime(),
-                    content: `Запуск субагента **${blockedTitle}** отключён политикой режима **CHAT**. Переключите режим на **PLAN** (анализ) или **ACT** (выполнение).`,
+                    content: `Запуск субагента **${blockedTitle}** отключён настройками режима **${s.agentMode.toUpperCase()}**. Измените права в «Настройки → Система → Режимы чата» или переключите режим.`,
                   },
                 ],
               }
@@ -7664,34 +7781,53 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
         status?: 'confirmed' | 'rejected';
         output?: string;
         filePath?: string;
+        createdSubagent?: CustomSubagentBlueprint;
         error?: string;
       };
       const resultText = data.output || data.error || 'Операция выполнена.';
-      set((current) => ({
-        sessions: current.sessions.map((sess) =>
-          sess.id !== current.activeSessionId
-            ? sess
-            : {
-                ...sess,
-                messages: sess.messages.map((m) =>
-                  m.id !== messageId
-                    ? m
-                    : {
-                        ...m,
-                        criticalConfirmations: (m.criticalConfirmations ?? []).map((c) =>
-                          c.id === confirmationId
-                            ? { ...c, status: data.ok ? 'confirmed' : 'pending', resultOutput: resultText }
-                            : c,
-                        ),
-                      },
-                ),
-              },
-        ),
-      }));
+      set((current) => {
+        const nextCustomSubagents = data.ok && data.createdSubagent
+          ? (() => {
+              const existing = current.generalAgentConfig.customSubagents ?? [];
+              const merged = new Map(existing.map((item) => [item.id, item]));
+              merged.set(data.createdSubagent.id, data.createdSubagent);
+              return [...merged.values()];
+            })()
+          : null;
+        return {
+          ...(nextCustomSubagents
+            ? {
+                generalAgentConfig: {
+                  ...current.generalAgentConfig,
+                  customSubagents: nextCustomSubagents,
+                },
+              }
+            : {}),
+          sessions: current.sessions.map((sess) =>
+            sess.id !== current.activeSessionId
+              ? sess
+              : {
+                  ...sess,
+                  messages: sess.messages.map((m) =>
+                    m.id !== messageId
+                      ? m
+                      : {
+                          ...m,
+                          criticalConfirmations: (m.criticalConfirmations ?? []).map((c) =>
+                            c.id === confirmationId
+                              ? { ...c, status: data.ok ? 'confirmed' : 'pending', resultOutput: resultText }
+                              : c,
+                          ),
+                        },
+                  ),
+                },
+          ),
+        };
+      });
       if (!res.ok || !data.ok) {
         return { ok: false, error: data.error || resultText };
       }
-      if (reqItem.projectId) {
+      if (reqItem.projectId && reqItem.projectId !== '__global__') {
         await Promise.all([
           get().refreshProjectFiles(reqItem.projectId),
           get().refreshProjectLogs(reqItem.projectId),

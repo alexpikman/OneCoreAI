@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { History, RotateCcw, X } from 'lucide-react';
 import { useOneCoreStore } from '../../store/useOneCoreStore';
+import { apiFetch } from '../../utils/apiFetch';
 import { cn } from '../../utils/cn';
 
 interface CheckpointHistoryControlProps {
@@ -23,10 +24,12 @@ export const CheckpointHistoryControl: React.FC<CheckpointHistoryControlProps> =
     };
     document.addEventListener('keydown', onKeyDown);
     if (activeProjectId) {
-      void fetch(`/api/projects/${encodeURIComponent(activeProjectId)}/checkpoints`)
-        .then((response) => response.json())
-        .then((data: { checkpoints?: typeof checkpoints }) => {
-          if (Array.isArray(data.checkpoints)) useOneCoreStore.setState({ checkpoints: data.checkpoints });
+      void apiFetch(`/api/projects/${encodeURIComponent(activeProjectId)}/checkpoints`)
+        .then((response) => (response.ok ? response.json() : null))
+        .then((data: { checkpoints?: typeof checkpoints } | null) => {
+          if (data && Array.isArray(data.checkpoints)) {
+            useOneCoreStore.setState({ checkpoints: data.checkpoints });
+          }
         })
         .catch(() => undefined);
     } else {

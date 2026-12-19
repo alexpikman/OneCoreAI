@@ -19,7 +19,7 @@ const HOOK_EVENTS: { id: AppHookEvent; label: string }[] = [
 ];
 
 export const ExecutionEnvironmentPanel: React.FC = () => {
-  const { uiStyle, executionEnv, setActiveExecutionEnv, updateExecutionEnv, sshHosts, openSettingsSection } =
+  const { uiStyle, executionEnv, setActiveExecutionEnv, updateExecutionEnv } =
     useOneCoreStore();
   const tokens = getPageUiTokens(uiStyle);
 

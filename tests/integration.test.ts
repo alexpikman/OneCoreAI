@@ -58,8 +58,14 @@ process.env.ONECORE_TEST_DISABLE_OS_KEYCHAIN = '1';
 
 import { createApiApp } from '../server/app';
 import { classifyDiagnosticError, createDiagnosticError } from '../server/errorDiagnostics';
-import { execSystemCommandDirect } from '../server/agentOrchestrator';
+import { buildTools, execSystemCommandDirect, executeGeneralAgentTask } from '../server/agentOrchestrator';
 import { restrictAgentRouteForMode } from '../src/utils/agentRouter';
+import {
+  createDefaultChatModesConfig,
+  hexToRgba,
+  normalizeChatModesConfig,
+  normalizeHexColor,
+} from '../shared/contracts/chatModes';
 import { buildExplicitDependencyContext, filterEnabledTeamTasks, getEnabledTeamSpecialistRoleKeys, isCapabilityAvailableAtAuthority, matchRoleDocumentTriggers, normalizeTeamRoleKey, orderPlannedSubtasksByDependencies, runTeamExecution, selectTeamRoleCandidate } from '../server/orchestration/teamOrchestrator';
 import { getEffectiveRoleContracts } from '../server/orchestration/roleContracts';
 import { buildTaskContextPackage, buildWorkerContextSubset } from '../server/orchestration/taskContextPackage';
@@ -127,7 +133,6 @@ import {
 } from '../shared/contracts/pageBlocks';
 import {
   BUILTIN_GROUP_IDS,
-  BUILTIN_PAGE_STRUCTURE_CATALOG,
   getBuiltinPageStructureMeta,
   PAGE_BLOCK_ELEMENTS_META,
   STANDALONE_SYSTEM_ROUTES,
@@ -186,8 +191,10 @@ import { getLatestTaskAttempts, prioritizePendingContextRetries, registerNeedsMo
 import {
   createPendingCriticalConfirmation,
   evaluateCriticalActionRisk,
+  executeConfirmedCriticalAction,
   getPendingCriticalConfirmationsCount,
   pruneExpiredPendingConfirmations,
+  rejectPendingCriticalConfirmation,
 } from '../server/orchestration/godModeGuard';
 import { resolveRoleContract } from '../server/orchestration/roleContracts';
 import {
@@ -4273,32 +4280,77 @@ test('file mutation verification permits recovery after a failed write when requ
 });
 
 test('Chat mode routes only to conversation or browser, while Plan and Act retain project routing', () => {
-  assert.deepEqual(restrictAgentRouteForMode({ kind: 'project' }, 'chat'), { kind: 'chat' });
-  assert.deepEqual(restrictAgentRouteForMode({ kind: 'terminal' }, 'chat'), { kind: 'chat' });
+  const defaults = createDefaultChatModesConfig();
+  assert.deepEqual(restrictAgentRouteForMode({ kind: 'project' }, 'chat', defaults.modes.chat), { kind: 'chat' });
+  assert.deepEqual(restrictAgentRouteForMode({ kind: 'terminal' }, 'chat', defaults.modes.chat), { kind: 'chat' });
   assert.deepEqual(
-    restrictAgentRouteForMode({ kind: 'browser', browserAction: 'search', query: 'React docs' }, 'chat'),
+    restrictAgentRouteForMode({ kind: 'browser', browserAction: 'search', query: 'React docs' }, 'chat', defaults.modes.chat),
     { kind: 'browser', browserAction: 'search', query: 'React docs' },
   );
-  assert.deepEqual(restrictAgentRouteForMode({ kind: 'project' }, 'plan'), { kind: 'project' });
-  assert.deepEqual(restrictAgentRouteForMode({ kind: 'project' }, 'act'), { kind: 'project' });
+  assert.deepEqual(restrictAgentRouteForMode({ kind: 'project' }, 'plan', defaults.modes.plan), { kind: 'project' });
+  assert.deepEqual(restrictAgentRouteForMode({ kind: 'project' }, 'act', defaults.modes.act), { kind: 'project' });
 
-  const orchestratorSrc = readRepoSource('server/agentOrchestrator.ts').replace(/\r\n/g, '\n');
-  assert.ok(orchestratorSrc.includes("if (mode === 'chat') return [];"));
-  assert.ok(orchestratorSrc.includes("if (mode === 'chat') {\n    throw new Error"));
-  const serverAppSrc = readRepoSource('server/app.ts');
-  assert.ok(serverAppSrc.includes("if (req.body?.mode === 'chat')"));
+  // Customizing chat policy to allow project routing enables project routing cleanly
+  const customChatPolicy = { ...defaults.modes.chat, projectRouting: true, webSearchAndBrowse: false };
+  assert.deepEqual(restrictAgentRouteForMode({ kind: 'project' }, 'chat', customChatPolicy), { kind: 'project' });
+  assert.deepEqual(
+    restrictAgentRouteForMode({ kind: 'browser', browserAction: 'search', query: 'React docs' }, 'chat', customChatPolicy),
+    { kind: 'chat' },
+  );
+
+  // Default CHAT exposes zero tools via buildTools; enabling read tools exposes them dynamically
+  const chatToolsDefault = buildTools({
+    projectId: 'proj-test',
+    mode: 'chat',
+    authorityMode: 'god',
+    chatModesConfig: defaults,
+  });
+  assert.deepEqual(chatToolsDefault, []);
+
+  const customCfg = createDefaultChatModesConfig();
+  customCfg.modes.chat.tools.readProjectFiles = true;
+  const chatToolsWithRead = buildTools({
+    projectId: 'proj-test',
+    mode: 'chat',
+    authorityMode: 'god',
+    chatModesConfig: customCfg,
+  });
+  assert.deepEqual(
+    chatToolsWithRead.map((tool) => tool.function.name),
+    ['read_project_file'],
+  );
 });
 
 test('Plan mode cannot expose or execute subagent and team delegation tools', () => {
-  const source = readRepoSource('server/agentOrchestrator.ts');
-  assert.ok(source.includes('const PLAN_READ_ONLY_TOOL_IDS = new Set(['));
-  assert.ok(source.includes("if (mode === 'plan' && !PLAN_READ_ONLY_TOOL_IDS.has(name))"));
-  assert.ok(source.includes('const canUseSubagents ='));
-  assert.ok(source.includes("mode === 'act' &&"));
-  assert.ok(source.includes('const baselineTeamExec = Boolean('));
-  assert.ok(source.includes("if (mode !== 'act') {"));
-  assert.ok(source.includes('Создание субагентов доступно только в режиме ACT.'));
-  assert.ok(source.includes('Делегирование задач субагентам доступно только в режиме ACT.'));
+  const defaults = createDefaultChatModesConfig();
+  const planTools = buildTools({
+    projectId: 'proj-test',
+    mode: 'plan',
+    authorityMode: 'profi',
+    canRunTeamExecution: true,
+    chatModesConfig: defaults,
+  });
+  const planToolNames = new Set(planTools.map((tool) => tool.function.name));
+  assert.equal(planToolNames.has('write_project_file'), false);
+  assert.equal(planToolNames.has('delete_project_file'), false);
+  assert.equal(planToolNames.has('run_terminal_command'), false);
+  assert.equal(planToolNames.has('create_custom_subagent'), false);
+  assert.equal(planToolNames.has('delegate_subagent_task'), false);
+  assert.equal(planToolNames.has('run_approved_team_execution'), false);
+  assert.equal(planToolNames.has('read_project_file'), true);
+  assert.equal(planToolNames.has('search_project_code'), true);
+
+  const actTools = buildTools({
+    projectId: 'proj-test',
+    mode: 'act',
+    authorityMode: 'profi',
+    canRunTeamExecution: true,
+    chatModesConfig: defaults,
+  });
+  const actToolNames = new Set(actTools.map((tool) => tool.function.name));
+  assert.equal(actToolNames.has('create_custom_subagent'), true);
+  assert.equal(actToolNames.has('delegate_subagent_task'), true);
+  assert.equal(actToolNames.has('run_approved_team_execution'), true);
 });
 
 test('Role document triggers resolve overlapping specialist assignments deterministically', () => {
@@ -15369,22 +15421,24 @@ test('Structure Editor supports reordering and hiding internal subItems and rend
     ['sub-system-install', false],
     ['sub-system-ai', true],
     ['sub-system-tests', true],
+    ['sub-system-chat-modes', true],
   ]);
 
   const resolvedPopupSubs = resolveNavigationSubItemsForItem(canonicalSystemSubs, systemItem.subItems);
-  assert.deepEqual(resolvedPopupSubs?.map((s) => s.id), ['sub-system-tokens', 'sub-system-ai', 'sub-system-tests']);
+  assert.deepEqual(resolvedPopupSubs?.map((s) => s.id), ['sub-system-tokens', 'sub-system-ai', 'sub-system-tests', 'sub-system-chat-modes']);
 
   const pageTabs = [
     { id: 'installation', label: 'Установка приложения' },
     { id: 'ai-config', label: 'AI и диагностика' },
     { id: 'tokens', label: 'Токены и контекст' },
     { id: 'tests', label: 'Тесты системы' },
+    { id: 'chat-modes', label: 'Режимы чата' },
   ];
   assert.equal(inferNavItemIdForPageTabs(pageTabs), 'system');
   const filteredPageTabs = applySubItemLayoutToPageTabs(pageTabs, undefined, {
     system: systemItem.subItems,
   });
-  assert.deepEqual(filteredPageTabs.map((t) => t.id), ['tokens', 'ai-config', 'tests']);
+  assert.deepEqual(filteredPageTabs.map((t) => t.id), ['tokens', 'ai-config', 'tests', 'chat-modes']);
 
   // Custom diagnostics-tests tabs reorder/hide cleanly via subItems layout while keeping unmapped extras
   const diagTabs = [
@@ -17101,4 +17155,259 @@ test('keyless providers avoid secret-missing errors and subagent scopes inherit 
       mockServer.close((error) => (error ? reject(error) : resolve())),
     );
   }
+});
+
+test('Chat modes configuration normalizes colors and policies, gates tools dynamically, and persists via settings', async () => {
+  assert.equal(normalizeHexColor('#abc', '#000000'), '#AABBCC');
+  assert.equal(normalizeHexColor('invalid-color', '#10B981'), '#10B981');
+  assert.equal(hexToRgba('#3B82F6', 0.25), 'rgba(59, 130, 246, 0.25)');
+
+  const normalized = normalizeChatModesConfig({
+    modes: {
+      chat: {
+        accentHex: '#ec4899',
+        applyTintToResponse: false,
+        slashCommands: { search: true },
+        tools: { listAndSearchFiles: true, runTerminalCommands: 'confirm' },
+      },
+      plan: {
+        accentHex: '#8b5cf6',
+        tools: { writeAndEditFiles: 'confirm' },
+      },
+    },
+  });
+
+  assert.equal(normalized.modes.chat.accentHex, '#EC4899');
+  assert.equal(normalized.modes.chat.applyTintToResponse, false);
+  assert.equal(normalized.modes.chat.slashCommands.search, true);
+  assert.equal(normalized.modes.chat.tools.listAndSearchFiles, true);
+  assert.equal(normalized.modes.chat.tools.runTerminalCommands, 'confirm');
+  assert.equal(normalized.modes.plan.accentHex, '#8B5CF6');
+  assert.equal(normalized.modes.plan.tools.writeAndEditFiles, 'confirm');
+
+  const planWithWriteTools = buildTools({
+    projectId: 'proj-test',
+    mode: 'plan',
+    authorityMode: 'god',
+    chatModesConfig: normalized,
+  });
+  assert.ok(planWithWriteTools.some((tool) => tool.function.name === 'write_project_file'));
+
+  const currentRes = await jsonReq<{
+    ok: boolean;
+    settings: Record<string, unknown>;
+  }>('/api/settings');
+  assert.equal(currentRes.status, 200);
+  assert.equal(currentRes.data.ok, true);
+
+  const saveRes = await jsonReq<{ ok: boolean }>('/api/settings', {
+    method: 'PUT',
+    body: JSON.stringify({
+      settings: {
+        ...currentRes.data.settings,
+        chatModesConfig: normalized,
+      },
+    }),
+  });
+  assert.equal(saveRes.status, 200);
+  assert.equal(saveRes.data.ok, true);
+
+  const reloadedRes = await jsonReq<{
+    ok: boolean;
+    settings: { chatModesConfig?: ReturnType<typeof createDefaultChatModesConfig> };
+  }>('/api/settings');
+  assert.equal(reloadedRes.status, 200);
+  assert.equal(reloadedRes.data.settings.chatModesConfig?.modes.chat.accentHex, '#EC4899');
+  assert.equal(reloadedRes.data.settings.chatModesConfig?.modes.chat.applyTintToResponse, false);
+  assert.equal(reloadedRes.data.settings.chatModesConfig?.modes.plan.tools.writeAndEditFiles, 'confirm');
+});
+
+test('Audit regression: confirmed subagent/team guards, delete_any_file secret confirmation, and UI/API fixes', async () => {
+  // 1. Confirmed create_custom_subagent persists blueprint and returns createdSubagent
+  const createReq = createPendingCriticalConfirmation({
+    projectId: '__global__',
+    toolName: 'create_custom_subagent',
+    toolArgs: {
+      name: 'Audit Test Helper',
+      purpose: 'Verify confirmed creation persists to settings',
+      instructions: 'Stay read-only and report findings concisely.',
+      readOnly: true,
+    },
+    rule: {
+      id: 'chat-mode-create-subagent',
+      actionType: 'bulk_operation',
+      riskLevel: 'high',
+      titleRu: 'Подтверждение создания субагента',
+      titleEn: 'Confirm subagent creation',
+      descriptionRu: 'Тест подтверждения создания субагента.',
+      descriptionEn: 'Subagent creation confirmation test.',
+      examples: ['Audit Test Helper'],
+    },
+    targetSummary: 'Audit Test Helper',
+  });
+  const createResult = await executeConfirmedCriticalAction({ confirmationId: createReq.id });
+  assert.equal(createResult.ok, true);
+  assert.ok(createResult.createdSubagent);
+  assert.equal(createResult.createdSubagent.name, 'Audit Test Helper');
+  const createdSubagentId = createResult.createdSubagent.id;
+
+  const settingsAfterCreate = await jsonReq<{
+    ok: boolean;
+    settings: { generalAgentConfig?: { customSubagents?: Array<{ id: string; name: string }> } & Record<string, unknown> } & Record<string, unknown>;
+  }>('/api/settings');
+  assert.equal(settingsAfterCreate.status, 200);
+  const persistedList = settingsAfterCreate.data.settings.generalAgentConfig?.customSubagents ?? [];
+  assert.ok(persistedList.some((item) => item.id === createdSubagentId));
+
+  // Restore settings without the synthetic test subagent
+  await jsonReq('/api/settings', {
+    method: 'PUT',
+    body: JSON.stringify({
+      settings: {
+        ...settingsAfterCreate.data.settings,
+        generalAgentConfig: {
+          ...settingsAfterCreate.data.settings.generalAgentConfig,
+          customSubagents: persistedList.filter((item) => item.id !== createdSubagentId),
+        },
+      },
+    }),
+  });
+
+  // 2. Confirmed delegate_subagent_task and run_approved_team_execution are handled (no "unsupported tool" error)
+  const delegateReq = createPendingCriticalConfirmation({
+    projectId: '__global__',
+    toolName: 'delegate_subagent_task',
+    toolArgs: { subagentIdOrName: 'missing-subagent-audit', objective: 'Check handler path' },
+    rule: {
+      id: 'chat-mode-delegate-subagent',
+      actionType: 'bulk_operation',
+      riskLevel: 'high',
+      titleRu: 'Подтверждение делегирования',
+      titleEn: 'Confirm delegation',
+      descriptionRu: 'Тест обработчика delegate_subagent_task.',
+      descriptionEn: 'Delegate handler test.',
+      examples: ['missing-subagent-audit'],
+    },
+    targetSummary: 'missing-subagent-audit',
+  });
+  await assert.rejects(
+    () => executeConfirmedCriticalAction({ confirmationId: delegateReq.id }),
+    /не найден в сохранённых настройках/i,
+  );
+
+  const teamReq = createPendingCriticalConfirmation({
+    projectId: '__global__',
+    toolName: 'run_approved_team_execution',
+    toolArgs: { objective: 'Audit team confirmation guard' },
+    rule: {
+      id: 'chat-mode-team-execution',
+      actionType: 'bulk_operation',
+      riskLevel: 'high',
+      titleRu: 'Подтверждение запуска команды',
+      titleEn: 'Confirm team execution',
+      descriptionRu: 'Тест обработчика run_approved_team_execution.',
+      descriptionEn: 'Team execution handler test.',
+      examples: ['Audit team confirmation guard'],
+    },
+    targetSummary: 'Audit team confirmation guard',
+  });
+  await assert.rejects(
+    () => executeConfirmedCriticalAction({ confirmationId: teamReq.id }),
+    /требуется подключённый проект/i,
+  );
+
+  // 3. delete_any_file respects secretsAccess === 'confirm' and preserves the secret file until confirmed
+  const secretTempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'onecore-audit-secret-'));
+  const secretEnvPath = path.join(secretTempDir, '.env');
+  fs.writeFileSync(secretEnvPath, 'TEST_SECRET=keep-me\n', 'utf-8');
+  let callIndex = 0;
+  const mockLlm = http.createServer((req, res) => {
+    let raw = '';
+    req.on('data', (chunk) => { raw += String(chunk); });
+    req.on('end', () => {
+      callIndex += 1;
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      if (callIndex === 1) {
+        res.end(JSON.stringify({
+          id: 'audit-del-1',
+          model: 'mock-audit-model',
+          choices: [{
+            index: 0,
+            finish_reason: 'tool_calls',
+            message: {
+              role: 'assistant',
+              content: '',
+              tool_calls: [{
+                id: 'tc-del-secret',
+                type: 'function',
+                function: {
+                  name: 'delete_any_file',
+                  arguments: JSON.stringify({ path: secretEnvPath }),
+                },
+              }],
+            },
+          }],
+        }));
+      } else {
+        res.end(JSON.stringify({
+          id: 'audit-del-2',
+          model: 'mock-audit-model',
+          choices: [{
+            index: 0,
+            finish_reason: 'stop',
+            message: { role: 'assistant', content: 'Ожидаю подтверждения удаления секретного файла.' },
+          }],
+        }));
+      }
+    });
+  });
+  await new Promise<void>((resolve) => mockLlm.listen(0, '127.0.0.1', () => resolve()));
+  const llmAddress = mockLlm.address();
+  assert.ok(llmAddress && typeof llmAddress === 'object');
+  try {
+    const confirmSecretsConfig = normalizeChatModesConfig({
+      modes: {
+        act: {
+          tools: {
+            hostSystemTools: 'allow',
+            secretsAccess: 'confirm',
+          },
+        },
+      },
+    });
+    const agentRes = await executeGeneralAgentTask({
+      projectId: '',
+      mode: 'act',
+      authorityMode: 'profi',
+      chatModesConfig: confirmSecretsConfig,
+      provider: {
+        baseUrl: `http://127.0.0.1:${llmAddress.port}`,
+        apiKey: 'mock-key',
+        model: 'mock-audit-model',
+      },
+      messages: [{ role: 'user', content: `Удали файл ${secretEnvPath}` }],
+    });
+    assert.equal(fs.existsSync(secretEnvPath), true, 'Секретный .env файл не должен удаляться без подтверждения');
+    const delConfirm = agentRes.pendingConfirmations.find(
+      (item) => item.toolName === 'delete_any_file' && item.ruleId === 'chat-mode-secrets-access',
+    );
+    assert.ok(delConfirm, 'Ожидалось создание запроса подтверждения delete_any_file');
+    rejectPendingCriticalConfirmation(delConfirm.id);
+    assert.equal(fs.existsSync(secretEnvPath), true);
+  } finally {
+    await new Promise<void>((resolve, reject) => mockLlm.close((err) => (err ? reject(err) : resolve())));
+    fs.rmSync(secretTempDir, { recursive: true, force: true });
+  }
+
+  // 4. Static verification of fixed UI/API defects
+  const navSource = fs.readFileSync(path.join(process.cwd(), 'src/components/layout/AppNavigation.tsx'), 'utf-8');
+  assert.ok(!navSource.includes('border-т'), 'Не должно быть опечатки border-т в AppNavigation.tsx');
+  assert.ok(navSource.includes('rounded-full border transition-colors'));
+
+  const blockSource = fs.readFileSync(path.join(process.cwd(), 'src/components/blocks/PageBlockRenderer.tsx'), 'utf-8');
+  assert.ok(!blockSource.includes('/api/journal?'), 'Не должно оставаться вызова несуществующего /api/journal');
+  assert.ok(blockSource.includes("apiFetch('/api/agent-journal'"));
+
+  const checkpointSource = fs.readFileSync(path.join(process.cwd(), 'src/components/layout/CheckpointHistoryControl.tsx'), 'utf-8');
+  assert.ok(checkpointSource.includes('apiFetch(`/api/projects/'));
 });

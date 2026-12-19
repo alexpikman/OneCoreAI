@@ -8,7 +8,9 @@ import {
   type CriticalGodModeRule,
 } from '../../src/data/generalAgentModes';
 import type {
+  AgentMode,
   CriticalActionConfirmationRequest,
+  CustomSubagentBlueprint,
   GeneralAgentAuthorityMode,
   PersistedAppSettings,
 } from '../../src/types/onecore';
@@ -18,14 +20,33 @@ import {
   execProjectCommand,
   readProjectFile,
   runProjectGit,
-  safeResolveInside,
   writeProjectFile,
 } from '../projectAgent';
 import { getProjectById } from '../projectsManager';
 import { assertProjectToolAllowed } from '../permissionManager';
 import { readOccConfig } from '../occ/occManager';
 
+export interface PendingConfirmationExecutionContext {
+  mode: AgentMode;
+  authorityMode: GeneralAgentAuthorityMode;
+  providerId?: string;
+  model?: string;
+  knowledgeRoot?: string;
+  sessionId?: string;
+  messageId?: string;
+  correlationId?: string;
+  permissions?: {
+    fsRead: 'allow' | 'ask' | 'deny';
+    fsWrite: 'allow' | 'ask' | 'deny';
+    subagentExec: 'allow' | 'ask' | 'deny';
+    shellExec: 'allow' | 'ask' | 'deny';
+    secEnv: 'allow' | 'ask' | 'deny';
+    secOutside: 'allow' | 'ask' | 'deny';
+  };
+}
+
 const pendingConfirmations = new Map<string, CriticalActionConfirmationRequest & { createdAtMs: number }>();
+const pendingConfirmationContexts = new Map<string, PendingConfirmationExecutionContext>();
 
 export function pruneExpiredPendingConfirmations(ttlMsOverride?: number, nowMs = Date.now()): number {
   const configuredTtl =
@@ -36,6 +57,7 @@ export function pruneExpiredPendingConfirmations(ttlMsOverride?: number, nowMs =
   for (const [id, entry] of pendingConfirmations.entries()) {
     if (nowMs - entry.createdAtMs >= configuredTtl) {
       pendingConfirmations.delete(id);
+      pendingConfirmationContexts.delete(id);
       pruned += 1;
     }
   }
@@ -207,6 +229,7 @@ export function createPendingCriticalConfirmation(input: {
   targetSummary: string;
   operationId?: string;
   createdAtMs?: number;
+  executionContext?: PendingConfirmationExecutionContext;
 }): CriticalActionConfirmationRequest {
   pruneExpiredPendingConfirmations();
   const id = `god-confirm-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
@@ -228,10 +251,14 @@ export function createPendingCriticalConfirmation(input: {
   };
 
   pendingConfirmations.set(id, { ...entry, createdAtMs: input.createdAtMs ?? Date.now() });
+  if (input.executionContext) {
+    pendingConfirmationContexts.set(id, input.executionContext);
+  }
   while (pendingConfirmations.size > 256) {
     const oldest = pendingConfirmations.keys().next().value;
     if (!oldest) break;
     pendingConfirmations.delete(oldest);
+    pendingConfirmationContexts.delete(oldest);
   }
 
   recordAgentEvent({
@@ -258,6 +285,7 @@ export function rejectPendingCriticalConfirmation(confirmationId: string): Criti
   const existing = pendingConfirmations.get(confirmationId);
   if (!existing) return null;
   pendingConfirmations.delete(confirmationId);
+  pendingConfirmationContexts.delete(confirmationId);
   return {
     ...existing,
     status: 'rejected',
@@ -272,13 +300,16 @@ export async function executeConfirmedCriticalAction(input: {
   output: string;
   filePath?: string;
   commandResult?: Awaited<ReturnType<typeof execProjectCommand>>;
+  createdSubagent?: CustomSubagentBlueprint;
 }> {
   pruneExpiredPendingConfirmations();
   const stored = pendingConfirmations.get(input.confirmationId);
   if (!stored || stored.status !== 'pending') {
     throw new Error('Запрос на подтверждение не найден или уже устарел.');
   }
+  const executionContext = pendingConfirmationContexts.get(input.confirmationId);
   pendingConfirmations.delete(input.confirmationId);
+  pendingConfirmationContexts.delete(input.confirmationId);
 
   const projectId = stored.projectId.trim();
   const toolName = stored.toolName.trim();
@@ -399,6 +430,194 @@ export async function executeConfirmedCriticalAction(input: {
         output: `Системная команда \`${command}\` (после подтверждения) завершена с кодом ${execResult.exitCode}.\n${execResult.stdout || execResult.stderr || ''}`.trim(),
       };
     }
+  }
+
+  if (toolName === 'create_custom_subagent') {
+    const subName = typeof toolArgs.name === 'string' ? toolArgs.name.trim() : '';
+    const purpose = typeof toolArgs.purpose === 'string' ? toolArgs.purpose.trim() : '';
+    const instructions = typeof toolArgs.instructions === 'string' ? toolArgs.instructions.trim() : '';
+    if (!subName || !purpose || !instructions) {
+      throw new Error('Для создания субагента нужны name, purpose и instructions.');
+    }
+    const readOnly = typeof toolArgs.readOnly === 'boolean' ? toolArgs.readOnly : true;
+    const rawCaps = Array.isArray(toolArgs.allowedCapabilities)
+      ? toolArgs.allowedCapabilities.filter((c): c is string => typeof c === 'string' && c.trim().length > 0)
+      : readOnly
+        ? ['list_files', 'read_file', 'search_code', 'read_knowledge']
+        : ['list_files', 'read_file', 'search_code', 'read_knowledge', 'write_file'];
+    const blueprint: CustomSubagentBlueprint = {
+      id: `custom-sub-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+      name: subName,
+      purpose,
+      instructions,
+      allowedCapabilities: rawCaps,
+      readOnly,
+      createdBy: 'general-agent',
+      createdAt: new Date().toISOString(),
+      lastStatus: 'idle',
+    };
+    const { readInternalAppSettings, saveAppSettings } = await import('../settingsManager');
+    const manifest = await readInternalAppSettings();
+    if (manifest?.settings) {
+      const prevCfg = manifest.settings.generalAgentConfig ?? {
+        instructions: '',
+        behaviorSchema: '',
+        systemPrompt: '',
+        authorityMode: 'standard' as const,
+        customSubagents: [],
+      };
+      const existing = Array.isArray(prevCfg.customSubagents) ? prevCfg.customSubagents : [];
+      await saveAppSettings({
+        ...manifest.settings,
+        generalAgentConfig: {
+          ...prevCfg,
+          customSubagents: [...existing, blueprint],
+        },
+      });
+    }
+    recordAgentEvent({
+      category: 'subagent',
+      level: 'info',
+      status: 'completed',
+      title: `Создан субагент после подтверждения: ${blueprint.name}`,
+      summary: `${blueprint.purpose.slice(0, 140)} · права: ${blueprint.allowedCapabilities.join(', ')}`,
+      source: 'god-mode-guard',
+      projectId: projectId === '__global__' ? undefined : projectId,
+      details: { subagentId: blueprint.id, readOnly: blueprint.readOnly, confirmationId: input.confirmationId },
+    });
+    return {
+      ok: true,
+      createdSubagent: blueprint,
+      output: `Субагент «${blueprint.name}» (${blueprint.id}) создан и сохранён после подтверждения.`,
+    };
+  }
+
+  if (toolName === 'run_approved_team_execution') {
+    const objective = typeof toolArgs.objective === 'string' ? toolArgs.objective.trim() : '';
+    if (!objective) throw new Error('Не указана цель командного выполнения.');
+    if (projectId === '__global__') {
+      throw new Error('Для командного выполнения требуется подключённый проект.');
+    }
+    const { readAppSettings } = await import('../settingsManager');
+    const { runTeamExecution } = await import('./teamOrchestrator');
+    const settingsManifest = await readAppSettings();
+    const authorityMode = executionContext?.authorityMode
+      ?? resolveVerifiedAuthorityMode(settingsManifest?.settings?.generalAgentConfig?.authorityMode, settingsManifest?.settings);
+    const result = await runTeamExecution({
+      projectId,
+      objective,
+      authorityMode,
+      parentOperationId: stored.operationId,
+      rootDir: process.cwd(),
+      signal: input.signal,
+    });
+    const taskLines = result.tasks.map(
+      (t) => `• ${t.roleTitle}: ${t.result.status}${t.result.summary ? ` — ${t.result.summary.slice(0, 200)}` : ''}`,
+    );
+    return {
+      ok: result.ok,
+      output: [
+        `Командное выполнение завершено со статусом «${result.status}» (циклов: ${result.cyclesExecuted}).`,
+        ...taskLines,
+      ].join('\n'),
+    };
+  }
+
+  if (toolName === 'delegate_subagent_task') {
+    const targetRef = typeof toolArgs.subagentIdOrName === 'string' ? toolArgs.subagentIdOrName.trim() : '';
+    const objective = typeof toolArgs.objective === 'string' ? toolArgs.objective.trim() : '';
+    if (!targetRef || !objective) {
+      throw new Error('Укажите subagentIdOrName и objective для подтверждённого запуска субагента.');
+    }
+    const {
+      getProviderConnection,
+      readCurrentChatModesConfig,
+      readCurrentSystemConfig,
+      readInternalAppSettings,
+      saveAppSettings,
+    } = await import('../settingsManager');
+    const manifest = await readInternalAppSettings();
+    const customSubagents = Array.isArray(manifest?.settings?.generalAgentConfig?.customSubagents)
+      ? (manifest!.settings.generalAgentConfig!.customSubagents as CustomSubagentBlueprint[])
+      : [];
+    const blueprint = customSubagents.find(
+      (item) => item.id === targetRef || item.name.toLowerCase() === targetRef.toLowerCase(),
+    );
+    if (!blueprint) {
+      throw new Error(`Субагент «${targetRef}» не найден в сохранённых настройках.`);
+    }
+    const resolvedProviderId = executionContext?.providerId || manifest?.settings?.activeProviderId || '';
+    const savedProvider = Array.isArray(manifest?.settings?.freeProviders)
+      ? manifest!.settings.freeProviders.find((item) => item.id === resolvedProviderId)
+      : undefined;
+    const resolvedModel = executionContext?.model || savedProvider?.selectedModel || '';
+    const connection = resolvedProviderId ? await getProviderConnection(resolvedProviderId, 'primary') : null;
+    if (!connection || !connection.baseUrl || !resolvedModel) {
+      throw new Error('Не удалось определить активного провайдера или модель для запуска подтверждённого субагента.');
+    }
+    const { runScopedSubagentTurn } = await import('../agentOrchestrator');
+    const chatModesConfig = readCurrentChatModesConfig();
+    const systemConfig = readCurrentSystemConfig();
+    const turnResult = await runScopedSubagentTurn({
+      blueprint,
+      objective,
+      projectId: projectId === '__global__' ? '' : projectId,
+      knowledgeRoot: executionContext?.knowledgeRoot ?? path.join(process.cwd(), 'docs', 'knowledge'),
+      provider: {
+        baseUrl: connection.baseUrl,
+        apiKey: connection.apiKey ?? undefined,
+        model: resolvedModel,
+      },
+      providerId: resolvedProviderId,
+      mode: executionContext?.mode ?? 'plan',
+      authorityMode: executionContext?.authorityMode ?? resolveVerifiedAuthorityMode(manifest?.settings?.generalAgentConfig?.authorityMode, manifest?.settings),
+      permissions: executionContext?.permissions ?? {
+        fsRead: 'allow',
+        fsWrite: 'allow',
+        subagentExec: 'allow',
+        shellExec: 'ask',
+        secEnv: 'deny',
+        secOutside: 'deny',
+      },
+      chatModesConfig,
+      pendingConfirmations: [],
+      operationId: stored.operationId,
+      correlationId: executionContext?.correlationId,
+      sessionId: executionContext?.sessionId,
+      messageId: executionContext?.messageId,
+      signal: input.signal,
+      systemConfig,
+    });
+    if (manifest?.settings) {
+      const prevCfg = manifest.settings.generalAgentConfig ?? {
+        instructions: '',
+        behaviorSchema: '',
+        systemPrompt: '',
+        authorityMode: 'standard' as const,
+        customSubagents: [],
+      };
+      const updated = customSubagents.map((item) =>
+        item.id === blueprint.id
+          ? {
+              ...item,
+              lastTaskPrompt: objective,
+              lastResultSummary: turnResult.summary.slice(0, 1200),
+              lastStatus: turnResult.status,
+            }
+          : item,
+      );
+      await saveAppSettings({
+        ...manifest.settings,
+        generalAgentConfig: {
+          ...prevCfg,
+          customSubagents: updated,
+        },
+      });
+    }
+    return {
+      ok: turnResult.status === 'completed',
+      output: `Субагент «${blueprint.name}» завершил задачу (${turnResult.status}):\n${turnResult.summary}`,
+    };
   }
 
   const project = getProjectById(projectId);

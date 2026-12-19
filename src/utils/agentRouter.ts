@@ -1,3 +1,5 @@
+import type { ChatModePolicy } from '../../shared/contracts/chatModes';
+
 export type AgentRouteKind = 'chat' | 'browser' | 'project' | 'terminal';
 
 export interface AgentRoute {
@@ -124,6 +126,19 @@ export function routeAgentPrompt(prompt: string): AgentRoute {
 export function restrictAgentRouteForMode(
   route: AgentRoute,
   mode: 'chat' | 'plan' | 'act',
+  modePolicy?: ChatModePolicy,
 ): AgentRoute {
+  if (modePolicy) {
+    if (route.kind === 'browser' && !modePolicy.webSearchAndBrowse) {
+      return { kind: 'chat' };
+    }
+    if ((route.kind === 'project' || route.kind === 'terminal') && !modePolicy.projectRouting) {
+      return { kind: 'chat' };
+    }
+    if (route.kind === 'terminal' && !modePolicy.slashCommands.run && modePolicy.tools.runTerminalCommands === 'deny') {
+      return modePolicy.projectRouting ? { kind: 'project' } : { kind: 'chat' };
+    }
+    return route;
+  }
   return mode === 'chat' && route.kind !== 'browser' ? { kind: 'chat' } : route;
 }

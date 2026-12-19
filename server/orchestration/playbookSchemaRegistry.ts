@@ -286,7 +286,7 @@ for (const desc of BUILTIN_PAYLOAD_SCHEMAS) {
   compiledBuiltinValidators.set(key, ajvInstance.compile(desc.schema));
 }
 
-function loadOptionalKnowledgeSchema(rootDir: string, id: string, fileName: string): Record<string, unknown> | null {
+function loadOptionalKnowledgeSchema(rootDir: string, _id: string, fileName: string): Record<string, unknown> | null {
   const filePath = path.join(rootDir, 'docs', 'knowledge', 'schemas', fileName);
   if (!fs.existsSync(filePath)) return null;
   try {

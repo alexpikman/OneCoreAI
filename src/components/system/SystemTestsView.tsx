@@ -44,7 +44,7 @@ function formatDurationRu(ms: number | null): string {
 }
 
 function getEffectiveStatus(
-  entry: SystemTestCatalogEntry,
+  _entry: SystemTestCatalogEntry,
   result: SystemTestResultEntry | undefined,
 ): SystemTestExecutionStatus {
   if (result) return result.status;

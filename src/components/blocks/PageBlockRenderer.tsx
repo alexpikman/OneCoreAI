@@ -103,12 +103,12 @@ export const PageBlockCard: React.FC<SingleBlockProps> = ({ placement }) => {
     if (placement.blockId === 'block.recent-operations') {
       const limit = Number(effectiveConfig.limit) > 0 ? Math.min(Number(effectiveConfig.limit), 20) : 6;
       const controller = new AbortController();
-      void apiFetch(`/api/journal?limit=${limit}`, { signal: controller.signal })
+      void apiFetch('/api/agent-journal', { signal: controller.signal })
         .then(async (res) => {
           if (!res.ok) return;
-          const payload = (await res.json()) as { ok?: boolean; entries?: JournalSummaryItem[] };
-          if (payload.ok && Array.isArray(payload.entries)) {
-            setRecentOps(payload.entries);
+          const payload = (await res.json()) as { ok?: boolean; events?: JournalSummaryItem[] };
+          if (payload.ok && Array.isArray(payload.events)) {
+            setRecentOps(payload.events.slice(0, limit));
           }
         })
         .catch(() => undefined);

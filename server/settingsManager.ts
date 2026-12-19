@@ -10,6 +10,7 @@ import type {
   VoiceSettingsConfig,
 } from '../src/types/onecore';
 import { normalizeSystemConfig, type SystemConfig } from '../src/data/systemConfig';
+import { createDefaultChatModesConfig, normalizeChatModesConfig, type ChatModesConfig } from '../shared/contracts/chatModes';
 import { INITIAL_SKILLS } from '../src/data/oneCoreSeed';
 import { normalizeTokenBudget } from '../src/utils/tokenEstimator';
 import { DEFAULT_VOICE_CONFIG, normalizeVoiceConfig } from '../src/data/voiceModelsCatalog';
@@ -297,6 +298,15 @@ export function readCurrentSystemConfig(): SystemConfig {
     return normalizeSystemConfig(manifest?.settings.systemConfig);
   } catch {
     return normalizeSystemConfig(undefined);
+  }
+}
+
+export function readCurrentChatModesConfig(): ChatModesConfig {
+  try {
+    const manifest = readSettingsManifest();
+    return normalizeChatModesConfig(manifest?.settings.chatModesConfig);
+  } catch {
+    return createDefaultChatModesConfig();
   }
 }
 

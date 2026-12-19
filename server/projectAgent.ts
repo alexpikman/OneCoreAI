@@ -11,9 +11,11 @@ import { PROJECT_AGENT_INSTRUCTIONS } from '../src/data/projectAgentInstructions
 import type { Checkpoint, ProjectTaskProposal } from '../src/types/onecore';
 import { assertProjectToolAllowed, isProjectToolAllowed } from './permissionManager';
 import { recordAgentEvent } from './agentJournal';
-import { readCurrentSystemConfig } from './settingsManager';
+import { readCurrentChatModesConfig, readCurrentSystemConfig } from './settingsManager';
 import { captureProviderResponseQuota } from './providerQuota';
 import { verifyCommandResult, verifyFileContent, verifyFileRemoved, type VerificationReport } from './verificationGate';
+import { ENV_SECRET_PATH_RE } from './orchestration/godModeGuard';
+import { type ChatModesConfig } from '../shared/contracts/chatModes';
 
 const execFileAsync = promisify(execFile);
 
@@ -1199,7 +1201,8 @@ export async function runProjectGit(
 export async function executeProjectTask(input: {
   projectId: string;
   prompt: string;
-  mode: 'plan' | 'act';
+  mode: 'chat' | 'plan' | 'act';
+  chatModesConfig?: ChatModesConfig;
   operationId?: string;
   parentOperationId?: string;
   correlationId?: string;
@@ -1237,8 +1240,13 @@ export async function executeProjectTask(input: {
 }> {
   const project = requireLocalProject(input.projectId);
   const prompt = input.prompt.trim();
+  const chatModesConfig = input.chatModesConfig ?? readCurrentChatModesConfig();
+  const modePolicy = chatModesConfig.modes[input.mode];
 
   if (prompt === '/undo') {
+    if (!modePolicy.slashCommands.undo) {
+      throw new Error(`Команда /undo отключена настройками режима ${input.mode.toUpperCase()}.`);
+    }
     const undone = undoLastProjectAction(project.id);
     return {
       replyText: undone.message,
@@ -1249,8 +1257,8 @@ export async function executeProjectTask(input: {
 
   const contextStart = Date.now();
   const workspace = getProjectWorkspaceData(project.id);
-  const canReadProjectFiles = isProjectToolAllowed(project.id, 'read_file');
-  const projectFiles = canReadProjectFiles ? listProjectFiles(project.id) : [];
+  const canReadProjectFiles = modePolicy.tools.readProjectFiles && isProjectToolAllowed(project.id, 'read_file');
+  const projectFiles = (modePolicy.tools.listAndSearchFiles || canReadProjectFiles) ? listProjectFiles(project.id) : [];
   const promptTerms = prompt.toLowerCase().match(/[a-zа-я0-9_./-]{3,}/gi) ?? [];
   const projectFilesForContext = [...projectFiles].sort((left, right) => {
     const score = (file: RealProjectFileInfo) => {
@@ -1263,19 +1271,27 @@ export async function executeProjectTask(input: {
   });
   const readFilesList: string[] = [];
   const snippets: string[] = [];
-  for (const file of projectFilesForContext.slice(0, 8)) {
-    try {
-      const f = readProjectFile(project.id, file.path);
-      snippets.push(`### ${f.path}\n\`\`\`\n${f.content.slice(0, 1600)}\n\`\`\``);
-      readFilesList.push(f.path);
-    } catch {
-      // A file is reported to the chat only after its content was read successfully.
+  if (canReadProjectFiles) {
+    for (const file of projectFilesForContext.slice(0, 8)) {
+      if (modePolicy.tools.secretsAccess !== 'allow' && ENV_SECRET_PATH_RE.test(file.path)) {
+        continue;
+      }
+      try {
+        const f = readProjectFile(project.id, file.path);
+        snippets.push(`### ${f.path}\n\`\`\`\n${f.content.slice(0, 1600)}\n\`\`\``);
+        readFilesList.push(f.path);
+      } catch {
+        // A file is reported to the chat only after its content was read successfully.
+      }
     }
   }
   const contextDurationMs = Math.max(0, Date.now() - contextStart);
 
   // Handle explicit terminal execution prefix: /run <cmd>
   if (prompt.startsWith('/run ')) {
+    if (!modePolicy.slashCommands.run || modePolicy.tools.runTerminalCommands === 'deny') {
+      throw new Error(`Команда /run отключена настройками режима ${input.mode.toUpperCase()}.`);
+    }
     assertProjectToolAllowed(project.id, 'run_command');
     const cmd = prompt.slice(5).trim();
     return {
@@ -1288,13 +1304,22 @@ export async function executeProjectTask(input: {
 
   // Handle explicit /git <status|diff|log|fetch>
   if (prompt.startsWith('/git')) {
+    if (!modePolicy.slashCommands.git) {
+      throw new Error(`Команда /git отключена настройками режима ${input.mode.toUpperCase()}.`);
+    }
     const sub = prompt.slice(4).trim().split(/\s+/)[0] || 'status';
     if (sub === 'fetch' || sub === 'push') {
+      if (modePolicy.tools.gitMutate === 'deny') {
+        throw new Error(`Мутирующие операции Git отключены настройками режима ${input.mode.toUpperCase()}.`);
+      }
       return {
         replyText: `Операция \`git ${sub}\` не запускалась автоматически. Используйте действие Git в панели проекта и подтвердите его отдельно.`,
         readFiles: [],
         usedLiveLlm: false,
       };
+    }
+    if (!modePolicy.tools.gitRead) {
+      throw new Error(`Чтение состояния Git отключено настройками режима ${input.mode.toUpperCase()}.`);
     }
     const valid = ['status', 'diff', 'log'].includes(sub)
       ? (sub as 'status' | 'diff' | 'log')
@@ -1309,6 +1334,9 @@ export async function executeProjectTask(input: {
 
   // Handle explicit /search <query>
   if (prompt.startsWith('/search ')) {
+    if (!modePolicy.slashCommands.search && !modePolicy.tools.listAndSearchFiles) {
+      throw new Error(`Команда /search отключена настройками режима ${input.mode.toUpperCase()}.`);
+    }
     const q = prompt.slice(8).trim();
     const hits = searchProjectCode(project.id, q);
     const body =
@@ -1363,7 +1391,7 @@ export async function executeProjectTask(input: {
       `Задачи проекта:\n${workspace.tasks.map((task) => `- [${task.status}] ${task.id} | ${task.title}: ${task.description}`).join('\n') || 'Задач пока нет.'}`,
       `Файлы в папке проекта (${projectFiles.length}): ${projectFiles.map((f) => f.path).join(', ') || '(папка пуста)'}.`,
       snippets.length > 0 ? `Содержимое первых файлов:\n${snippets.join('\n\n')}` : '',
-      input.mode === 'act'
+      modePolicy.tools.writeAndEditFiles !== 'deny'
         ? 'ACT JSON contract: {"reply":"...","writeFile":{"path":"relative/path","content":"...","summary":"..."},"runCommand":"...","createTasks":[{"title":"...","description":"...","status":"todo"}],"updateTasks":[{"id":"existing-task-id","status":"in-progress|done"}]}. Only create/update tasks when the user requested it or it is an explicit part of the task. File edits and commands are proposals requiring approval. Never delete files automatically.'
         : 'PLAN is read-only: inspect, analyze and plan. Do not modify files, tasks, plan, task statuses, run commands or mutate Git state.',
     ]
@@ -1637,7 +1665,12 @@ export async function executeProjectTask(input: {
           let taskProposal: Omit<ProjectTaskProposal, 'status'> | undefined;
           let replyText = rawContent;
 
-          if (jsonCandidate && input.mode === 'act') {
+          if (
+            jsonCandidate &&
+            (modePolicy.tools.writeAndEditFiles !== 'deny' ||
+              modePolicy.tools.runTerminalCommands !== 'deny' ||
+              modePolicy.tools.manageProjectTasks !== 'deny')
+          ) {
             try {
               const parsed = JSON.parse(jsonCandidate) as {
                 reply?: string;
@@ -1647,7 +1680,12 @@ export async function executeProjectTask(input: {
                 updateTasks?: Array<{ id: string; status: 'todo' | 'in-progress' | 'done' }>;
               };
               if (parsed.reply) replyText = parsed.reply;
-              if (parsed.writeFile?.path && typeof parsed.writeFile.content === 'string') {
+              if (
+                modePolicy.tools.writeAndEditFiles !== 'deny' &&
+                parsed.writeFile?.path &&
+                typeof parsed.writeFile.content === 'string' &&
+                !(modePolicy.tools.secretsAccess === 'deny' && ENV_SECRET_PATH_RE.test(parsed.writeFile.path))
+              ) {
                 assertProjectToolAllowed(project.id, 'write_file');
                 const full = safeResolveInside(project.folderPath, parsed.writeFile.path);
                 const existingBytes = fs.existsSync(full) ? fs.readFileSync(full) : null;
@@ -1662,8 +1700,14 @@ export async function executeProjectTask(input: {
                   summary: parsed.writeFile.summary || 'Правка от ИИ-агента',
                 };
               }
-              if (parsed.runCommand?.trim() && isProjectToolAllowed(project.id, 'run_command')) proposedCommand = parsed.runCommand.trim();
-              if (Array.isArray(parsed.createTasks) && input.mode === 'act') {
+              if (
+                modePolicy.tools.runTerminalCommands !== 'deny' &&
+                parsed.runCommand?.trim() &&
+                isProjectToolAllowed(project.id, 'run_command')
+              ) {
+                proposedCommand = parsed.runCommand.trim();
+              }
+              if (Array.isArray(parsed.createTasks) && modePolicy.tools.manageProjectTasks !== 'deny') {
                 const createTasks = parsed.createTasks
                   .filter((task) =>
                     typeof task.title === 'string' &&
@@ -1685,7 +1729,7 @@ export async function executeProjectTask(input: {
                   updateTasks: [],
                 };
               }
-              if (Array.isArray(parsed.updateTasks) && input.mode === 'act') {
+              if (Array.isArray(parsed.updateTasks) && modePolicy.tools.manageProjectTasks !== 'deny') {
                 const currentTasks = getProjectWorkspaceData(project.id).tasks;
                 const updateTasks = parsed.updateTasks
                   .filter((task) =>

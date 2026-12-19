@@ -1138,6 +1138,16 @@ export const SYSTEM_TEST_DESCRIPTIONS: Record<string, SystemTestDescriptor> = {
     descriptionRu: 'Проверяет статус secret-not-required для провайдеров с requiresKey=false, наследование основного API-ключа для subagent/roleId и приоритет собственного ключа роли.',
     category: 'core-security',
   },
+  'Chat modes configuration normalizes colors and policies, gates tools dynamically, and persists via settings': {
+    titleRu: 'Настройки режимов чата нормализуют цвета и политики, управляют инструментами и сохраняются в настройках',
+    descriptionRu: 'Проверяет нормализацию HEX-цветов и политик CHAT/PLAN/ACT, динамическое включение инструментов в buildTools и сохранение chatModesConfig через /api/settings.',
+    category: 'modules-config',
+  },
+  'Audit regression: confirmed subagent/team guards, delete_any_file secret confirmation, and UI/API fixes': {
+    titleRu: 'Регрессия аудита: подтверждения субагентов/команды, защита секретов delete_any_file и фиксы UI/API',
+    descriptionRu: 'Проверяет сохранение подтверждённого create_custom_subagent, обработчики delegate_subagent_task и run_approved_team_execution, запрос подтверждения delete_any_file для секретных файлов при secretsAccess=confirm и исправления AppNavigation/PageBlockRenderer/CheckpointHistoryControl.',
+    category: 'core-security',
+  },
 };
 
 export function inferSystemTestCategory(rawName: string): SystemTestCategoryId {

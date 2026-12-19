@@ -1002,7 +1002,7 @@ export const BUILTIN_PAGE_STRUCTURE_CATALOG: readonly PageStructureMeta[] = [
     protectedTarget: true,
     systemLock: {
       locked: true,
-      reason: 'Составная защищённая страница (PROTECTED_TARGET_PAGES, nested-system-views): объединяет 4 системных представления.',
+      reason: 'Составная защищённая страница (PROTECTED_TARGET_PAGES, nested-system-views): объединяет 5 системных представлений.',
     },
     blocks: [
       {
@@ -1018,6 +1018,7 @@ export const BUILTIN_PAGE_STRUCTURE_CATALOG: readonly PageStructureMeta[] = [
             { id: 'ai-config', label: 'AI и диагностика (SystemConfigView)' },
             { id: 'tokens', label: 'Токены и контекст (SystemTokensView)' },
             { id: 'tests', label: 'Тесты системы (SystemTestsView)' },
+            { id: 'chat-modes', label: 'Режимы чата (SystemChatModesView)' },
           ],
           'Системные вложенные представления SystemPage.',
         ),
