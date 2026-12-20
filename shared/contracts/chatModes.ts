@@ -365,6 +365,10 @@ export function normalizeChatModePolicy(mode: ChatModeId, raw: unknown): ChatMod
   };
 }
 
+export function isModeSwitchConfirmation(value: string): boolean {
+  return /^(?:да|подтверждаю|переключай|переключить|согласен|согласна|ок|okay|yes|go ahead)[.!\\s]*$/iu.test(value.trim());
+}
+
 export function buildChatModeInstructions(mode: ChatModeId, policy: ChatModePolicy): string {
   const instructions = policy.instructions.trim();
   return instructions ? `## Инструкции режима ${mode.toUpperCase()}\n${instructions}` : '';
