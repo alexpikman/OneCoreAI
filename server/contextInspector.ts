@@ -45,12 +45,22 @@ export interface ContextInspectorSnapshot {
   };
 }
 
+const snapshotsBySession = new Map<string, ContextInspectorSnapshot>();
 let latestSnapshot: ContextInspectorSnapshot | null = null;
 
 export function recordLatestContextInspectorSnapshot(snapshot: ContextInspectorSnapshot): void {
+  const key = snapshot.sessionId || snapshot.operationId || 'global';
+  snapshotsBySession.delete(key);
+  snapshotsBySession.set(key, snapshot);
+  while (snapshotsBySession.size > 20) {
+    const oldestKey = snapshotsBySession.keys().next().value;
+    if (!oldestKey) break;
+    snapshotsBySession.delete(oldestKey);
+  }
   latestSnapshot = snapshot;
 }
 
-export function getLatestContextInspectorSnapshot(): ContextInspectorSnapshot | null {
+export function getLatestContextInspectorSnapshot(sessionId?: string): ContextInspectorSnapshot | null {
+  if (sessionId) return snapshotsBySession.get(sessionId) ?? null;
   return latestSnapshot;
 }

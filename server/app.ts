@@ -6298,9 +6298,12 @@ export function createApiApp(
     }
   });
 
-  app.get('/api/agents/context-inspector/latest', (_req, res) => {
+  app.get('/api/agents/context-inspector/latest', (req, res) => {
+    const sessionId = typeof req.query.sessionId === 'string' && /^[a-zA-Z0-9._:-]{1,120}$/.test(req.query.sessionId)
+      ? req.query.sessionId
+      : undefined;
     res.setHeader('Cache-Control', 'no-store');
-    res.json({ ok: true, snapshot: getLatestContextInspectorSnapshot() });
+    res.json({ ok: true, snapshot: getLatestContextInspectorSnapshot(sessionId) });
   });
 
   app.post('/api/agents/chat', async (req, res) => {

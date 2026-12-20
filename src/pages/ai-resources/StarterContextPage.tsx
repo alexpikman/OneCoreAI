@@ -102,7 +102,8 @@ export const StarterContextPage: React.FC<{ embedded?: boolean }> = ({ embedded 
     setRuntimeSnapshotLoading(true);
     setRuntimeSnapshotError(null);
     try {
-      const response = await fetch('/api/agents/context-inspector/latest', { cache: 'no-store' });
+      const sessionQuery = activeSessionId ? `?sessionId=${encodeURIComponent(activeSessionId)}` : '';
+      const response = await fetch(`/api/agents/context-inspector/latest${sessionQuery}`, { cache: 'no-store' });
       const payload = await response.json() as { ok?: boolean; snapshot?: typeof runtimeSnapshot; error?: string };
       if (!response.ok || !payload.ok) throw new Error(payload.error || `HTTP ${response.status}`);
       setRuntimeSnapshot(payload.snapshot ?? null);
@@ -477,6 +478,7 @@ export const StarterContextPage: React.FC<{ embedded?: boolean }> = ({ embedded 
             <div>
               <h3 className="text-xs font-semibold text-zinc-800 dark:text-zinc-200">Фактический запрос к модели</h3>
               <p className="mt-1 text-[11px] text-zinc-500 dark:text-zinc-400">Снимок снимается на сервере непосредственно перед отправкой JSON в endpoint модели.</p>
+              <p className="mt-1 text-[10px] text-zinc-500 dark:text-zinc-400">Показывается запрос выбранной сессии. Последние снимки хранятся только в оперативной памяти backend (до 20 сессий) и очищаются при перезапуске.</p>
             </div>
             <button type="button" onClick={() => void loadRuntimeSnapshot()} disabled={runtimeSnapshotLoading} className="rounded-lg border border-zinc-200 px-2.5 py-1.5 text-[11px] font-medium text-zinc-700 disabled:opacity-50 dark:border-zinc-700 dark:text-zinc-200">
               {runtimeSnapshotLoading ? 'Загрузка…' : 'Обновить снимок'}
