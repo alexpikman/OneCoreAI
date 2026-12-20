@@ -85,10 +85,11 @@ export const StarterContextPage: React.FC<{ embedded?: boolean }> = ({ embedded 
   const activeSkills = skills.filter((skill) => skill.enabled).length;
   const activeRole = roles.find((role) => enabledRoleIds.includes(role.id));
   const selectedModePolicy = chatModesConfig.modes[selectedMode];
+  const selectedModeInstructions = selectedModePolicy.instructions;
 
   useEffect(() => {
-    setModeInstructionsDraft(chatModesConfig.modes[selectedMode].instructions);
-  }, [chatModesConfig, selectedMode]);
+    setModeInstructionsDraft(selectedModeInstructions);
+  }, [selectedMode, selectedModeInstructions]);
 
   const contextBlockOptions: Array<{ key: keyof ChatModeContextBlocks; title: string; description: string }> = [
     { key: 'generalInstructions', title: 'Инструкции основного агента', description: 'Дополнительные инструкции и схема поведения General Agent.' },
