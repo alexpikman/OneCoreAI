@@ -156,6 +156,7 @@ import {
   TOKEN_BUDGET_UNLIMITED_DEFINITIONS,
 } from '../src/data/systemConfig';
 import { readAppSettings, saveAppSettings } from '../server/settingsManager';
+import { DEFAULT_LLAMA_OPTIMIZATION_SETTINGS } from '../shared/contracts/llamaOptimization';
 import { readChatHistory, saveChatHistory } from '../server/chatHistoryManager';
 import { inferAgentMode, isClearlyGeneralChatPrompt, isPureConversationalGreeting, routeAgentPrompt } from '../src/utils/agentRouter';
 import { createChatSession, selectChatForProject } from '../src/utils/projectChatSessions';
@@ -15270,70 +15271,98 @@ test('PROFI end-to-end SSE multi-round streaming, retry, mid-stream error, cance
     assert.ok(readAgentJournal(500).some((ev) => ev.operationId === op3 && ev.status === 'cancelled'));
 
     // 4. A transport disconnect does not cancel the durable agent operation
-    scenario = 'client-disconnect';
-    roundCall = 0;
-    const opDisconnect = `op-profi-e2e-disconnect-${Date.now()}`;
-    const msgDisconnect = `msg-profi-e2e-disconnect-${Date.now()}`;
-    const disconnectController = new AbortController();
-    const disconnectResponse = await fetch(`${apiBaseUrl}/api/agents/chat`, {
-      method: 'POST',
-      signal: disconnectController.signal,
-      headers: {
-        'Content-Type': 'application/json',
-        Origin: origin,
-        Authorization: `Bearer ${testApiToken}`,
-        'X-OneCore-Operation-Id': opDisconnect,
-        'X-OneCore-Message-Id': msgDisconnect,
-        'X-OneCore-Session-Id': sessionId,
-      },
-      body: JSON.stringify({
-        projectId,
-        mode: 'act',
-        authorityMode: 'profi',
-        stream: true,
-        contextSize: 16384,
-        provider: { providerId: 'profi-sse-e2e-provider', model: 'mock-profi-sse' },
-        messages: [{ role: 'user', content: 'Продолжи задачу после отключения клиента.' }],
-      }),
-    });
-    assert.equal(disconnectResponse.status, 200);
-    const disconnectReader = disconnectResponse.body!.getReader();
-    const disconnectDecoder = new TextDecoder();
-    let disconnectBuffer = '';
-    let sawFirstDisconnectDelta = false;
+    // Production default keeps persistStreamDeltasToHub=false to avoid per-token IPC writes;
+    // enable it explicitly for this scenario to verify HUB stream-delta persistence on disconnect.
+    assert.equal(DEFAULT_LLAMA_OPTIMIZATION_SETTINGS.persistStreamDeltasToHub, false);
+    const settingsBeforeDisconnect = await readAppSettings();
+    const hadPersistEnabled = settingsBeforeDisconnect?.settings.llamaOptimization?.persistStreamDeltasToHub;
+    if (settingsBeforeDisconnect) {
+      await saveAppSettings({
+        ...settingsBeforeDisconnect.settings,
+        llamaOptimization: {
+          ...DEFAULT_LLAMA_OPTIMIZATION_SETTINGS,
+          ...(settingsBeforeDisconnect.settings.llamaOptimization ?? {}),
+          persistStreamDeltasToHub: true,
+        },
+      });
+    }
     try {
-      while (true) {
-        const { done, value } = await disconnectReader.read();
-        if (done) break;
-        disconnectBuffer += disconnectDecoder.decode(value, { stream: true });
-        if (disconnectBuffer.includes('Задача продолжилась после отключения клиента.')) {
-          sawFirstDisconnectDelta = true;
-          disconnectController.abort();
-          break;
+      scenario = 'client-disconnect';
+      roundCall = 0;
+      const opDisconnect = `op-profi-e2e-disconnect-${Date.now()}`;
+      const msgDisconnect = `msg-profi-e2e-disconnect-${Date.now()}`;
+      const disconnectController = new AbortController();
+      const disconnectResponse = await fetch(`${apiBaseUrl}/api/agents/chat`, {
+        method: 'POST',
+        signal: disconnectController.signal,
+        headers: {
+          'Content-Type': 'application/json',
+          Origin: origin,
+          Authorization: `Bearer ${testApiToken}`,
+          'X-OneCore-Operation-Id': opDisconnect,
+          'X-OneCore-Message-Id': msgDisconnect,
+          'X-OneCore-Session-Id': sessionId,
+        },
+        body: JSON.stringify({
+          projectId,
+          mode: 'act',
+          authorityMode: 'profi',
+          stream: true,
+          contextSize: 16384,
+          provider: { providerId: 'profi-sse-e2e-provider', model: 'mock-profi-sse' },
+          messages: [{ role: 'user', content: 'Продолжи задачу после отключения клиента.' }],
+        }),
+      });
+      assert.equal(disconnectResponse.status, 200);
+      const disconnectReader = disconnectResponse.body!.getReader();
+      const disconnectDecoder = new TextDecoder();
+      let disconnectBuffer = '';
+      let sawFirstDisconnectDelta = false;
+      try {
+        while (true) {
+          const { done, value } = await disconnectReader.read();
+          if (done) break;
+          disconnectBuffer += disconnectDecoder.decode(value, { stream: true });
+          if (disconnectBuffer.includes('Задача продолжилась после отключения клиента.')) {
+            sawFirstDisconnectDelta = true;
+            disconnectController.abort();
+            break;
+          }
         }
+      } catch {
+        // Expected client-side AbortError after the transport is closed.
+      } finally {
+        await disconnectReader.cancel().catch(() => undefined);
       }
-    } catch {
-      // Expected client-side AbortError after the transport is closed.
+      assert.equal(sawFirstDisconnectDelta, true);
+      let disconnectOperation = findOpByHeaderId(opDisconnect);
+      for (let attempt = 0; attempt < 100 && disconnectOperation?.status !== 'completed'; attempt += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        disconnectOperation = findOpByHeaderId(opDisconnect);
+      }
+      assert.equal(disconnectOperation?.status, 'completed');
+      const hubDisconnect = await jsonReq<{ ok: boolean; task?: { status: string } }>(
+        `/api/hub/tasks/${encodeURIComponent(opDisconnect)}`,
+      );
+      assert.equal(hubDisconnect.status, 200);
+      assert.equal(hubDisconnect.data.task?.status, 'completed');
+      const disconnectEvents = await jsonReq<{ ok: boolean; events?: Array<{ type: string; payload?: { delta?: string } }> }>(
+        `/api/hub/tasks/${encodeURIComponent(opDisconnect)}/events`,
+      );
+      assert.equal(disconnectEvents.status, 200);
+      assert.ok(disconnectEvents.data.events?.some((event) => event.type === 'content-delta' && event.payload?.delta?.includes('Финальный фрагмент сохранён HUB.')));
     } finally {
-      await disconnectReader.cancel().catch(() => undefined);
+      if (settingsBeforeDisconnect) {
+        await saveAppSettings({
+          ...settingsBeforeDisconnect.settings,
+          llamaOptimization: {
+            ...DEFAULT_LLAMA_OPTIMIZATION_SETTINGS,
+            ...(settingsBeforeDisconnect.settings.llamaOptimization ?? {}),
+            persistStreamDeltasToHub: Boolean(hadPersistEnabled),
+          },
+        });
+      }
     }
-    assert.equal(sawFirstDisconnectDelta, true);
-    let disconnectOperation = findOpByHeaderId(opDisconnect);
-    for (let attempt = 0; attempt < 100 && disconnectOperation?.status !== 'completed'; attempt += 1) {
-      await new Promise((resolve) => setTimeout(resolve, 50));
-      disconnectOperation = findOpByHeaderId(opDisconnect);
-    }
-    assert.equal(disconnectOperation?.status, 'completed');
-    const hubDisconnect = await jsonReq<{ ok: boolean; task?: { status: string } }>(
-      `/api/hub/tasks/${encodeURIComponent(opDisconnect)}`,
-    );
-    assert.equal(hubDisconnect.status, 200);
-    assert.equal(hubDisconnect.data.task?.status, 'completed');
-    const disconnectEvents = await jsonReq<{ ok: boolean; events?: Array<{ type: string; payload?: { delta?: string } }> }>(
-      `/api/hub/tasks/${encodeURIComponent(opDisconnect)}/events`,
-    );
-    assert.equal(disconnectEvents.status, 200);
-    assert.ok(disconnectEvents.data.events?.some((event) => event.type === 'content-delta' && event.payload?.delta?.includes('Финальный фрагмент сохранён HUB.')));
 
     // 5. Re-run in the same session starts cleanly without inheriting failed/cancelled text
     scenario = 'rerun-clean';

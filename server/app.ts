@@ -972,6 +972,37 @@ export function createApiApp(
         ],
       };
     }
+    if (req.path === '/api/storage/paths') {
+      return {
+        title: 'Изменить пути хранения данных',
+        details: [
+          ...(typeof req.body?.dataRoot === 'string' && req.body.dataRoot.trim()
+            ? [`Корневой каталог: ${normalizeApprovalResource(req.body.dataRoot)}`]
+            : []),
+          'Изменение вступит в силу после перезапуска приложения',
+        ],
+      };
+    }
+    const secIntegrationMatch = req.path.match(/^\/api\/security\/integrations\/([^/]+)\/([^/]+)$/);
+    if (secIntegrationMatch) {
+      return {
+        title: req.method === 'DELETE' ? 'Удалить секрет интеграции' : 'Сохранить секрет интеграции',
+        details: [
+          `Тип: ${normalizeApprovalResource(secIntegrationMatch[1])}`,
+          `Идентификатор: ${normalizeApprovalResource(secIntegrationMatch[2])}`,
+        ],
+      };
+    }
+    const secProviderKeyMatch = req.path.match(/^\/api\/security\/providers\/([^/]+)\/key$/);
+    if (secProviderKeyMatch) {
+      return {
+        title: req.method === 'DELETE' ? 'Удалить API-ключ провайдера' : 'Сохранить API-ключ провайдера',
+        details: [
+          `Провайдер: ${normalizeApprovalResource(secProviderKeyMatch[1])}`,
+          ...(req.query.scope === 'subagent' ? ['Контур: субагенты'] : ['Контур: основной провайдер']),
+        ],
+      };
+    }
     for (const previewHandler of moduleApprovalPreviewHandlers) {
       const preview = previewHandler(req);
       if (preview) return preview;
@@ -2422,7 +2453,39 @@ export function createApiApp(
 
   app.get('/api/hub/status', async (_req, res) => {
     try {
-      const status = await hubService.status();
+      const [status, recentTasks] = await Promise.all([
+        hubService.status(),
+        hubService.list(200).catch(() => []),
+      ]);
+      const dirs = ensureOneCoreDirs();
+      const checkDir = (dirPath: string) => {
+        try {
+          fs.accessSync(dirPath, fs.constants.R_OK | fs.constants.W_OK);
+          return { path: dirPath, ok: true };
+        } catch {
+          return { path: dirPath, ok: false };
+        }
+      };
+      const llama = getLlamaCppStatus();
+      const settingsSnap = readCurrentSettingsSnapshot()?.settings;
+      const activeProviderObj = settingsSnap?.freeProviders?.find(
+        (provider) => provider.id === settingsSnap.activeProviderId,
+      );
+      const taskCounts = {
+        total: recentTasks.length,
+        running: 0,
+        queued: 0,
+        waitingCore: 0,
+        interrupted: 0,
+        failed: 0,
+      };
+      for (const task of recentTasks) {
+        if (task.status === 'running') taskCounts.running += 1;
+        else if (task.status === 'queued') taskCounts.queued += 1;
+        else if (task.status === 'waiting-core') taskCounts.waitingCore += 1;
+        else if (task.status === 'interrupted') taskCounts.interrupted += 1;
+        else if (task.status === 'failed') taskCounts.failed += 1;
+      }
       res.json({
         ok: true,
         service: status.service,
@@ -2430,6 +2493,34 @@ export function createApiApp(
         corePid: process.pid,
         startedAt: status.startedAt ?? null,
         recovery: status.recovery ?? { recovered: 0, waitingForCore: 0 },
+        readiness: {
+          checkedAt: new Date().toISOString(),
+          storage: {
+            settings: checkDir(dirs.settingsDir),
+            logs: checkDir(dirs.logsDir),
+            saves: checkDir(dirs.savesDir),
+            models: checkDir(dirs.modelsDir),
+          },
+          llamaServer: {
+            status: llama.status,
+            modelId: llama.modelId ?? null,
+            baseUrl: llama.baseUrl,
+            pid: llama.pid ?? null,
+            installedBackend: llama.installedBackend ?? null,
+            gpu: llama.gpu ?? null,
+            error: llama.error ?? null,
+          },
+          activeProvider: activeProviderObj
+            ? {
+                id: activeProviderObj.id,
+                name: activeProviderObj.name,
+                kind: activeProviderObj.kind,
+                enabled: activeProviderObj.enabled !== false,
+                selectedModel: activeProviderObj.selectedModel || null,
+              }
+            : null,
+          tasks: taskCounts,
+        },
       });
     } catch (error) {
       respondHubUnavailable(res, error);
@@ -2626,6 +2717,7 @@ export function createApiApp(
       title,
       summary,
       source: category === 'subagent' ? 'subagent-runner' : 'agent-client',
+      origin: 'client',
       projectId: typeof req.body?.projectId === 'string' ? req.body.projectId.slice(0, 120) : undefined,
       parentOperationId,
       correlationId: correlationId || parentOperationId || operationId,
@@ -3458,6 +3550,7 @@ export function createApiApp(
   });
 
   app.put('/api/storage/paths', (req, res) => {
+    if (!requireSideEffectApproval(req, res, 'storage.paths.write', 'storage-paths')) return;
     try {
       const result = saveStorageConfiguration({
         dataRoot: req.body?.dataRoot,
@@ -3497,19 +3590,25 @@ export function createApiApp(
     } catch (err) { res.status(500).json({ ok: false, error: err instanceof Error ? err.message : 'Не удалось прочитать статус секретов' }); }
   });
   app.put('/api/security/integrations/:kind/:id', async (req, res) => {
+    if (!requireSideEffectApproval(req, res, 'security.secret.write', `integration:${req.params.kind}:${req.params.id}`)) return;
     try { const kind = req.params.kind; if (kind !== 'github' && kind !== 'cloud-fallback' && kind !== 'gateway') { res.status(400).json({ ok: false, error: 'Неизвестный тип секрета' }); return; } await setIntegrationSecret(kind, req.params.id, typeof req.body?.secret === 'string' ? req.body.secret : ''); res.json({ ok: true, configured: true }); }
     catch (err) { res.status(400).json({ ok: false, error: err instanceof Error ? err.message : 'Не удалось сохранить секрет' }); }
   });
   app.delete('/api/security/integrations/:kind/:id', async (req, res) => {
+    if (!requireSideEffectApproval(req, res, 'security.secret.write', `integration:${req.params.kind}:${req.params.id}`)) return;
     try { const kind = req.params.kind; if (kind !== 'github' && kind !== 'cloud-fallback' && kind !== 'gateway') { res.status(400).json({ ok: false, error: 'Неизвестный тип секрета' }); return; } await clearIntegrationSecret(kind, req.params.id); res.json({ ok: true, configured: false }); }
     catch (err) { res.status(400).json({ ok: false, error: err instanceof Error ? err.message : 'Не удалось удалить секрет' }); }
   });
 
   app.put('/api/security/providers/:providerId/key', async (req, res) => {
+    const scopePrefix = req.query.scope === 'subagent' ? 'subagent-provider' : 'provider';
+    if (!requireSideEffectApproval(req, res, 'security.secret.write', `${scopePrefix}:${req.params.providerId}`)) return;
     try { if (req.query.scope === 'subagent') await setSubagentProviderSecret(req.params.providerId, typeof req.body?.apiKey === 'string' ? req.body.apiKey : '', typeof req.query.roleId === 'string' ? req.query.roleId : undefined); else await setProviderSecret(req.params.providerId, typeof req.body?.apiKey === 'string' ? req.body.apiKey : ''); res.json({ ok: true, configured: true }); }
     catch (err) { res.status(400).json({ ok: false, error: err instanceof Error ? err.message : 'Не удалось сохранить ключ' }); }
   });
   app.delete('/api/security/providers/:providerId/key', async (req, res) => {
+    const scopePrefix = req.query.scope === 'subagent' ? 'subagent-provider' : 'provider';
+    if (!requireSideEffectApproval(req, res, 'security.secret.write', `${scopePrefix}:${req.params.providerId}`)) return;
     try { if (req.query.scope === 'subagent') await clearSubagentProviderSecret(req.params.providerId, typeof req.query.roleId === 'string' ? req.query.roleId : undefined); else await clearProviderSecret(req.params.providerId); res.json({ ok: true, configured: false }); }
     catch (err) { res.status(400).json({ ok: false, error: err instanceof Error ? err.message : 'Не удалось удалить ключ' }); }
   });

@@ -210,6 +210,7 @@ export interface AgentJournalEvent {
   title: string;
   summary: string;
   source: string;
+  origin?: 'server' | 'client';
   projectId?: string;
   parentOperationId?: string;
   sessionId?: string;

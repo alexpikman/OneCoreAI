@@ -11,6 +11,20 @@ import { formatTraceDuration } from '../../utils/journalTraceTree';
 
 interface UnifiedDebugStep extends DebugStepRecord {
   journalEvent?: AgentJournalEvent;
+  origin: 'server' | 'client';
+}
+
+function resolveEventOrigin(event: AgentJournalEvent): 'server' | 'client' {
+  if (event.origin === 'client') return 'client';
+  if (event.origin === 'server') return 'server';
+  if (
+    event.id.startsWith('client-') ||
+    event.source === 'agent-client' ||
+    event.source === 'subagent-runner'
+  ) {
+    return 'client';
+  }
+  return 'server';
 }
 
 function mapJournalEventToDebugStep(event: AgentJournalEvent, stepNumber: number): UnifiedDebugStep {
@@ -83,6 +97,7 @@ function mapJournalEventToDebugStep(event: AgentJournalEvent, stepNumber: number
     result,
     status,
     journalEvent: event,
+    origin: resolveEventOrigin(event),
   };
 }
 
@@ -99,6 +114,7 @@ export const DebugFlowPage: React.FC = () => {
   const [journalEvents, setJournalEvents] = useState<AgentJournalEvent[]>([]);
   const [connected, setConnected] = useState(false);
   const [clearedAfterIso, setClearedAfterIso] = useState<string | null>(null);
+  const [originFilter, setOriginFilter] = useState<'all' | 'server' | 'client'>('all');
 
   const loadJournal = useCallback(async () => {
     try {
@@ -154,16 +170,23 @@ export const DebugFlowPage: React.FC = () => {
       .slice(0, 120)
       .map((event, index) => mapJournalEventToDebugStep(event, index + 1));
 
+    const mappedDebug: UnifiedDebugStep[] = debugSteps.map((step) => ({
+      ...step,
+      origin: 'client' as const,
+    }));
+
     const merged: UnifiedDebugStep[] = [
-      ...debugSteps,
+      ...mappedDebug,
       ...mappedJournal,
-    ].sort((a, b) => b.timestamp.localeCompare(a.timestamp));
+    ]
+      .filter((step) => originFilter === 'all' || step.origin === originFilter)
+      .sort((a, b) => b.timestamp.localeCompare(a.timestamp));
 
     return merged.map((step, index) => ({
       ...step,
       stepNumber: step.journalEvent ? merged.length - index : step.stepNumber,
     }));
-  }, [debugSteps, journalEvents, clearedAfterIso]);
+  }, [debugSteps, journalEvents, clearedAfterIso, originFilter]);
 
   const handleReset = () => {
     clearDebugSteps();
@@ -238,13 +261,25 @@ export const DebugFlowPage: React.FC = () => {
           <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
             {/* Left: Step Sequence Timeline */}
             <div className="lg:col-span-5 space-y-3">
-              <div className="flex items-center justify-between">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <h4 className="text-xs font-bold uppercase tracking-wider text-zinc-500 dark:text-zinc-400">
                   Шаги выполнения запроса ({combinedSteps.length})
                 </h4>
-                <span className="text-[10px] text-zinc-400">
-                  {connected ? 'Поток подключён' : 'Переподключение...'}
-                </span>
+                <div className="flex items-center gap-2">
+                  <select
+                    value={originFilter}
+                    onChange={(e) => setOriginFilter(e.target.value as 'all' | 'server' | 'client')}
+                    aria-label="Фильтр источника события"
+                    className="h-7 rounded-lg border border-zinc-200 bg-white px-2 text-[10px] font-medium text-zinc-700 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-300"
+                  >
+                    <option value="all">Все источники</option>
+                    <option value="server">Только сервер (подтв.)</option>
+                    <option value="client">Только клиент</option>
+                  </select>
+                  <span className="text-[10px] text-zinc-400">
+                    {connected ? 'Поток подключён' : 'Переподключение...'}
+                  </span>
+                </div>
               </div>
 
               {combinedSteps.length === 0 ? (
@@ -287,8 +322,19 @@ export const DebugFlowPage: React.FC = () => {
                         </div>
                         <div className="min-w-0 flex-1">
                           <div className="flex items-center justify-between gap-2">
-                            <span className="text-xs font-bold text-zinc-900 dark:text-zinc-100 truncate">{step.title}</span>
-                            <span className="text-[10px] font-mono text-zinc-400">{step.timestamp.split('T')[1]?.slice(0, 8)}</span>
+                            <span className="flex min-w-0 items-center gap-1.5">
+                              <span
+                                className={`shrink-0 rounded px-1 py-0.5 font-mono text-[9px] font-semibold ${
+                                  step.origin === 'server'
+                                    ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
+                                    : 'bg-amber-100 text-amber-700 dark:bg-amber-950/60 dark:text-amber-300'
+                                }`}
+                              >
+                                {step.origin === 'server' ? 'SERVER' : 'CLIENT'}
+                              </span>
+                              <span className="text-xs font-bold text-zinc-900 dark:text-zinc-100 truncate">{step.title}</span>
+                            </span>
+                            <span className="text-[10px] font-mono text-zinc-400 shrink-0">{step.timestamp.split('T')[1]?.slice(0, 8)}</span>
                           </div>
                           <div className="mt-1 flex items-center gap-2 text-[11px] text-zinc-500 dark:text-zinc-400">
                             <span className="font-medium text-zinc-700 dark:text-zinc-300 truncate">{step.sender}</span>
@@ -326,9 +372,20 @@ export const DebugFlowPage: React.FC = () => {
                         Отправитель: <strong className="text-zinc-700 dark:text-zinc-300">{selectedStep.sender}</strong> → Получатель: <strong className="text-zinc-700 dark:text-zinc-300">{selectedStep.receiver}</strong>
                       </p>
                     </div>
-                    <span className={`inline-flex items-center rounded-full px-2.5 py-1 text-[10px] font-semibold ${selectedStep.status === 'completed' ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300' : selectedStep.status === 'failed' ? 'bg-rose-100 text-rose-700 dark:bg-rose-950 dark:text-rose-300' : 'bg-amber-100 text-amber-700 dark:bg-amber-950 dark:text-amber-300'}`}>
-                      {selectedStep.status.toUpperCase()}
-                    </span>
+                    <div className="flex items-center gap-1.5">
+                      <span
+                        className={`inline-flex items-center rounded-full px-2 py-1 text-[10px] font-semibold ${
+                          selectedStep.origin === 'server'
+                            ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300'
+                            : 'bg-amber-100 text-amber-700 dark:bg-amber-950 dark:text-amber-300'
+                        }`}
+                      >
+                        {selectedStep.origin === 'server' ? 'ПОДТВЕРЖДЕНО СЕРВЕРОМ' : 'КЛИЕНТСКОЕ СОБЫТИЕ'}
+                      </span>
+                      <span className={`inline-flex items-center rounded-full px-2.5 py-1 text-[10px] font-semibold ${selectedStep.status === 'completed' ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300' : selectedStep.status === 'failed' ? 'bg-rose-100 text-rose-700 dark:bg-rose-950 dark:text-rose-300' : 'bg-amber-100 text-amber-700 dark:bg-amber-950 dark:text-amber-300'}`}>
+                        {selectedStep.status.toUpperCase()}
+                      </span>
+                    </div>
                   </div>
 
                   <div className="space-y-3">

@@ -119,6 +119,7 @@ export interface AgentJournalEvent {
   title: string;
   summary: string;
   source: string;
+  origin?: 'server' | 'client';
   projectId?: string;
   parentOperationId?: string;
   sessionId?: string;
@@ -330,6 +331,7 @@ export function recordAgentEvent(
   const fullEvent: AgentJournalEvent = {
     ...context,
     ...event,
+    origin: event.origin === 'client' ? 'client' : 'server',
     id: event.id || generatedId,
     operationId: resolvedOperationId,
     ...(resolvedParentOperationId ? { parentOperationId: resolvedParentOperationId } : {}),

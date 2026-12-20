@@ -12,6 +12,7 @@ import { AIResourcePageLayout } from '../../components/layout/AIResourcePageLayo
 import { PageContent } from '../../components/layout/PageContent';
 import { PageHeader } from '../../components/layout/PageHeader';
 import { SecondaryTabBar } from '../../components/layout/SecondaryTabBar';
+import { HubReadinessPanel } from '../../components/system/HubReadinessPanel';
 import { SystemTestsView } from '../../components/system/SystemTestsView';
 import { OccDiagnosticsTab } from '../../features/occ/OccDiagnosticsTab';
 import { OccModulesMapTab } from '../../features/occ/OccModulesMapTab';
@@ -151,17 +152,20 @@ export const DiagnosticsTestsPage: React.FC = () => {
             )}
 
             {diagnosticsSection === 'diagnostics' && (
-              occState ? (
-                <OccDiagnosticsTab
-                  occState={occState}
-                  onStateUpdated={setOccState}
-                  onOpenFileInExplorer={handleOpenFileInDocs}
-                />
-              ) : (
-                <div className="rounded-xl border border-zinc-200 bg-white p-8 text-center text-xs text-zinc-500 dark:border-zinc-800 dark:bg-zinc-950">
-                  {loading ? 'Загрузка живой диагностики расхождений и истории отката…' : 'Нет данных диагностики.'}
-                </div>
-              )
+              <>
+                <HubReadinessPanel />
+                {occState ? (
+                  <OccDiagnosticsTab
+                    occState={occState}
+                    onStateUpdated={setOccState}
+                    onOpenFileInExplorer={handleOpenFileInDocs}
+                  />
+                ) : (
+                  <div className="rounded-xl border border-zinc-200 bg-white p-8 text-center text-xs text-zinc-500 dark:border-zinc-800 dark:bg-zinc-950">
+                    {loading ? 'Загрузка живой диагностики расхождений и истории отката…' : 'Нет данных диагностики.'}
+                  </div>
+                )}
+              </>
             )}
 
             {diagnosticsSection === 'tests' && <SystemTestsView />}

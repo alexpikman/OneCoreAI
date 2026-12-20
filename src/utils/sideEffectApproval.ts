@@ -44,6 +44,8 @@ const SCOPE_LABELS_RU: Record<string, string> = {
   'occ.config.write': 'Изменение конфигурации ядра, лимитов, ролей или оформления в One Core Construct',
   'occ.file.write': 'Редактирование документа или исходного файла репозитория через One Core Construct',
   'occ.history.rollback': 'Откат конфигурации или файла к предыдущей точке истории One Core Construct',
+  'storage.paths.write': 'Изменение путей хранения данных, журналов или моделей ONE CORE AI',
+  'security.secret.write': 'Сохранение или удаление секрета/API-ключа в защищённом хранилище',
 };
 
 export function describeSideEffectScope(scope: string): string {

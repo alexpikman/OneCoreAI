@@ -63,6 +63,8 @@ export const SIDE_EFFECT_PERMISSION_SCOPES = [
   'occ.config.write',
   'occ.file.write',
   'occ.history.rollback',
+  'storage.paths.write',
+  'security.secret.write',
 ] as const;
 
 export type SideEffectPermissionScope = (typeof SIDE_EFFECT_PERMISSION_SCOPES)[number];

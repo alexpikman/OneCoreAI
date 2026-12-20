@@ -294,6 +294,7 @@ export const OperationsLogPage: FC<{ initialView?: OperationsLogViewId }> = ({ i
   const [analyticsLoading, setAnalyticsLoading] = useState(false);
   const [analyticsError, setAnalyticsError] = useState<string | null>(null);
   const [sourceFilter, setSourceFilter] = useState<'all' | 'journal' | 'operations' | 'llama'>('all');
+  const [originFilter, setOriginFilter] = useState<'all' | 'server' | 'client'>('all');
   const [category, setCategory] = useState<AgentJournalCategory | 'all'>('all');
   const [status, setStatus] = useState<AgentJournalStatus | 'all'>('all');
   const [query, setQuery] = useState('');
@@ -481,6 +482,17 @@ export const OperationsLogPage: FC<{ initialView?: OperationsLogViewId }> = ({ i
       }
       if (category !== 'all' && event.category !== category) return false;
       if (status !== 'all' && event.status !== status) return false;
+      if (originFilter !== 'all') {
+        const resolvedOrigin: 'server' | 'client' =
+          event.origin === 'client' ||
+          (event.origin !== 'server' &&
+            (event.id.startsWith('client-') ||
+              event.source === 'agent-client' ||
+              event.source === 'subagent-runner'))
+            ? 'client'
+            : 'server';
+        if (resolvedOrigin !== originFilter) return false;
+      }
       if (!normalizedQuery) return true;
       return [
         event.title,
@@ -494,7 +506,7 @@ export const OperationsLogPage: FC<{ initialView?: OperationsLogViewId }> = ({ i
         .toLowerCase()
         .includes(normalizedQuery);
     });
-  }, [events, view, category, status, query]);
+  }, [events, view, category, status, originFilter, query]);
 
   const unifiedErrorRecords = useMemo(() => {
     const next: UnifiedErrorRecord[] = [];
@@ -1376,6 +1388,19 @@ export const OperationsLogPage: FC<{ initialView?: OperationsLogViewId }> = ({ i
                     <option value="cancelled">Отменено</option>
                     <option value="info">Событие</option>
                   </select>
+                  <select
+                    value={originFilter}
+                    onChange={(event) => setOriginFilter(event.target.value as 'all' | 'server' | 'client')}
+                    aria-label="Достоверность события"
+                    className={cn(
+                      'h-8 px-2 border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950 text-xs text-zinc-700 dark:text-zinc-300',
+                      tokens.inputRadius,
+                    )}
+                  >
+                    <option value="all">Все источники</option>
+                    <option value="server">Подтверждено сервером</option>
+                    <option value="client">Клиентские события</option>
+                  </select>
                   <button
                     type="button"
                     onClick={() => setPaused((value) => !value)}
@@ -1893,6 +1918,26 @@ export const OperationsLogPage: FC<{ initialView?: OperationsLogViewId }> = ({ i
                                 </span>
                                 <span className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[10px] text-zinc-400">
                                   <span>{formatTimestamp(event.timestamp)}</span>
+                                  <span
+                                    className={cn(
+                                      'rounded px-1 py-0.25 font-mono text-[9px] font-semibold',
+                                      event.origin === 'client' ||
+                                        (event.origin !== 'server' &&
+                                          (event.id.startsWith('client-') ||
+                                            event.source === 'agent-client' ||
+                                            event.source === 'subagent-runner'))
+                                        ? 'bg-amber-100 text-amber-700 dark:bg-amber-950/60 dark:text-amber-300'
+                                        : 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300',
+                                    )}
+                                  >
+                                    {event.origin === 'client' ||
+                                    (event.origin !== 'server' &&
+                                      (event.id.startsWith('client-') ||
+                                        event.source === 'agent-client' ||
+                                        event.source === 'subagent-runner'))
+                                      ? 'CLIENT'
+                                      : 'SERVER'}
+                                  </span>
                                   <span>{event.source}</span>
                                   {event.projectId && <span>Проект: {projectNameById.get(event.projectId) ?? event.projectId}</span>}
                                   {duration ? (
