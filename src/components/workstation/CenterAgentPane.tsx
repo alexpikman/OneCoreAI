@@ -32,6 +32,7 @@ import {
   X,
 } from 'lucide-react';
 import { ONECORE_SLASH_COMMANDS } from '../../data/oneCoreSeed';
+import { isModeSwitchConfirmation } from '../../../shared/contracts/chatModes';
 import { useOneCoreStore } from '../../store/useOneCoreStore';
 import { apiFetch } from '../../utils/apiFetch';
 import { formatAgentResponseAsNote } from '../../utils/agentNoteFormatter';
@@ -1197,7 +1198,7 @@ export const CenterAgentPane: React.FC<CenterAgentPaneProps> = ({ onToggleInspec
               : null;
             const requestedMode = modeSwitchRequest?.[1].toLowerCase() as 'plan' | 'act' | undefined;
             const sourceUserMessage = modeSwitchRequest
-              ? chatMessages.slice(0, index).reverse().find((message) => message.role === 'user')
+              ? chatMessages.slice(0, index).reverse().find((message) => message.role === 'user' && !isModeSwitchConfirmation(message.content))
               : undefined;
             const displayMessageContent = modeSwitchRequest
               ? msg.content.replace(/(?:^|\r?\n)\[\[ONECORE_MODE_REQUEST:(?:PLAN|ACT)\]\]\s*$/i, '').trim()
