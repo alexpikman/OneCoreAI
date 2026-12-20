@@ -134,6 +134,9 @@ export const StarterContextPage: React.FC<{ embedded?: boolean }> = ({ embedded 
         activeSkills: skills.filter((skill) => skill.enabled),
         useDirectGeneralChat: false,
         useGeneralToolRuntime: Boolean(activeProject) && hasAnyModeToolsEnabled(selectedModePolicy),
+        includeProjectRuntime: Boolean(activeProject) && hasAnyModeToolsEnabled(selectedModePolicy) &&
+          (selectedModePolicy.tools.listAndSearchFiles || selectedModePolicy.tools.readProjectFiles ||
+            selectedModePolicy.tools.openProjectFiles || selectedModePolicy.tools.runAgentScripts),
         compactLocal: isLocalLlamaRequest && llamaOptimization.compactPromptForLocal,
         includeSkills: !isLocalLlamaRequest || llamaOptimization.includeSkillsInLocalPrompt,
         modeInstructions: buildChatModeInstructions(selectedMode, selectedModePolicy),
