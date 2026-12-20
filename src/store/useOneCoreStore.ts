@@ -3045,13 +3045,16 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
             : session),
         }));
         get().setAgentMode(requestedMode);
-        await get().sendPrompt(originalRequest.content, {
-          sessionId,
-          mode: requestedMode,
-          skipUserMessage: true,
-          forceGeneralAgent: true,
-          projectIdOverride: sessionForModeEscalation?.projectId ?? state.activeProjectId,
-        });
+        await get().sendPrompt(
+          `Пользователь подтвердил переход в режим ${requestedMode.toUpperCase()}. Продолжи исходную задачу из истории диалога, не запрашивая повторное подтверждение переключения.`,
+          {
+            sessionId,
+            mode: requestedMode,
+            skipUserMessage: true,
+            forceGeneralAgent: true,
+            projectIdOverride: sessionForModeEscalation?.projectId ?? state.activeProjectId,
+          },
+        );
         return;
       }
     }
