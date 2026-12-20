@@ -18,6 +18,7 @@ import { assertProjectToolAllowed, isProjectToolAllowed } from './permissionMana
 import { listKnowledgeDocuments, readApprovedKnowledgeDocument } from './knowledgeManager';
 import { readAppSettings, readCurrentChatModesConfig, readCurrentSystemConfig } from './settingsManager';
 import {
+  buildChatModeInstructions,
   createDefaultChatModesConfig,
   hasAnyModeToolsEnabled,
   normalizeChatModesConfig,
@@ -5058,7 +5059,11 @@ export async function executeGeneralAgentTask(input: {
   const truthfulnessGuidance = useCompactLocalPrompt
     ? '\nСообщай только факты, подтверждённые результатами инструментов; не имитируй работу в фоне.'
     : '\n\n## Достоверность хода работы\nНе заявляй, что уже начал, сейчас выполняешь или ожидаешь завершения анализа/чтения файла, и не проси пользователя ждать: инструменты выполняются в рамках текущего запроса. Вызови нужный инструмент сейчас, затем сообщи его фактический результат или ошибку. Утверждать, что файл прочитан или проанализирован, можно только если его точный путь есть в автоматически прочитанном контексте или в результате успешного инструмента чтения/открытия. Поисковые совпадения не подтверждают чтение файла целиком. Если файл ещё не прочитан или инструмент недоступен, скажи это прямо и не изображай работу в фоне.';
-  const completeSystemContext = `${verifiedContext}${truthfulnessGuidance}`;
+  const modeInstructionBlock = buildChatModeInstructions(mode, modePolicy);
+  const hasModeInstruction = messages.some(
+    (message) => message.role === 'system' && (message.content ?? '').includes(`## Инструкции режима ${mode.toUpperCase()}`),
+  );
+  const completeSystemContext = `${hasModeInstruction || !modeInstructionBlock ? '' : `${modeInstructionBlock}\n\n`}${verifiedContext}${truthfulnessGuidance}`;
   if (!resumeCheckpoint) {
     if (systemMessageIndex >= 0) {
       messages[systemMessageIndex] = {
