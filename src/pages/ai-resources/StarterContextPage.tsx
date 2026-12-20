@@ -159,7 +159,7 @@ export const StarterContextPage: React.FC<{ embedded?: boolean }> = ({ embedded 
   const systemContext = contextSections
     .filter((section) => section.enabled && section.content.trim())
     .map((section) => section.content)
-    .join('\\n\\n');
+    .join('\n\n');
   const systemContextTokens = estimateTextTokens(systemContext);
 
   const activeSession = sessions.find((session) => session.id === activeSessionId);
