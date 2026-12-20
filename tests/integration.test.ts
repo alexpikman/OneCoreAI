@@ -7726,10 +7726,25 @@ test('Permissions Library rules and instruction conflict audit match runtime con
   };
   const withToolRuntime = buildAgentSystemContext({ ...baseCtxInput, useGeneralToolRuntime: true });
   assert.equal(withToolRuntime.includes('LEGACY_PROPOSAL_BLOCK_DO_NOT_INJECT'), false);
+  const defaultModes = createDefaultChatModesConfig();
+  const chatModeContext = buildAgentSystemContext({
+    ...baseCtxInput,
+    contextBlocks: defaultModes.modes.chat.contextBlocks,
+    modeInstructions: buildChatModeInstructions('chat', defaultModes.modes.chat),
+  });
+  const planModeContext = buildAgentSystemContext({
+    ...baseCtxInput,
+    contextBlocks: defaultModes.modes.plan.contextBlocks,
+    modeInstructions: buildChatModeInstructions('plan', defaultModes.modes.plan),
+  });
+  assert.equal(chatModeContext.includes('## Активный проект:'), false);
+  assert.equal(planModeContext.includes('## Активный проект:'), true);
+  assert.notEqual(estimateTextTokens(chatModeContext), estimateTextTokens(planModeContext));
+
   const modeScopedContext = buildAgentSystemContext({
     ...baseCtxInput,
     contextBlocks: { project: false, memory: false, skills: false, directives: false },
-    modeInstructions: buildChatModeInstructions('chat', createDefaultChatModesConfig().modes.chat),
+    modeInstructions: buildChatModeInstructions('chat', defaultModes.modes.chat),
   });
   assert.match(modeScopedContext, /Инструкции режима CHAT/);
   assert.equal(modeScopedContext.includes('## Активный проект:'), false);

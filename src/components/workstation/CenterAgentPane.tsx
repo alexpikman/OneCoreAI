@@ -32,7 +32,10 @@ import {
   X,
 } from 'lucide-react';
 import { ONECORE_SLASH_COMMANDS } from '../../data/oneCoreSeed';
-import { isModeSwitchConfirmation } from '../../../shared/contracts/chatModes';
+import { GENERAL_AGENT_SYSTEM_PROMPT } from '../../data/rolesAndRules';
+import { PROJECT_AGENT_INSTRUCTIONS } from '../../data/projectAgentInstructions';
+import { buildAgentSystemContext } from '../../utils/agentSystemContext';
+import { buildChatModeInstructions, hasAnyModeToolsEnabled, isModeSwitchConfirmation } from '../../../shared/contracts/chatModes';
 import { useOneCoreStore } from '../../store/useOneCoreStore';
 import { apiFetch } from '../../utils/apiFetch';
 import { formatAgentResponseAsNote } from '../../utils/agentNoteFormatter';
@@ -290,6 +293,8 @@ export const CenterAgentPane: React.FC<CenterAgentPaneProps> = ({ onToggleInspec
     agentMode,
     chatModesConfig,
     generalAgentConfig,
+    projectWorkspace,
+    llamaOptimization,
     confirmCriticalAction,
     rejectCriticalAction,
     files,
@@ -407,34 +412,59 @@ export const CenterAgentPane: React.FC<CenterAgentPaneProps> = ({ onToggleInspec
     modelSource === 'llama-server' && activeModel ? activeModel.filename : activeProvider.selectedModel;
   const latestCheckpoint = checkpoints[0];
   const liveContextMetrics = useMemo(() => {
-    const inContextFilesTokens = files
-      .filter((f) => f.inContext)
-      .reduce((acc, f) => acc + f.tokensEstimate, 0);
-    const autoProjectTokens = activeProject ? Math.ceil(tokenBudget.maxInitialContextChars / 3.2) : 0;
-    const filesTokens =
-      Math.max(inContextFilesTokens, autoProjectTokens) +
-      (includeProjectTree ? 180 : 0) +
-      (includeTerminalOutput ? 120 : 0);
+    const modePolicy = chatModesConfig.modes[agentMode];
+    const isLocalLlamaRequest = activeProvider.kind === 'llama-cpp';
+    const modeHasTools = hasAnyModeToolsEnabled(modePolicy);
+    const useGeneralToolRuntime = modeHasTools && (Boolean(activeProject) || authorityMode === 'profi');
+    const includeProjectRuntime = useGeneralToolRuntime && modePolicy.contextBlocks.project && (
+      modePolicy.tools.listAndSearchFiles ||
+      modePolicy.tools.readProjectFiles ||
+      modePolicy.tools.openProjectFiles ||
+      modePolicy.tools.runAgentScripts
+    );
+    const systemText = buildAgentSystemContext({
+      baseSystemPrompt: GENERAL_AGENT_SYSTEM_PROMPT,
+      generalAgentConfig,
+      enabledRoles: roles.filter((role) => enabledRoleIds.includes(role.id)),
+      directives,
+      project: activeProject,
+      projectAgentInstructions: PROJECT_AGENT_INSTRUCTIONS,
+      projectWorkspace,
+      projectFiles: files,
+      memoryDocs,
+      activeSkills: skills.filter((skill) => skill.enabled),
+      useDirectGeneralChat: false,
+      useGeneralToolRuntime,
+      includeToolSchemas: useGeneralToolRuntime && modeHasTools,
+      includeProjectRuntime,
+      compactLocal: isLocalLlamaRequest && llamaOptimization.compactPromptForLocal,
+      includeSkills: !isLocalLlamaRequest || llamaOptimization.includeSkillsInLocalPrompt,
+      modeInstructions: buildChatModeInstructions(agentMode, modePolicy),
+      contextBlocks: modePolicy.contextBlocks,
+    });
+    const systemTokens = estimateTextTokens(systemText);
 
-    const systemText = [
-      generalAgentConfig.systemPrompt,
-      generalAgentConfig.instructions,
-      generalAgentConfig.behaviorSchema,
-      directives.filter((d) => d.enabled).map((d) => d.instruction).join('\n'),
-      memoryDocs.map((m) => m.content).join('\n'),
-      skills.filter((s) => s.enabled).map((s) => s.contentMarkdown).join('\n'),
-      activeProject ? `${activeProject.name} ${activeProject.description}` : '',
-    ].filter(Boolean).join('\n');
-    const systemTokens = estimateTextTokens(systemText) + (activeProject ? 350 : 120);
+    const projectContextEnabled = Boolean(activeProject && modePolicy.contextBlocks.project);
+    const inContextFilesTokens = projectContextEnabled
+      ? files.filter((file) => file.inContext).reduce((sum, file) => sum + file.tokensEstimate, 0)
+      : 0;
+    const autoProjectTokens = projectContextEnabled
+      ? Math.ceil(tokenBudget.maxInitialContextChars / 3.2)
+      : 0;
+    const filesTokens = projectContextEnabled
+      ? Math.max(inContextFilesTokens, autoProjectTokens) +
+        (includeProjectTree ? 180 : 0) +
+        (includeTerminalOutput ? 120 : 0)
+      : 0;
 
     const historyMsgs = chatMessages
-      .filter((m) => m.role === 'user' || m.role === 'assistant')
+      .filter((message) => message.role === 'user' || message.role === 'assistant')
       .slice(-tokenBudget.maxHistoryMessages)
-      .map((m) => ({ role: m.role, content: m.content }));
+      .map((message) => ({ role: message.role, content: message.content }));
     const historyTokens = estimateChatMessagesTokens(historyMsgs);
-    const draftAttachmentsText = attachments.map((a) => a.content).join('\n');
+    const draftAttachmentsText = attachments.map((attachment) => attachment.content).join('\n');
     const draftTokens = estimateTextTokens(`${input}\n${draftAttachmentsText}`);
-    const toolSchemaTokens = activeProject || authorityMode === 'profi' ? 1800 : 0;
+    const toolSchemaTokens = useGeneralToolRuntime ? 1800 : 0;
     const totalTokens = systemTokens + filesTokens + historyTokens + draftTokens + toolSchemaTokens;
     const maxTokens = Math.max(1, inferenceSettings.contextSize);
     const pct = Math.round((totalTokens / maxTokens) * 100);
@@ -443,19 +473,24 @@ export const CenterAgentPane: React.FC<CenterAgentPaneProps> = ({ onToggleInspec
     const isOrange75 = !isCritical95 && !isRed90 && pct >= 75;
     return { totalTokens, maxTokens, pct, isCritical95, isRed90, isOrange75 };
   }, [
-    files,
+    agentMode,
+    chatModesConfig.modes,
+    activeProvider.kind,
     activeProject,
+    generalAgentConfig,
+    projectWorkspace,
+    roles,
+    enabledRoleIds,
+    directives,
+    files,
+    memoryDocs,
+    skills,
+    llamaOptimization,
     tokenBudget.maxInitialContextChars,
     tokenBudget.maxHistoryMessages,
     tokenBudget.responseReserveTokens,
     includeProjectTree,
     includeTerminalOutput,
-    generalAgentConfig.systemPrompt,
-    generalAgentConfig.instructions,
-    generalAgentConfig.behaviorSchema,
-    directives,
-    memoryDocs,
-    skills,
     chatMessages,
     attachments,
     input,
