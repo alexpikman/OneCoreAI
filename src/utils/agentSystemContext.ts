@@ -34,6 +34,8 @@ export interface AgentSystemContextInput {
   projectFiles?: Array<{ path: string }>;
   useDirectGeneralChat?: boolean;
   useGeneralToolRuntime?: boolean;
+  compactLocal?: boolean;
+  includeSkills?: boolean;
 }
 
 export function buildAgentSystemContext(input: AgentSystemContextInput): string {
@@ -59,6 +61,10 @@ export function buildAgentSystemContext(input: AgentSystemContextInput): string 
           : []),
       ].filter(Boolean).join('\n\n');
 
+  const maxFilesListed = input.compactLocal ? 20 : 50;
+  const maxMemoryChars = input.compactLocal ? 300 : 800;
+  const includeSkills = input.includeSkills !== false;
+
   const projectContext = input.project && !input.useDirectGeneralChat
     ? [
         ...(!input.useGeneralToolRuntime && input.projectAgentInstructions ? [input.projectAgentInstructions] : []),
@@ -68,9 +74,9 @@ export function buildAgentSystemContext(input: AgentSystemContextInput): string 
         ...(input.project.folderPathinfo?.length ? [`Информационные папки (только чтение): ${input.project.folderPathinfo.map((folder, index) => `@info-${index + 1}:: ${folder}`).join('; ')}`] : []),
         `Источник проекта: ${input.project.folderSource}`,
         `Разрешённые инструменты: ${input.project.allowedTools?.join(', ') || 'read_file, write_file, run_command, git, search_code'}`,
-        `План: ${input.projectWorkspace?.plan?.content ?? 'не создан'} (${input.projectWorkspace?.plan?.progress ?? 0}%)`,
-        `Задачи: ${input.projectWorkspace?.tasks.slice(0, 15).map((task) => `- [${task.status}] ${task.id}: ${task.title}`).join('\n') || 'нет задач'}`,
-        `Файлы проекта (${input.projectFiles?.length ?? 0}): ${input.projectFiles?.map((file) => file.path).slice(0, 50).join(', ') || 'нет файлов'}${input.projectFiles && input.projectFiles.length > 50 ? ` ... и ещё ${input.projectFiles.length - 50} файлов` : ''}`,
+        ...(!input.compactLocal ? [`План: ${input.projectWorkspace?.plan?.content ?? 'не создан'} (${input.projectWorkspace?.plan?.progress ?? 0}%)`] : []),
+        `Задачи: ${input.projectWorkspace?.tasks.slice(0, input.compactLocal ? 5 : 15).map((task) => `- [${task.status}] ${task.id}: ${task.title}`).join('\n') || 'нет задач'}`,
+        `Файлы проекта (${input.projectFiles?.length ?? 0}): ${input.projectFiles?.map((file) => file.path).slice(0, maxFilesListed).join(', ') || 'нет файлов'}${input.projectFiles && input.projectFiles.length > maxFilesListed ? ` ... и ещё ${input.projectFiles.length - maxFilesListed} файлов` : ''}`,
       ].join('\n')
     : '';
 
@@ -80,10 +86,10 @@ export function buildAgentSystemContext(input: AgentSystemContextInput): string 
     .join('\n\n');
 
   const memoryContext = input.memoryDocs
-    .map((doc) => `### ${doc.filename}\n${doc.content.slice(0, 800)}`)
+    .map((doc) => `### ${doc.filename}\n${doc.content.slice(0, maxMemoryChars)}`)
     .join('\n\n');
 
-  const skillsContext = input.activeSkills.length > 0
+  const skillsContext = includeSkills && input.activeSkills.length > 0
     ? `### Активные навыки\n${input.activeSkills.map((skill) => `#### ${skill.title}\nТриггер: ${skill.triggerHint}\n${skill.contentMarkdown}`).join('\n\n')}`
     : '';
 

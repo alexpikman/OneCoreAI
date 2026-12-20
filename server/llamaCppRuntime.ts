@@ -6,6 +6,14 @@ import { listLocalModels, scanLocalModels } from './modelsManager';
 import { detectHardware } from './hardware';
 import { readAppSettings } from './settingsManager';
 import { getLlamaCppInstallationStatus, type LlamaCppBinaryBackend, type LlamaCppBinaryCapabilities } from './llamaCppInstaller';
+import {
+  normalizeLlamaOptimizationSettings,
+  previewLlamaOptimizationArgs,
+  type LlamaFlashAttnMode,
+  type LlamaKvCacheType,
+  type LlamaOptimizationSettings,
+  type LlamaReasoningFormat,
+} from '../shared/contracts/llamaOptimization';
 
 export type LlamaCppRuntimeStatus = 'stopped' | 'loading' | 'ready' | 'error';
 
@@ -28,6 +36,11 @@ export interface LlamaCppRuntimeSnapshot {
   output: string;
   requestedGpuBackend?: 'auto' | 'cuda' | 'vulkan' | 'cpu';
   requestedGpuLayers?: number | null;
+  requestedOptimization?: Pick<
+    LlamaOptimizationSettings,
+    'parallelSlots' | 'flashAttn' | 'kvCacheTypeK' | 'kvCacheTypeV' | 'batchSize' | 'ubatchSize' | 'threads' | 'reasoningFormat'
+  >;
+  requestedArgs?: string[];
   installedBackend?: LlamaCppBinaryBackend;
   gpu?: LlamaCppGpuRuntimeInfo;
 }
@@ -37,6 +50,14 @@ interface LlamaCppLaunchOptions {
   port: number;
   gpuLayers: number | null;
   contextSize: number;
+  parallelSlots?: number | null;
+  flashAttn?: LlamaFlashAttnMode;
+  kvCacheTypeK?: LlamaKvCacheType;
+  kvCacheTypeV?: LlamaKvCacheType;
+  batchSize?: number | null;
+  ubatchSize?: number | null;
+  threads?: number | null;
+  reasoningFormat?: LlamaReasoningFormat;
 }
 
 const DEFAULT_BASE_URL = 'http://127.0.0.1:8080/v1';
@@ -80,13 +101,40 @@ export function buildLlamaCppArgs(options: LlamaCppLaunchOptions): string[] {
     throw new Error('Размер контекста должен быть целым числом от 512 до 262144.');
   }
 
-  return [
+  const args = [
     '--model', options.modelPath,
     '--host', '127.0.0.1',
     '--port', String(options.port),
     ...(options.gpuLayers === null ? ['--n-gpu-layers', 'auto'] : ['--n-gpu-layers', String(options.gpuLayers)]),
     '--ctx-size', String(options.contextSize),
   ];
+
+  if (typeof options.parallelSlots === 'number' && Number.isInteger(options.parallelSlots) && options.parallelSlots >= 1 && options.parallelSlots <= 16) {
+    args.push('--parallel', String(options.parallelSlots));
+  }
+  if (options.flashAttn && options.flashAttn !== 'default') {
+    args.push('--flash-attn', options.flashAttn);
+  }
+  if (options.kvCacheTypeK && options.kvCacheTypeK !== 'default') {
+    args.push('--cache-type-k', options.kvCacheTypeK);
+  }
+  if (options.kvCacheTypeV && options.kvCacheTypeV !== 'default') {
+    args.push('--cache-type-v', options.kvCacheTypeV);
+  }
+  if (typeof options.batchSize === 'number' && Number.isInteger(options.batchSize) && options.batchSize >= 64 && options.batchSize <= 16384) {
+    args.push('--batch-size', String(options.batchSize));
+  }
+  if (typeof options.ubatchSize === 'number' && Number.isInteger(options.ubatchSize) && options.ubatchSize >= 32 && options.ubatchSize <= 8192) {
+    args.push('--ubatch-size', String(options.ubatchSize));
+  }
+  if (typeof options.threads === 'number' && Number.isInteger(options.threads) && options.threads >= 1 && options.threads <= 256) {
+    args.push('--threads', String(options.threads));
+  }
+  if (options.reasoningFormat && options.reasoningFormat !== 'default') {
+    args.push('--reasoning-format', options.reasoningFormat);
+  }
+
+  return args;
 }
 
 export function validateLlamaCppBackendCompatibility(
@@ -466,11 +514,20 @@ async function startInternal(signal: AbortSignal, autoStart = false): Promise<Ll
     }
     contextSize = Math.min(requestedContextSize, maxContextSize);
   }
+  const optimization = normalizeLlamaOptimizationSettings(settings?.llamaOptimization);
   const args = buildLlamaCppArgs({
     modelPath: selected.localPath,
     port: endpoint.port,
     gpuLayers: launchGpuLayers,
     contextSize,
+    parallelSlots: optimization.parallelSlots,
+    flashAttn: optimization.flashAttn,
+    kvCacheTypeK: optimization.kvCacheTypeK,
+    kvCacheTypeV: optimization.kvCacheTypeV,
+    batchSize: optimization.batchSize,
+    ubatchSize: optimization.ubatchSize,
+    threads: optimization.threads,
+    reasoningFormat: optimization.reasoningFormat,
   });
 
   const occupied = await probeHealth(endpoint.healthUrl);
@@ -490,6 +547,23 @@ async function startInternal(signal: AbortSignal, autoStart = false): Promise<Ll
     output: '',
     requestedGpuBackend,
     requestedGpuLayers: launchGpuLayers,
+    requestedOptimization: {
+      parallelSlots: optimization.parallelSlots,
+      flashAttn: optimization.flashAttn,
+      kvCacheTypeK: optimization.kvCacheTypeK,
+      kvCacheTypeV: optimization.kvCacheTypeV,
+      batchSize: optimization.batchSize,
+      ubatchSize: optimization.ubatchSize,
+      threads: optimization.threads,
+      reasoningFormat: optimization.reasoningFormat,
+    },
+    requestedArgs: [
+      '--host', '127.0.0.1',
+      '--port', String(endpoint.port),
+      '--n-gpu-layers', launchGpuLayers === null ? 'auto' : String(launchGpuLayers),
+      '--ctx-size', String(contextSize),
+      ...previewLlamaOptimizationArgs(optimization),
+    ],
     installedBackend: installation.backend,
     gpu: { ...latchedGpuTelemetry },
   };

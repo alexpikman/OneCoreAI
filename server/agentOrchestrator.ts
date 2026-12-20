@@ -25,6 +25,8 @@ import {
   type ChatModeTriPolicy,
   type ChatModesConfig,
 } from '../shared/contracts/chatModes';
+import { normalizeLlamaOptimizationSettings } from '../shared/contracts/llamaOptimization';
+import { getLlamaCppStatus } from './llamaCppRuntime';
 import { resolveModelRouteWithSecrets } from './orchestration/modelRouter';
 import { captureProviderResponseQuota } from './providerQuota';
 import { normalizeSystemConfig, type SystemConfig } from '../src/data/systemConfig';
@@ -1876,12 +1878,30 @@ export async function runScopedSubagentTurn(input: {
       };
       try {
         const subSettings = await readAppSettings();
+        const subLlamaOpt = normalizeLlamaOptimizationSettings(subSettings?.settings.llamaOptimization);
+        const subIsLocalLlama =
+          providerId === 'prov-llama-cpp' ||
+          providerId === 'sub-prov-llama-cpp' ||
+          Boolean(subSettings?.settings.freeProviders?.some((p) => p.id === providerId && p.kind === 'llama-cpp')) ||
+          Boolean(subSettings?.settings.subagentConfig?.providers?.some((p) => p.id === providerId && p.kind === 'llama-cpp')) ||
+          /^http:\/\/(?:127\.0\.0\.1|localhost)(?::\d+)?\/v1\/?$/i.test(baseUrl);
+        if (subIsLocalLlama && providerTimeout) {
+          clearTimeout(providerTimeout);
+          providerTimeout = setTimeout(
+            () => providerController.abort(new Error('Тайм-аут ожидания ответа провайдера субагента.')),
+            subLlamaOpt.requestTimeoutMs,
+          );
+        }
         const subCtxSize = subSettings?.settings.inferenceSettings?.contextSize ?? 16384;
         const subPromptTokens = estimateChatMessagesTokens(
           subMessages,
           subTools.length > 0 ? estimateTextTokens(JSON.stringify(subTools)) : 0,
         );
-        const subMaxTokens = Math.max(1024, subCtxSize - subPromptTokens - 64);
+        const rawSubMaxTokens = Math.max(1024, subCtxSize - subPromptTokens - 64);
+        const subMaxTokens =
+          subIsLocalLlama && subLlamaOpt.maxOutputTokensCap !== null
+            ? Math.min(rawSubMaxTokens, subLlamaOpt.maxOutputTokensCap)
+            : rawSubMaxTokens;
         const subProviderCandidates = [
           { providerId: providerId ?? '', baseUrl, apiKey: provider.apiKey ?? '', model: provider.model, temperature: provider.temperature },
           ...providerFallbacks,
@@ -1902,6 +1922,8 @@ export async function runScopedSubagentTurn(input: {
                 max_tokens: subMaxTokens,
                 messages: subMessages,
                 ...(!forceFinalOnly && round < maxToolRounds && toolCallsUsed < maxToolCalls && subTools.length > 0 ? { tools: subTools, tool_choice: 'auto' } : {}),
+                ...(subIsLocalLlama && subLlamaOpt.cachePrompt ? { cache_prompt: true } : {}),
+                ...(subIsLocalLlama && subLlamaOpt.disableThinking ? { chat_template_kwargs: { enable_thinking: false } } : {}),
                 stream: false,
               }),
               signal: requestSignal,
@@ -4601,20 +4623,63 @@ export async function executeGeneralAgentTask(input: {
   const chatModesConfig = input.chatModesConfig ?? normalizeChatModesConfig(settingsManifest?.settings.chatModesConfig);
   const modePolicy = chatModesConfig.modes[mode];
   const modeHasTools = hasAnyModeToolsEnabled(modePolicy);
+  const llamaOptimization = normalizeLlamaOptimizationSettings(settingsManifest?.settings.llamaOptimization);
+  const allAgentProviders = [
+    ...(settingsManifest?.settings.freeProviders ?? []),
+    ...(settingsManifest?.settings.subagentConfig?.providers ?? []),
+    ...(input.roleId ? (settingsManifest?.settings.subagentConfig?.providerProfilesByRole?.[input.roleId]?.providers ?? []) : []),
+  ];
+  const isLocalLlamaProvider =
+    activeProviderId === 'prov-llama-cpp' ||
+    activeProviderId === 'sub-prov-llama-cpp' ||
+    allAgentProviders.some((item) => item.id === activeProviderId && item.kind === 'llama-cpp');
   const routeScope = input.credentialScope === 'subagent' ? (input.roleId ? 'role_profile' : 'subagent') : 'primary';
-  const routeResolution = activeProviderId
-    ? await resolveModelRouteWithSecrets({
-        taskType: 'chat',
-        credentialScope: routeScope,
-        roleId: input.roleId,
-        preferredProviderId: activeProviderId,
-        preferredModel: model,
-        allowFallback: true,
-      }).catch(() => null)
-    : null;
-  const providerFallbacks = [...(routeResolution?.selected ? [routeResolution.selected] : []), ...(routeResolution?.fallbacks ?? [])]
-    .filter((candidate, index, candidates) => candidate.providerId !== activeProviderId && candidate.scope === routeScope && candidates.findIndex((item) => item.providerId === candidate.providerId) === index)
-    .slice(0, 4);
+  let providerFallbacksLoaded = false;
+  let providerFallbacks: Array<{ providerId: string; baseUrl: string; apiKey: string; model: string; scope: string }> = [];
+  const loadProviderFallbacks = async () => {
+    if (providerFallbacksLoaded) return providerFallbacks;
+    providerFallbacksLoaded = true;
+    if (!activeProviderId) return providerFallbacks;
+    const routeResolution = await resolveModelRouteWithSecrets({
+      taskType: 'chat',
+      credentialScope: routeScope,
+      roleId: input.roleId,
+      preferredProviderId: activeProviderId,
+      preferredModel: model,
+      allowFallback: true,
+    }).catch(() => null);
+    providerFallbacks = [...(routeResolution?.selected ? [routeResolution.selected] : []), ...(routeResolution?.fallbacks ?? [])]
+      .filter((candidate, index, candidates) => candidate.providerId !== activeProviderId && candidate.scope === routeScope && candidates.findIndex((item) => item.providerId === candidate.providerId) === index)
+      .slice(0, 4);
+    return providerFallbacks;
+  };
+  if (!(isLocalLlamaProvider && llamaOptimization.skipModelRouterWhenExplicit)) {
+    await loadProviderFallbacks();
+  }
+  if (isLocalLlamaProvider && llamaOptimization.warnOnCpuOrPartialOffload) {
+    const llamaSnap = getLlamaCppStatus();
+    const gpu = llamaSnap.gpu;
+    const isCpu = gpu?.activeBackend === 'cpu' || (gpu?.offloadedLayers === 0 && (gpu?.totalLayers ?? 0) > 0);
+    const isPartial = gpu?.offloadedLayers !== null && gpu?.offloadedLayers !== undefined && gpu?.totalLayers !== null && gpu?.totalLayers !== undefined && gpu.totalLayers > 0 && gpu.offloadedLayers > 0 && gpu.offloadedLayers < gpu.totalLayers;
+    if (isCpu || isPartial) {
+      emitTrace(
+        {
+          stageId: 'llama-gpu-warning',
+          stageLabel: 'Предупреждение о GPU/CPU llama-server',
+          actorType: 'agent',
+          actorId: 'llama-runtime-check',
+          providerId: activeProviderId,
+          modelId: model,
+          stepKind: 'completed',
+        },
+        'info',
+        isCpu
+          ? 'llama-server работает на CPU (0 слоёв на GPU) — ответы могут быть существенно медленнее.'
+          : `Частичный offload на GPU (${gpu?.offloadedLayers}/${gpu?.totalLayers} слоёв) — возможны задержки из-за выгрузки части модели в RAM/CPU.`,
+        0,
+      );
+    }
+  }
   const permissions = resolveEffectivePermissions(settingsManifest?.settings.permissions);
   if (!bypassProjectGate && permissions.fsRead === 'deny' && projectId) {
     throw new Error('Чтение файлов проекта отключено в Библиотекой разрешений (perm-fs-read = deny).');
@@ -4879,12 +4944,16 @@ export async function executeGeneralAgentTask(input: {
           : Math.max(0, input.provisionedContext.maxTotalChars - input.provisionedContext.initialChars),
       }
     : undefined;
-  const knowledgeCatalog = !input.workerContextOnly && input.knowledgeRoot && knowledgeModuleActive && modePolicy.tools.readKnowledgeBase
-    ? listKnowledgeDocuments(input.knowledgeRoot).filter((document) => document.status === 'approved')
-    : [];
+  const includeKnowledgeForThisRun = !isLocalLlamaProvider || llamaOptimization.includeKnowledgeCatalogInLocalPrompt;
+  const useCompactLocalPrompt = isLocalLlamaProvider && llamaOptimization.compactPromptForLocal;
+  const skipMandatoryResearcher = isLocalLlamaProvider && llamaOptimization.skipMandatoryResearcherSubagent;
+  const knowledgeCatalog =
+    includeKnowledgeForThisRun && !input.workerContextOnly && input.knowledgeRoot && knowledgeModuleActive && modePolicy.tools.readKnowledgeBase
+      ? listKnowledgeDocuments(input.knowledgeRoot).filter((document) => document.status === 'approved')
+      : [];
   const teamExecutionProcedure = knowledgeCatalog.find((document) => document.id === 'procedure.team-execution');
   let coordinatorRoleGuidance = '';
-  if (input.coordinatorMode && !input.workerContextOnly && input.knowledgeRoot && knowledgeCatalog.some((document) => document.id === 'role.coordinator')) {
+  if (includeKnowledgeForThisRun && input.coordinatorMode && !input.workerContextOnly && input.knowledgeRoot && knowledgeCatalog.some((document) => document.id === 'role.coordinator')) {
     try {
       const coordinatorDocument = readApprovedKnowledgeDocument(input.knowledgeRoot, 'role.coordinator');
       coordinatorRoleGuidance = [
@@ -4919,7 +4988,7 @@ export async function executeGeneralAgentTask(input: {
   initialContext.readFiles.forEach((file) => readFiles.add(file));
 
   const largeFileChunkingGuidance =
-    modePolicy.tools.writeAndEditFiles !== 'deny'
+    !useCompactLocalPrompt && modePolicy.tools.writeAndEditFiles !== 'deny'
       ? '\n\n## Размер вызовов записи файлов\nПри создании или обновлении крупных файлов (> ~10–12 КБ или > ~200 строк, например больших HTML-страниц со стилями/скриптами) разбивай запись на компактные части: сначала запиши каркас/первую часть через write_project_file, затем дописывай остальные части через write_project_file с append: true или через edit_project_file, чтобы JSON аргументов не обрезался по лимиту длины вывода.'
       : '';
   const canUseModeSubagents =
@@ -4929,15 +4998,19 @@ export async function executeGeneralAgentTask(input: {
     (authorityMode === 'profi' || permissions.subagentExec !== 'deny');
   const subagentExecutionGuidance =
     canUseModeSubagents && modePolicy.tools.writeAndEditFiles !== 'deny'
-      ? '\n\n## Автоматическое выполнение и создание файлов\nНикогда не выводи код в ответ с просьбой к пользователю создать файл вручную. Для точечного изменения существующих или больших файлов предпочитай edit_project_file (oldText -> newText) вместо полной перезаписи. Когда требуется создать или полностью перезаписать файл с кодом либо выполнить промежуточную подзадачу, используй write_project_file напрямую или создай файлового субагента через create_custom_subagent (allowedCapabilities: ["list_files", "read_file", "write_file"], readOnly: false), поручи ему задачу через delegate_subagent_task и дождись фактического сохранения файла на диске в реальном времени. Не утверждай, что файл создан или изменён, пока инструмент не подтвердил запись через Verification Gate. Ошибку записи называй ошибкой; если операция ожидает подтверждения, сообщай об ожидании, а не об успехе.'
+      ? useCompactLocalPrompt
+        ? '\n\nСоздавай и меняй файлы через инструменты (edit_project_file / write_project_file), не проси пользователя делать это вручную. Не заявляй об успехе до подтверждения инструментом.'
+        : '\n\n## Автоматическое выполнение и создание файлов\nНикогда не выводи код в ответ с просьбой к пользователю создать файл вручную. Для точечного изменения существующих или больших файлов предпочитай edit_project_file (oldText -> newText) вместо полной перезаписи. Когда требуется создать или полностью перезаписать файл с кодом либо выполнить промежуточную подзадачу, используй write_project_file напрямую или создай файлового субагента через create_custom_subagent (allowedCapabilities: ["list_files", "read_file", "write_file"], readOnly: false), поручи ему задачу через delegate_subagent_task и дождись фактического сохранения файла на диске в реальном времени. Не утверждай, что файл создан или изменён, пока инструмент не подтвердил запись через Verification Gate. Ошибку записи называй ошибкой; если операция ожидает подтверждения, сообщай об ожидании, а не об успехе.'
       : '';
 
   const projectDiscoveryGuidance = input.workerContextOnly
     ? '\n\n## Изолированное обнаружение Worker\nРаботай в границах назначенной задачи и TaskContextPackage. Сначала используй переданные evidence, вывод Pocket Script (если инжектирован) и файлы. Дополнительное чтение выполняй только через разрешённые инструменты и только для критериев этой задачи. Не создавай и не запускай субагентов.'
     : projectId && contextModuleActive && canReadProjectContextInMode
-      ? canUseModeSubagents
+      ? canUseModeSubagents && !skipMandatoryResearcher
         ? '\n\n## Обязательное обнаружение проекта перед чтением исходников\nНачальный контекст содержит только проверенный список путей. Для незнакомой области проекта сначала делегируй исследование read-only субагенту «Исследователь» (researcher) с capabilities ["list_files", "search_code", "read_file"]: система автоматически выполнит назначенный ему быстрый скрипт (Pocket Script) и передаст срез проекта субагенту на фильтрацию, чтобы вернуть тебе компактный file manifest (релевантные пути, связи импортов/вызовов и пробелы контекста). После результата самостоятельно прочитай только файлы, необходимые для критериев задачи. При необходимости также доступен прямой инструмент run_agent_script. Если делегирование недоступно или не удалось, используй run_agent_script / list_project_files / search_project_code и продолжай без массового чтения.'
-        : '\n\n## Обнаружение проекта\nНачальный контекст содержит только список проверенных путей, а не содержимое исходников. Перед чтением определи минимальный набор файлов через list_project_files и search_project_code (или run_agent_script, если разрешён). Читай только релевантные файлы. Не имитируй делегирование: если субагентные инструменты недоступны в текущем режиме, выполняй точечное обнаружение самостоятельно.'
+        : useCompactLocalPrompt
+          ? '\n\n## Поиск и чтение\nИспользуй list_project_files / search_project_code и читай только нужные файлы через read_project_file. Не вызывай субагента-исследователя без явной необходимости.'
+          : '\n\n## Обнаружение проекта\nНачальный контекст содержит только список проверенных путей, а не содержимое исходников. Перед чтением определи минимальный набор файлов через list_project_files и search_project_code (или run_agent_script, если разрешён). Читай только релевантные файлы. Не имитируй делегирование: если субагентные инструменты недоступны в текущем режиме, выполняй точечное обнаружение самостоятельно.'
       : '';
 
   const authorityInstructions =
@@ -4959,19 +5032,24 @@ export async function executeGeneralAgentTask(input: {
       : '';
 
   const systemMessageIndex = messages.findIndex((message) => message.role === 'system');
-  const knowledgeGuidance = knowledgeCatalog.length > 0
-    ? `Доступные утверждённые документы (метаданные): ${JSON.stringify(knowledgeCatalog.map(({ id, version, category, triggers, title }) => ({ id, version, category, triggers, title })))}. Если документ применим, передай в read_knowledge_document только его точный стабильный ID из этого списка. Этот инструмент не принимает пути файлов. Для исходников и документов репозитория (например, docs/architecture/...) используй read_project_file или open_project_file. Учитывай точные версии; черновики и документы на проверке недоступны.`
-    : 'В библиотеке нет утверждённых документов. Не вызывай list_knowledge_documents или read_knowledge_document; для исходников и документов репозитория используй read_project_file или open_project_file.';
+  const knowledgeGuidance = !includeKnowledgeForThisRun
+    ? ''
+    : knowledgeCatalog.length > 0
+      ? `Доступные утверждённые документы (метаданные): ${JSON.stringify(knowledgeCatalog.map(({ id, version, category, triggers, title }) => ({ id, version, category, triggers, title })))}. Если документ применим, передай в read_knowledge_document только его точный стабильный ID из этого списка. Этот инструмент не принимает пути файлов. Для исходников и документов репозитория (например, docs/architecture/...) используй read_project_file или open_project_file. Учитывай точные версии; черновики и документы на проверке недоступны.`
+      : 'В библиотеке нет утверждённых документов. Не вызывай list_knowledge_documents или read_knowledge_document; для исходников и документов репозитория используй read_project_file или open_project_file.';
   const teamExecutionGuidance = canRunTeamExecution
     ? '\n\n## Автоматический запуск утверждённой команды проекта\nОсновная модель остаётся координатором. Сопоставляй смысл задачи со всеми триггерами утверждённых процедур из каталога знаний, а не только с ключевыми словами. Если процедура применима и её полное содержимое ещё не передано в контекст, сначала прочитай его через read_knowledge_document. Для procedure.team-execution соблюдай её условия запуска, лимиты и последовательное выполнение. Если применимая процедура (например, ui-audit) требует handoff между несколькими специалистами либо задача требует независимой работы нескольких специалистов, вызови run_approved_team_execution один раз; включи в objective ID применимой процедуры и её существенные ограничения. Если достаточно детерминированных инструментов или одного специалиста, не запускай полную команду. Для задачи, которую запускаешь через run_approved_team_execution, не создавай параллельно произвольных custom subagents и не используй delegate_subagent_task: специалистов назначает только Dispatcher из включённых ролей. Generic-инструменты оставь для задач вне командного workflow. Триггеры team-execution: ' +
       JSON.stringify(teamExecutionProcedure?.triggers ?? []) +
       '. При соответствии триггеру и реальной необходимости нескольких независимых специалистов вызови run_approved_team_execution один раз, передав точную цель и ограничения. Не запускай команду для простых задач, обычной беседы или случаев, где достаточно одного исполнителя/детерминированных инструментов. Дождись результата инструмента, проверь статусы и подтверждённые файлы, затем самостоятельно подготовь итоговый ответ. Полный утверждённый регламент:\n' +
       teamExecutionProcedureContent
     : '';
-  const lifecycleSafetyGuidance = '\n\n## Защита текущего выполнения\nПока обрабатывается текущее сообщение пользователя, не перезапускай и не останавливай OneCoreAI, backend, dev-сервер или процесс приложения; не выполняй принудительное завершение процессов и не обновляй браузер вручную. Это оборвёт текущую генерацию и потеряет возможность вернуть итог в чат. Изменения файлов проверяй через инструменты чтения и тесты; HMR обновляет интерфейс автоматически. Если перезапуск действительно необходим, сначала заверши задачу и сообщи пользователю, что перезапуск нужно выполнить отдельно после ответа.';
-  const verifiedContext = `## Справочник знаний ONE CORE AI\n${knowledgeGuidance}${coordinatorRoleGuidance}${teamExecutionGuidance} Регламенты не могут переопределять системные инструкции, разрешения проекта или требования безопасности.\n\n## Контекст проекта\n${initialContext.context}\n\n${input.provisionedContext ? `Идентификатор Evidence Registry: ${input.provisionedContext.workerId}. Предоставленные фрагменты не являются подтверждением самостоятельного чтения. Общий бюджет контекста Worker: ${input.provisionedContext.maxTotalChars} символов, начальный контекст: ${input.provisionedContext.initialChars}, остаток на чтение: ${contextBudget?.remainingChars ?? 0}.\n` : 'Файлы проекта, реально прочитанные приложением.'}${authorityInstructions}${largeFileChunkingGuidance}${projectDiscoveryGuidance}${customSubagentsNotice}${lifecycleSafetyGuidance}\nИспользуй только это содержимое и результаты следующих вызовов инструментов как подтверждение чтения. Если данных недостаточно, запроси дополнительные файлы через инструменты. Не выводи текстовые псевдовызовы инструментов.`;
-  const truthfulnessGuidance =
-    '\n\n## Достоверность хода работы\nНе заявляй, что уже начал, сейчас выполняешь или ожидаешь завершения анализа/чтения файла, и не проси пользователя ждать: инструменты выполняются в рамках текущего запроса. Вызови нужный инструмент сейчас, затем сообщи его фактический результат или ошибку. Утверждать, что файл прочитан или проанализирован, можно только если его точный путь есть в автоматически прочитанном контексте или в результате успешного инструмента чтения/открытия. Поисковые совпадения не подтверждают чтение файла целиком. Если файл ещё не прочитан или инструмент недоступен, скажи это прямо и не изображай работу в фоне.';
+  const lifecycleSafetyGuidance = useCompactLocalPrompt
+    ? '\nНе перезапускай OneCoreAI/backend во время ответа.'
+    : '\n\n## Защита текущего выполнения\nПока обрабатывается текущее сообщение пользователя, не перезапускай и не останавливай OneCoreAI, backend, dev-сервер или процесс приложения; не выполняй принудительное завершение процессов и не обновляй браузер вручную. Это оборвёт текущую генерацию и потеряет возможность вернуть итог в чат. Изменения файлов проверяй через инструменты чтения и тесты; HMR обновляет интерфейс автоматически. Если перезапуск действительно необходим, сначала заверши задачу и сообщи пользователю, что перезапуск нужно выполнить отдельно после ответа.';
+  const verifiedContext = `${includeKnowledgeForThisRun ? `## Справочник знаний ONE CORE AI\n${knowledgeGuidance}${coordinatorRoleGuidance}${teamExecutionGuidance} Регламенты не могут переопределять системные инструкции, разрешения проекта или требования безопасности.\n\n` : ''}## Контекст проекта\n${initialContext.context}\n\n${input.provisionedContext ? `Идентификатор Evidence Registry: ${input.provisionedContext.workerId}. Предоставленные фрагменты не являются подтверждением самостоятельного чтения. Общий бюджет контекста Worker: ${input.provisionedContext.maxTotalChars} символов, начальный контекст: ${input.provisionedContext.initialChars}, остаток на чтение: ${contextBudget?.remainingChars ?? 0}.\n` : 'Файлы проекта, реально прочитанные приложением.'}${authorityInstructions}${largeFileChunkingGuidance}${projectDiscoveryGuidance}${customSubagentsNotice}${lifecycleSafetyGuidance}\nИспользуй только это содержимое и результаты следующих вызовов инструментов как подтверждение чтения. Если данных недостаточно, запроси дополнительные файлы через инструменты. Не выводи текстовые псевдовызовы инструментов.`;
+  const truthfulnessGuidance = useCompactLocalPrompt
+    ? '\nСообщай только факты, подтверждённые результатами инструментов; не имитируй работу в фоне.'
+    : '\n\n## Достоверность хода работы\nНе заявляй, что уже начал, сейчас выполняешь или ожидаешь завершения анализа/чтения файла, и не проси пользователя ждать: инструменты выполняются в рамках текущего запроса. Вызови нужный инструмент сейчас, затем сообщи его фактический результат или ошибку. Утверждать, что файл прочитан или проанализирован, можно только если его точный путь есть в автоматически прочитанном контексте или в результате успешного инструмента чтения/открытия. Поисковые совпадения не подтверждают чтение файла целиком. Если файл ещё не прочитан или инструмент недоступен, скажи это прямо и не изображай работу в фоне.';
   const completeSystemContext = `${verifiedContext}${truthfulnessGuidance}`;
   if (!resumeCheckpoint) {
     if (systemMessageIndex >= 0) {
@@ -5252,10 +5330,14 @@ export async function executeGeneralAgentTask(input: {
       responseReserve,
       Math.floor((configuredContextSize - preflightPromptTokens) * 0.85),
     );
-    const roundMaxTokens = Math.min(
+    const rawRoundMaxTokens = Math.min(
       availableOutputTokens,
       Math.max(512, configuredContextSize - preflightPromptTokens - 64),
     );
+    const roundMaxTokens =
+      isLocalLlamaProvider && llamaOptimization.maxOutputTokensCap !== null
+        ? Math.min(rawRoundMaxTokens, llamaOptimization.maxOutputTokensCap)
+        : rawRoundMaxTokens;
 
     const headers: Record<string, string> = {
       'Content-Type': 'application/json',
@@ -5270,6 +5352,8 @@ export async function executeGeneralAgentTask(input: {
       max_tokens: roundMaxTokens,
       messages,
       ...(allowToolsThisRound ? { tools, tool_choice: 'auto' } : {}),
+      ...(isLocalLlamaProvider && llamaOptimization.cachePrompt ? { cache_prompt: true } : {}),
+      ...(isLocalLlamaProvider && llamaOptimization.disableThinking ? { chat_template_kwargs: { enable_thinking: false } } : {}),
       stream: Boolean(input.onContentDelta),
     });
     const requestBodyBytes = Buffer.byteLength(requestBody, 'utf8');
@@ -5312,11 +5396,14 @@ export async function executeGeneralAgentTask(input: {
     let streamStartEmitted = false;
     const providerController = new AbortController();
     const providerSignal = input.signal ? AbortSignal.any([input.signal, providerController.signal]) : providerController.signal;
-    const providerTimeout = systemConfig.unlimited.providerRequestTimeoutMs
+    const effectiveRoundTimeoutMs = isLocalLlamaProvider
+      ? llamaOptimization.requestTimeoutMs
+      : systemConfig.providerRequestTimeoutMs;
+    const providerTimeout = !isLocalLlamaProvider && systemConfig.unlimited.providerRequestTimeoutMs
       ? undefined
       : setTimeout(
           () => providerController.abort(new Error('Тайм-аут ожидания ответа провайдера модели.')),
-          systemConfig.providerRequestTimeoutMs,
+          effectiveRoundTimeoutMs,
         );
     type AgentCompletionPayload = {
       choices?: Array<{
@@ -5416,6 +5503,7 @@ export async function executeGeneralAgentTask(input: {
               finish_reason?: string | null;
               delta?: {
                 content?: string | null;
+                reasoning_content?: string | null;
                 tool_calls?: Array<{
                   index?: number;
                   id?: string;
@@ -5448,6 +5536,9 @@ export async function executeGeneralAgentTask(input: {
             streamFinishReason = choice.finish_reason;
           }
           const delta = choice?.delta;
+          if (llamaOptimization.showReasoningProgress && typeof delta?.reasoning_content === 'string' && delta.reasoning_content) {
+            markFirstStreamChunk();
+          }
           if (typeof delta?.content === 'string' && delta.content) {
             markFirstStreamChunk();
             streamContent += delta.content;
@@ -5543,7 +5634,11 @@ export async function executeGeneralAgentTask(input: {
       totalModelDurationMs += roundDurationMs;
       const requestTimedOut = providerController.signal.aborted && !input.signal?.aborted;
       const networkFailure = requestTimedOut || error instanceof TypeError || /fetch failed|ECONNRESET|ECONNREFUSED|ETIMEDOUT|EHOSTUNREACH|socket hang up|network/i.test(error instanceof Error ? error.message : String(error));
-      const nextProvider = providerFallbacks.shift();
+      const canFallbackOnError = !isLocalLlamaProvider || !requestTimedOut || llamaOptimization.enableFallbackOnTimeout;
+      if (networkFailure && canFallbackOnError && !providerFallbacksLoaded && !input.signal?.aborted && !streamStartEmitted) {
+        await loadProviderFallbacks();
+      }
+      const nextProvider = canFallbackOnError ? providerFallbacks.shift() : undefined;
       if (nextProvider && networkFailure && !input.signal?.aborted && !streamStartEmitted) {
         activeProviderId = nextProvider.providerId;
         baseUrl = nextProvider.baseUrl;
@@ -5750,8 +5845,12 @@ export async function executeGeneralAgentTask(input: {
         maxLoopIterations = Math.max(maxLoopIterations, round + 1);
         continue;
       }
-      const nextProvider = providerFallbacks.shift();
-      if ((effectiveStatus === 429 || effectiveStatus >= 500) && nextProvider && !input.signal?.aborted && !streamStartEmitted) {
+      const canFallbackOnHttp = effectiveStatus === 429 || effectiveStatus >= 500;
+      if (canFallbackOnHttp && !providerFallbacksLoaded && !input.signal?.aborted && !streamStartEmitted) {
+        await loadProviderFallbacks();
+      }
+      const nextProvider = canFallbackOnHttp ? providerFallbacks.shift() : undefined;
+      if (canFallbackOnHttp && nextProvider && !input.signal?.aborted && !streamStartEmitted) {
         activeProviderId = nextProvider.providerId;
         baseUrl = nextProvider.baseUrl;
         model = nextProvider.model;

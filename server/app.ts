@@ -130,6 +130,7 @@ import { warmOllamaModel } from './ollamaRuntime';
 import { downloadLocalAiAppInstaller, getLocalAiAppStatus } from './localAppInstaller';
 import { getLlamaCppStatus, startLlamaCppServer, stopLlamaCppServer } from './llamaCppRuntime';
 import { downloadLlamaCppRuntime, getLlamaCppInstallationStatus, getLlamaCppOperationHistory, getLlamaCppOperationProgress, installLlamaCppArchive, installLlamaCppRuntime, removeDownloadedLlamaCppRuntime, uninstallLlamaCppRuntime, updateLlamaCppOperationProgress } from './llamaCppInstaller';
+import { normalizeLlamaOptimizationSettings } from '../shared/contracts/llamaOptimization';
 import { deleteExternalReference, listExternalReferences, saveExternalReference } from './externalReferences';
 import { listKnowledgeDocuments, readApprovedKnowledgeDocument } from './knowledgeManager';
 import { loadKnowledgeSchemas } from './orchestration/contractValidator';
@@ -3815,12 +3816,13 @@ export function createApiApp(
     res.json({ ok: true, operation: getLlamaCppOperationProgress(), history: getLlamaCppOperationHistory() });
   });
 
-  app.get('/api/models/llama-cpp/checks', async (_req, res) => {
+  app.get('/api/models/llama-cpp/checks', async (req, res) => {
     try {
+      const force = req.query.force === '1' || req.query.force === 'true';
       const manifest = await readAppSettings();
       const settings = manifest?.settings;
       const executablePath = settings?.appSettings?.llamaServerPath || 'llama-server';
-      const installation = await getLlamaCppInstallationStatus(executablePath);
+      const installation = await getLlamaCppInstallationStatus(executablePath, { force });
       const provider = settings?.freeProviders?.find((item) => item.kind === 'llama-cpp');
       const baseUrl = provider?.baseUrl || getLlamaCppStatus().baseUrl || 'http://127.0.0.1:8080/v1';
       let healthUrl: string;
@@ -6353,6 +6355,7 @@ export function createApiApp(
     let hubTaskClaimed = false;
     let hubResumeCheckpoint: unknown;
     let hubHeartbeat: NodeJS.Timeout | undefined;
+    const llamaOptimization = normalizeLlamaOptimizationSettings(settingsManifest?.settings.llamaOptimization);
     const persistHubEvent = (type: string, payload?: unknown) => {
       if (!hubTaskClaimed || !effectiveAgentOpId) return;
       void hubRuntime.appendEvent(effectiveAgentOpId, type, payload).catch((error) => {
@@ -6455,7 +6458,9 @@ export function createApiApp(
         messages,
         signal: requestSignal,
         onContentDelta: streamResponse ? (delta) => {
-          persistHubEvent('content-delta', { delta });
+          if (llamaOptimization.persistStreamDeltasToHub) {
+            persistHubEvent('content-delta', { delta });
+          }
           sendStreamEvent('delta', { delta });
         } : undefined,
         onContentReset: streamResponse ? (reason) => {
@@ -6875,8 +6880,10 @@ export function createApiApp(
         });
       });
     };
+    const llamaOptimization = normalizeLlamaOptimizationSettings(settingsManifest?.settings.llamaOptimization);
     const requestStartedAt = Date.now();
-    const runtimeUsageAtStartPromise = isLlamaCppRequest ? sampleLlamaRuntimeUsage() : Promise.resolve(null);
+    const shouldSampleSlots = isLlamaCppRequest && llamaOptimization.sampleSlotsPerRequest;
+    const runtimeUsageAtStartPromise = shouldSampleSlots ? sampleLlamaRuntimeUsage() : Promise.resolve(null);
     const recordLlamaHistory = async (input: {
       status: 'success' | 'error' | 'cancelled';
       usedModel: string;
@@ -6890,10 +6897,9 @@ export function createApiApp(
       const durationMs = Math.max(0, Date.now() - requestStartedAt);
       const completionTokens = input.completionTokens;
       const generationMs = input.ttftMs === null ? durationMs : Math.max(0, durationMs - input.ttftMs);
-      const [runtimeUsageAtStart, runtimeUsageAtEnd] = await Promise.all([
-        runtimeUsageAtStartPromise,
-        sampleLlamaRuntimeUsage(),
-      ]);
+      const [runtimeUsageAtStart, runtimeUsageAtEnd] = shouldSampleSlots
+        ? await Promise.all([runtimeUsageAtStartPromise, sampleLlamaRuntimeUsage()])
+        : [null, null];
       appendLlamaRequestRecord({
         startedAt: new Date(requestStartedAt).toISOString(),
         finishedAt,
@@ -6939,16 +6945,26 @@ export function createApiApp(
     let activeProviderId = providerId;
     let activeApiKey = apiKey;
     const routeScope = credentialScope === 'subagent' ? (roleId ? 'role_profile' : 'subagent') : 'primary';
-    const routeResolution = await resolveModelRouteWithSecrets({
-      taskType: 'chat',
-      credentialScope: routeScope,
-      roleId,
-      preferredProviderId: providerId,
-      preferredModel: model,
-      allowFallback: true,
-    }).catch(() => null);
-    const fallbackRoutes = [...(routeResolution?.selected ? [routeResolution.selected] : []), ...(routeResolution?.fallbacks ?? [])]
-      .filter((candidate, index, candidates) => candidate.providerId !== providerId && candidates.findIndex((item) => item.providerId === candidate.providerId) === index);
+    let fallbackRoutesLoaded = false;
+    let fallbackRoutes: Array<{ providerId: string; providerKind: string; baseUrl: string; apiKey: string; model: string }> = [];
+    const loadFallbackRoutes = async () => {
+      if (fallbackRoutesLoaded) return fallbackRoutes;
+      fallbackRoutesLoaded = true;
+      const routeResolution = await resolveModelRouteWithSecrets({
+        taskType: 'chat',
+        credentialScope: routeScope,
+        roleId,
+        preferredProviderId: providerId,
+        preferredModel: model,
+        allowFallback: true,
+      }).catch(() => null);
+      fallbackRoutes = [...(routeResolution?.selected ? [routeResolution.selected] : []), ...(routeResolution?.fallbacks ?? [])]
+        .filter((candidate, index, candidates) => candidate.providerId !== providerId && candidates.findIndex((item) => item.providerId === candidate.providerId) === index);
+      return fallbackRoutes;
+    };
+    if (!(isLlamaCppRequest && llamaOptimization.skipModelRouterWhenExplicit)) {
+      await loadFallbackRoutes();
+    }
     let fallbackRouteIndex = 0;
     const buildProviderHeaders = (key: string) => {
       const result: Record<string, string> = {
@@ -7088,27 +7104,44 @@ export function createApiApp(
       },
     });
 
+    const effectiveProviderTimeoutMs = isLlamaCppRequest
+      ? llamaOptimization.requestTimeoutMs
+      : systemConfig.providerRequestTimeoutMs;
+    const effectiveProviderTimeoutUnlimited = isLlamaCppRequest
+      ? false
+      : systemConfig.unlimited.providerRequestTimeoutMs;
     let activeModelForTrace = model;
     try {
-      armTimeout('Провайдер не ответил за установленное время', systemConfig.providerRequestTimeoutMs, systemConfig.unlimited.providerRequestTimeoutMs);
+      armTimeout('Провайдер не ответил за установленное время', effectiveProviderTimeoutMs, effectiveProviderTimeoutUnlimited);
       let activeModel = model;
       let response: Response;
       let responseErrorText = '';
       let fallbackReason = '';
       const attemptedModels = new Set([model]);
       while (true) {
-        armTimeout('Провайдер не ответил за установленное время', systemConfig.providerRequestTimeoutMs, systemConfig.unlimited.providerRequestTimeoutMs);
+        armTimeout('Провайдер не ответил за установленное время', effectiveProviderTimeoutMs, effectiveProviderTimeoutUnlimited);
+        const llamaExtraBody = isLlamaCppRequest
+          ? {
+              ...(llamaOptimization.cachePrompt ? { cache_prompt: true } : {}),
+              ...(llamaOptimization.maxOutputTokensCap !== null ? { max_tokens: llamaOptimization.maxOutputTokensCap } : {}),
+              ...(llamaOptimization.disableThinking ? { chat_template_kwargs: { enable_thinking: false } } : {}),
+            }
+          : {};
         try {
           response = await fetch(`${activeBaseUrl}/chat/completions`, {
             method: 'POST',
             headers: activeHeaders,
-            body: JSON.stringify({ model: activeModel, messages, temperature, stream }),
+            body: JSON.stringify({ model: activeModel, messages, temperature, stream, ...llamaExtraBody }),
             signal: requestSignal,
           });
         } catch (error) {
           const requestTimedOut = requestSignal.aborted && !operationSignal?.aborted && controller.signal.aborted;
           const networkFailure = requestTimedOut || error instanceof TypeError || /fetch failed|ECONNRESET|ECONNREFUSED|ETIMEDOUT|EHOSTUNREACH|socket hang up|network/i.test(error instanceof Error ? error.message : String(error));
-          const nextRoute = fallbackRoutes[fallbackRouteIndex++];
+          const canFallback = !isLlamaCppRequest || !requestTimedOut || llamaOptimization.enableFallbackOnTimeout;
+          if (networkFailure && canFallback && !fallbackRoutesLoaded) {
+            await loadFallbackRoutes();
+          }
+          const nextRoute = canFallback ? fallbackRoutes[fallbackRouteIndex++] : undefined;
           if (networkFailure && nextRoute && (!requestSignal.aborted || requestTimedOut)) {
             if (requestTimedOut) {
               clearRequestTimeout();
@@ -7473,12 +7506,19 @@ export function createApiApp(
             if (!payload || payload === '[DONE]') continue;
             try {
               const event = JSON.parse(payload) as {
-                choices?: Array<{ delta?: { content?: unknown } }>;
+                choices?: Array<{ delta?: { content?: unknown; reasoning_content?: unknown } }>;
                 usage?: { prompt_tokens?: unknown; completion_tokens?: unknown };
                 timings?: { predicted_per_second?: unknown; prompt_n?: unknown; predicted_n?: unknown };
               };
               const delta = event.choices?.[0]?.delta?.content;
-              if (typeof delta === 'string' && delta.length > 0 && firstTokenAt === null) firstTokenAt = Date.now();
+              const reasoningDelta = event.choices?.[0]?.delta?.reasoning_content;
+              if (
+                ((typeof delta === 'string' && delta.length > 0) ||
+                  (llamaOptimization.showReasoningProgress && typeof reasoningDelta === 'string' && reasoningDelta.length > 0)) &&
+                firstTokenAt === null
+              ) {
+                firstTokenAt = Date.now();
+              }
               if (typeof event.usage?.prompt_tokens === 'number' && Number.isFinite(event.usage.prompt_tokens)) promptTokens = event.usage.prompt_tokens;
               else if (typeof event.timings?.prompt_n === 'number' && Number.isFinite(event.timings.prompt_n)) promptTokens = event.timings.prompt_n;
               if (typeof event.usage?.completion_tokens === 'number' && Number.isFinite(event.usage.completion_tokens)) completionTokens = event.usage.completion_tokens;

@@ -53,6 +53,7 @@ export type SettingsSectionId =
   | 'llama-gguf'
   | 'llama-launch'
   | 'llama-paged-attention'
+  | 'llama-optimization'
   | 'llama-openai-api'
   | 'llama-benchmark'
   | 'ssh-github'

@@ -1093,6 +1093,7 @@ export interface PersistedAppSettings {
   systemConfig?: import('../data/systemConfig').SystemConfig;
   tokenBudget?: TokenBudgetSettings;
   chatModesConfig?: ChatModesConfig;
+  llamaOptimization?: import('../../shared/contracts/llamaOptimization').LlamaOptimizationSettings;
   theme: 'dark' | 'light';
   uiStyle: UiStylePreset;
   pageHeaderStyle?: PageHeaderStyle;

@@ -552,6 +552,7 @@ export const BUILTIN_PAGE_STRUCTURE_CATALOG: readonly PageStructureMeta[] = [
             { id: 'engine-paths', label: 'Настройки и установка' },
             { id: 'llama-launch', label: 'Управление запуском' },
             { id: 'llama-paged-attention', label: 'PagedAttention' },
+            { id: 'llama-optimization', label: 'Оптимизация' },
             { id: 'llama-openai-api', label: 'API Console' },
             { id: 'llama-benchmark', label: 'Бенчмарк' },
           ],

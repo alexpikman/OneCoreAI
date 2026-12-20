@@ -3,6 +3,7 @@ import fs from 'fs';
 import os from 'os';
 import { promisify } from 'util';
 import { ensureOneCoreDirs } from './paths';
+import { readCurrentLlamaOptimizationConfig } from './settingsManager';
 
 const execFileAsync = promisify(execFile);
 
@@ -402,20 +403,41 @@ async function probeAppleSilicon(totalRamGb: number, freeRamGb: number): Promise
   }
 }
 
-export async function detectHardware(customDir?: string): Promise<HardwareProfile> {
+const hardwareCache = new Map<string, { profile: HardwareProfile; cachedAt: number }>();
+const hardwareInFlight = new Map<string, Promise<HardwareProfile>>();
+
+export function invalidateHardwareCache(): void {
+  hardwareCache.clear();
+}
+
+export async function detectHardware(
+  customDir?: string,
+  options?: { force?: boolean },
+): Promise<HardwareProfile> {
   const { modelsDir } = ensureOneCoreDirs();
   const diskTarget = customDir && fs.existsSync(customDir) ? customDir : modelsDir;
+  const ttlMs = Math.max(0, readCurrentLlamaOptimizationConfig().hardwareCacheTtlSeconds) * 1000;
 
-  const cpus = os.cpus();
-  const cpuModel = cpus[0]?.model?.trim() || `${os.arch()} CPU`;
-  const totalMem = os.totalmem();
-  const freeMem = os.freemem();
-  const totalRamGb = bytesToGb(totalMem);
-  const freeRamGb = bytesToGb(freeMem);
-  const disk = detectDiskSpace(diskTarget);
+  if (!options?.force && ttlMs > 0) {
+    const cached = hardwareCache.get(diskTarget);
+    if (cached && Date.now() - cached.cachedAt < ttlMs) {
+      return cached.profile;
+    }
+    const pending = hardwareInFlight.get(diskTarget);
+    if (pending) return pending;
+  }
 
-  const notes: string[] = [];
-  const nvidia = await probeNvidiaGpus();
+  const runProbe = async (): Promise<HardwareProfile> => {
+    const cpus = os.cpus();
+    const cpuModel = cpus[0]?.model?.trim() || `${os.arch()} CPU`;
+    const totalMem = os.totalmem();
+    const freeMem = os.freemem();
+    const totalRamGb = bytesToGb(totalMem);
+    const freeRamGb = bytesToGb(freeMem);
+    const disk = detectDiskSpace(diskTarget);
+
+    const notes: string[] = [];
+    const nvidia = await probeNvidiaGpus();
   const amd = nvidia.gpus.length === 0 ? await probeAmdGpus() : { gpus: [], rocmVersion: null };
   const appleGpus =
     nvidia.gpus.length === 0 && amd.gpus.length === 0 && os.platform() === 'darwin'
@@ -476,10 +498,25 @@ export async function detectHardware(customDir?: string): Promise<HardwareProfil
     gpus,
     totalVramGb,
     freeVramGb,
-    recommendedBackend,
-    backendVersion,
-    notes,
+      recommendedBackend,
+      backendVersion,
+      notes,
+    };
   };
+
+  const promise = runProbe();
+  hardwareInFlight.set(diskTarget, promise);
+  try {
+    const profile = await promise;
+    if (ttlMs > 0) {
+      hardwareCache.set(diskTarget, { profile, cachedAt: Date.now() });
+    }
+    return profile;
+  } finally {
+    if (hardwareInFlight.get(diskTarget) === promise) {
+      hardwareInFlight.delete(diskTarget);
+    }
+  }
 }
 
 export function recommendModelForHardware(

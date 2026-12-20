@@ -16,6 +16,12 @@ import { getProviderCategory } from '../utils/providerCategories';
 import { isClearlyGeneralChatPrompt, isPureConversationalGreeting, restrictAgentRouteForMode, routeAgentPrompt } from '../utils/agentRouter';
 import { buildLearnedSkillPayload } from '../utils/skillMarkdown';
 import { buildAgentSystemContext } from '../utils/agentSystemContext';
+import {
+  DEFAULT_LLAMA_OPTIMIZATION_SETTINGS,
+  hasLlamaLaunchOptimizationDiff,
+  normalizeLlamaOptimizationSettings,
+  type LlamaOptimizationSettings,
+} from '../../shared/contracts/llamaOptimization';
 import { notifyError, notifyInfo, playQuotaAlertSound } from '../utils/notifications';
 import {
   DEFAULT_PROVIDER_QUOTA_ALERTS,
@@ -374,6 +380,7 @@ interface OneCoreStore {
   appSettings: AppSettings;
   systemConfig: SystemConfig;
   chatModesConfig: ChatModesConfig;
+  llamaOptimization: LlamaOptimizationSettings;
   tokenBudget: TokenBudgetSettings;
   tokenUsageHistory: TokenUsageHistoryEntry[];
   contextBudgetAdvisory: ContextBudgetAdvisoryState | null;
@@ -584,6 +591,12 @@ interface OneCoreStore {
     options?: { forceRestart?: boolean },
   ) => Promise<{ ok: boolean; restarted?: boolean; error?: string }>;
   updateAppSettings: (patch: Partial<AppSettings>) => void;
+  updateLlamaOptimization: (patch: Partial<LlamaOptimizationSettings>) => void;
+  resetLlamaOptimization: () => void;
+  applyLlamaOptimizationAndRestartIfNeeded: (
+    patch?: Partial<LlamaOptimizationSettings>,
+    options?: { forceRestart?: boolean },
+  ) => Promise<{ ok: boolean; restarted?: boolean; error?: string }>;
   updateSystemConfig: (patch: Partial<SystemConfig>) => void;
   updateChatModePolicy: (
     mode: ChatModeId,
@@ -1163,6 +1176,7 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
 
   systemConfig: DEFAULT_SYSTEM_CONFIG,
   chatModesConfig: createDefaultChatModesConfig(),
+  llamaOptimization: { ...DEFAULT_LLAMA_OPTIMIZATION_SETTINGS },
   tokenBudget: { ...DEFAULT_TOKEN_BUDGET },
   tokenUsageHistory: [],
   contextBudgetAdvisory: null,
@@ -2146,6 +2160,7 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
         },
         systemConfig: normalizeSystemConfig(saved.systemConfig),
         chatModesConfig: normalizeChatModesConfig(saved.chatModesConfig),
+        llamaOptimization: normalizeLlamaOptimizationSettings(saved.llamaOptimization),
         tokenBudget: normalizeTokenBudget(saved.tokenBudget),
         roles: saved.roles,
         generalAgentConfig: (() => {
@@ -2303,6 +2318,7 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
       appSettings: state.appSettings,
       systemConfig: state.systemConfig,
       chatModesConfig: state.chatModesConfig,
+      llamaOptimization: state.llamaOptimization,
       tokenBudget: state.tokenBudget,
       roles: state.roles,
       generalAgentConfig: state.generalAgentConfig,
@@ -3538,8 +3554,19 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
     const recentProjectRequest = (state.sessions.find((session) => session.id === sessionId)?.messages ?? [])
       .slice(-6)
       .some((message) => message.role === 'user' && routeAgentPrompt(message.content).kind === 'project');
+    const isLocalLlamaRequest = activeProvider.kind === 'llama-cpp';
+    const llamaOpt = state.llamaOptimization;
+    const preferDirectGeneral =
+      isLocalLlamaRequest &&
+      llamaOpt.preferDirectChatForGeneralQuestions &&
+      route.kind === 'chat' &&
+      attachments.length === 0 &&
+      !options?.forceGeneralAgent &&
+      !options?.agentOverride &&
+      !recentProjectRequest;
     const useDirectGeneralChat =
       (!modeHasTools && !modePolicy.projectRouting) ||
+      preferDirectGeneral ||
       (
         Boolean(activeProj) &&
         route.kind === 'chat' &&
@@ -3554,6 +3581,7 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
       modeHasTools &&
       !trimmed.startsWith('/') &&
       !pureGreeting &&
+      !preferDirectGeneral &&
       route.kind !== 'browser' &&
       (
         (Boolean(activeProj) && (route.kind === 'project' || (route.kind === 'chat' && !useDirectGeneralChat))) ||
@@ -3574,6 +3602,8 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
       agentOverride: options?.agentOverride,
       useDirectGeneralChat,
       useGeneralToolRuntime,
+      compactLocal: isLocalLlamaRequest && llamaOpt.compactPromptForLocal,
+      includeSkills: !isLocalLlamaRequest || llamaOpt.includeSkillsInLocalPrompt,
     });
 
     const unlimitedHistory =
@@ -5450,6 +5480,93 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
     set((s) => ({
       appSettings: { ...s.appSettings, ...patch },
     })),
+
+  updateLlamaOptimization: (patch) =>
+    set((s) => ({
+      llamaOptimization: normalizeLlamaOptimizationSettings({
+        ...s.llamaOptimization,
+        ...patch,
+      }),
+    })),
+
+  resetLlamaOptimization: () =>
+    set(() => ({
+      llamaOptimization: { ...DEFAULT_LLAMA_OPTIMIZATION_SETTINGS },
+    })),
+
+  applyLlamaOptimizationAndRestartIfNeeded: async (patch, options) => {
+    const prev = get().llamaOptimization;
+    const next = normalizeLlamaOptimizationSettings({ ...prev, ...(patch ?? {}) });
+    const launchChanged = hasLlamaLaunchOptimizationDiff(prev, next);
+
+    set({ llamaOptimization: next });
+    const saved = await get().saveSettings();
+    if (!saved.ok) return saved;
+
+    const current = get();
+    let runtimeDiffers = false;
+    if (!options?.forceRestart && !launchChanged && ['ready', 'loading', 'error'].includes(current.serverStatus)) {
+      try {
+        const statusRes = await fetch('/api/models/llama-cpp/status');
+        if (statusRes.ok) {
+          const statusData = (await statusRes.json()) as {
+            requestedOptimization?: Partial<LlamaOptimizationSettings>;
+          };
+          if (statusData.requestedOptimization) {
+            runtimeDiffers = hasLlamaLaunchOptimizationDiff(
+              normalizeLlamaOptimizationSettings(statusData.requestedOptimization),
+              next,
+            );
+          }
+        }
+      } catch {
+        // Ignore status check errors; keep runtimeDiffers false.
+      }
+    }
+
+    if ((options?.forceRestart || launchChanged || runtimeDiffers) && ['ready', 'loading', 'error'].includes(current.serverStatus)) {
+      set({ serverStatus: 'loading', llamaServerError: null });
+      try {
+        const stopRes = await fetch('/api/models/llama-cpp/stop', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({}),
+        });
+        const stopData = (await stopRes.json()) as { ok?: boolean; error?: string };
+        if (!stopRes.ok || !stopData.ok) {
+          throw new Error(stopData.error || `HTTP ${stopRes.status}`);
+        }
+        const startRes = await fetch('/api/models/llama-cpp/start', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({}),
+        });
+        const startData = (await startRes.json()) as {
+          ok?: boolean;
+          status?: ServerStatus;
+          error?: string;
+          installedBackend?: LlamaCppBinaryBackend;
+          gpu?: LlamaCppGpuInfo;
+        };
+        if (!startRes.ok || !startData.ok) {
+          throw new Error(startData.error || `HTTP ${startRes.status}`);
+        }
+        set({
+          serverStatus: startData.status ?? 'ready',
+          llamaServerError: null,
+          llamaGpuInfo: startData.gpu ?? null,
+          llamaInstalledBackend: startData.installedBackend ?? current.llamaInstalledBackend,
+        });
+        return { ok: true, restarted: true };
+      } catch (err) {
+        const message =
+          err instanceof Error ? err.message : 'Не удалось перезапустить llama-server с новыми параметрами оптимизации.';
+        set({ serverStatus: 'error', llamaServerError: message });
+        return { ok: false, error: message };
+      }
+    }
+    return { ok: true, restarted: false };
+  },
 
   updateSystemConfig: (patch) =>
     set((s) => ({

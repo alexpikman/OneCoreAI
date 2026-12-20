@@ -5,7 +5,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { pipeline } from 'node:stream/promises';
 import { Readable, Transform } from 'node:stream';
-import { readInternalAppSettings, saveAppSettings } from './settingsManager';
+import { readCurrentLlamaOptimizationConfig, readInternalAppSettings, saveAppSettings } from './settingsManager';
 import { ensureOneCoreDirs, getLlamaCppRuntimeDir } from './paths';
 
 const execFileAsync = promisify(execFile);
@@ -454,7 +454,7 @@ function listSiblingFiles(candidate: string): string[] {
   }
 }
 
-export async function getLlamaCppInstallationStatus(configuredPath: string): Promise<{
+export interface LlamaCppInstallationStatus {
   installed: boolean;
   downloaded: boolean;
   executablePath: string | null;
@@ -464,7 +464,46 @@ export async function getLlamaCppInstallationStatus(configuredPath: string): Pro
   vulkanSupported: boolean;
   devices: string[];
   cudaLibrariesFound: string[];
-}> {
+}
+
+const installationStatusCache = new Map<string, { value: LlamaCppInstallationStatus; cachedAt: number }>();
+const installationStatusInFlight = new Map<string, Promise<LlamaCppInstallationStatus>>();
+
+export function invalidateLlamaCppInstallationCache(): void {
+  installationStatusCache.clear();
+}
+
+export async function getLlamaCppInstallationStatus(
+  configuredPath: string,
+  options?: { force?: boolean },
+): Promise<LlamaCppInstallationStatus> {
+  const configuredKey = configuredPath.trim();
+  const ttlMs = Math.max(0, readCurrentLlamaOptimizationConfig().llamaChecksCacheTtlSeconds) * 1000;
+  if (!options?.force && ttlMs > 0) {
+    const cached = installationStatusCache.get(configuredKey);
+    if (cached && Date.now() - cached.cachedAt < ttlMs) {
+      return cached.value;
+    }
+    const pending = installationStatusInFlight.get(configuredKey);
+    if (pending) return pending;
+  }
+
+  const promise = probeLlamaCppInstallationStatus(configuredPath);
+  installationStatusInFlight.set(configuredKey, promise);
+  try {
+    const value = await promise;
+    if (ttlMs > 0) {
+      installationStatusCache.set(configuredKey, { value, cachedAt: Date.now() });
+    }
+    return value;
+  } finally {
+    if (installationStatusInFlight.get(configuredKey) === promise) {
+      installationStatusInFlight.delete(configuredKey);
+    }
+  }
+}
+
+async function probeLlamaCppInstallationStatus(configuredPath: string): Promise<LlamaCppInstallationStatus> {
   const runtimeRoot = getRuntimeRoot();
   const downloadsDir = path.join(runtimeRoot, 'downloads');
   const versionsDir = path.join(runtimeRoot, 'versions');
@@ -649,6 +688,7 @@ export function removeDownloadedLlamaCppRuntime(): void {
   const targetPath = path.join(getRuntimeRoot(), 'downloads');
   updateLlamaCppOperationProgress({ active: true, action: 'remove-download', phase: 'removing', message: 'Удаляю скачанные архивы…', sourcePath: targetPath, targetPath, percent: null });
   fs.rmSync(targetPath, { recursive: true, force: true });
+  invalidateLlamaCppInstallationCache();
   updateLlamaCppOperationProgress({ active: false, action: null, phase: 'completed', message: 'Скачанные архивы удалены.', targetPath });
 }
 
@@ -657,6 +697,7 @@ export async function uninstallLlamaCppRuntime(): Promise<void> {
   const targetPath = path.join(runtimeRoot, 'versions');
   updateLlamaCppOperationProgress({ active: true, action: 'uninstall', phase: 'removing', message: 'Удаляю установленный runtime…', sourcePath: targetPath, targetPath, percent: null });
   fs.rmSync(targetPath, { recursive: true, force: true });
+  invalidateLlamaCppInstallationCache();
   const manifest = await readInternalAppSettings();
   const currentPath = manifest?.settings.appSettings.llamaServerPath?.trim() || 'llama-server';
   if (manifest && isInside(runtimeRoot, path.resolve(currentPath))) {
@@ -891,6 +932,7 @@ export async function installLlamaCppArchive(archivePath: string): Promise<Llama
         appSettings: { ...manifest.settings.appSettings, llamaServerPath: installedExecutable },
       });
     }
+    invalidateLlamaCppInstallationCache();
     const probe = await getLlamaCppInstallationStatus(installedExecutable);
     const result: LlamaCppInstallResult = {
       executablePath: installedExecutable,
@@ -928,7 +970,10 @@ export async function installLlamaCppArchive(archivePath: string): Promise<Llama
 export function installLlamaCppRuntime(options?: { forceSelect?: boolean }): Promise<LlamaCppInstallResult> {
   if (activeInstall) return activeInstall;
   const forceSelect = options?.forceSelect ?? true;
-  activeInstall = installLlamaCppRuntimeInternal(forceSelect).catch((error) => {
+  activeInstall = installLlamaCppRuntimeInternal(forceSelect).then((result) => {
+    invalidateLlamaCppInstallationCache();
+    return result;
+  }).catch((error) => {
     updateLlamaCppOperationProgress({ active: false, action: null, phase: 'error', message: error instanceof Error ? error.message : 'Ошибка установки.' });
     throw error;
   }).finally(() => { activeInstall = null; });

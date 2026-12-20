@@ -11,6 +11,11 @@ import type {
 } from '../src/types/onecore';
 import { normalizeSystemConfig, type SystemConfig } from '../src/data/systemConfig';
 import { createDefaultChatModesConfig, normalizeChatModesConfig, type ChatModesConfig } from '../shared/contracts/chatModes';
+import {
+  DEFAULT_LLAMA_OPTIMIZATION_SETTINGS,
+  normalizeLlamaOptimizationSettings,
+  type LlamaOptimizationSettings,
+} from '../shared/contracts/llamaOptimization';
 import { INITIAL_SKILLS } from '../src/data/oneCoreSeed';
 import { normalizeTokenBudget } from '../src/utils/tokenEstimator';
 import { DEFAULT_VOICE_CONFIG, normalizeVoiceConfig } from '../src/data/voiceModelsCatalog';
@@ -310,6 +315,15 @@ export function readCurrentChatModesConfig(): ChatModesConfig {
   }
 }
 
+export function readCurrentLlamaOptimizationConfig(): LlamaOptimizationSettings {
+  try {
+    const manifest = readSettingsManifest();
+    return normalizeLlamaOptimizationSettings(manifest?.settings.llamaOptimization);
+  } catch {
+    return { ...DEFAULT_LLAMA_OPTIMIZATION_SETTINGS };
+  }
+}
+
 export function readProviderQuotaAlertSettings() {
   try {
     const manifest = readSettingsManifest();
@@ -585,6 +599,7 @@ export async function saveAppSettings(incomingSettings: PersistedAppSettings): P
       ? { generalAgentConfig: normalizeGeneralAgentConfig(settings.generalAgentConfig) }
       : {}),
     systemConfig: normalizeSystemConfig(settings.systemConfig),
+    ...(settings.llamaOptimization ? { llamaOptimization: normalizeLlamaOptimizationSettings(settings.llamaOptimization) } : {}),
     ...(settings.providerQuotaAlerts ? { providerQuotaAlerts: normalizeProviderQuotaAlerts(settings.providerQuotaAlerts) } : {}),
     ...(settings.tokenBudget ? { tokenBudget: normalizeTokenBudget(settings.tokenBudget) } : {}),
     ...(settings.voiceConfig ? {
@@ -628,6 +643,7 @@ function createDefaultPersistedSettings(): PersistedAppSettings {
   return {
     theme: 'light',
     uiStyle: 'mica-windows',
+    llamaOptimization: { ...DEFAULT_LLAMA_OPTIMIZATION_SETTINGS },
     providerQuotaAlerts: { ...DEFAULT_PROVIDER_QUOTA_ALERTS, channels: { ...DEFAULT_PROVIDER_QUOTA_ALERTS.channels } },
     settingsSection: 'ui-chat',
     appNavigationWidth: 260,

@@ -1,9 +1,10 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Archive, Cpu, Download, FileJson, Keyboard, Play, RefreshCw, Server, Shield, Sliders } from 'lucide-react';
+import { Archive, Cpu, Download, FileJson, Gauge, Keyboard, Play, RefreshCw, Server, Shield, Sliders } from 'lucide-react';
 import { AIResourcePageLayout } from '../../components/layout/AIResourcePageLayout';
 import { PageContent } from '../../components/layout/PageContent';
 import { PageHeader } from '../../components/layout/PageHeader';
 import { SecondaryTabBar } from '../../components/layout/SecondaryTabBar';
+import { LlamaOptimizationSettingsView } from '../../components/settings/LlamaOptimizationSettingsView';
 import { LlamaServerTelemetryView } from '../../components/settings/LlamaServerTelemetryView';
 import { LlamaServerWorkspace } from '../../components/settings/LlamaServerWorkspace';
 import { useOneCoreStore } from '../../store/useOneCoreStore';
@@ -12,12 +13,13 @@ import { apiFetch as fetch } from '../../utils/apiFetch';
 import { cn } from '../../utils/cn';
 import { getPageUiTokens } from '../../utils/uiStyle';
 
-type LlamaSubSection = 'engine-paths' | 'llama-launch' | 'llama-paged-attention';
+type LlamaSubSection = 'engine-paths' | 'llama-launch' | 'llama-paged-attention' | 'llama-optimization';
 
 const LLAMA_SECTIONS: Array<{ id: LlamaSubSection; label: string; icon: React.ReactNode }> = [
   { id: 'engine-paths', label: 'Настройки', icon: <Sliders className="h-3.5 w-3.5" /> },
   { id: 'llama-launch', label: 'Управление запуском', icon: <Play className="h-3.5 w-3.5" /> },
   { id: 'llama-paged-attention', label: 'PagedAttention', icon: <Cpu className="h-3.5 w-3.5" /> },
+  { id: 'llama-optimization', label: 'Оптимизация', icon: <Gauge className="h-3.5 w-3.5" /> },
 ];
 
 interface LlamaCppChecks {
@@ -54,7 +56,8 @@ export const LlamaServerSettingsPage: React.FC = () => {
 
   const activeSection: LlamaSubSection =
     settingsSection === 'llama-launch' ||
-    settingsSection === 'llama-paged-attention'
+    settingsSection === 'llama-paged-attention' ||
+    settingsSection === 'llama-optimization'
       ? settingsSection
       : 'engine-paths';
 
@@ -109,11 +112,11 @@ export const LlamaServerSettingsPage: React.FC = () => {
     setLlamaPortInput(String(llamaPort));
   }, [llamaPort]);
 
-  const refreshLlamaChecks = useCallback(async () => {
+  const refreshLlamaChecks = useCallback(async (force = false) => {
     setLlamaChecksLoading(true);
     setLlamaChecksError(null);
     try {
-      const response = await fetch('/api/models/llama-cpp/checks', {
+      const response = await fetch(`/api/models/llama-cpp/checks${force ? '?force=1' : ''}`, {
         headers: { Accept: 'application/json' },
         cache: 'no-store',
       });
@@ -386,7 +389,7 @@ export const LlamaServerSettingsPage: React.FC = () => {
 
   return (
     <AIResourcePageLayout>
-      <PageHeader showSave={activeSection === 'engine-paths'}>
+      <PageHeader showSave={activeSection === 'engine-paths' || activeSection === 'llama-optimization'}>
         <div className="min-w-0">
           <div className="flex items-center gap-2 text-zinc-900 dark:text-zinc-100">
             <Cpu className="h-5 w-5 text-blue-600 dark:text-blue-400" />
@@ -443,6 +446,8 @@ export const LlamaServerSettingsPage: React.FC = () => {
                 <LlamaServerWorkspace mode="launch" embedded />
               ) : activeSection === 'llama-paged-attention' ? (
                 <LlamaServerTelemetryView embedded />
+              ) : activeSection === 'llama-optimization' ? (
+                <LlamaOptimizationSettingsView onForceRefreshChecks={() => refreshLlamaChecks(true)} />
               ) : (
                       <div className={cn('p-5 border space-y-6', tokens.cardRadius, tokens.cardBg, tokens.cardBorder)}>
                       <div
@@ -457,7 +462,7 @@ export const LlamaServerSettingsPage: React.FC = () => {
                             </h2>
                           <button
                             type="button"
-                            onClick={() => void refreshLlamaChecks()}
+                            onClick={() => void refreshLlamaChecks(true)}
                             disabled={llamaChecksLoading || Boolean(llamaOperation?.active) || Boolean(llamaActionRunning)}
                             className="inline-flex h-7 items-center gap-1.5 rounded-lg border border-zinc-200 px-2 text-[11px] text-zinc-600 hover:bg-zinc-50 disabled:opacity-50 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800 whitespace-nowrap"
                           >

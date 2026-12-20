@@ -3,7 +3,7 @@ import fs from 'fs';
 import path from 'path';
 import type { ServerResponse } from 'http';
 import { ensureOneCoreDirs } from './paths';
-import { readCurrentSystemConfig } from './settingsManager';
+import { readCurrentLlamaOptimizationConfig, readCurrentSystemConfig } from './settingsManager';
 import type { DiagnosticError } from '../src/types/onecore';
 
 export type AgentJournalCategory =
@@ -224,8 +224,13 @@ export function recoverAgentJournal(): void {
   if (changed) persistEventsAsync();
 }
 
-function persistEventsAsync(): void {
-  persistenceRequested = true;
+let persistDebounceTimer: NodeJS.Timeout | null = null;
+
+function startPersistWorker(): void {
+  if (persistDebounceTimer) {
+    clearTimeout(persistDebounceTimer);
+    persistDebounceTimer = null;
+  }
   if (persistenceWorker) return;
 
   persistenceWorker = (async () => {
@@ -254,9 +259,30 @@ function persistEventsAsync(): void {
   });
 }
 
+function persistEventsAsync(): void {
+  persistenceRequested = true;
+  if (persistenceWorker) return;
+
+  const debounceMs = Math.max(0, readCurrentLlamaOptimizationConfig().journalPersistDebounceMs);
+  if (debounceMs === 0) {
+    startPersistWorker();
+    return;
+  }
+  if (persistDebounceTimer) return;
+  persistDebounceTimer = setTimeout(() => {
+    persistDebounceTimer = null;
+    if (persistenceRequested) startPersistWorker();
+  }, debounceMs);
+  persistDebounceTimer.unref?.();
+}
+
 export async function flushAgentJournal(): Promise<void> {
+  if (persistDebounceTimer) {
+    clearTimeout(persistDebounceTimer);
+    persistDebounceTimer = null;
+  }
   while (persistenceWorker || persistenceRequested) {
-    if (!persistenceWorker && persistenceRequested) persistEventsAsync();
+    if (!persistenceWorker && persistenceRequested) startPersistWorker();
     if (persistenceWorker) await persistenceWorker;
   }
 
