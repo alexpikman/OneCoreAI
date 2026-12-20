@@ -603,6 +603,7 @@ interface OneCoreStore {
     patch: Partial<Omit<ChatModePolicy, 'slashCommands' | 'tools'>> & {
       slashCommands?: Partial<ChatModePolicy['slashCommands']>;
       tools?: Partial<ChatModePolicy['tools']>;
+      contextBlocks?: Partial<ChatModePolicy['contextBlocks']>;
     },
   ) => void;
   resetChatModesConfig: (mode?: ChatModeId) => void;
@@ -3011,6 +3012,30 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
     const state = get();
     if (state.serverStatus === 'generating') return;
     const sessionId = options?.sessionId ?? state.activeSessionId;
+    const sessionForModeEscalation = state.sessions.find((session) => session.id === sessionId);
+    const latestSessionMessage = sessionForModeEscalation?.messages.at(-1);
+    const modeRequest = latestSessionMessage?.role === 'assistant' && latestSessionMessage.mode === 'chat'
+      ? latestSessionMessage.content.match(/\\[\\[ONECORE_MODE_REQUEST:(PLAN|ACT)\\]\\]/i)
+      : null;
+    const affirmativeModeReply = /^(?:да|подтверждаю|переключай|переключить|согласен|согласна|ок|okay|yes|go ahead)[.!\\s]*$/iu.test(rawTrimmed);
+    if (state.agentMode === 'chat' && modeRequest && affirmativeModeReply && attachments.length === 0) {
+      const requestedMode = modeRequest[1].toLowerCase() as AgentMode;
+      const originalRequest = sessionForModeEscalation?.messages
+        .slice(0, -1)
+        .reverse()
+        .find((message) => message.role === 'user');
+      if (originalRequest?.content.trim()) {
+        get().setAgentMode(requestedMode);
+        await get().sendPrompt(originalRequest.content, {
+          sessionId,
+          mode: requestedMode,
+          skipUserMessage: true,
+          forceGeneralAgent: true,
+          projectIdOverride: sessionForModeEscalation?.projectId ?? state.activeProjectId,
+        });
+        return;
+      }
+    }
     const targetProjectId =
       options?.projectIdOverride !== undefined
         ? options.projectIdOverride ?? ''
@@ -3604,6 +3629,8 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
       useGeneralToolRuntime,
       compactLocal: isLocalLlamaRequest && llamaOpt.compactPromptForLocal,
       includeSkills: !isLocalLlamaRequest || llamaOpt.includeSkillsInLocalPrompt,
+      modeInstructions: modePolicy.instructions,
+      contextBlocks: modePolicy.contextBlocks,
     });
 
     const unlimitedHistory =
@@ -5598,6 +5625,9 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
         tools: patch.tools
           ? { ...current.tools, ...patch.tools }
           : current.tools,
+        contextBlocks: patch.contextBlocks
+          ? { ...current.contextBlocks, ...patch.contextBlocks }
+          : current.contextBlocks,
       });
       return {
         chatModesConfig: {
@@ -5720,6 +5750,8 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
       activeSkills,
       useDirectGeneralChat: false,
       useGeneralToolRuntime: Boolean(activeProj),
+      modeInstructions: state.chatModesConfig.modes[state.agentMode].instructions,
+      contextBlocks: state.chatModesConfig.modes[state.agentMode].contextBlocks,
     });
 
     const rawHistoryMsgs = (activeSession?.messages ?? [])
