@@ -3016,7 +3016,7 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
     const sessionForModeEscalation = state.sessions.find((session) => session.id === sessionId);
     const latestSessionMessage = sessionForModeEscalation?.messages.at(-1);
     const modeRequest = latestSessionMessage?.role === 'assistant' && latestSessionMessage.mode === 'chat'
-      ? latestSessionMessage.content.match(/\[\[ONECORE_MODE_REQUEST:(PLAN|ACT)\]\]/i)
+      ? latestSessionMessage.content.match(/(?:^|\r?\n)\[\[ONECORE_MODE_REQUEST:(PLAN|ACT)\]\]\s*$/i)
       : null;
     const affirmativeModeReply = /^(?:да|подтверждаю|переключай|переключить|согласен|согласна|ок|okay|yes|go ahead)[.! \s]*$/iu.test(rawTrimmed);
     if (state.agentMode === 'chat' && modeRequest && affirmativeModeReply && attachments.length === 0) {
