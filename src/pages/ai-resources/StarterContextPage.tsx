@@ -137,7 +137,11 @@ export const StarterContextPage: React.FC<{ embedded?: boolean }> = ({ embedded 
         compactLocal: isLocalLlamaRequest && llamaOptimization.compactPromptForLocal,
         includeSkills: !isLocalLlamaRequest || llamaOptimization.includeSkillsInLocalPrompt,
         modeInstructions: buildChatModeInstructions(selectedMode, selectedModePolicy),
-        contextBlocks: selectedModePolicy.contextBlocks,
+        contextBlocks: {
+          ...selectedModePolicy.contextBlocks,
+          knowledge: selectedModePolicy.contextBlocks.knowledge &&
+            (!isLocalLlamaRequest || llamaOptimization.includeKnowledgeCatalogInLocalPrompt),
+        },
       }),
     [
       generalAgentConfig,
