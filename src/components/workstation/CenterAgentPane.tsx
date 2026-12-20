@@ -288,7 +288,6 @@ export const CenterAgentPane: React.FC<CenterAgentPaneProps> = ({ onToggleInspec
     centerPaneMode,
     setCenterPaneMode,
     agentMode,
-    setAgentMode,
     chatModesConfig,
     generalAgentConfig,
     confirmCriticalAction,
@@ -1475,13 +1474,7 @@ export const CenterAgentPane: React.FC<CenterAgentPaneProps> = ({ onToggleInspec
                       type="button"
                       disabled={serverStatus === 'generating' || Boolean(sourceUserMessage.attachments?.length)}
                       onClick={() => {
-                        setAgentMode(requestedMode);
-                        void sendPrompt(sourceUserMessage.content, {
-                          sessionId: activeSessionId,
-                          mode: requestedMode,
-                          skipUserMessage: true,
-                          forceGeneralAgent: true,
-                        });
+                        void sendPrompt('Подтверждаю', { sessionId: activeSessionId });
                       }}
                       className="inline-flex h-8 shrink-0 items-center rounded-lg bg-blue-600 px-3 text-xs font-semibold text-white hover:bg-blue-500 disabled:cursor-not-allowed disabled:opacity-50"
                     >
