@@ -15,7 +15,7 @@ import { grantScopedSideEffectClickApproval } from '../utils/sideEffectApproval'
 import { getProviderCategory } from '../utils/providerCategories';
 import { isClearlyGeneralChatPrompt, isPureConversationalGreeting, restrictAgentRouteForMode, routeAgentPrompt } from '../utils/agentRouter';
 import { buildLearnedSkillPayload } from '../utils/skillMarkdown';
-import { buildAgentSystemContextSections } from '../utils/agentSystemContext';
+import { buildAgentSystemContext, buildAgentSystemContextSections } from '../utils/agentSystemContext';
 import {
   DEFAULT_LLAMA_OPTIMIZATION_SETTINGS,
   hasLlamaLaunchOptimizationDiff,
