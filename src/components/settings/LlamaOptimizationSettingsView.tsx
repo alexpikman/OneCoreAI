@@ -492,6 +492,134 @@ export const LlamaOptimizationSettingsView: React.FC<LlamaOptimizationSettingsVi
             title="Опрашивать /slots до и после каждого запроса"
             description="Отключайте для ускорения: каждый опрос добавляет 2 лишних HTTP-вызова к llama-server на каждый ответ."
           />
+          <ToggleRow
+            checked={llamaOptimization.antiLoopEnabled}
+            onChange={(antiLoopEnabled) => updateLlamaOptimization({ antiLoopEnabled })}
+            title="Защита от зацикливания ответа (anti-loop)"
+            description="Определяет повторяющиеся абзацы/строки в ответе llama-server, останавливает генерацию и убирает повторы."
+            impact="high"
+          />
+        </div>
+
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+          <div>
+            <label className={labelClassName}>repeat_penalty</label>
+            <input
+              type="number"
+              min={1}
+              max={2}
+              step={0.02}
+              value={llamaOptimization.repeatPenalty}
+              onChange={(e) => {
+                const parsed = Number(e.target.value);
+                if (Number.isFinite(parsed)) {
+                  updateLlamaOptimization({ repeatPenalty: Math.round(Math.max(1, Math.min(2, parsed)) * 1000) / 1000 });
+                }
+              }}
+              className={cn(inputClassName, 'font-mono tabular-nums')}
+            />
+            <p className={hintClassName}>1.0 — выключено. 1.08–1.15 надёжно убирает повторы строк и фраз.</p>
+          </div>
+          <div>
+            <label className={labelClassName}>repeat_last_n</label>
+            <input
+              type="number"
+              min={0}
+              max={2048}
+              step={32}
+              value={llamaOptimization.repeatLastN}
+              onChange={(e) => {
+                const parsed = Number(e.target.value);
+                if (Number.isFinite(parsed)) {
+                  updateLlamaOptimization({ repeatLastN: Math.max(0, Math.min(2048, Math.round(parsed))) });
+                }
+              }}
+              className={cn(inputClassName, 'font-mono tabular-nums')}
+            />
+            <p className={hintClassName}>Окно токенов для штрафа за повторы (0 — выключено, обычно 128–512).</p>
+          </div>
+          <div>
+            <label className={labelClassName}>presence_penalty</label>
+            <input
+              type="number"
+              min={0}
+              max={2}
+              step={0.05}
+              value={llamaOptimization.presencePenalty}
+              onChange={(e) => {
+                const parsed = Number(e.target.value);
+                if (Number.isFinite(parsed)) {
+                  updateLlamaOptimization({ presencePenalty: Math.round(Math.max(0, Math.min(2, parsed)) * 1000) / 1000 });
+                }
+              }}
+              className={cn(inputClassName, 'font-mono tabular-nums')}
+            />
+            <p className={hintClassName}>Штраф за повторное появление уже использованных токенов (рекомендуется 0.1–0.2).</p>
+          </div>
+          <div>
+            <label className={labelClassName}>frequency_penalty</label>
+            <input
+              type="number"
+              min={0}
+              max={2}
+              step={0.05}
+              value={llamaOptimization.frequencyPenalty}
+              onChange={(e) => {
+                const parsed = Number(e.target.value);
+                if (Number.isFinite(parsed)) {
+                  updateLlamaOptimization({ frequencyPenalty: Math.round(Math.max(0, Math.min(2, parsed)) * 1000) / 1000 });
+                }
+              }}
+              className={cn(inputClassName, 'font-mono tabular-nums')}
+            />
+            <p className={hintClassName}>Нарастающий штраф за частые повторы (рекомендуется 0.05–0.15).</p>
+          </div>
+          <div>
+            <label className={labelClassName}>top_p</label>
+            <input
+              type="number"
+              min={0.1}
+              max={1}
+              step={0.05}
+              placeholder="По умолчанию"
+              value={llamaOptimization.topP ?? ''}
+              onChange={(e) => {
+                if (!e.target.value.trim()) {
+                  updateLlamaOptimization({ topP: null });
+                  return;
+                }
+                const parsed = Number(e.target.value);
+                if (Number.isFinite(parsed)) {
+                  updateLlamaOptimization({ topP: Math.round(Math.max(0.1, Math.min(1, parsed)) * 1000) / 1000 });
+                }
+              }}
+              className={cn(inputClassName, 'font-mono tabular-nums')}
+            />
+            <p className={hintClassName}>Ограничивает выбор токенов ядром вероятности (обычно 0.9).</p>
+          </div>
+          <div>
+            <label className={labelClassName}>min_p</label>
+            <input
+              type="number"
+              min={0}
+              max={0.5}
+              step={0.01}
+              placeholder="Выключено"
+              value={llamaOptimization.minP ?? ''}
+              onChange={(e) => {
+                if (!e.target.value.trim()) {
+                  updateLlamaOptimization({ minP: null });
+                  return;
+                }
+                const parsed = Number(e.target.value);
+                if (Number.isFinite(parsed)) {
+                  updateLlamaOptimization({ minP: Math.round(Math.max(0, Math.min(0.5, parsed)) * 1000) / 1000 });
+                }
+              }}
+              className={cn(inputClassName, 'font-mono tabular-nums')}
+            />
+            <p className={hintClassName}>Отсекает маловероятные токены (0 — выключено, обычно 0.05).</p>
+          </div>
         </div>
 
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">

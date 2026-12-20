@@ -130,7 +130,8 @@ import { warmOllamaModel } from './ollamaRuntime';
 import { downloadLocalAiAppInstaller, getLocalAiAppStatus } from './localAppInstaller';
 import { getLlamaCppStatus, startLlamaCppServer, stopLlamaCppServer } from './llamaCppRuntime';
 import { downloadLlamaCppRuntime, getLlamaCppInstallationStatus, getLlamaCppOperationHistory, getLlamaCppOperationProgress, installLlamaCppArchive, installLlamaCppRuntime, removeDownloadedLlamaCppRuntime, uninstallLlamaCppRuntime, updateLlamaCppOperationProgress } from './llamaCppInstaller';
-import { normalizeLlamaOptimizationSettings } from '../shared/contracts/llamaOptimization';
+import { buildLlamaSamplingBody, normalizeLlamaOptimizationSettings } from '../shared/contracts/llamaOptimization';
+import { detectTrailingRepetitionLoop } from '../shared/contracts/llamaAntiLoop';
 import { deleteExternalReference, listExternalReferences, saveExternalReference } from './externalReferences';
 import { listKnowledgeDocuments, readApprovedKnowledgeDocument } from './knowledgeManager';
 import { loadKnowledgeSchemas } from './orchestration/contractValidator';
@@ -7125,6 +7126,7 @@ export function createApiApp(
               ...(llamaOptimization.cachePrompt ? { cache_prompt: true } : {}),
               ...(llamaOptimization.maxOutputTokensCap !== null ? { max_tokens: llamaOptimization.maxOutputTokensCap } : {}),
               ...(llamaOptimization.disableThinking ? { chat_template_kwargs: { enable_thinking: false } } : {}),
+              ...buildLlamaSamplingBody(llamaOptimization),
             }
           : {};
         try {
@@ -7494,6 +7496,10 @@ export function createApiApp(
         let completionTokens: number | null = null;
         let reportedTokensPerSec: number | null = null;
         let streamBuffer = '';
+        let accumulatedStreamContent = '';
+        let lastLoopCheckLen = 0;
+        let loopStopped = false;
+        let loopStopInfo: { reason?: string; repeats?: number; periodLines?: number; cleanContent: string } | null = null;
         const decoder = new TextDecoder('utf-8');
         const inspectStreamText = (text: string) => {
           streamBuffer += text;
@@ -7519,6 +7525,26 @@ export function createApiApp(
               ) {
                 firstTokenAt = Date.now();
               }
+              if (isLlamaCppRequest && llamaOptimization.antiLoopEnabled && typeof delta === 'string' && delta.length > 0) {
+                accumulatedStreamContent += delta;
+                if (
+                  !loopStopped &&
+                  accumulatedStreamContent.length >= 120 &&
+                  (delta.includes('\n') || accumulatedStreamContent.length - lastLoopCheckLen >= 180)
+                ) {
+                  lastLoopCheckLen = accumulatedStreamContent.length;
+                  const detection = detectTrailingRepetitionLoop(accumulatedStreamContent);
+                  if (detection.loopDetected) {
+                    loopStopped = true;
+                    loopStopInfo = {
+                      reason: detection.reason,
+                      repeats: detection.repeats,
+                      periodLines: detection.periodLines,
+                      cleanContent: detection.trimmedText,
+                    };
+                  }
+                }
+              }
               if (typeof event.usage?.prompt_tokens === 'number' && Number.isFinite(event.usage.prompt_tokens)) promptTokens = event.usage.prompt_tokens;
               else if (typeof event.timings?.prompt_n === 'number' && Number.isFinite(event.timings.prompt_n)) promptTokens = event.timings.prompt_n;
               if (typeof event.usage?.completion_tokens === 'number' && Number.isFinite(event.usage.completion_tokens)) completionTokens = event.usage.completion_tokens;
@@ -7541,18 +7567,52 @@ export function createApiApp(
               break;
             }
             inspectStreamText(decoder.decode(value, { stream: true }));
+            if (loopStopped && loopStopInfo) {
+              const stopDetails = loopStopInfo as { reason?: string; repeats?: number; periodLines?: number; cleanContent: string };
+              res.write(`data: ${JSON.stringify({
+                oneCore: {
+                  loopStopped: true,
+                  cleanContent: stopDetails.cleanContent,
+                  reason: stopDetails.reason,
+                },
+              })}\n\n`);
+              res.write(`data: ${JSON.stringify({
+                choices: [{ index: 0, delta: {}, finish_reason: 'stop' }],
+              })}\n\n`);
+              res.write('data: [DONE]\n\n');
+              recordAgentEvent({
+                category: 'model',
+                level: 'warning',
+                status: 'completed',
+                title: 'Остановлено зацикливание ответа llama-server',
+                summary: `Обнаружено повторение (${stopDetails.reason ?? 'repeat'}, ${stopDetails.repeats ?? 0}x); поток остановлен и хвост очищен.`,
+                source: 'provider-chat',
+                projectId: chatProjectId || undefined,
+                operationId: providerChatOpId,
+                parentOperationId: providerHttpOpId,
+                correlationId: providerCorrelationId,
+                sessionId: providerSessionId,
+                messageId: providerMessageId,
+              });
+              controller.abort(new Error('loop-stopped'));
+              break;
+            }
             res.write(Buffer.from(value));
           }
-          inspectStreamText(decoder.decode());
+          if (!loopStopped) {
+            inspectStreamText(decoder.decode());
+          }
         } catch (err) {
-          if (!res.destroyed) res.destroy();
-          throw err;
+          if (!loopStopped) {
+            if (!res.destroyed) res.destroy();
+            throw err;
+          }
         } finally {
           clearRequestTimeout();
           reader.releaseLock();
-          if (!res.writableEnded && !res.destroyed && !controller.signal.aborted) res.end();
+          if (!res.writableEnded && !res.destroyed && (!controller.signal.aborted || loopStopped)) res.end();
         }
-        const streamStatus = controller.signal.aborted ? 'cancelled' : 'success';
+        const streamStatus = controller.signal.aborted && !loopStopped ? 'cancelled' : 'success';
         const ttftMs = firstTokenAt === null ? null : Math.max(0, firstTokenAt - requestStartedAt);
         const durationMs = Math.max(0, Date.now() - requestStartedAt);
         const genMs = ttftMs === null ? durationMs : Math.max(1, durationMs - ttftMs);
@@ -7667,9 +7727,14 @@ export function createApiApp(
         promptTokens: promptTok,
         completionTokens: completionTok,
       });
+      const rawJsonContent = json.choices?.[0]?.message?.content ?? '';
+      const cleanedJsonResult =
+        isLlamaCppRequest && llamaOptimization.antiLoopEnabled && rawJsonContent
+          ? detectTrailingRepetitionLoop(rawJsonContent)
+          : { loopDetected: false, trimmedText: rawJsonContent };
       res.json({
         ok: true,
-        content: json.choices?.[0]?.message?.content ?? '',
+        content: cleanedJsonResult.trimmedText,
         model: json.model ?? activeModel,
         requestedModel: model,
         ...((providerId !== requestedProviderId || activeModel !== model) ? { fallback: { requestedModel: model, usedModel: json.model ?? activeModel, reason: fallbackReason } } : {}),

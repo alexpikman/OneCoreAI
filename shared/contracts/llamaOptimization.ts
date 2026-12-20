@@ -21,6 +21,13 @@ export interface LlamaOptimizationSettings {
   requestTimeoutMs: number;
   enableFallbackOnTimeout: boolean;
   sampleSlotsPerRequest: boolean;
+  repeatPenalty: number;
+  repeatLastN: number;
+  presencePenalty: number;
+  frequencyPenalty: number;
+  topP: number | null;
+  minP: number | null;
+  antiLoopEnabled: boolean;
 
   // 3. Контекст, промпт и маршрутизация
   compactPromptForLocal: boolean;
@@ -57,6 +64,13 @@ export const DEFAULT_LLAMA_OPTIMIZATION_SETTINGS: LlamaOptimizationSettings = {
   requestTimeoutMs: 120_000,
   enableFallbackOnTimeout: false,
   sampleSlotsPerRequest: false,
+  repeatPenalty: 1.12,
+  repeatLastN: 256,
+  presencePenalty: 0.15,
+  frequencyPenalty: 0.1,
+  topP: 0.9,
+  minP: 0.05,
+  antiLoopEnabled: true,
 
   compactPromptForLocal: true,
   preferDirectChatForGeneralQuestions: true,
@@ -95,6 +109,13 @@ export const LLAMA_OPTIMIZATION_PRESETS: Record<
       requestTimeoutMs: 180_000,
       enableFallbackOnTimeout: false,
       sampleSlotsPerRequest: false,
+      repeatPenalty: 1.12,
+      repeatLastN: 256,
+      presencePenalty: 0.15,
+      frequencyPenalty: 0.1,
+      topP: 0.9,
+      minP: 0.05,
+      antiLoopEnabled: true,
       compactPromptForLocal: true,
       preferDirectChatForGeneralQuestions: true,
       skipMandatoryResearcherSubagent: true,
@@ -132,6 +153,13 @@ export const LLAMA_OPTIMIZATION_PRESETS: Record<
       requestTimeoutMs: 180_000,
       enableFallbackOnTimeout: true,
       sampleSlotsPerRequest: true,
+      repeatPenalty: 1.08,
+      repeatLastN: 256,
+      presencePenalty: 0.1,
+      frequencyPenalty: 0.05,
+      topP: 0.9,
+      minP: 0.05,
+      antiLoopEnabled: true,
       compactPromptForLocal: false,
       preferDirectChatForGeneralQuestions: false,
       skipMandatoryResearcherSubagent: false,
@@ -170,6 +198,21 @@ function asBool(value: unknown, fallback: boolean): boolean {
   return typeof value === 'boolean' ? value : fallback;
 }
 
+function clampFloat(value: unknown, min: number, max: number, fallback: number): number {
+  if (value === undefined || value === null || value === '') return fallback;
+  const num = Number(value);
+  if (!Number.isFinite(num)) return fallback;
+  return Math.round(Math.max(min, Math.min(max, num)) * 1000) / 1000;
+}
+
+function clampFloatOrNull(value: unknown, min: number, max: number, fallback: number | null): number | null {
+  if (value === null) return null;
+  if (value === undefined || value === '') return fallback;
+  const num = Number(value);
+  if (!Number.isFinite(num)) return fallback;
+  return Math.round(Math.max(min, Math.min(max, num)) * 1000) / 1000;
+}
+
 export function normalizeLlamaOptimizationSettings(
   raw?: Partial<LlamaOptimizationSettings> | null,
 ): LlamaOptimizationSettings {
@@ -200,6 +243,13 @@ export function normalizeLlamaOptimizationSettings(
     requestTimeoutMs: clampInt(src.requestTimeoutMs, 5000, 600_000, d.requestTimeoutMs),
     enableFallbackOnTimeout: asBool(src.enableFallbackOnTimeout, d.enableFallbackOnTimeout),
     sampleSlotsPerRequest: asBool(src.sampleSlotsPerRequest, d.sampleSlotsPerRequest),
+    repeatPenalty: clampFloat(src.repeatPenalty, 1.0, 2.0, d.repeatPenalty),
+    repeatLastN: clampInt(src.repeatLastN, 0, 2048, d.repeatLastN),
+    presencePenalty: clampFloat(src.presencePenalty, 0.0, 2.0, d.presencePenalty),
+    frequencyPenalty: clampFloat(src.frequencyPenalty, 0.0, 2.0, d.frequencyPenalty),
+    topP: clampFloatOrNull(src.topP, 0.1, 1.0, d.topP),
+    minP: clampFloatOrNull(src.minP, 0.0, 0.5, d.minP),
+    antiLoopEnabled: asBool(src.antiLoopEnabled, d.antiLoopEnabled),
 
     compactPromptForLocal: asBool(src.compactPromptForLocal, d.compactPromptForLocal),
     preferDirectChatForGeneralQuestions: asBool(
@@ -253,4 +303,18 @@ export function hasLlamaLaunchOptimizationDiff(
     a.threads !== b.threads ||
     a.reasoningFormat !== b.reasoningFormat
   );
+}
+
+/**
+ * Builds anti-repetition sampling fields sent in llama-server /v1/chat/completions requests.
+ */
+export function buildLlamaSamplingBody(opt: LlamaOptimizationSettings): Record<string, number> {
+  const body: Record<string, number> = {};
+  if (opt.repeatPenalty > 1.0) body.repeat_penalty = opt.repeatPenalty;
+  if (opt.repeatLastN > 0) body.repeat_last_n = opt.repeatLastN;
+  if (opt.presencePenalty > 0) body.presence_penalty = opt.presencePenalty;
+  if (opt.frequencyPenalty > 0) body.frequency_penalty = opt.frequencyPenalty;
+  if (opt.topP !== null && opt.topP < 1.0) body.top_p = opt.topP;
+  if (opt.minP !== null && opt.minP > 0) body.min_p = opt.minP;
+  return body;
 }

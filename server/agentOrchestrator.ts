@@ -25,7 +25,8 @@ import {
   type ChatModeTriPolicy,
   type ChatModesConfig,
 } from '../shared/contracts/chatModes';
-import { normalizeLlamaOptimizationSettings } from '../shared/contracts/llamaOptimization';
+import { buildLlamaSamplingBody, normalizeLlamaOptimizationSettings } from '../shared/contracts/llamaOptimization';
+import { detectTrailingRepetitionLoop } from '../shared/contracts/llamaAntiLoop';
 import { getLlamaCppStatus } from './llamaCppRuntime';
 import { resolveModelRouteWithSecrets } from './orchestration/modelRouter';
 import { captureProviderResponseQuota } from './providerQuota';
@@ -1924,6 +1925,7 @@ export async function runScopedSubagentTurn(input: {
                 ...(!forceFinalOnly && round < maxToolRounds && toolCallsUsed < maxToolCalls && subTools.length > 0 ? { tools: subTools, tool_choice: 'auto' } : {}),
                 ...(subIsLocalLlama && subLlamaOpt.cachePrompt ? { cache_prompt: true } : {}),
                 ...(subIsLocalLlama && subLlamaOpt.disableThinking ? { chat_template_kwargs: { enable_thinking: false } } : {}),
+                ...(subIsLocalLlama ? buildLlamaSamplingBody(subLlamaOpt) : {}),
                 stream: false,
               }),
               signal: requestSignal,
@@ -1955,6 +1957,12 @@ export async function runScopedSubagentTurn(input: {
           throw new Error(`HTTP ${resp.status} при запуске субагента ${blueprint.name}`);
         }
         payload = (await resp.json()) as typeof payload;
+        if (subIsLocalLlama && subLlamaOpt.antiLoopEnabled && typeof payload.choices?.[0]?.message?.content === 'string') {
+          const subLoopCheck = detectTrailingRepetitionLoop(payload.choices[0].message.content);
+          if (subLoopCheck.loopDetected) {
+            payload.choices[0].message.content = subLoopCheck.trimmedText;
+          }
+        }
         const subRoundDurationMs = Math.max(1, Date.now() - subRoundStartedAt);
         const subMsgCalls = Array.isArray(payload.choices?.[0]?.message?.tool_calls) ? payload.choices![0].message!.tool_calls! : [];
         recordAgentEvent({
@@ -5354,6 +5362,7 @@ export async function executeGeneralAgentTask(input: {
       ...(allowToolsThisRound ? { tools, tool_choice: 'auto' } : {}),
       ...(isLocalLlamaProvider && llamaOptimization.cachePrompt ? { cache_prompt: true } : {}),
       ...(isLocalLlamaProvider && llamaOptimization.disableThinking ? { chat_template_kwargs: { enable_thinking: false } } : {}),
+      ...(isLocalLlamaProvider ? buildLlamaSamplingBody(llamaOptimization) : {}),
       stream: Boolean(input.onContentDelta),
     });
     const requestBodyBytes = Buffer.byteLength(requestBody, 'utf8');
@@ -5459,6 +5468,8 @@ export async function executeGeneralAgentTask(input: {
         let buffer = '';
         let streamDone = false;
         let streamContent = '';
+        let lastLoopCheckLen = 0;
+        let loopStopped = false;
         let streamError = '';
         let streamErrorCode: number | null = null;
         let streamFinishReason: string | null = null;
@@ -5541,7 +5552,41 @@ export async function executeGeneralAgentTask(input: {
           }
           if (typeof delta?.content === 'string' && delta.content) {
             markFirstStreamChunk();
-            streamContent += delta.content;
+            const candidateContent = streamContent + delta.content;
+            if (
+              isLocalLlamaProvider &&
+              llamaOptimization.antiLoopEnabled &&
+              !loopStopped &&
+              candidateContent.length >= 120 &&
+              (delta.content.includes('\n') || candidateContent.length - lastLoopCheckLen >= 180)
+            ) {
+              lastLoopCheckLen = candidateContent.length;
+              const detection = detectTrailingRepetitionLoop(candidateContent);
+              if (detection.loopDetected) {
+                loopStopped = true;
+                streamDone = true;
+                streamFinishReason = 'stop';
+                streamContent = detection.trimmedText;
+                emitTrace(
+                  {
+                    stageId: `loop-guard-${round + 1}`,
+                    stageLabel: 'Остановка зацикливания',
+                    actorType: 'model',
+                    actorId: model,
+                    providerId: activeProviderId,
+                    modelId: model,
+                    stepKind: 'model-round',
+                    round: round + 1,
+                    outputSummary: `Повторение (${detection.reason ?? 'repeat'}, ${detection.repeats ?? 0}x) остановлено; текст очищен до первого вхождения.`,
+                  },
+                  'info',
+                  `Остановлено зацикливание ответа llama-server (${detection.reason ?? 'repeat'}, ${detection.repeats ?? 0}x).`,
+                );
+                providerController.abort(new Error('loop-stopped'));
+                return;
+              }
+            }
+            streamContent = candidateContent;
             streamedDraftVisible = true;
             input.onContentDelta?.(delta.content);
           }
@@ -5593,7 +5638,7 @@ export async function executeGeneralAgentTask(input: {
             }
           }
           buffer += decoder.decode();
-          if (buffer.trim()) consumeStreamEvent(buffer);
+          if (!streamDone && buffer.trim()) consumeStreamEvent(buffer);
         } finally {
           reader.releaseLock();
         }
@@ -5627,6 +5672,12 @@ export async function executeGeneralAgentTask(input: {
         }
       } else if (response.ok) {
         parsedPayload = await response.json() as AgentCompletionPayload;
+        if (isLocalLlamaProvider && llamaOptimization.antiLoopEnabled && typeof parsedPayload?.choices?.[0]?.message?.content === 'string') {
+          const nonStreamLoop = detectTrailingRepetitionLoop(parsedPayload.choices[0].message.content);
+          if (nonStreamLoop.loopDetected) {
+            parsedPayload.choices[0].message.content = nonStreamLoop.trimmedText;
+          }
+        }
       }
     } catch (error) {
       if (providerTimeout) clearTimeout(providerTimeout);

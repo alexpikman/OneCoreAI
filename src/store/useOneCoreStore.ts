@@ -4341,12 +4341,19 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
                       usedModel?: string;
                       reason?: string;
                       quotaWarning?: { providerId: string; severity: 'warning' | 'exhausted'; message: string };
+                      loopStopped?: boolean;
+                      cleanContent?: string;
                     };
                   };
                   if (chunk.error?.message) streamError = chunk.error.message;
                   if (chunk.usage) streamUsage = chunk.usage;
                   if (typeof chunk.timings?.predicted_per_second === 'number' && Number.isFinite(chunk.timings.predicted_per_second)) {
                     serverTimingsSpeed = Math.round(chunk.timings.predicted_per_second * 10) / 10;
+                  }
+                  if (chunk.oneCore?.loopStopped && typeof chunk.oneCore.cleanContent === 'string') {
+                    assistantText = chunk.oneCore.cleanContent;
+                    clearAssistantStream();
+                    if (assistantText) appendAssistantDelta(assistantText);
                   }
                   if (chunk.oneCore?.usedModel) {
                     responseModel = chunk.oneCore.usedModel;
