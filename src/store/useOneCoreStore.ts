@@ -3025,7 +3025,7 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
         .slice(0, -1)
         .reverse()
         .find((message) => message.role === 'user');
-      if (originalRequest?.content.trim()) {
+      if (originalRequest?.content.trim() && !originalRequest.attachments?.length) {
         get().setAgentMode(requestedMode);
         await get().sendPrompt(originalRequest.content, {
           sessionId,
