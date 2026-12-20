@@ -10,6 +10,7 @@ import {
   Cpu,
   FileCode2,
   HardDrive,
+  History,
   MemoryStick,
   Radio,
   Sparkles,
@@ -20,6 +21,7 @@ import {
   X,
 } from 'lucide-react';
 import { useOneCoreStore } from '../../store/useOneCoreStore';
+import { ChatHistoryRightPanel } from './ChatHistoryRightPanel';
 import type {
   AgentJournalEvent,
   LlamaCppBinaryBackend,
@@ -32,6 +34,19 @@ import { connectAgentJournalStream } from '../../utils/agentJournalStream';
 import { formatTraceDuration, isTerminalJournalStatus } from '../../utils/journalTraceTree';
 import { cn } from '../../utils/cn';
 import { getUiTokens } from '../../utils/uiStyle';
+
+type ChatRightPanelMode = 'monitor' | 'chats';
+
+const CHAT_RIGHT_PANEL_MODE_KEY = 'onecore:chat-right-panel-mode';
+
+function readInitialRightPanelMode(): ChatRightPanelMode {
+  try {
+    const stored = window.localStorage.getItem(CHAT_RIGHT_PANEL_MODE_KEY);
+    return stored === 'chats' ? 'chats' : 'monitor';
+  } catch {
+    return 'monitor';
+  }
+}
 
 interface RightInspectorPaneProps {
   mobileOpen?: boolean;
@@ -363,6 +378,7 @@ export const RightInspectorPane: React.FC<RightInspectorPaneProps> = ({
     activeProvider?.kind === 'lmstudio' ||
     isLocalProviderUrl;
 
+  const [panelMode, setPanelMode] = useState<ChatRightPanelMode>(readInitialRightPanelMode);
   const [liveResources, setLiveResources] = useState<LiveResourceMetrics | null>(null);
   const [liveLlama, setLiveLlama] = useState<LiveHardwareApiResponse['llama'] | null>(null);
   const [journalEvents, setJournalEvents] = useState<AgentJournalEvent[]>([]);
@@ -371,11 +387,21 @@ export const RightInspectorPane: React.FC<RightInspectorPaneProps> = ({
   const [clearedAfterIso, setClearedAfterIso] = useState<string | null>(null);
   const [nowTick, setNowTick] = useState(() => Date.now());
 
+  const handleChangePanelMode = useCallback((nextMode: ChatRightPanelMode) => {
+    setPanelMode(nextMode);
+    try {
+      window.localStorage.setItem(CHAT_RIGHT_PANEL_MODE_KEY, nextMode);
+    } catch {
+      // Ignore storage errors (private mode / quota).
+    }
+  }, []);
+
   const shouldPollHardware =
-    isLocalModelActive ||
-    serverStatus === 'ready' ||
-    serverStatus === 'generating' ||
-    serverStatus === 'loading';
+    panelMode === 'monitor' &&
+    (isLocalModelActive ||
+      serverStatus === 'ready' ||
+      serverStatus === 'generating' ||
+      serverStatus === 'loading');
 
   const fetchLiveResources = useCallback(async (signal?: AbortSignal) => {
     try {
@@ -615,41 +641,82 @@ export const RightInspectorPane: React.FC<RightInspectorPaneProps> = ({
         'border-slate-200/80 dark:border-zinc-800',
       )}
     >
-      {/* Header */}
-      <div className="flex shrink-0 items-center justify-between gap-2 border-b border-zinc-200 px-3.5 py-2.5 dark:border-zinc-800">
-        <div className="flex min-w-0 items-center gap-2">
-          <Activity className="h-4 w-4 shrink-0 text-blue-500" />
-          <span className="truncate text-xs font-semibold text-zinc-900 dark:text-zinc-100">
-            Монитор агента
-          </span>
-        </div>
-        <div className="flex items-center gap-1.5">
-          <span
-            className={cn(
-              'inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold',
-              sseConnected
-                ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-300'
-                : 'bg-zinc-200/70 text-zinc-500 dark:bg-zinc-800 dark:text-zinc-400',
-            )}
+      {/* Header with mode switcher */}
+      <div className="shrink-0 border-b border-zinc-200 px-3 py-2 dark:border-zinc-800">
+        <div className="flex items-center justify-between gap-2">
+          <div
+            role="tablist"
+            aria-label="Режим правого меню чата"
+            className="grid min-w-0 flex-1 grid-cols-2 gap-1 rounded-xl bg-zinc-100/90 p-0.5 dark:bg-zinc-900"
           >
-            <Radio className={cn('h-2.5 w-2.5', sseConnected && 'animate-pulse')} />
-            {sseConnected ? 'LIVE' : 'OFFLINE'}
-          </span>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={panelMode === 'monitor'}
+              onClick={() => handleChangePanelMode('monitor')}
+              className={cn(
+                'inline-flex min-w-0 items-center justify-center gap-1 rounded-[10px] px-1.5 py-1.5 text-[10.5px] font-semibold transition-colors',
+                panelMode === 'monitor'
+                  ? 'bg-white text-zinc-900 shadow-sm dark:bg-zinc-800 dark:text-zinc-100'
+                  : 'text-zinc-500 hover:text-zinc-800 dark:text-zinc-400 dark:hover:text-zinc-200',
+              )}
+            >
+              <Activity className={cn('h-3.5 w-3.5 shrink-0', panelMode === 'monitor' && 'text-blue-500')} />
+              <span className="truncate">Монитор агента</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={panelMode === 'chats'}
+              onClick={() => handleChangePanelMode('chats')}
+              className={cn(
+                'inline-flex min-w-0 items-center justify-center gap-1 rounded-[10px] px-1.5 py-1.5 text-[10.5px] font-semibold transition-colors',
+                panelMode === 'chats'
+                  ? 'bg-white text-zinc-900 shadow-sm dark:bg-zinc-800 dark:text-zinc-100'
+                  : 'text-zinc-500 hover:text-zinc-800 dark:text-zinc-400 dark:hover:text-zinc-200',
+              )}
+            >
+              <History className={cn('h-3.5 w-3.5 shrink-0', panelMode === 'chats' && 'text-blue-500')} />
+              <span className="truncate">Чат и история</span>
+            </button>
+          </div>
           {mobileOpen && (
             <button
               type="button"
               onClick={onCloseMobile}
-              aria-label="Закрыть монитор агента"
-              className="inline-flex h-7 w-7 items-center justify-center rounded-lg text-zinc-500 hover:bg-zinc-100 dark:hover:bg-zinc-800 lg:hidden"
+              aria-label={panelMode === 'monitor' ? 'Закрыть монитор агента' : 'Закрыть чат и историю'}
+              className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-zinc-500 hover:bg-zinc-100 dark:hover:bg-zinc-800 lg:hidden"
             >
               <X className="h-4 w-4" />
             </button>
           )}
         </div>
+        {panelMode === 'monitor' && (
+          <div className="mt-1.5 flex items-center justify-between gap-2 px-0.5">
+            <span className="truncate text-[10.5px] font-medium text-zinc-500 dark:text-zinc-400">
+              Ресурсы и поток событий
+            </span>
+            <span
+              className={cn(
+                'inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold',
+                sseConnected
+                  ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-300'
+                  : 'bg-zinc-200/70 text-zinc-500 dark:bg-zinc-800 dark:text-zinc-400',
+              )}
+            >
+              <Radio className={cn('h-2.5 w-2.5', sseConnected && 'animate-pulse')} />
+              {sseConnected ? 'LIVE' : 'OFFLINE'}
+            </span>
+          </div>
+        )}
       </div>
 
-      {/* Section 1: PC Resources (for local model) */}
-      <div className="shrink-0 border-b border-zinc-200 px-3.5 py-3 dark:border-zinc-800">
+      {panelMode === 'chats' ? (
+        <ChatHistoryRightPanel onSelectSession={mobileOpen ? onCloseMobile : undefined} />
+      ) : (
+        <>
+          {/* Section 1: PC Resources (for local model) */}
+          <div className="shrink-0 border-b border-zinc-200 px-3.5 py-3 dark:border-zinc-800">
         <div className="mb-2 flex items-center justify-between gap-2">
           <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-zinc-800 dark:text-zinc-100">
             <Cpu className="h-3.5 w-3.5 text-blue-500" />
@@ -1064,6 +1131,8 @@ export const RightInspectorPane: React.FC<RightInspectorPaneProps> = ({
           )}
         </div>
       </div>
+        </>
+      )}
     </aside>
   );
 };
