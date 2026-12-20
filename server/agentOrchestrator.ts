@@ -4954,7 +4954,9 @@ export async function executeGeneralAgentTask(input: {
           : Math.max(0, input.provisionedContext.maxTotalChars - input.provisionedContext.initialChars),
       }
     : undefined;
-  const includeKnowledgeForThisRun = !isLocalLlamaProvider || llamaOptimization.includeKnowledgeCatalogInLocalPrompt;
+  const includeKnowledgeForThisRun =
+    modePolicy.contextBlocks.knowledge &&
+    (!isLocalLlamaProvider || llamaOptimization.includeKnowledgeCatalogInLocalPrompt);
   const useCompactLocalPrompt = isLocalLlamaProvider && llamaOptimization.compactPromptForLocal;
   const skipMandatoryResearcher = isLocalLlamaProvider && llamaOptimization.skipMandatoryResearcherSubagent;
   const knowledgeCatalog =
