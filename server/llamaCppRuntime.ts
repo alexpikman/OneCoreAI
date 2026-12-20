@@ -48,6 +48,17 @@ let startPromise: Promise<LlamaCppRuntimeSnapshot> | null = null;
 let startCancellation: AbortController | null = null;
 let stopping = false;
 let outputTail = '';
+let stdoutLineRemainder = '';
+let stderrLineRemainder = '';
+let latchedGpuTelemetry: LlamaCppGpuRuntimeInfo = {
+  activeBackend: 'unknown',
+  deviceName: null,
+  offloadedLayers: null,
+  totalLayers: null,
+  vramAllocatedMb: null,
+  cudaError: null,
+};
+let latchedVramBuffers = new Map<string, number>();
 let runtime: LlamaCppRuntimeSnapshot = {
   status: 'stopped',
   pid: null,
@@ -95,87 +106,196 @@ export function validateLlamaCppBackendCompatibility(
   }
 }
 
+function applyGpuTelemetryLine(
+  state: LlamaCppGpuRuntimeInfo,
+  vramBuffers: Map<string, number>,
+  rawLine: string,
+  allowUnkeyedSum: boolean,
+  unkeyedSumRef: { sum: number; hasSample: boolean },
+): void {
+  const line = rawLine.trim();
+  if (!line) return;
+
+  if (/ggml_cuda_init:\s*found\s+[1-9]\d*\s+CUDA\s+devices?/i.test(line)) {
+    state.activeBackend = 'cuda';
+  } else if (/ggml_vulkan:\s*Found\s+[1-9]\d*/i.test(line)) {
+    if (state.activeBackend === 'unknown' || state.activeBackend === 'cpu') state.activeBackend = 'vulkan';
+  } else if (/ggml_metal_init/i.test(line)) {
+    if (state.activeBackend === 'unknown' || state.activeBackend === 'cpu') state.activeBackend = 'metal';
+  } else if (/ggml_hip_init:\s*found\s+[1-9]\d*/i.test(line)) {
+    if (state.activeBackend === 'unknown' || state.activeBackend === 'cpu') state.activeBackend = 'rocm';
+  }
+
+  const cudaDeviceMatch = line.match(/^Device\s+\d+:\s*([^,\r\n]+)/i);
+  if (cudaDeviceMatch && !state.deviceName) {
+    state.deviceName = cudaDeviceMatch[1].trim();
+    if (state.activeBackend === 'unknown' || state.activeBackend === 'cpu') state.activeBackend = 'cuda';
+  }
+
+  const vulkanIndexedMatch = line.match(/ggml_vulkan:\s*\d+\s*=\s*([^(\r\n]+)/i);
+  if (vulkanIndexedMatch && !state.deviceName) {
+    state.deviceName = vulkanIndexedMatch[1].trim();
+    if (state.activeBackend === 'unknown' || state.activeBackend === 'cpu') state.activeBackend = 'vulkan';
+  }
+
+  const usingDeviceMatch = line.match(/\busing\s+device\s+(CUDA|Vulkan|ROCm|HIP|Metal)\d*\s*\(([^)\r\n]+)\)/i);
+  if (usingDeviceMatch) {
+    const kind = usingDeviceMatch[1].toLowerCase();
+    if (!state.deviceName) state.deviceName = usingDeviceMatch[2].trim();
+    if (kind === 'cuda') state.activeBackend = 'cuda';
+    else if (kind === 'vulkan') state.activeBackend = 'vulkan';
+    else if (kind === 'rocm' || kind === 'hip') state.activeBackend = 'rocm';
+    else if (kind === 'metal') state.activeBackend = 'metal';
+  }
+
+  const assignedDeviceMatch = line.match(/\bassigned\s+to\s+device\s+(CUDA|Vulkan|ROCm|HIP|Metal)\d*/i);
+  if (assignedDeviceMatch && (state.activeBackend === 'unknown' || state.activeBackend === 'cpu')) {
+    const kind = assignedDeviceMatch[1].toLowerCase();
+    if (kind === 'cuda') state.activeBackend = 'cuda';
+    else if (kind === 'vulkan') state.activeBackend = 'vulkan';
+    else if (kind === 'rocm' || kind === 'hip') state.activeBackend = 'rocm';
+    else if (kind === 'metal') state.activeBackend = 'metal';
+  }
+
+  const prefixedDeviceMatch = line.match(/^(CUDA|Vulkan|ROCm|HIP|Metal)\d*:\s*([^(\r\n]+)/i);
+  if (prefixedDeviceMatch && !state.deviceName) {
+    const kind = prefixedDeviceMatch[1].toLowerCase();
+    state.deviceName = prefixedDeviceMatch[2].trim();
+    if (kind === 'cuda') state.activeBackend = 'cuda';
+    else if (kind === 'vulkan') state.activeBackend = 'vulkan';
+    else if (kind === 'rocm' || kind === 'hip') state.activeBackend = 'rocm';
+    else if (kind === 'metal') state.activeBackend = 'metal';
+  }
+
+  const offloadMatch = line.match(/offloaded\s+(\d+)\s*\/\s*(\d+)\s+layers\s+to\s+GPU/i);
+  if (offloadMatch) {
+    state.offloadedLayers = Number(offloadMatch[1]);
+    state.totalLayers = Number(offloadMatch[2]);
+  }
+
+  const vramMatch = line.match(/((?:CUDA|Vulkan|ROCm|HIP|Metal)\d*)\s+(model|KV|compute|output)\s+buffer\s+size\s*=\s*([\d.]+)\s*MiB/i);
+  if (vramMatch) {
+    const mb = Number(vramMatch[3]);
+    if (Number.isFinite(mb) && mb > 0) {
+      if (allowUnkeyedSum) {
+        unkeyedSumRef.sum += mb;
+        unkeyedSumRef.hasSample = true;
+      } else {
+        const key = `${vramMatch[1].toUpperCase()}:${vramMatch[2].toLowerCase()}`;
+        vramBuffers.set(key, mb);
+        let total = 0;
+        for (const value of vramBuffers.values()) total += value;
+        state.vramAllocatedMb = Number(total.toFixed(1));
+      }
+      if (state.activeBackend === 'unknown' || state.activeBackend === 'cpu') {
+        const dev = vramMatch[1].toLowerCase();
+        if (dev.startsWith('cuda')) state.activeBackend = 'cuda';
+        else if (dev.startsWith('vulkan')) state.activeBackend = 'vulkan';
+        else if (dev.startsWith('rocm') || dev.startsWith('hip')) state.activeBackend = 'rocm';
+        else if (dev.startsWith('metal')) state.activeBackend = 'metal';
+      }
+    }
+  }
+
+  if (
+    !state.cudaError &&
+    /CUDA error|cudaMalloc\s+failed|ggml_cuda_init:.*failed|no CUDA-capable device|out of memory|invalid argument:\s*--n-gpu-layers/i.test(line)
+  ) {
+    state.cudaError = line.slice(0, 240);
+  }
+}
+
 export function parseLlamaCppGpuTelemetry(output: string): LlamaCppGpuRuntimeInfo {
-  let activeBackend: LlamaCppGpuRuntimeInfo['activeBackend'] = 'unknown';
-  let deviceName: string | null = null;
-  let offloadedLayers: number | null = null;
-  let totalLayers: number | null = null;
-  let vramSum = 0;
-  let hasVramSample = false;
-  let cudaError: string | null = null;
+  const state: LlamaCppGpuRuntimeInfo = {
+    activeBackend: 'unknown',
+    deviceName: null,
+    offloadedLayers: null,
+    totalLayers: null,
+    vramAllocatedMb: null,
+    cudaError: null,
+  };
+  const vramBuffers = new Map<string, number>();
+  const unkeyedSumRef = { sum: 0, hasSample: false };
 
   const lines = output.split(/\r?\n/);
   for (const rawLine of lines) {
-    const line = rawLine.trim();
-    if (!line) continue;
-
-    if (/ggml_cuda_init:\s*found\s+[1-9]\d*\s+CUDA\s+devices?/i.test(line)) {
-      activeBackend = 'cuda';
-    } else if (/ggml_vulkan:\s*Found\s+[1-9]\d*/i.test(line)) {
-      if (activeBackend === 'unknown') activeBackend = 'vulkan';
-    } else if (/ggml_metal_init/i.test(line)) {
-      if (activeBackend === 'unknown') activeBackend = 'metal';
-    }
-
-    const cudaDeviceMatch = line.match(/^Device\s+\d+:\s*([^,\r\n]+)/i);
-    if (cudaDeviceMatch && !deviceName) {
-      deviceName = cudaDeviceMatch[1].trim();
-      if (activeBackend === 'unknown') activeBackend = 'cuda';
-    }
-
-    const prefixedDeviceMatch = line.match(/^(CUDA|Vulkan|ROCm|HIP|Metal)\d*:\s*([^(\r\n]+)/i);
-    if (prefixedDeviceMatch && !deviceName) {
-      const kind = prefixedDeviceMatch[1].toLowerCase();
-      deviceName = prefixedDeviceMatch[2].trim();
-      if (kind === 'cuda') activeBackend = 'cuda';
-      else if (kind === 'vulkan') activeBackend = 'vulkan';
-      else if (kind === 'rocm' || kind === 'hip') activeBackend = 'rocm';
-      else if (kind === 'metal') activeBackend = 'metal';
-    }
-
-    const offloadMatch = line.match(/offloaded\s+(\d+)\s*\/\s*(\d+)\s+layers\s+to\s+GPU/i);
-    if (offloadMatch) {
-      offloadedLayers = Number(offloadMatch[1]);
-      totalLayers = Number(offloadMatch[2]);
-    }
-
-    const vramMatch = line.match(/(?:CUDA|Vulkan|ROCm|HIP|Metal)\d*\s+(?:model|KV|compute)\s+buffer\s+size\s*=\s*([\d.]+)\s*MiB/i);
-    if (vramMatch) {
-      const mb = Number(vramMatch[1]);
-      if (Number.isFinite(mb) && mb > 0) {
-        vramSum += mb;
-        hasVramSample = true;
-      }
-    }
-
-    if (
-      !cudaError &&
-      /CUDA error|cudaMalloc\s+failed|ggml_cuda_init:.*failed|no CUDA-capable device|out of memory/i.test(line)
-    ) {
-      cudaError = line.slice(0, 240);
-    }
+    applyGpuTelemetryLine(state, vramBuffers, rawLine, true, unkeyedSumRef);
   }
 
-  if (offloadedLayers !== null && totalLayers !== null && totalLayers > 0 && offloadedLayers === 0 && activeBackend === 'unknown') {
-    activeBackend = 'cpu';
+  if (unkeyedSumRef.hasSample) {
+    state.vramAllocatedMb = Number(unkeyedSumRef.sum.toFixed(1));
+  }
+  if (state.offloadedLayers !== null && state.totalLayers !== null && state.totalLayers > 0 && state.offloadedLayers === 0 && state.activeBackend === 'unknown') {
+    state.activeBackend = 'cpu';
   }
 
-  return {
-    activeBackend,
-    deviceName,
-    offloadedLayers,
-    totalLayers,
-    vramAllocatedMb: hasVramSample ? Number(vramSum.toFixed(1)) : null,
-    cudaError,
+  return state;
+}
+
+function resetLatchedGpuTelemetry(): void {
+  stdoutLineRemainder = '';
+  stderrLineRemainder = '';
+  latchedVramBuffers = new Map<string, number>();
+  latchedGpuTelemetry = {
+    activeBackend: 'unknown',
+    deviceName: null,
+    offloadedLayers: null,
+    totalLayers: null,
+    vramAllocatedMb: null,
+    cudaError: null,
   };
 }
 
-function appendOutput(chunk: unknown): void {
-  outputTail = (outputTail + String(chunk)).slice(-8_000);
+function finalizeCpuFallbackFlag(): void {
+  if (
+    latchedGpuTelemetry.offloadedLayers !== null &&
+    latchedGpuTelemetry.totalLayers !== null &&
+    latchedGpuTelemetry.totalLayers > 0 &&
+    latchedGpuTelemetry.offloadedLayers === 0 &&
+    latchedGpuTelemetry.activeBackend === 'unknown'
+  ) {
+    latchedGpuTelemetry.activeBackend = 'cpu';
+  }
+}
+
+function flushTelemetryRemainders(): void {
+  const dummySum = { sum: 0, hasSample: false };
+  if (stdoutLineRemainder) {
+    applyGpuTelemetryLine(latchedGpuTelemetry, latchedVramBuffers, stdoutLineRemainder, false, dummySum);
+    stdoutLineRemainder = '';
+  }
+  if (stderrLineRemainder) {
+    applyGpuTelemetryLine(latchedGpuTelemetry, latchedVramBuffers, stderrLineRemainder, false, dummySum);
+    stderrLineRemainder = '';
+  }
+  finalizeCpuFallbackFlag();
+  runtime = {
+    ...runtime,
+    gpu: { ...latchedGpuTelemetry },
+  };
+}
+
+function appendOutput(stream: 'stdout' | 'stderr', chunk: unknown): void {
+  const text = String(chunk);
+  outputTail = (outputTail + text).slice(-8_000);
+  const prevRemainder = stream === 'stdout' ? stdoutLineRemainder : stderrLineRemainder;
+  const combined = prevRemainder + text;
+  const parts = combined.split(/\r?\n/);
+  const nextRemainder = parts.pop() ?? '';
+  if (stream === 'stdout') {
+    stdoutLineRemainder = nextRemainder;
+  } else {
+    stderrLineRemainder = nextRemainder;
+  }
+  const dummySum = { sum: 0, hasSample: false };
+  for (const line of parts) {
+    applyGpuTelemetryLine(latchedGpuTelemetry, latchedVramBuffers, line, false, dummySum);
+  }
+  finalizeCpuFallbackFlag();
   runtime = {
     ...runtime,
     output: outputTail,
-    gpu: parseLlamaCppGpuTelemetry(outputTail),
+    gpu: { ...latchedGpuTelemetry },
   };
 }
 
@@ -359,6 +479,7 @@ async function startInternal(signal: AbortSignal, autoStart = false): Promise<Ll
   }
 
   outputTail = '';
+  resetLatchedGpuTelemetry();
   runtime = {
     status: 'loading',
     pid: null,
@@ -370,20 +491,26 @@ async function startInternal(signal: AbortSignal, autoStart = false): Promise<Ll
     requestedGpuBackend,
     requestedGpuLayers: launchGpuLayers,
     installedBackend: installation.backend,
-    gpu: parseLlamaCppGpuTelemetry(''),
+    gpu: { ...latchedGpuTelemetry },
   };
 
   const executableHasDir = executable.includes('/') || executable.includes('\\') || path.isAbsolute(executable);
   const executableDir = executableHasDir ? path.dirname(path.resolve(executable)) : '';
-  const spawnEnv = executableDir
+  const spawnEnv: NodeJS.ProcessEnv = executableDir
     ? {
         ...process.env,
         PATH: [executableDir, process.env.PATH || ''].filter(Boolean).join(path.delimiter),
+        ...(process.platform === 'linux'
+          ? { LD_LIBRARY_PATH: [executableDir, process.env.LD_LIBRARY_PATH || ''].filter(Boolean).join(path.delimiter) }
+          : {}),
+        ...(process.platform === 'darwin'
+          ? { DYLD_LIBRARY_PATH: [executableDir, process.env.DYLD_LIBRARY_PATH || ''].filter(Boolean).join(path.delimiter) }
+          : {}),
       }
     : process.env;
 
   const spawned = spawn(executable, args, {
-    cwd: path.dirname(selected.localPath),
+    cwd: executableDir || path.dirname(selected.localPath),
     env: spawnEnv,
     windowsHide: true,
     stdio: ['ignore', 'pipe', 'pipe'],
@@ -392,8 +519,8 @@ async function startInternal(signal: AbortSignal, autoStart = false): Promise<Ll
   runtime = { ...runtime, pid: spawned.pid ?? null };
 
   let spawnError: Error | null = null;
-  spawned.stdout?.on('data', appendOutput);
-  spawned.stderr?.on('data', appendOutput);
+  spawned.stdout?.on('data', (chunk) => appendOutput('stdout', chunk));
+  spawned.stderr?.on('data', (chunk) => appendOutput('stderr', chunk));
   spawned.on('error', (error) => {
     spawnError = error;
     if (spawned.pid === undefined && child === spawned) child = null;
@@ -401,12 +528,14 @@ async function startInternal(signal: AbortSignal, autoStart = false): Promise<Ll
   spawned.on('exit', (code, signal) => {
     if (child !== spawned) return;
     child = null;
+    flushTelemetryRemainders();
     runtime = {
       ...runtime,
       status: stopping ? 'stopped' : 'error',
       pid: null,
       error: stopping ? null : `llama-server завершился (код: ${code ?? '—'}, сигнал: ${signal ?? '—'}).${outputTail ? `\n${outputTail.slice(-2_000)}` : ''}`,
       output: outputTail,
+      gpu: { ...latchedGpuTelemetry },
     };
   });
 
@@ -420,7 +549,8 @@ async function startInternal(signal: AbortSignal, autoStart = false): Promise<Ll
       }
       const health = await probeHealth(endpoint.healthUrl);
       if (health?.ok) {
-        runtime = { ...runtime, status: 'ready', error: null };
+        flushTelemetryRemainders();
+        runtime = { ...runtime, status: 'ready', error: null, gpu: { ...latchedGpuTelemetry } };
         return getSnapshot();
       }
       const remainingMs = startupDeadline - Date.now();

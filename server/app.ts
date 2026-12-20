@@ -4016,7 +4016,11 @@ export function createApiApp(
       if (gpuBackend === 'vulkan') {
         throw new Error('Автоматический установщик OneCoreAI сейчас не поставляет Vulkan-сборку llama.cpp. CPU-сборка вместо неё не будет выбрана.');
       }
-      const result = await downloadLlamaCppRuntime(gpuBackend === 'cuda' || (gpuBackend === 'auto' && hasNvidiaGpu));
+      const cudaVersionMatch = hardware.backendVersion?.match(/(\d+\.\d+)/);
+      const result = await downloadLlamaCppRuntime(
+        gpuBackend === 'cuda' || (gpuBackend === 'auto' && hasNvidiaGpu),
+        hasNvidiaGpu ? cudaVersionMatch?.[1] ?? null : null,
+      );
       res.json({ ok: true, ...result });
     } catch (error) {
       res.status(400).json({ ok: false, error: error instanceof Error ? error.message : 'Не удалось скачать llama.cpp.' });

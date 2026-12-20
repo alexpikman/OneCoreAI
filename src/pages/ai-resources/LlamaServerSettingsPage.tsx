@@ -47,6 +47,7 @@ export const LlamaServerSettingsPage: React.FC = () => {
     llamaGpuInfo,
     serverStatus,
     refreshLlamaCppStatus,
+    hardwareProfile,
     freeProviders,
     updateFreeProvider,
   } = useOneCoreStore();
@@ -698,6 +699,11 @@ export const LlamaServerSettingsPage: React.FC = () => {
                                 Выбран режим Vulkan, но текущий бинарник собран без поддержки Vulkan ({llamaChecks.backend.toUpperCase()}). Укажите путь к Vulkan-сборке или переключите режим GPU.
                               </p>
                             )}
+                            {inferenceSettings.gpuBackend === 'auto' && hardwareProfile?.gpuDetected && llamaChecks.backend === 'cpu' && (
+                              <p className="text-amber-600 dark:text-amber-400" role="alert">
+                                Обнаружена видеокарта ({hardwareProfile.gpus[0]?.name || 'GPU'}), но текущий бинарник llama-server собран только для CPU. Переустановите CUDA-сборку (для NVIDIA) или укажите путь к GPU-сборке.
+                              </p>
+                            )}
                           </div>
                         )}
                         {llamaChecksError && (
@@ -903,12 +909,15 @@ export const LlamaServerSettingsPage: React.FC = () => {
                 onClick={async () => {
                   setLlamaGpuApplying(true);
                   setLlamaGpuNotice(null);
-                  const res = await applyGpuSettingsAndRestartIfNeeded({
-                    gpuBackend: inferenceSettings.gpuBackend,
-                    gpuLayers: inferenceSettings.gpuLayers,
-                    maxVramGb: inferenceSettings.maxVramGb,
-                    maxRamGb: inferenceSettings.maxRamGb,
-                  });
+                  const res = await applyGpuSettingsAndRestartIfNeeded(
+                    {
+                      gpuBackend: inferenceSettings.gpuBackend,
+                      gpuLayers: inferenceSettings.gpuLayers,
+                      maxVramGb: inferenceSettings.maxVramGb,
+                      maxRamGb: inferenceSettings.maxRamGb,
+                    },
+                    { forceRestart: true },
+                  );
                   setLlamaGpuApplying(false);
                   if (!res.ok) {
                     setLlamaGpuNotice({ kind: 'error', text: res.error || 'Не удалось применить параметры GPU.' });

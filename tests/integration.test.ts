@@ -17708,3 +17708,84 @@ test('Tasks 8-15 regression: DecisionTrace end-to-end, TaskContextPackage capabi
     fs.rmSync(tempDir, { recursive: true, force: true });
   }
 });
+
+test('GPU offload regression: modern llama.cpp telemetry, latched stream parsing, GPU binary/library priority, CUDA version matching, and restart logic', () => {
+  // 1. Modern CUDA log lines
+  const cudaModern = parseLlamaCppGpuTelemetry([
+    'load_backend: loaded CUDA backend from ggml-cuda.dll',
+    'using device CUDA0 (NVIDIA GeForce RTX 4090) - 24564 MiB free',
+    'llama_model_load_from_file_impl: using device CUDA0 (NVIDIA GeForce RTX 4090)',
+    'layer 0 assigned to device CUDA0',
+    'offloaded 33/33 layers to GPU',
+    'CUDA0 model buffer size = 4320.50 MiB',
+    'CUDA0 output buffer size = 128.50 MiB',
+  ].join('\n'));
+  assert.equal(cudaModern.activeBackend, 'cuda');
+  assert.equal(cudaModern.deviceName, 'NVIDIA GeForce RTX 4090');
+  assert.equal(cudaModern.offloadedLayers, 33);
+  assert.equal(cudaModern.totalLayers, 33);
+  assert.equal(cudaModern.vramAllocatedMb, 4449);
+  assert.equal(cudaModern.cudaError, null);
+
+  // 2. Modern Vulkan indexed line + assigned to device
+  const vulkanModern = parseLlamaCppGpuTelemetry([
+    'ggml_vulkan: 0 = Radeon RX 7900 XTX (RADV NAVI31) | uma: 0',
+    'assigned to device Vulkan0',
+    'offloaded 20/40 layers to GPU',
+    'Vulkan0 compute buffer size = 512.25 MiB',
+  ].join('\n'));
+  assert.equal(vulkanModern.activeBackend, 'vulkan');
+  assert.equal(vulkanModern.deviceName, 'Radeon RX 7900 XTX');
+  assert.equal(vulkanModern.offloadedLayers, 20);
+  assert.equal(vulkanModern.totalLayers, 40);
+  assert.equal(vulkanModern.vramAllocatedMb, 512.3);
+
+  // 3. ROCm/HIP init detection
+  const hipModern = parseLlamaCppGpuTelemetry([
+    'ggml_hip_init: found 1 ROCm devices',
+    'offloaded 12/12 layers to GPU',
+  ].join('\n'));
+  assert.equal(hipModern.activeBackend, 'rocm');
+  assert.equal(hipModern.offloadedLayers, 12);
+
+  // 4. Legacy invalid --n-gpu-layers flag error detection
+  const flagErr = parseLlamaCppGpuTelemetry('error: invalid argument: --n-gpu-layers');
+  assert.match(flagErr.cudaError ?? '', /invalid argument: --n-gpu-layers/i);
+
+  // 5. Runtime contract: latched telemetry, per-stream line remainders, library env & executable cwd
+  const runtimeSrc = fs.readFileSync(path.join(process.cwd(), 'server/llamaCppRuntime.ts'), 'utf-8');
+  assert.match(runtimeSrc, /let latchedGpuTelemetry:/);
+  assert.match(runtimeSrc, /let stdoutLineRemainder = ''/);
+  assert.match(runtimeSrc, /let stderrLineRemainder = ''/);
+  assert.match(runtimeSrc, /function flushTelemetryRemainders\(\)/);
+  assert.match(runtimeSrc, /cwd:\s*executableDir \|\| path\.dirname\(selected\.localPath\)/);
+  assert.match(runtimeSrc, /LD_LIBRARY_PATH:/);
+  assert.match(runtimeSrc, /DYLD_LIBRARY_PATH:/);
+
+  // 6. Installer & route contracts: GPU binary preference, probe env, CUDA version cap
+  const installerSrc = fs.readFileSync(path.join(process.cwd(), 'server/llamaCppInstaller.ts'), 'utf-8');
+  assert.match(installerSrc, /function findExecutables\(root: string\): string\[\]/);
+  assert.match(installerSrc, /const gpuHint = \/cuda\|vulkan\|rocm\|hip\|metal\/\.test\(lower\) \? 1 : 0/);
+  assert.match(installerSrc, /function buildProbeEnv\(candidateDir: string\)/);
+  assert.match(installerSrc, /if \(!fallbackResult\) fallbackResult = probed/);
+  assert.match(installerSrc, /async function selectRelease\(preferCuda: boolean, maxCudaVersion\?: string \| null\)/);
+  assert.match(installerSrc, /getLlamaCppInstallationStatus\(installedExecutable\)/);
+
+  const appSrc = fs.readFileSync(path.join(process.cwd(), 'server/app.ts'), 'utf-8');
+  assert.match(appSrc, /hardware\.backendVersion\?\.match\(\/\(\\d\+\\.\\d\+\)\/\)/);
+
+  // 7. Store & UI contracts: Save & Restart forces restart, auto+GPU+CPU warning, diagnostics ROCm & 0-layer check
+  const storeSrc = fs.readFileSync(path.join(process.cwd(), 'src/store/useOneCoreStore.ts'), 'utf-8');
+  assert.match(storeSrc, /options\?: \{ forceRestart\?: boolean \}/);
+  assert.match(storeSrc, /fetch\('\/api\/models\/llama-cpp\/status'\)/);
+  assert.match(storeSrc, /options\?\.forceRestart \|\| gpuChanged \|\| runtimeDiffers/);
+
+  const settingsPageSrc = fs.readFileSync(path.join(process.cwd(), 'src/pages/ai-resources/LlamaServerSettingsPage.tsx'), 'utf-8');
+  assert.match(settingsPageSrc, /\{\s*forceRestart:\s*true\s*\}/);
+  assert.match(settingsPageSrc, /inferenceSettings\.gpuBackend === 'auto' && hardwareProfile\?\.gpuDetected && llamaChecks\.backend === 'cpu'/);
+
+  const diagSrc = fs.readFileSync(path.join(process.cwd(), 'src/components/settings/LlamaCppDiagnostics.tsx'), 'utf-8');
+  assert.match(diagSrc, /const zeroLayersOffloaded =/);
+  assert.match(diagSrc, /gpuInfo\.activeBackend === 'rocm'/);
+});
+

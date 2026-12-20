@@ -581,6 +581,7 @@ interface OneCoreStore {
   updateInferenceSettings: (patch: Partial<InferenceSettings>) => void;
   applyGpuSettingsAndRestartIfNeeded: (
     patch: Partial<Pick<InferenceSettings, 'gpuBackend' | 'gpuLayers' | 'maxVramGb' | 'maxRamGb'>>,
+    options?: { forceRestart?: boolean },
   ) => Promise<{ ok: boolean; restarted?: boolean; error?: string }>;
   updateAppSettings: (patch: Partial<AppSettings>) => void;
   updateSystemConfig: (patch: Partial<SystemConfig>) => void;
@@ -5362,7 +5363,7 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
       inferenceSettings: { ...s.inferenceSettings, ...patch },
     })),
 
-  applyGpuSettingsAndRestartIfNeeded: async (patch) => {
+  applyGpuSettingsAndRestartIfNeeded: async (patch, options) => {
     const prev = get().inferenceSettings;
     const nextBackend = patch.gpuBackend ?? prev.gpuBackend;
     const nextLayers = patch.gpuLayers !== undefined ? patch.gpuLayers : prev.gpuLayers;
@@ -5375,8 +5376,31 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
     if (!saved.ok) return saved;
 
     const current = get();
+    let runtimeDiffers = false;
     if (
-      gpuChanged &&
+      !options?.forceRestart &&
+      !gpuChanged &&
+      ['ready', 'loading', 'error'].includes(current.serverStatus)
+    ) {
+      try {
+        const statusRes = await fetch('/api/models/llama-cpp/status');
+        if (statusRes.ok) {
+          const statusData = (await statusRes.json()) as {
+            requestedGpuBackend?: InferenceSettings['gpuBackend'];
+            requestedGpuLayers?: number | null;
+          };
+          const effectiveNextLayers = nextBackend === 'cpu' ? 0 : nextLayers;
+          runtimeDiffers =
+            (statusData.requestedGpuBackend !== undefined && statusData.requestedGpuBackend !== nextBackend) ||
+            (statusData.requestedGpuLayers !== undefined && statusData.requestedGpuLayers !== effectiveNextLayers);
+        }
+      } catch {
+        // Ignore status check errors; keep runtimeDiffers false.
+      }
+    }
+
+    if (
+      (options?.forceRestart || gpuChanged || runtimeDiffers) &&
       ['ready', 'loading', 'error'].includes(current.serverStatus)
     ) {
       set({ serverStatus: 'loading', llamaServerError: null });

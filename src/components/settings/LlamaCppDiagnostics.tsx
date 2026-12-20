@@ -170,10 +170,17 @@ export const LlamaCppDiagnostics: React.FC = () => {
     checks?.installed &&
     binaryBackend !== 'unknown' &&
     !checks.vulkanSupported;
+  const zeroLayersOffloaded =
+    gpuInfo?.offloadedLayers === 0 && (gpuInfo?.totalLayers ?? 0) > 0;
   const gpuOffloadActive = Boolean(
     serverReady &&
     gpuInfo &&
-    ((gpuInfo.offloadedLayers ?? 0) > 0 || gpuInfo.activeBackend === 'cuda' || gpuInfo.activeBackend === 'vulkan' || gpuInfo.activeBackend === 'metal'),
+    !zeroLayersOffloaded &&
+    ((gpuInfo.offloadedLayers ?? 0) > 0 ||
+      gpuInfo.activeBackend === 'cuda' ||
+      gpuInfo.activeBackend === 'vulkan' ||
+      gpuInfo.activeBackend === 'rocm' ||
+      gpuInfo.activeBackend === 'metal'),
   );
   const gpuCheckState: CheckState = gpuInfo?.cudaError || cudaMissingForSetting || vulkanMissingForSetting
     ? 'error'

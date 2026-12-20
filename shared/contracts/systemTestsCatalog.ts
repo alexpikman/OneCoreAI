@@ -1153,6 +1153,11 @@ export const SYSTEM_TEST_DESCRIPTIONS: Record<string, SystemTestDescriptor> = {
     descriptionRu: 'Проверяет сохранение разрешений и ограничений зависимостей в buildWorkerContextSubset, поле recovery в /api/hub/status, запись intent_resolution/tool_operation/execution_completed в executeGeneralAgentTask и трассировку specialization_selection + блокировку зависимых подзадач при падении upstream в runTeamExecution.',
     category: 'playbook-occ',
   },
+  'GPU offload regression: modern llama.cpp telemetry, latched stream parsing, GPU binary/library priority, CUDA version matching, and restart logic': {
+    titleRu: 'Регрессия GPU-ускорения: телеметрия llama.cpp, приоритет GPU-сборки, CUDA и перезапуск',
+    descriptionRu: 'Проверяет разбор современных строк логов CUDA/Vulkan/ROCm, сохранение телеметрии при ротации логов, раздельные буферы stdout/stderr, выбор GPU-бинарника и LD_LIBRARY_PATH/cwd, ограничение версии CUDA, принудительный перезапуск по кнопке «Сохранить и перезапустить» и предупреждения диагностики.',
+    category: 'models-voice',
+  },
 };
 
 export function inferSystemTestCategory(rawName: string): SystemTestCategoryId {
