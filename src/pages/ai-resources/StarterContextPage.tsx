@@ -1,4 +1,5 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { CHAT_MODE_IDS, CHAT_MODE_META, type ChatModeContextBlocks, type ChatModeId } from '../../../shared/contracts/chatModes';
 import {
   Bot,
   FileText,
@@ -46,6 +47,8 @@ interface StarterListEntry {
 
 export const StarterContextPage: React.FC<{ embedded?: boolean }> = ({ embedded = false }) => {
   const generalAgentConfig = useOneCoreStore((state) => state.generalAgentConfig);
+  const chatModesConfig = useOneCoreStore((state) => state.chatModesConfig);
+  const updateChatModePolicy = useOneCoreStore((state) => state.updateChatModePolicy);
   const updateGeneralAgentConfig = useOneCoreStore((state) => state.updateGeneralAgentConfig);
   const roles = useOneCoreStore((state) => state.roles);
   const enabledRoleIds = useOneCoreStore((state) => state.enabledRoleIds);
@@ -70,6 +73,8 @@ export const StarterContextPage: React.FC<{ embedded?: boolean }> = ({ embedded 
   const [editor, setEditor] = useState<EditorState | null>(null);
   const [editorDraft, setEditorDraft] = useState('');
   const [isSavingEditor, setIsSavingEditor] = useState(false);
+  const [selectedMode, setSelectedMode] = useState<ChatModeId>('chat');
+  const [modeInstructionsDraft, setModeInstructionsDraft] = useState(chatModesConfig.modes.chat.instructions);
 
   const [searchQuery, setSearchQuery] = useState('');
   const [groupFilter, setGroupFilter] = useState<StarterGroupFilter>('all');
@@ -79,6 +84,33 @@ export const StarterContextPage: React.FC<{ embedded?: boolean }> = ({ embedded 
   const activeDirectives = directives.filter((directive) => directive.enabled).length;
   const activeSkills = skills.filter((skill) => skill.enabled).length;
   const activeRole = roles.find((role) => enabledRoleIds.includes(role.id));
+  const selectedModePolicy = chatModesConfig.modes[selectedMode];
+
+  useEffect(() => {
+    setModeInstructionsDraft(chatModesConfig.modes[selectedMode].instructions);
+  }, [chatModesConfig, selectedMode]);
+
+  const contextBlockOptions: Array<{ key: keyof ChatModeContextBlocks; title: string; description: string }> = [
+    { key: 'generalInstructions', title: 'Инструкции основного агента', description: 'Дополнительные инструкции и схема поведения General Agent.' },
+    { key: 'roles', title: 'Активные роли', description: 'Промпты включённых инженерных ролей.' },
+    { key: 'directives', title: 'Системные указания', description: 'Включённые правила и директивы.' },
+    { key: 'project', title: 'Контекст проекта', description: 'Папки, разрешения, задачи и список файлов активного проекта.' },
+    { key: 'memory', title: 'Память', description: 'Содержимое MEMORY.md и других документов памяти.' },
+    { key: 'skills', title: 'Навыки', description: 'Инструкции активных SKILL.md.' },
+  ];
+
+  const saveModeInstructions = async () => {
+    updateChatModePolicy(selectedMode, { instructions: modeInstructionsDraft });
+    const result = await saveSettings();
+    setSaveStatus(result.ok ? `Инструкции режима ${selectedMode.toUpperCase()} сохранены.` : result.error || 'Не удалось сохранить инструкции режима.');
+  };
+
+  const toggleContextBlock = (key: keyof ChatModeContextBlocks) => {
+    updateChatModePolicy(selectedMode, {
+      contextBlocks: { [key]: !selectedModePolicy.contextBlocks[key] },
+    });
+    setSaveStatus(null);
+  };
 
   const systemContext = useMemo(
     () =>
@@ -95,6 +127,8 @@ export const StarterContextPage: React.FC<{ embedded?: boolean }> = ({ embedded 
         activeSkills: skills.filter((skill) => skill.enabled),
         useDirectGeneralChat: false,
         useGeneralToolRuntime: Boolean(activeProject),
+        modeInstructions: selectedModePolicy.instructions,
+        contextBlocks: selectedModePolicy.contextBlocks,
       }),
     [
       generalAgentConfig,
@@ -106,6 +140,8 @@ export const StarterContextPage: React.FC<{ embedded?: boolean }> = ({ embedded 
       files,
       memoryDocs,
       skills,
+      chatModesConfig,
+      selectedMode,
     ],
   );
   const systemContextTokens = estimateTextTokens(systemContext);
@@ -307,6 +343,77 @@ export const StarterContextPage: React.FC<{ embedded?: boolean }> = ({ embedded 
 
   const body = (
     <div className="space-y-4 pb-6">
+      <section className="rounded-xl border border-zinc-200 bg-white p-4 dark:border-zinc-800 dark:bg-[#111114]">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <h2 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">Поведение и контекст режимов</h2>
+            <p className="mt-1 text-xs text-zinc-500 dark:text-zinc-400">У каждого режима собственные инструкции и независимый набор подключаемых блоков.</p>
+          </div>
+          <span className="font-mono text-[11px] text-zinc-500">{estimateTextTokens(modeInstructionsDraft).toLocaleString('ru-RU')} токенов инструкций</span>
+        </div>
+        <div className="mt-3 flex flex-wrap gap-2" role="tablist" aria-label="Режим системного контекста">
+          {CHAT_MODE_IDS.map((mode) => (
+            <button
+              key={mode}
+              type="button"
+              role="tab"
+              aria-selected={selectedMode === mode}
+              onClick={() => setSelectedMode(mode)}
+              className={cn(
+                'rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors',
+                selectedMode === mode
+                  ? 'border-blue-500 bg-blue-50 text-blue-700 dark:bg-blue-950/40 dark:text-blue-300'
+                  : 'border-zinc-200 text-zinc-600 hover:border-blue-300 dark:border-zinc-700 dark:text-zinc-300',
+              )}
+            >
+              {CHAT_MODE_META[mode].code}
+            </button>
+          ))}
+        </div>
+        <div className="mt-3">
+          <label htmlFor="mode-system-instructions" className="mb-1.5 block text-xs font-medium text-zinc-700 dark:text-zinc-300">
+            Инструкции режима {selectedMode.toUpperCase()}
+          </label>
+          <textarea
+            id="mode-system-instructions"
+            value={modeInstructionsDraft}
+            onChange={(event) => setModeInstructionsDraft(event.target.value)}
+            rows={7}
+            maxLength={20000}
+            className="w-full resize-y rounded-lg border border-zinc-200 bg-zinc-50 p-3 text-xs leading-relaxed text-zinc-900 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-100"
+          />
+          <div className="mt-2 flex justify-end">
+            <button
+              type="button"
+              onClick={() => void saveModeInstructions()}
+              className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-blue-600 px-3 text-xs font-medium text-white hover:bg-blue-500"
+            >
+              <Save className="h-3.5 w-3.5" />
+              Сохранить инструкции
+            </button>
+          </div>
+        </div>
+        <div className="mt-4 border-t border-zinc-200 pt-3 dark:border-zinc-800">
+          <h3 className="text-xs font-semibold text-zinc-800 dark:text-zinc-200">Блоки, подключаемые в {selectedMode.toUpperCase()}</h3>
+          <p className="mt-1 text-[11px] text-zinc-500 dark:text-zinc-400">Отключение блока влияет на клиентскую сборку стартового контекста. Базовая личность и серверные ограничения безопасности остаются обязательными.</p>
+          <div className="mt-3 grid gap-2 sm:grid-cols-2">
+            {contextBlockOptions.map((option) => (
+              <label key={option.key} className="flex cursor-pointer items-start gap-2 rounded-lg border border-zinc-200 p-2.5 dark:border-zinc-800">
+                <input
+                  type="checkbox"
+                  checked={selectedModePolicy.contextBlocks[option.key]}
+                  onChange={() => toggleContextBlock(option.key)}
+                  className="mt-0.5 h-4 w-4 accent-blue-600"
+                />
+                <span className="min-w-0">
+                  <span className="block text-xs font-medium text-zinc-800 dark:text-zinc-200">{option.title}</span>
+                  <span className="mt-0.5 block text-[11px] text-zinc-500 dark:text-zinc-400">{option.description}</span>
+                </span>
+              </label>
+            ))}
+          </div>
+        </div>
+      </section>
       <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-zinc-500 dark:text-zinc-400">
         <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
           <span>
