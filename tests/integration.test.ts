@@ -7726,7 +7726,7 @@ test('Permissions Library rules and instruction conflict audit match runtime con
   const modeScopedContext = buildAgentSystemContext({
     ...baseCtxInput,
     contextBlocks: { project: false, memory: false, skills: false, directives: false },
-    modeInstructions: buildChatModeInstructions('chat', defaultModes.modes.chat),
+    modeInstructions: buildChatModeInstructions('chat', createDefaultChatModesConfig().modes.chat),
   });
   assert.match(modeScopedContext, /Инструкции режима CHAT/);
   assert.equal(modeScopedContext.includes('## Активный проект:'), false);
