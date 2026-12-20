@@ -1,3 +1,26 @@
+import { createHash } from 'node:crypto';
+
+export interface ContextInspectorSourceSection { id: string; title: string; source: string; scope: 'client' | 'server' | 'provider'; content: string; }
+export interface ContextInspectorSourceSegment {
+  id: string; title: string; source: string; scope: 'client' | 'server' | 'provider';
+  status: 'matched' | 'missing' | 'provider-only' | 'empty'; startChar: number | null; endChar: number | null;
+  contentChars: number; sha256: string; exactTokens: number | null; tokenSource: 'llama.cpp' | null;
+}
+export function locateContextSourceSegments(systemContent: string, sections: ContextInspectorSourceSection[]): ContextInspectorSourceSegment[] {
+  let cursor = 0;
+  return sections.map((section) => {
+    const content = typeof section.content === 'string' ? section.content : '';
+    const sha256 = createHash('sha256').update(content, 'utf8').digest('hex');
+    const base = { id: section.id, title: section.title, source: section.source, scope: section.scope, contentChars: content.length, sha256, exactTokens: null, tokenSource: null } as const;
+    if (!content.trim()) return { ...base, status: 'empty' as const, startChar: null, endChar: null };
+    if (section.scope === 'provider') return { ...base, status: 'provider-only' as const, startChar: null, endChar: null };
+    const startChar = systemContent.indexOf(content, cursor);
+    if (startChar < 0) return { ...base, status: 'missing' as const, startChar: null, endChar: null };
+    const endChar = startChar + content.length; cursor = endChar;
+    return { ...base, status: 'matched' as const, startChar, endChar };
+  });
+}
+
 export interface ContextInspectorMessageSnapshot {
   role: string;
   content: string | null;
@@ -25,11 +48,14 @@ export interface ContextInspectorSnapshot {
   requestBodyBytes: number;
   request: Record<string, unknown>;
   messages: ContextInspectorMessageSnapshot[];
+  sourceSegments?: ContextInspectorSourceSegment[];
   toolCount: number;
   counts: {
     messageTokensEstimate: number;
     toolSchemaTokensEstimate: number;
     promptTokensEstimate: number;
+    systemContentTokensExact?: number | null;
+    systemContentTokenSource?: 'llama.cpp' | null;
     promptTokensExact: number | null;
     exactTokenSource: 'provider-usage' | 'llama-timings' | null;
   };

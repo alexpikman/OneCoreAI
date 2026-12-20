@@ -71,7 +71,7 @@ import {
 import { buildExplicitDependencyContext, filterEnabledTeamTasks, getEnabledTeamSpecialistRoleKeys, isCapabilityAvailableAtAuthority, matchRoleDocumentTriggers, normalizeTeamRoleKey, orderPlannedSubtasksByDependencies, runTeamExecution, selectTeamRoleCandidate } from '../server/orchestration/teamOrchestrator';
 import { getEffectiveRoleContracts } from '../server/orchestration/roleContracts';
 import { buildTaskContextPackage, buildWorkerContextSubset } from '../server/orchestration/taskContextPackage';
-import { getLatestContextInspectorSnapshot, recordLatestContextInspectorSnapshot } from '../server/contextInspector';
+import { getLatestContextInspectorSnapshot, locateContextSourceSegments, recordLatestContextInspectorSnapshot } from '../server/contextInspector';
 import { readAgentToolPolicy, resolveAgentToolPolicyPath, resolveToolAccessInMode } from '../server/agentToolPolicyManager';
 import { buildAgentToolsRegistry } from '../server/orchestration/toolsRegistry';
 import { runAutoScriptForSubagent } from '../server/agentScriptsManager';
@@ -17917,6 +17917,23 @@ test('GPU offload regression: modern llama.cpp telemetry, latched stream parsing
   assert.match(runtimeSrc, /normalizeGpuTelemetrySnapshot\(runtime\.gpu\)/);
 });
 
+
+test('Context Inspector maps prompt fragments to source ranges and hashes', () => {
+  const systemContent = 'CORE BLOCK\\n\\nROLE BLOCK\\n\\nSERVER BLOCK';
+  const segments = locateContextSourceSegments(systemContent, [
+    { id: 'core', title: 'Core', source: 'base prompt', scope: 'client', content: 'CORE BLOCK' },
+    { id: 'role', title: 'Role', source: 'role config', scope: 'client', content: 'ROLE BLOCK' },
+    { id: 'server', title: 'Server', source: 'runtime', scope: 'server', content: 'SERVER BLOCK' },
+    { id: 'missing', title: 'Missing', source: 'test', scope: 'client', content: 'NOT PRESENT' },
+  ]);
+  assert.equal(segments[0].status, 'matched');
+  assert.equal(systemContent.slice(segments[0].startChar!, segments[0].endChar!), 'CORE BLOCK');
+  assert.equal(segments[1].status, 'matched');
+  assert.equal(systemContent.slice(segments[1].startChar!, segments[1].endChar!), 'ROLE BLOCK');
+  assert.equal(segments[2].status, 'matched');
+  assert.equal(segments[3].status, 'missing');
+  assert.match(segments[0].sha256, /^[a-f0-9]{64}$/);
+});
 
 test('Context Inspector retains the exact latest provider request and reports token provenance', () => {
   const snapshot = {

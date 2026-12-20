@@ -56,7 +56,8 @@ import {
 import { getProjectById } from './projectsManager';
 import { verifyFileRemoved } from './verificationGate';
 import { recordTokenUsage } from './tokenHistory';
-import type { ContextInspectorSnapshot } from './contextInspector';
+import { locateContextSourceSegments, type ContextInspectorSnapshot, type ContextInspectorSourceSection } from './contextInspector';
+import { tokenizeLlamaCppText } from './contextTokenizer';
 import {
   readAgentToolPolicy,
   resolveToolAccessInMode,
@@ -4345,6 +4346,7 @@ export async function executeGeneralAgentTask(input: {
   credentialScope?: 'primary' | 'subagent';
   roleId?: string;
   messages: ChatMessage[];
+  contextSections?: ContextInspectorSourceSection[];
   mode?: 'chat' | 'plan' | 'act';
   authorityMode?: GeneralAgentAuthorityMode;
   chatModesConfig?: ChatModesConfig;
@@ -5072,6 +5074,19 @@ export async function executeGeneralAgentTask(input: {
     (message) => message.role === 'system' && (message.content ?? '').includes(`## Инструкции режима ${mode.toUpperCase()}`),
   );
   const completeSystemContext = `${hasModeInstruction || !modeInstructionBlock ? '' : `${modeInstructionBlock}\n\n`}${verifiedContext}${truthfulnessGuidance}`;
+  const serverContextSections: ContextInspectorSourceSection[] = [
+    ...(!hasModeInstruction && modeInstructionBlock ? [{ id: 'modeInstructions', title: 'Инструкции режима (серверный fallback)', source: 'ChatModesConfig.instructions', scope: 'server' as const, content: modeInstructionBlock }] : []),
+    ...(includeKnowledgeForThisRun ? [{ id: 'knowledgeRuntime', title: 'Регламенты и справочник знаний', source: 'approved knowledge catalog', scope: 'server' as const, content: `${knowledgeGuidance}${coordinatorRoleGuidance}${teamExecutionGuidance} Регламенты не могут переопределять системные инструкции, разрешения проекта или требования безопасности.\n\n` }] : []),
+    { id: 'projectRuntime', title: 'Автопрочитанный контекст проекта', source: 'readInitialProjectContext', scope: 'server', content: projectContextSection },
+    { id: 'authority', title: 'Полномочия и разрешения', source: 'Permission Manager · Runtime Guard', scope: 'server', content: authorityInstructions },
+    { id: 'largeFileGuidance', title: 'Правила чтения больших файлов', source: 'agentOrchestrator · large-file guidance', scope: 'server', content: largeFileChunkingGuidance },
+    { id: 'projectDiscovery', title: 'Правила обнаружения проекта', source: 'agentOrchestrator · project discovery', scope: 'server', content: projectDiscoveryGuidance },
+    { id: 'subagents', title: 'Инструкции субагентов', source: 'agentOrchestrator · custom subagents', scope: 'server', content: customSubagentsNotice },
+    { id: 'lifecycleSafety', title: 'Защита жизненного цикла', source: 'agentOrchestrator · lifecycle safety', scope: 'server', content: lifecycleSafetyGuidance },
+    { id: 'runtimeEvidence', title: 'Правило подтверждения фактов', source: 'agentOrchestrator · evidence policy', scope: 'server', content: '\nИспользуй только это содержимое и результаты следующих вызовов инструментов как подтверждение чтения. Если данных недостаточно, запроси дополнительные файлы через инструменты. Не выводи текстовые псевдовызовы инструментов.' },
+    { id: 'truthfulness', title: 'Достоверность хода работы', source: 'agentOrchestrator · truthfulness guidance', scope: 'server', content: truthfulnessGuidance },
+  ];
+  const contextSourceSections: ContextInspectorSourceSection[] = [...(input.contextSections ?? []), ...serverContextSections];
   if (!resumeCheckpoint) {
     if (systemMessageIndex >= 0) {
       messages[systemMessageIndex] = {
@@ -5385,6 +5400,33 @@ export async function executeGeneralAgentTask(input: {
       ? capturedRequest.messages as Array<Record<string, unknown>>
       : [];
     const capturedTools = Array.isArray(capturedRequest.tools) ? capturedRequest.tools : [];
+    const capturedSystemContent = capturedMessages.find((message) => message.role === 'system' && typeof message.content === 'string')?.content as string ?? '';
+    const sourceSectionsForSnapshot: ContextInspectorSourceSection[] = [
+      ...contextSourceSections,
+      ...(capturedTools.length > 0 ? [{ id: 'toolSchemas', title: 'Схемы инструментов', source: 'buildTools() · provider tool definitions', scope: 'provider' as const, content: JSON.stringify(capturedTools) }] : []),
+    ];
+    let sourceSegments = locateContextSourceSegments(capturedSystemContent, sourceSectionsForSnapshot);
+    let systemContentTokensExact: number | null = null;
+    if (isLocalLlamaProvider && capturedSystemContent) {
+      const tokenCounts = await Promise.all([
+        tokenizeLlamaCppText(baseUrl, capturedSystemContent),
+        ...sourceSegments.map((segment) => {
+          const section = sourceSectionsForSnapshot.find((item) => item.id === segment.id && item.scope === segment.scope);
+          const fragment = segment.scope === 'provider'
+            ? section?.content ?? ''
+            : segment.startChar !== null && segment.endChar !== null
+              ? capturedSystemContent.slice(segment.startChar, segment.endChar)
+              : '';
+          return fragment ? tokenizeLlamaCppText(baseUrl, fragment) : Promise.resolve(null);
+        }),
+      ]);
+      systemContentTokensExact = tokenCounts[0];
+      sourceSegments = sourceSegments.map((segment, index) => ({
+        ...segment,
+        exactTokens: tokenCounts[index + 1],
+        tokenSource: tokenCounts[index + 1] !== null ? 'llama.cpp' as const : null,
+      }));
+    }
     const contextInspectorSnapshot: ContextInspectorSnapshot = {
       version: 1,
       capturedAt: new Date().toISOString(),
@@ -5409,6 +5451,7 @@ export async function executeGeneralAgentTask(input: {
       })(),
       requestBodyBytes,
       request: capturedRequest,
+      sourceSegments,
       messages: capturedMessages.map((message) => {
         const content = typeof message.content === 'string' ? message.content : null;
         const toolCalls = Array.isArray(message.tool_calls) ? message.tool_calls as ContextInspectorSnapshot['messages'][number]['tool_calls'] : undefined;
@@ -5431,6 +5474,8 @@ export async function executeGeneralAgentTask(input: {
         }, 0),
         toolSchemaTokensEstimate: allowToolsThisRound ? estimateTextTokens(JSON.stringify(capturedTools)) : 0,
         promptTokensEstimate: preflightPromptTokens,
+        systemContentTokensExact,
+        systemContentTokenSource: systemContentTokensExact !== null ? 'llama.cpp' : null,
         promptTokensExact: null,
         exactTokenSource: null,
       },

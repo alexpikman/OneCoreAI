@@ -15,7 +15,7 @@ import { grantScopedSideEffectClickApproval } from '../utils/sideEffectApproval'
 import { getProviderCategory } from '../utils/providerCategories';
 import { isClearlyGeneralChatPrompt, isPureConversationalGreeting, restrictAgentRouteForMode, routeAgentPrompt } from '../utils/agentRouter';
 import { buildLearnedSkillPayload } from '../utils/skillMarkdown';
-import { buildAgentSystemContext } from '../utils/agentSystemContext';
+import { buildAgentSystemContextSections } from '../utils/agentSystemContext';
 import {
   DEFAULT_LLAMA_OPTIMIZATION_SETTINGS,
   hasLlamaLaunchOptimizationDiff,
@@ -3635,7 +3635,7 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
         (authorityMode === 'profi' && (!activeProj || route.kind !== 'terminal'))
       );
 
-    const systemContext = buildAgentSystemContext({
+    const systemContextSections = buildAgentSystemContextSections({
       baseSystemPrompt: GENERAL_AGENT_SYSTEM_PROMPT,
       generalAgentConfig: state.generalAgentConfig,
       enabledRoles,
@@ -3658,6 +3658,8 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
       modeInstructions: buildChatModeInstructions(mode, modePolicy),
       contextBlocks: modePolicy.contextBlocks,
     });
+    const systemContext = systemContextSections.filter((section) => section.enabled && section.content.trim())
+      .map((section) => section.content).join('\n\n');
 
     const unlimitedHistory =
       options?.historyLimitOverride === undefined && state.systemConfig.unlimited.maxHistoryMessages;
@@ -4109,6 +4111,12 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
                   ...(providerCredentialScope === 'subagent' ? { credentialScope: providerCredentialScope } : {}),
                   ...(providerRoleId ? { roleId: providerRoleId } : {}),
                 },
+                contextSections: [
+                  ...systemContextSections.filter((section) => section.enabled && section.content.trim())
+                    .map(({ id, title, source, scope, content }) => ({ id, title, source, scope, content })),
+                  { id: 'toolRuntimeInstruction', title: 'Инструкции инструментального runtime',
+                    source: 'useOneCoreStore.ts · toolRuntimeInstruction', scope: 'client', content: toolRuntimeInstruction },
+                ],
                 messages: requestMessages,
               }
             : {

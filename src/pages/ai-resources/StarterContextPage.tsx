@@ -92,7 +92,8 @@ export const StarterContextPage: React.FC<{ embedded?: boolean }> = ({ embedded 
     request: Record<string, unknown>;
     messages: Array<{ role: string; content: string | null; estimatedTokens: number; contentChars: number; tool_calls?: unknown[]; tool_call_id?: string }>;
     toolCount: number;
-    counts: { messageTokensEstimate: number; toolSchemaTokensEstimate: number; promptTokensEstimate: number; promptTokensExact: number | null; exactTokenSource: string | null };
+    counts: { messageTokensEstimate: number; toolSchemaTokensEstimate: number; promptTokensEstimate: number; systemContentTokensExact?: number | null; systemContentTokenSource?: string | null; promptTokensExact: number | null; exactTokenSource: string | null };
+    sourceSegments?: Array<{ id: string; title: string; source: string; scope: string; status: string; startChar: number | null; endChar: number | null; contentChars: number; sha256: string; exactTokens: number | null; tokenSource: string | null }>;
     chatTemplate: { note: string };
   } | null>(null);
   const [runtimeSnapshotLoading, setRuntimeSnapshotLoading] = useState(false);
@@ -502,6 +503,39 @@ export const StarterContextPage: React.FC<{ embedded?: boolean }> = ({ embedded 
                 <div className="rounded-lg border border-zinc-200 p-2 dark:border-zinc-800"><div className="text-[10px] text-zinc-500">Схемы инструментов</div><div className="text-xs font-medium">~{runtimeSnapshot.counts.toolSchemaTokensEstimate.toLocaleString('ru-RU')} ток.</div></div>
                 <div className="rounded-lg border border-zinc-200 p-2 dark:border-zinc-800"><div className="text-[10px] text-zinc-500">Итого по оценщику</div><div className="text-xs font-medium">~{runtimeSnapshot.counts.promptTokensEstimate.toLocaleString('ru-RU')} ток.</div></div>
               </div>
+              {runtimeSnapshot.counts.systemContentTokensExact !== undefined && (
+                <div className="rounded-lg border border-zinc-200 p-2 text-[11px] dark:border-zinc-800">
+                  <div className="font-medium">Точная токенизация system prompt</div>
+                  <div className="mt-1 text-zinc-500 dark:text-zinc-400">
+                    {runtimeSnapshot.counts.systemContentTokensExact !== null
+                      ? `${runtimeSnapshot.counts.systemContentTokensExact.toLocaleString('ru-RU')} токенов · tokenizer llama.cpp`
+                      : 'Недоступна для выбранного провайдера или endpoint /tokenize.'}
+                  </div>
+                </div>
+              )}
+              {runtimeSnapshot.sourceSegments && runtimeSnapshot.sourceSegments.length > 0 && (
+                <details className="rounded-lg border border-zinc-200 px-2.5 py-2 dark:border-zinc-800">
+                  <summary className="cursor-pointer text-[11px] font-medium">Происхождение фрагментов контекста ({runtimeSnapshot.sourceSegments.length})</summary>
+                  <p className="mt-1 text-[10px] text-zinc-500">Число токенов секции считается отдельно для её текста. Из-за склейки BPE-токенов на границах соседних секций сумма может отличаться от общего числа токенов system prompt.</p>
+                  <div className="mt-2 space-y-1">
+                    {runtimeSnapshot.sourceSegments.map((segment, index) => (
+                      <div key={`${segment.id}-${index}`} className="rounded-md bg-zinc-50 p-2 dark:bg-zinc-900">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="text-[11px] font-medium">{segment.title}</span>
+                          <span className="text-[10px] tabular-nums text-zinc-500">
+                            {segment.exactTokens !== null ? `${segment.exactTokens.toLocaleString('ru-RU')} ток. · отдельно` : segment.status === 'matched' ? 'токены не рассчитаны' : segment.status}
+                          </span>
+                        </div>
+                        <div className="mt-0.5 break-all text-[10px] text-zinc-500">{segment.id} · {segment.source} · {segment.scope}</div>
+                        <div className="mt-0.5 text-[10px] text-zinc-500">
+                          {segment.startChar !== null ? `символы ${segment.startChar}–${segment.endChar}` : 'без диапазона в system message'} · {segment.contentChars.toLocaleString('ru-RU')} симв.
+                        </div>
+                        <div className="mt-0.5 break-all font-mono text-[9px] text-zinc-400">SHA-256: {segment.sha256}</div>
+                      </div>
+                    ))}
+                  </div>
+                </details>
+              )}
               <div className="space-y-1">
                 {runtimeSnapshot.messages.map((message, index) => (
                   <details key={`${index}-${message.role}`} className="rounded-lg border border-zinc-200 px-2.5 py-2 dark:border-zinc-800">

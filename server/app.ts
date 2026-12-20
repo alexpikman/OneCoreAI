@@ -103,7 +103,7 @@ import {
 import { cancelOperation, finishOperation, getOperation, getOperationSignal, listOperations, startOperation } from './operationRegistry';
 import { hubService } from './hubService';
 import { ContextSizeExceededError, executeGeneralAgentTask, ToolLoopLimitError } from './agentOrchestrator';
-import { getLatestContextInspectorSnapshot, recordLatestContextInspectorSnapshot } from './contextInspector';
+import { getLatestContextInspectorSnapshot, recordLatestContextInspectorSnapshot, type ContextInspectorSourceSection } from './contextInspector';
 import { createDiagnosticError } from './errorDiagnostics';
 import {
   createRemediationTasksForError,
@@ -6390,6 +6390,22 @@ export function createApiApp(
       return;
     }
     const rawMessages = Array.isArray(req.body?.messages) ? req.body.messages : [];
+    const contextSections: ContextInspectorSourceSection[] = [];
+    if (Array.isArray(req.body?.contextSections)) {
+      let remainingContextSectionChars = 300_000;
+      for (const rawSection of req.body.contextSections.slice(0, 40)) {
+        if (!rawSection || typeof rawSection !== 'object' || Array.isArray(rawSection)) continue;
+        const section = rawSection as Record<string, unknown>;
+        if (typeof section.id !== 'string' || typeof section.title !== 'string' ||
+          typeof section.source !== 'string' || typeof section.content !== 'string' ||
+          !['client', 'server', 'provider'].includes(String(section.scope))) continue;
+        const content = section.content.slice(0, Math.max(0, remainingContextSectionChars));
+        remainingContextSectionChars -= content.length;
+        contextSections.push({ id: section.id.slice(0, 80), title: section.title.slice(0, 160),
+          source: section.source.slice(0, 200), scope: section.scope as ContextInspectorSourceSection['scope'], content });
+        if (remainingContextSectionChars <= 0) break;
+      }
+    }
     const customSubagents = Array.isArray(req.body?.customSubagents)
       ? (req.body.customSubagents as CustomSubagentBlueprint[])
       : [];
@@ -6566,6 +6582,7 @@ export function createApiApp(
           temperature: typeof provider.temperature === 'number' ? provider.temperature : 0.2,
         },
         messages,
+        contextSections,
         signal: requestSignal,
         onContextSnapshot: (snapshot) => {
           recordLatestContextInspectorSnapshot(snapshot);
