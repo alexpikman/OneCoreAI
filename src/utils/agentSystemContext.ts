@@ -182,7 +182,7 @@ export function buildAgentSystemContextSections(input: AgentSystemContextInput):
       title: 'Метаданные активного проекта',
       source: 'project context provider',
       scope: 'client',
-      enabled: blocks.project,
+      enabled: blocks.project && Boolean(input.project) && !input.useDirectGeneralChat,
       content: projectContext,
     },
     {
@@ -190,7 +190,7 @@ export function buildAgentSystemContextSections(input: AgentSystemContextInput):
       title: 'Автопрочитанный контекст проекта',
       source: 'server/agentOrchestrator.ts · readInitialProjectContext',
       scope: 'server',
-      enabled: blocks.project && input.includeProjectRuntime !== false,
+      enabled: blocks.project && Boolean(input.project) && input.includeProjectRuntime !== false,
       content: '',
     },
     {
