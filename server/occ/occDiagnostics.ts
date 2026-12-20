@@ -329,9 +329,32 @@ export function runOccDiagnostics(ctx: OccDiagnosticsContext): OccRecommendation
           canAutoFix: false,
         });
       }
-    } catch {
-      // Ignore unexpected filesystem errors during optional knowledge scan
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      recommendations.push({
+        id: 'occ-knowledge-docs-scan-failed',
+        severity: 'high',
+        category: 'documentation',
+        title: 'Проверка базы знаний OCC не выполнена',
+        whatsWrong: 'Сканер docs/knowledge завершился ошибкой: ' + detail,
+        whyItMatters: 'Отсутствие findings не означает отсутствие проблем, если проверка не завершилась. Результаты документационной диагностики в этом запуске неполные.',
+        howToFix: 'Проверьте доступность docs/knowledge и права чтения файлов, устраните причину ошибки и повторите диагностику OCC.',
+        affectedFiles: ['docs/knowledge'],
+        canAutoFix: false,
+      });
     }
+  } else {
+    recommendations.push({
+      id: 'occ-knowledge-docs-scan-failed',
+      severity: 'high',
+      category: 'documentation',
+      title: 'Проверка базы знаний OCC пропущена',
+      whatsWrong: 'Каталог docs/knowledge не найден, поэтому runtime-документы не были проверены.',
+      whyItMatters: 'Нельзя считать документационную диагностику успешной, если обязательный каталог знаний отсутствует.',
+      howToFix: 'Восстановите docs/knowledge из структуры проекта и повторите диагностику OCC.',
+      affectedFiles: ['docs/knowledge'],
+      canAutoFix: false,
+    });
   }
 
   return recommendations;
@@ -449,33 +472,33 @@ export function applyOccRecommendation(
     if (fixablePaths.length === 0) {
       throw new Error('Нарушений форматирования для автоисправления в docs/knowledge не обнаружено.');
     }
-    const singleBefore =
-      fixablePaths.length === 1 && fs.existsSync(path.join(ctx.rootDir, fixablePaths[0]))
-        ? fs.readFileSync(path.join(ctx.rootDir, fixablePaths[0]), 'utf-8')
-        : null;
+    const beforeContents = new Map(
+      fixablePaths
+        .filter((relPath) => fs.existsSync(path.join(ctx.rootDir, relPath)))
+        .map((relPath) => [relPath, fs.readFileSync(path.join(ctx.rootDir, relPath), 'utf-8')]),
+    );
     const repaired = diagnoseAgentDocumentation(ctx.rootDir, { fixMinorFormatting: true });
     if (repaired.fixedFiles.length === 0) {
       throw new Error('Не удалось выполнить безопасное исправление форматирования.');
     }
-    const singleAfter =
-      singleBefore !== null && repaired.fixedFiles.length === 1
-        ? fs.readFileSync(path.join(ctx.rootDir, repaired.fixedFiles[0]), 'utf-8')
-        : null;
+    const fileBackups = repaired.fixedFiles.map((relPath) => {
+      const previousContent = beforeContents.get(relPath);
+      if (previousContent === undefined) {
+        throw new Error('Не удалось сохранить исходное содержимое ' + relPath + '; пакетная операция не может быть записана в историю.');
+      }
+      return {
+        path: relPath,
+        existedBefore: true,
+        previousContent,
+        afterContent: fs.readFileSync(path.join(ctx.rootDir, relPath), 'utf-8'),
+      };
+    });
     const historyEntry = appendOccHistory({
       kind: 'file',
-      title: `Нормализация форматирования docs/knowledge (${repaired.fixedFiles.length})`,
+      title: 'Нормализация форматирования docs/knowledge (' + repaired.fixedFiles.length + ')',
       target: repaired.fixedFiles.length === 1 ? repaired.fixedFiles[0] : 'docs/knowledge',
-      summary: `Исправлено форматирование (BOM/LF/EOF) в файлах: ${repaired.fixedFiles.join(', ')}`,
-      ...(singleBefore !== null && singleAfter !== null
-        ? {
-            fileBackup: {
-              path: repaired.fixedFiles[0],
-              existedBefore: true,
-              previousContent: singleBefore,
-              afterContent: singleAfter,
-            },
-          }
-        : {}),
+      summary: 'Исправлено форматирование (BOM/LF/EOF) в файлах: ' + repaired.fixedFiles.join(', '),
+      ...(fileBackups.length === 1 ? { fileBackup: fileBackups[0] } : { fileBackups }),
     });
     return { ok: true, recommendationId, historyEntry };
   }

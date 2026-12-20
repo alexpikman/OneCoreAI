@@ -337,14 +337,37 @@ export function rollbackOccHistoryEntry(
   let restoredConfig: OccRuntimeConfig | undefined;
   let restoredTarget = targetEntry.target;
 
-  if (targetEntry.kind === 'file' && targetEntry.fileBackup) {
-    restoreWorkspaceFile(
-      rootDir,
-      targetEntry.fileBackup.path,
-      targetEntry.fileBackup.previousContent,
-      targetEntry.fileBackup.existedBefore,
-    );
-    restoredTarget = targetEntry.fileBackup.path;
+  if (targetEntry.kind === 'file' && (targetEntry.fileBackups?.length || targetEntry.fileBackup)) {
+    const backups = targetEntry.fileBackups?.length ? targetEntry.fileBackups : targetEntry.fileBackup ? [targetEntry.fileBackup] : [];
+    const seenPaths = new Set<string>();
+    for (const backup of backups) {
+      if (!backup.path || seenPaths.has(backup.path) || typeof backup.afterContent !== 'string') {
+        throw new Error('Пакетная запись истории содержит некорректные или повторяющиеся резервные копии.');
+      }
+      seenPaths.add(backup.path);
+    }
+    const restoredBackups: typeof backups = [];
+    try {
+      for (const backup of backups) {
+        restoreWorkspaceFile(rootDir, backup.path, backup.previousContent, backup.existedBefore);
+        restoredBackups.push(backup);
+      }
+    } catch (restoreError) {
+      const compensationErrors: string[] = [];
+      for (const backup of [...restoredBackups].reverse()) {
+        try {
+          restoreWorkspaceFile(rootDir, backup.path, backup.afterContent, true);
+        } catch (compensationError) {
+          compensationErrors.push(backup.path + ': ' + (compensationError instanceof Error ? compensationError.message : String(compensationError)));
+        }
+      }
+      const reason = restoreError instanceof Error ? restoreError.message : String(restoreError);
+      if (compensationErrors.length > 0) {
+        throw new Error('Пакетный откат остановлен: ' + reason + '. Не удалось вернуть часть уже восстановленных файлов: ' + compensationErrors.join('; '));
+      }
+      throw new Error('Пакетный откат не выполнен, исходные файлы сохранены: ' + reason);
+    }
+    restoredTarget = backups.map((backup) => backup.path).join(', ');
   } else if (targetEntry.beforeSnapshot) {
     restoredConfig = {
       ...normalizeOccConfig(targetEntry.beforeSnapshot),

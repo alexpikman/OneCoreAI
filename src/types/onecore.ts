@@ -1547,6 +1547,13 @@ export interface OccRuntimeConfig {
   presentation: OccPresentationConfig;
 }
 
+export interface OccFileBackup {
+  path: string;
+  existedBefore: boolean;
+  previousContent: string | null;
+  afterContent: string;
+}
+
 export interface OccChangeHistoryEntry {
   id: string;
   timestamp: string;
@@ -1556,12 +1563,10 @@ export interface OccChangeHistoryEntry {
   summary: string;
   beforeSnapshot?: OccRuntimeConfig;
   afterSnapshot?: OccRuntimeConfig;
-  fileBackup?: {
-    path: string;
-    existedBefore: boolean;
-    previousContent: string | null;
-    afterContent: string;
-  };
+  /** Legacy single-file snapshot retained for existing OCC history entries. */
+  fileBackup?: OccFileBackup;
+  /** Complete snapshot for an atomic multi-file OCC change. */
+  fileBackups?: OccFileBackup[];
   rolledBack?: boolean;
   rolledBackAt?: string;
 }

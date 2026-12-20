@@ -275,6 +275,8 @@ import {
 import { GENERAL_AGENT_AUTHORITY_META, PROFI_CONTROL_PHRASE } from '../src/data/generalAgentModes';
 import { INITIAL_PERMISSIONS } from '../src/data/rolesAndRules';
 import { OCC_SCENARIOS } from '../src/features/occ/occRegistry';
+import { appendOccHistory, rollbackOccHistoryEntry } from '../server/occ/occManager';
+import { restoreOccWorkspaceFile } from '../server/occ/occScanner';
 import { INITIAL_FREE_PROVIDERS, INITIAL_SUBAGENT_CONFIG } from '../src/data/oneCoreSeed';
 import { resolvePipelineStageProvider } from '../src/store/useOneCoreStore';
 import { buildSafeHeaders } from '../src/utils/apiFetch';
@@ -10296,6 +10298,37 @@ test('P0: execSystemCommandDirect strips secret env vars and terminates full pro
       else process.env[k] = v;
     }
     fs.rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
+test('OCC history rolls back multi-file snapshots and preserves legacy single-file entries', () => {
+  const rootDir = fs.mkdtempSync(path.join(os.tmpdir(), 'onecore-occ-batch-rollback-'));
+  const firstPath = 'docs/occ-batch-first.md';
+  const secondPath = 'docs/occ-batch-second.md';
+  const firstAbs = path.join(rootDir, firstPath);
+  const secondAbs = path.join(rootDir, secondPath);
+  fs.mkdirSync(path.dirname(firstAbs), { recursive: true });
+  fs.writeFileSync(firstAbs, 'after-first\\n', 'utf-8');
+  fs.writeFileSync(secondAbs, 'after-second\\n', 'utf-8');
+  const historyEntry = appendOccHistory({
+    kind: 'file',
+    title: 'OCC multi-file rollback integration test',
+    target: 'docs',
+    summary: 'Verifies every file in a batch can be restored.',
+    fileBackups: [
+      { path: firstPath, existedBefore: true, previousContent: 'before-first\\n', afterContent: 'after-first\\n' },
+      { path: secondPath, existedBefore: true, previousContent: 'before-second\\n', afterContent: 'after-second\\n' },
+    ],
+  });
+  try {
+    const rollback = rollbackOccHistoryEntry(historyEntry.id, rootDir, restoreOccWorkspaceFile);
+    assert.equal(rollback.ok, true);
+    assert.equal(rollback.restoredTarget, firstPath + ', ' + secondPath);
+    assert.equal(fs.readFileSync(firstAbs, 'utf-8'), 'before-first\\n');
+    assert.equal(fs.readFileSync(secondAbs, 'utf-8'), 'before-second\\n');
+    assert.equal(rollback.entry.rolledBack, true);
+  } finally {
+    fs.rmSync(rootDir, { recursive: true, force: true });
   }
 });
 
