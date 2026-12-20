@@ -5417,13 +5417,18 @@ export async function executeGeneralAgentTask(input: {
           content,
           ...(toolCalls ? { tool_calls: toolCalls } : {}),
           ...(typeof message.tool_call_id === 'string' ? { tool_call_id: message.tool_call_id } : {}),
-          estimatedTokens: estimateTextTokens(content),
+          estimatedTokens: 4 + estimateTextTokens(content) + estimateTextTokens(toolCalls ? JSON.stringify(toolCalls) : '') + estimateTextTokens(typeof message.tool_call_id === 'string' ? message.tool_call_id : ''),
           contentChars: content?.length ?? 0,
         };
       }),
       toolCount: capturedTools.length,
       counts: {
-        messageTokensEstimate: estimateChatMessagesTokens(messages, 0),
+        messageTokensEstimate: capturedMessages.reduce((total, message) => {
+          const content = typeof message.content === 'string' ? message.content : '';
+          const calls = Array.isArray(message.tool_calls) ? JSON.stringify(message.tool_calls) : '';
+          const toolCallId = typeof message.tool_call_id === 'string' ? message.tool_call_id : '';
+          return total + 4 + estimateTextTokens(content) + estimateTextTokens(calls) + estimateTextTokens(toolCallId);
+        }, 0),
         toolSchemaTokensEstimate: allowToolsThisRound ? estimateTextTokens(JSON.stringify(capturedTools)) : 0,
         promptTokensEstimate: preflightPromptTokens,
         promptTokensExact: null,
