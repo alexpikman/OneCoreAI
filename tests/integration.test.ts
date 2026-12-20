@@ -10327,6 +10327,24 @@ test('OCC history rolls back multi-file snapshots and preserves legacy single-fi
     assert.equal(fs.readFileSync(firstAbs, 'utf-8'), 'before-first\\n');
     assert.equal(fs.readFileSync(secondAbs, 'utf-8'), 'before-second\\n');
     assert.equal(rollback.entry.rolledBack, true);
+
+    const legacyPath = 'docs/occ-legacy-rollback.md';
+    const legacyAbs = path.join(rootDir, legacyPath);
+    fs.writeFileSync(legacyAbs, 'legacy-after\\n', 'utf-8');
+    const legacyEntry = appendOccHistory({
+      kind: 'file',
+      title: 'OCC legacy rollback integration test',
+      target: legacyPath,
+      summary: 'Verifies the historical single-file backup format remains supported.',
+      fileBackup: {
+        path: legacyPath,
+        existedBefore: true,
+        previousContent: 'legacy-before\\n',
+        afterContent: 'legacy-after\\n',
+      },
+    });
+    rollbackOccHistoryEntry(legacyEntry.id, rootDir, restoreOccWorkspaceFile);
+    assert.equal(fs.readFileSync(legacyAbs, 'utf-8'), 'legacy-before\\n');
   } finally {
     fs.rmSync(rootDir, { recursive: true, force: true });
   }
