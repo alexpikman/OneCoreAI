@@ -2426,6 +2426,7 @@ export function createApiApp(
         hubPid: status.pid,
         corePid: process.pid,
         startedAt: status.startedAt ?? null,
+        recovery: status.recovery ?? { recovered: 0, waitingForCore: 0 },
       });
     } catch (error) {
       respondHubUnavailable(res, error);

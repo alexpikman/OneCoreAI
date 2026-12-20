@@ -483,6 +483,7 @@ export function buildWorkerContextSubset(input: {
   workerReadOnly?: boolean;
   focusFiles?: string[];
   workerEvidence?: Array<{ source: string; path: string; range?: string; excerpt?: string }>;
+  workerConstraints?: string[];
   tokenLimit?: number;
   rootDir?: string;
 }): {
@@ -541,7 +542,10 @@ export function buildWorkerContextSubset(input: {
     specializationRef: input.workerSpecializationRef ?? null,
     allowedCapabilities: narrowedCapabilities,
     requestedSkillIds: compatibleSkillIds,
-    constraints: input.parentPackage.constraints,
+    constraints: [
+      ...input.parentPackage.constraints,
+      ...(input.workerConstraints ?? []),
+    ],
     evidence: filteredEvidence,
     tokenLimit: Math.min(input.parentPackage.token_budget.total_limit, input.tokenLimit ?? 8000),
     rootDir: input.rootDir,

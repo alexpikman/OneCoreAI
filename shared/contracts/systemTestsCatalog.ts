@@ -1148,6 +1148,11 @@ export const SYSTEM_TEST_DESCRIPTIONS: Record<string, SystemTestDescriptor> = {
     descriptionRu: 'Проверяет сохранение подтверждённого create_custom_subagent, обработчики delegate_subagent_task и run_approved_team_execution, запрос подтверждения delete_any_file для секретных файлов при secretsAccess=confirm и исправления AppNavigation/PageBlockRenderer/CheckpointHistoryControl.',
     category: 'core-security',
   },
+  'Tasks 8-15 regression: DecisionTrace end-to-end, TaskContextPackage capability/constraint propagation, upstream dependency blocking, and HUB recovery status': {
+    titleRu: 'Регрессия задач 8–15: трассировка DecisionTrace, TaskContextPackage, блокировка зависимостей и recovery HUB',
+    descriptionRu: 'Проверяет сохранение разрешений и ограничений зависимостей в buildWorkerContextSubset, поле recovery в /api/hub/status, запись intent_resolution/tool_operation/execution_completed в executeGeneralAgentTask и трассировку specialization_selection + блокировку зависимых подзадач при падении upstream в runTeamExecution.',
+    category: 'playbook-occ',
+  },
 };
 
 export function inferSystemTestCategory(rawName: string): SystemTestCategoryId {

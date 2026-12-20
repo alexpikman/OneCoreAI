@@ -17411,3 +17411,300 @@ test('Audit regression: confirmed subagent/team guards, delete_any_file secret c
   const checkpointSource = fs.readFileSync(path.join(process.cwd(), 'src/components/layout/CheckpointHistoryControl.tsx'), 'utf-8');
   assert.ok(checkpointSource.includes('apiFetch(`/api/projects/'));
 });
+
+test('Tasks 8-15 regression: DecisionTrace end-to-end, TaskContextPackage capability/constraint propagation, upstream dependency blocking, and HUB recovery status', async () => {
+  // 1. Task 10: buildWorkerContextSubset preserves write/command capabilities when parent holds them & merges workerConstraints
+  const rootPkg = buildTaskContextPackage({
+    executionAttemptId: 't815-ctx-attempt',
+    taskId: 'team-root',
+    phaseId: 'team-intake',
+    objective: 'Implement feature and verify tests',
+    acceptanceCriteria: ['Changes applied and verified'],
+    projectId: 'proj-t815',
+    rootLabel: 'TestProject',
+    allowedTools: ['read_file', 'write_file', 'run_command'],
+    roleRef: 'role.manager',
+    allowedCapabilities: ['read_file', 'search_code', 'list_files', 'write_file_proposal', 'run_command_proposal', 'approve_graph'],
+    rootDir: process.cwd(),
+  });
+  const workerSubset = buildWorkerContextSubset({
+    parentPackage: rootPkg.package,
+    workerTaskId: 't2',
+    workerRoleRef: 'role.developer',
+    workerObjective: 'Apply patch using upstream research findings',
+    workerAllowedCapabilities: ['read_file', 'write_file_proposal', 'run_command_proposal', 'unauthorized_cap'],
+    workerReadOnly: false,
+    workerConstraints: ['Зависимость: t1 (researcher): completed, validated', 'Вывод зависимости: [researcher] Target file is app.ts'],
+    rootDir: process.cwd(),
+  });
+  assert.equal(workerSubset.validation.ok, true, workerSubset.validation.errors.join('; '));
+  const allowedWorkerCaps = workerSubset.package.tool_capability_refs.filter((c) => c.allowed).map((c) => c.capability);
+  assert.ok(allowedWorkerCaps.includes('write_file_proposal'), 'write_file_proposal must be preserved in worker TaskContextPackage');
+  assert.ok(allowedWorkerCaps.includes('run_command_proposal'), 'run_command_proposal must be preserved in worker TaskContextPackage');
+  assert.ok(!allowedWorkerCaps.includes('unauthorized_cap'), 'Unauthorized capabilities must still be stripped');
+  assert.ok(
+    workerSubset.package.constraints.some((c) => c.includes('[researcher] Target file is app.ts')),
+    'Upstream dependency findings must propagate into worker TaskContextPackage constraints',
+  );
+
+  // 2. Task 14: GET /api/hub/status exposes recovery summary
+  const hubStatus = await jsonReq<{
+    ok: boolean;
+    recovery?: { recovered: number; waitingForCore: number };
+  }>('/api/hub/status');
+  assert.equal(hubStatus.status, 200);
+  assert.equal(hubStatus.data.ok, true);
+  assert.equal(typeof hubStatus.data.recovery?.recovered, 'number');
+  assert.equal(typeof hubStatus.data.recovery?.waitingForCore, 'number');
+
+  // 3. Tasks 8 & 13: executeGeneralAgentTask records intent_resolution, tool_operation, and execution_completed in DecisionTrace
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'onecore-t815-'));
+  fs.writeFileSync(path.join(tempDir, 'sample.txt'), 'hello', 'utf-8');
+  let agentCallCount = 0;
+  const agentMockServer = http.createServer((req, res) => {
+    let body = '';
+    req.on('data', (chunk) => { body += String(chunk); });
+    req.on('end', () => {
+      agentCallCount += 1;
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      if (agentCallCount === 1) {
+        res.end(JSON.stringify({
+          id: 't815-agent-1',
+          model: 'mock-t815-model',
+          choices: [{
+            index: 0,
+            finish_reason: 'tool_calls',
+            message: {
+              role: 'assistant',
+              content: '',
+              tool_calls: [{
+                id: 'tc-t815-list',
+                type: 'function',
+                function: { name: 'list_directory', arguments: JSON.stringify({ path: tempDir }) },
+              }],
+            },
+          }],
+        }));
+      } else {
+        res.end(JSON.stringify({
+          id: 't815-agent-2',
+          model: 'mock-t815-model',
+          choices: [{
+            index: 0,
+            finish_reason: 'stop',
+            message: { role: 'assistant', content: 'Каталог успешно проверен.' },
+          }],
+        }));
+      }
+    });
+  });
+  await new Promise<void>((resolve) => agentMockServer.listen(0, '127.0.0.1', () => resolve()));
+  const agentAddr = agentMockServer.address();
+  assert.ok(agentAddr && typeof agentAddr === 'object');
+  const opId = `op-t815-agent-${Date.now()}`;
+  try {
+    const profiListConfig = normalizeChatModesConfig({
+      modes: { act: { tools: { hostSystemTools: 'allow' } } },
+    });
+    const agentResult = await executeGeneralAgentTask({
+      operationId: opId,
+      projectId: '',
+      mode: 'act',
+      authorityMode: 'profi',
+      chatModesConfig: profiListConfig,
+      provider: {
+        baseUrl: `http://127.0.0.1:${agentAddr.port}`,
+        apiKey: 'mock-key',
+        model: 'mock-t815-model',
+      },
+      messages: [{ role: 'user', content: `Проверь каталог ${tempDir}` }],
+    });
+    assert.ok(agentResult.content.includes('успешно проверен'));
+    const traceEvents = getDecisionTraceByAttempt(opId);
+    assert.ok(traceEvents.some((e) => e.event_type === 'intent_resolution'), 'Expected intent_resolution trace event');
+    const toolEv = traceEvents.find((e) => e.event_type === 'tool_operation' && e.tool_operation?.tool_id === 'list_directory');
+    assert.ok(toolEv, 'Expected tool_operation trace event for list_directory');
+    assert.equal(toolEv.tool_operation?.exit_status, 'ok');
+    assert.ok((toolEv.tool_operation?.args_hash.length ?? 0) >= 16);
+    assert.ok(traceEvents.some((e) => e.event_type === 'execution_completed'), 'Expected execution_completed trace event');
+  } finally {
+    await new Promise<void>((resolve, reject) => agentMockServer.close((err) => (err ? reject(err) : resolve())));
+  }
+
+  // 4. Tasks 9, 12, 13: runTeamExecution logs specialization_selection alternatives and blocks dependent task on upstream failure
+  const prevSettingsRes = await jsonReq<{ ok: boolean; settings: Record<string, unknown> }>('/api/settings');
+  assert.equal(prevSettingsRes.status, 200);
+  const prevSettings = prevSettingsRes.data.settings;
+  let teamProjectId: string | undefined;
+  let dispatcherCalled = 0;
+  let worker1Called = 0;
+  let worker2Called = 0;
+  const teamMockServer = http.createServer((req, res) => {
+    let raw = '';
+    req.on('data', (chunk) => { raw += String(chunk); });
+    req.on('end', () => {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      if (raw.includes('role.dispatcher') || raw.includes('Dispatcher') || raw.includes('dependsOn')) {
+        dispatcherCalled += 1;
+        res.end(JSON.stringify({
+          id: `t815-disp-${dispatcherCalled}`,
+          model: 'mock-team-model',
+          choices: [{
+            index: 0,
+            finish_reason: 'stop',
+            message: {
+              role: 'assistant',
+              content: JSON.stringify({
+                riskLevel: 'low',
+                acceptanceCriteria: ['Upstream failure blocks downstream task'],
+                tasks: [
+                  { taskId: 'task-1', role: 'researcher', objective: 'Research architecture of sample.txt', files: ['sample.txt'], dependsOn: [] },
+                  { taskId: 'task-2', role: 'developer', objective: 'Implement change based on research findings', files: ['sample.txt'], dependsOn: ['task-1'] },
+                ],
+              }),
+            },
+          }],
+        }));
+      } else if (raw.includes('task-1') || raw.includes('Research architecture')) {
+        worker1Called += 1;
+        res.end(JSON.stringify({
+          id: `t815-w1-${worker1Called}`,
+          model: 'mock-team-model',
+          choices: [{
+            index: 0,
+            finish_reason: 'stop',
+            message: {
+              role: 'assistant',
+              content: JSON.stringify({
+                schemaVersion: 1,
+                taskId: 'task-1',
+                operationId: 'op-w1',
+                status: 'failed',
+                summary: 'Simulated upstream research failure',
+                findings: [],
+                filesInspected: ['sample.txt'],
+                checks: [],
+                unresolvedQuestions: ['Source missing'],
+                limitations: ['Simulated failure'],
+              }),
+            },
+          }],
+        }));
+      } else {
+        worker2Called += 1;
+        res.end(JSON.stringify({
+          id: `t815-w2-${worker2Called}`,
+          model: 'mock-team-model',
+          choices: [{
+            index: 0,
+            finish_reason: 'stop',
+            message: {
+              role: 'assistant',
+              content: JSON.stringify({
+                schemaVersion: 1,
+                taskId: 'task-2',
+                operationId: 'op-w2',
+                status: 'completed',
+                summary: 'Should never run',
+                findings: [],
+                filesInspected: [],
+                checks: [],
+                unresolvedQuestions: [],
+                limitations: [],
+              }),
+            },
+          }],
+        }));
+      }
+    });
+  });
+  await new Promise<void>((resolve) => teamMockServer.listen(0, '127.0.0.1', () => resolve()));
+  const teamAddr = teamMockServer.address();
+  assert.ok(teamAddr && typeof teamAddr === 'object');
+  const mockProviderId = 'mock-t815-team-provider';
+  try {
+    const createProj = await jsonReq<{ ok: boolean; project: { id: string } }>('/api/projects', {
+      method: 'POST',
+      body: JSON.stringify({
+        name: 'T815 Team Regression',
+        folderSource: 'local',
+        folderPath: tempDir,
+        allowedTools: ['read_file', 'search_code', 'list_files', 'write_file', 'run_command'],
+      }),
+    });
+    assert.equal(createProj.status, 201);
+    teamProjectId = createProj.data.project.id;
+
+    const existingProviders = Array.isArray(prevSettings.freeProviders) ? (prevSettings.freeProviders as Array<Record<string, unknown>>) : [];
+    const existingSubagentConfig = (prevSettings.subagentConfig as Record<string, unknown> | undefined) ?? {};
+    const existingTeamRoleSettings = (existingSubagentConfig.teamRoleSettings as Record<string, unknown> | undefined) ?? {};
+    const saveSettings = await jsonReq<{ ok: boolean }>('/api/settings', {
+      method: 'PUT',
+      body: JSON.stringify({
+        settings: {
+          ...prevSettings,
+          freeProviders: [
+            ...existingProviders.filter((p) => p.id !== mockProviderId),
+            {
+              id: mockProviderId,
+              name: 'Mock T815 Team',
+              baseUrl: `http://127.0.0.1:${teamAddr.port}`,
+              selectedModel: 'mock-team-model',
+              enabled: true,
+              requiresKey: false,
+              apiKey: '',
+            },
+          ],
+          subagentConfig: {
+            ...existingSubagentConfig,
+            enabled: true,
+            teamRoleSettings: {
+              ...existingTeamRoleSettings,
+              dispatcher: { enabled: true, providerId: mockProviderId, model: 'mock-team-model' },
+              researcher: { enabled: true, providerId: mockProviderId, model: 'mock-team-model' },
+              developer: { enabled: true, providerId: mockProviderId, model: 'mock-team-model' },
+            },
+          },
+        },
+      }),
+    });
+    assert.equal(saveSettings.status, 200);
+
+    const teamResult = await runTeamExecution({
+      projectId: teamProjectId,
+      objective: 'Research architecture of sample.txt and implement change based on research findings',
+      requestedRoles: ['researcher', 'developer'],
+      maxCycles: 1,
+      authorityMode: 'profi',
+      rootDir: process.cwd(),
+    });
+    assert.ok(dispatcherCalled >= 1, 'Expected Dispatcher mock to be invoked');
+    const task1 = teamResult.tasks.find((t) => t.taskId === 'task-1');
+    const task2 = teamResult.tasks.find((t) => t.taskId === 'task-2');
+    assert.ok(task1, 'Expected task-1 record');
+    assert.equal(task1.result.status, 'failed');
+    assert.ok(task2, 'Expected task-2 record');
+    assert.equal(task2.result.status, 'blocked', 'Dependent task-2 must be blocked when task-1 fails');
+    assert.equal(task2.validationOk, false);
+    assert.equal(task2.modelName, 'blocked-by-dependency');
+    assert.equal(worker2Called, 0, 'Worker for blocked task-2 must never be invoked');
+
+    const teamTrace = getDecisionTraceByAttempt(teamResult.operationId);
+    const selectionEvents = teamTrace.filter((e) => e.event_type === 'specialization_selection');
+    assert.ok(selectionEvents.length >= 2, 'Expected specialization_selection events for planned subtasks');
+    assert.ok(selectionEvents.every((e) => Array.isArray(e.alternatives) && e.alternatives.length > 0), 'Expected ranked alternatives in specialization_selection');
+    assert.ok(
+      teamTrace.some((e) => e.event_type === 'escalation' && e.failure_code === 'UPSTREAM_DEPENDENCY_FAILED'),
+      'Expected escalation trace event for blocked dependent task',
+    );
+  } finally {
+    await jsonReq('/api/settings', { method: 'PUT', body: JSON.stringify({ settings: prevSettings }) }).catch(() => undefined);
+    if (teamProjectId) {
+      await jsonReqApproved(`/api/projects/${encodeURIComponent(teamProjectId)}`, 'project.delete', teamProjectId, {
+        method: 'DELETE',
+      }).catch(() => undefined);
+    }
+    await new Promise<void>((resolve, reject) => teamMockServer.close((err) => (err ? reject(err) : resolve())));
+    fs.rmSync(tempDir, { recursive: true, force: true });
+  }
+});

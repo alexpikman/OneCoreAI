@@ -591,7 +591,10 @@ export async function runTeamExecution(input: {
     }
   })();
   const allowedRoleSet = new Set(allowedRoleKeys);
-  const selectRoleForObjective = (taskObjective: string, proposedRoleKey?: string): TeamRoleCandidate | null => {
+  const selectRoleForObjective = (
+    taskObjective: string,
+    proposedRoleKey?: string,
+  ): { selected: TeamRoleCandidate | null; candidates: TeamRoleCandidate[] } => {
     const candidates: TeamRoleCandidate[] = allowedRoleKeys.flatMap((candidateRoleKey) => {
       const candidateContract = resolveRoleContract(candidateRoleKey);
       const candidateDoc = roleTriggerDocuments.find((document) => document.id === candidateContract.knowledgeDocId);
@@ -624,9 +627,85 @@ export async function runTeamExecution(input: {
           ...(roleSkillMatches.length ? [`совместимые навыки: ${roleSkillMatches.map((skill) => skill.entry.skill_id).join(', ')}`] : []),
         ].join('; '),
       }];
-    });
-    return selectTeamRoleCandidate(candidates, proposedRoleKey);
+    }).sort((a, b) =>
+      b.score - a.score || (a.roleKey < b.roleKey ? -1 : a.roleKey > b.roleKey ? 1 : 0),
+    );
+    return {
+      selected: selectTeamRoleCandidate(candidates, proposedRoleKey),
+      candidates,
+    };
   };
+
+  const recordDispatcherSelectionTrace = (params: {
+    cycleNumber: number;
+    taskId: string;
+    taskObjective: string;
+    proposedRoleKey?: string;
+    selected: TeamRoleCandidate | null;
+    candidates: TeamRoleCandidate[];
+    source: 'llm-plan' | 'deterministic-fallback';
+  }) => {
+    try {
+      recordDecisionTraceEvent({
+        execution_attempt_id: rootOpId,
+        snapshot_id: null,
+        event_type: 'specialization_selection',
+        actor: { type: 'specialization', id: 'role.dispatcher' },
+        phase_id: `team-dispatcher-${params.cycleNumber}`,
+        decision: params.selected
+          ? `Задача ${params.taskId}: назначен ${params.selected.roleKey} (score=${params.selected.score}, source=${params.source})`
+          : `Задача ${params.taskId}: подходящий специалист не найден (source=${params.source})`,
+        alternatives: params.candidates.map((candidate) => ({
+          id: candidate.roleKey,
+          selected: params.selected?.roleKey === candidate.roleKey,
+          score: candidate.score,
+          reason: candidate.selectionReason || (candidate.score <= 0 ? 'Нет совпадения ролевых триггеров или навыков.' : 'Более низкий приоритет.'),
+        })),
+        policy_checks: [
+          {
+            gate: 'authorization',
+            outcome: params.selected ? 'allow' : 'deny',
+            reason: params.selected
+              ? `Роль ${params.selected.roleKey} прошла проверку enabled-ролей, project.allowedTools и authority=${authorityMode}.`
+              : `Ни одна из ролей [${allowedRoleKeys.join(', ')}] не подошла по триггерам/навыкам и полномочиям.`,
+          },
+        ],
+        input_refs: [
+          `task:${params.taskId}`,
+          ...(params.proposedRoleKey ? [`proposed_role:${params.proposedRoleKey}`] : []),
+          `source:${params.source}`,
+        ],
+        output_refs: params.selected
+          ? [`role:${params.selected.roleKey}`, ...params.selected.matchedSkillIds.map((skillId) => `skill:${skillId}`)]
+          : [],
+        evidence_refs: params.selected ? params.selected.matchedTriggers.map((trigger) => `trigger:${trigger}`) : [],
+        status: params.selected ? 'ok' : 'blocked',
+        failure_code: params.selected ? null : 'NO_MATCHING_SPECIALIST',
+        contract_versions: { role_contracts: '1.0.0', skill_registry: '1.0.0' },
+      }, { rootDir: input.rootDir });
+    } catch {
+      // Non-fatal: DecisionTrace errors must not break orchestration.
+    }
+  };
+
+  const rootTeamCapabilities = Array.from(new Set([
+    'read_file',
+    'search_code',
+    'list_files',
+    'read_knowledge',
+    'approve_graph',
+    'decompose_tasks',
+    ...allowedRoleKeys.flatMap((roleKey) => {
+      const roleContract = resolveRoleContract(roleKey);
+      const roleScope = computeDelegatedPermissionScope({
+        sessionAllowedTools: project.allowedTools,
+        phaseReadOnly: roleContract.readOnly,
+        workerContract: roleContract,
+      });
+      return roleScope.allowedCapabilities.filter((capability) =>
+        isCapabilityAvailableAtAuthority(capability, authorityMode, input.rootDir));
+    }),
+  ]));
 
   let riskLevel: 'low' | 'medium' | 'high' = 'medium';
   let acceptanceCriteria: string[] = [
@@ -665,7 +744,7 @@ export async function runTeamExecution(input: {
     allowedTools: project.allowedTools,
     mode: 'mode.act',
     roleRef: primaryApproverRole.knowledgeDocId,
-    allowedCapabilities: ['read_file', 'search_code', 'list_files', 'read_knowledge', 'approve_graph', 'decompose_tasks'],
+    allowedCapabilities: rootTeamCapabilities,
     instructions: [
       ...(teamProcDoc ? [{ id: teamProcDoc.id, version: teamProcDoc.version, content: teamProcDoc.content.slice(0, 1200) }] : []),
       ...(managerDoc ? [{ id: managerDoc.id, version: managerDoc.version, content: managerDoc.content.slice(0, 1200) }] : []),
@@ -811,14 +890,25 @@ export async function runTeamExecution(input: {
                 const proposedRoleKey = rawProposedRoleKey && allowedRoleSet.has(rawProposedRoleKey)
                   ? rawProposedRoleKey
                   : undefined;
-                const selectedRole = selectRoleForObjective(task.objective!, proposedRoleKey);
+                const taskId = typeof task.taskId === 'string' && task.taskId.trim() ? task.taskId.trim() : ['c', cycle, '-t', idx + 1].join('');
+                const selection = selectRoleForObjective(task.objective!, proposedRoleKey);
+                const selectedRole = selection.selected;
+                recordDispatcherSelectionTrace({
+                  cycleNumber: cycle,
+                  taskId,
+                  taskObjective: task.objective!.trim(),
+                  proposedRoleKey,
+                  selected: selectedRole,
+                  candidates: selection.candidates,
+                  source: 'llm-plan',
+                });
                 const roleKey = selectedRole?.roleKey;
                 if (!roleKey) {
                   globalLimitations.add(`Подзадача ${task.taskId ?? idx + 1} пропущена: нет включённого специалиста с подходящими триггерами, навыками и разрешёнными полномочиями.`);
                   return [];
                 }
                 return [{
-                  taskId: typeof task.taskId === 'string' && task.taskId.trim() ? task.taskId.trim() : ['c', cycle, '-t', idx + 1].join(''),
+                  taskId,
                   roleKey,
                   roleSelectionReason: selectedRole?.selectionReason || 'Сохранено назначение Dispatcher: нет однозначного совпадения триггеров/навыков.',
                   matchedRoleTriggers: selectedRole?.matchedTriggers ?? [],
@@ -918,10 +1008,20 @@ export async function runTeamExecution(input: {
     }
 
     if (plannedSubtasks.length === 0) {
-      const fallbackRole = selectRoleForObjective(objective);
+      const fallbackTaskId = `c${cycle}-t1`;
+      const fallbackSelection = selectRoleForObjective(objective);
+      const fallbackRole = fallbackSelection.selected;
+      recordDispatcherSelectionTrace({
+        cycleNumber: cycle,
+        taskId: fallbackTaskId,
+        taskObjective: objective,
+        selected: fallbackRole,
+        candidates: fallbackSelection.candidates,
+        source: 'deterministic-fallback',
+      });
       if (fallbackRole) {
         plannedSubtasks = [{
-          taskId: `c${cycle}-t1`,
+          taskId: fallbackTaskId,
           roleKey: fallbackRole.roleKey,
           objective,
           acceptanceCriteria,
@@ -978,6 +1078,110 @@ export async function runTeamExecution(input: {
       const taskStarted = Date.now();
       const contract = resolveRoleContract(task.roleKey);
       const roleKnowledge = safeReadApproved(knowledgeRoot, contract.knowledgeDocId);
+      const dependencyIds = task.dependsOn ?? [];
+      if (dependencyIds.length > 0) {
+        const blockingDeps = dependencyIds.flatMap((depId) => {
+          const depRecord = executedTasks.find((prev) => prev.cycle === cycle && prev.taskId === depId);
+          if (!depRecord) return [`${depId} (не выполнена)`];
+          if (depRecord.result.status !== 'completed' || !depRecord.validationOk) {
+            return [`${depId} (${depRecord.result.status}${depRecord.validationOk ? '' : ', не валидирована'})`];
+          }
+          return [];
+        });
+        if (blockingDeps.length > 0) {
+          const blockReason = `Зависимости не выполнены успешно: ${blockingDeps.join(', ')}.`;
+          const blockedOpId = `team-worker-${task.taskId}-blocked-${Date.now()}`;
+          const blockedHandoff: AgentHandoffContract = {
+            schemaVersion: 1,
+            taskId: task.taskId,
+            operationId: blockedOpId,
+            parentOperationId: rootOpId,
+            fromRole: 'role.dispatcher',
+            toRole: contract.knowledgeDocId,
+            objective: task.objective,
+            acceptanceCriteria: task.acceptanceCriteria,
+            procedureRefs,
+            project: {
+              projectId: project.id,
+              rootLabel: project.name,
+              constraints: [`readOnly=${String(contract.readOnly)}`, `blockedBy=${blockingDeps.join(',')}`],
+            },
+            files: [],
+            ...buildExplicitDependencyContext(executedTasks, task, cycle),
+            allowedCapabilities: [],
+            outputFormat: 'worker-result.v1.schema.json',
+            status: 'blocked',
+          };
+          const blockedResult: WorkerResultContract = {
+            schemaVersion: 1,
+            taskId: task.taskId,
+            operationId: blockedOpId,
+            status: 'blocked',
+            summary: blockReason,
+            findings: [],
+            filesInspected: [],
+            checks: [],
+            unresolvedQuestions: [],
+            limitations: [blockReason],
+          };
+          globalLimitations.add(`Подзадача ${task.taskId} (${contract.roleKey}) заблокирована: ${blockReason}`);
+          executedTasks.push({
+            cycle,
+            taskId: task.taskId,
+            operationId: blockedOpId,
+            roleId: contract.roleKey,
+            roleTitle: contract.title,
+            knowledgeDocId: contract.knowledgeDocId,
+            knowledgeVersion: roleKnowledge?.version ?? '1.0.0',
+            modelTier: contract.modelTier,
+            providerId: 'none',
+            modelName: 'blocked-by-dependency',
+            usedLiveLlm: false,
+            handoff: blockedHandoff,
+            result: blockedResult,
+            validationOk: false,
+            validationErrors: [blockReason],
+            durationMs: Date.now() - taskStarted,
+            tokenUsage: {
+              promptTokens: null,
+              completionTokens: null,
+              totalTokens: null,
+              estimatedPromptTokens: 0,
+              contextPackageTokens: 0,
+            },
+          });
+          recordAgentEvent({
+            operationId: blockedOpId,
+            parentOperationId: rootOpId,
+            category: 'subagent',
+            level: 'warning',
+            status: 'failed',
+            title: `Специалист заблокирован: ${contract.title}`,
+            summary: blockReason,
+            source: 'team-orchestrator',
+            projectId,
+          });
+          try {
+            recordDecisionTraceEvent({
+              execution_attempt_id: rootOpId,
+              snapshot_id: null,
+              event_type: 'escalation',
+              actor: { type: 'runtime', id: 'team-orchestrator' },
+              phase_id: `team-cycle-${cycle}`,
+              decision: `Подзадача ${task.taskId} заблокирована из-за зависимостей: ${blockingDeps.join(', ')}`,
+              input_refs: dependencyIds.map((depId) => `task:${depId}`),
+              output_refs: [`task:${task.taskId}`],
+              status: 'blocked',
+              failure_code: 'UPSTREAM_DEPENDENCY_FAILED',
+              contract_versions: { delegation_engine: '2.0.0' },
+            }, { rootDir: input.rootDir });
+          } catch {
+            // Non-fatal trace write.
+          }
+          continue;
+        }
+      }
+
       const baseDelegatedScope = computeDelegatedPermissionScope({
         sessionAllowedTools: project.allowedTools,
         phaseReadOnly: contract.readOnly,
@@ -1012,6 +1216,12 @@ export async function runTeamExecution(input: {
         taskId: task.taskId,
         files: taskFilesManifest,
       });
+      const dependencyContext = buildExplicitDependencyContext(executedTasks, task, cycle);
+      const dependencyConstraints = [
+        ...dependencyContext.completedSteps.map((step) => `Зависимость: ${step}`),
+        ...dependencyContext.findings.map((finding) => `Вывод зависимости: ${finding.slice(0, 280)}`),
+        ...dependencyContext.unresolvedQuestions.map((question) => `Открытый вопрос зависимости: ${question.slice(0, 220)}`),
+      ];
 
       const workerContextBuild = buildWorkerContextSubset({
         parentPackage: rootContextBuild.package,
@@ -1022,6 +1232,7 @@ export async function runTeamExecution(input: {
         workerAllowedCapabilities: allowedCapabilities,
         workerReadOnly: delegatedScope.readOnly,
         focusFiles: taskFilesManifest.map((f) => f.path),
+        workerConstraints: dependencyConstraints,
         workerEvidence: provisionedContext.files.flatMap((file) => {
           const excerpt = file.excerpts?.map((item) => item.content).join('\n');
           return excerpt ? [{ source: 'project_fs', path: file.path, excerpt }] : [];
@@ -1087,7 +1298,7 @@ export async function runTeamExecution(input: {
         },
         files: taskFilesManifest,
         // Only explicit prerequisites may contribute context to this worker.
-        ...buildExplicitDependencyContext(executedTasks, task, cycle),
+        ...dependencyContext,
         allowedCapabilities,
         outputFormat: 'worker-result.v1.schema.json',
         status: 'ready',

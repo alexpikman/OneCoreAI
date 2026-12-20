@@ -29,6 +29,7 @@ import { resolveModelRouteWithSecrets } from './orchestration/modelRouter';
 import { captureProviderResponseQuota } from './providerQuota';
 import { normalizeSystemConfig, type SystemConfig } from '../src/data/systemConfig';
 import { recordAgentEvent, type AgentTraceMetadata } from './agentJournal';
+import { recordDecisionTraceEvent, type DecisionTraceEvent } from './orchestration/decisionTrace';
 import {
   executeAgentScript,
   readAgentScriptsState,
@@ -4487,6 +4488,39 @@ export async function executeGeneralAgentTask(input: {
     `Получен запрос (${rawUserPrompt.length} симв.)`,
     0,
   );
+  const recordOrchestratorDecisionTrace = (
+    event: Omit<DecisionTraceEvent, 'schema_version' | 'event_id' | 'seq' | 'timestamp' | 'execution_attempt_id' | 'snapshot_id' | 'alternatives' | 'evidence_refs' | 'policy_checks' | 'input_refs' | 'output_refs' | 'contract_versions'> &
+      Partial<Pick<DecisionTraceEvent, 'alternatives' | 'evidence_refs' | 'policy_checks' | 'input_refs' | 'output_refs' | 'contract_versions'>>,
+  ) => {
+    const attemptId = input.operationId?.trim();
+    if (!attemptId) return;
+    try {
+      recordDecisionTraceEvent({
+        execution_attempt_id: attemptId,
+        snapshot_id: null,
+        contract_versions: event.contract_versions ?? { general_agent_orchestrator: '1.0.0' },
+        ...event,
+      });
+    } catch {
+      // Non-fatal: DecisionTrace errors must never break agent execution.
+    }
+  };
+
+  recordOrchestratorDecisionTrace({
+    event_type: 'intent_resolution',
+    actor: { type: input.workerContextOnly ? 'specialization' : 'general_agent', id: input.roleId ?? 'general-agent' },
+    phase_id: 'request-received',
+    decision: `Запрос General Agent (${mode}/${authorityMode})${projectId ? ` · project=${projectId}` : ''}`,
+    input_refs: [
+      `mode:${mode}`,
+      `authority:${authorityMode}`,
+      ...(projectId ? [`project:${projectId}`] : []),
+      ...(input.parentOperationId ? [`parent_op:${input.parentOperationId}`] : []),
+    ],
+    output_refs: [`model:${activeProviderId || 'unknown'}/${model}`],
+    status: 'ok',
+  });
+
   emitTrace(
     {
       stageId: 'agent-execution',
@@ -4540,6 +4574,24 @@ export async function executeGeneralAgentTask(input: {
       summary,
       totalDurationMs,
     );
+    recordOrchestratorDecisionTrace({
+      event_type: status === 'completed' ? 'execution_completed' : status === 'cancelled' ? 'execution_cancelled' : 'execution_failed',
+      actor: { type: input.workerContextOnly ? 'specialization' : 'general_agent', id: input.roleId ?? 'general-agent' },
+      phase_id: 'agent-execution',
+      decision: summary || `General Agent: ${status}`,
+      input_refs: [
+        `mode:${mode}`,
+        `authority:${authorityMode}`,
+        ...(projectId ? [`project:${projectId}`] : []),
+      ],
+      output_refs: [
+        `model:${activeProviderId || 'unknown'}/${model}`,
+        `rounds:${roundsExecuted}`,
+        `tool_calls:${totalToolCalls}`,
+      ],
+      status: status === 'completed' ? 'ok' : status === 'cancelled' ? 'cancelled' : 'failed',
+      failure_code: status === 'completed' ? null : failedStage ?? status,
+    });
   };
 
   try {
@@ -6147,6 +6199,25 @@ export async function executeGeneralAgentTask(input: {
           { ...toolTrace, outputSummary: 'Использован кэш предыдущего вызова' },
           cachedDurationMs,
         );
+        recordOrchestratorDecisionTrace({
+          event_type: 'tool_operation',
+          actor: { type: 'tool', id: toolName },
+          phase_id: `round-${round + 1}`,
+          decision: `Инструмент ${toolName}: использован кэш предыдущего вызова`,
+          input_refs: [`tool_call:${toolCallId}`],
+          output_refs: ['cache:hit'],
+          status: 'ok',
+          tool_operation: {
+            tool_id: toolName,
+            operation_id: toolCallId,
+            version: '1.0.0',
+            args_hash: createHash('sha256').update(call.function.arguments || '').digest('hex'),
+            declared_effects: [toolName],
+            observed_effects: ['cache_hit'],
+            duration_ms: cachedDurationMs,
+            exit_status: 'cached',
+          },
+        });
         continue;
       }
 
@@ -6231,6 +6302,33 @@ export async function executeGeneralAgentTask(input: {
           } catch { /* Keep the bounded generic output summary. */ }
         }
         emitToolEvent(toolName, 'completed', `Инструмент ${toolName} выполнен`, completedTrace, toolDurationMs);
+        recordOrchestratorDecisionTrace({
+          event_type: 'tool_operation',
+          actor: { type: 'tool', id: toolName },
+          phase_id: `round-${round + 1}`,
+          decision: `Инструмент ${toolName} выполнен (${completedTrace.outputSummary ?? 'ok'})`,
+          input_refs: [`tool_call:${toolCallId}`],
+          output_refs: [
+            ...result.writtenFiles?.map((file) => `written:${file}`) ?? [],
+            ...result.openedFiles.map((file) => `opened:${file}`),
+            ...result.readFiles.map((file) => `read:${file}`),
+          ].slice(0, 20),
+          status: 'ok',
+          tool_operation: {
+            tool_id: toolName,
+            operation_id: toolCallId,
+            version: '1.0.0',
+            args_hash: createHash('sha256').update(call.function.arguments || '').digest('hex'),
+            declared_effects: [toolName],
+            observed_effects: [
+              ...(result.writtenFiles?.length ? ['write_file'] : []),
+              ...(result.openedFiles.length || result.readFiles.length ? ['read_file'] : []),
+              ...(result.searchedFiles.length ? ['search_code'] : []),
+            ],
+            duration_ms: toolDurationMs,
+            exit_status: 'ok',
+          },
+        });
       } catch (error) {
         const toolDurationMs = Math.max(0, Date.now() - toolStartedAt);
         toolsTotalMs += toolDurationMs;
@@ -6280,6 +6378,25 @@ export async function executeGeneralAgentTask(input: {
             toolDurationMs,
             { diagnostic },
           );
+          recordOrchestratorDecisionTrace({
+            event_type: 'tool_operation',
+            actor: { type: 'tool', id: toolName },
+            phase_id: `round-${round + 1}`,
+            decision: `Инструмент ${toolName} отменён: ${errorMessage.slice(0, 180)}`,
+            input_refs: [`tool_call:${toolCallId}`],
+            status: 'cancelled',
+            failure_code: 'TOOL_CANCELLED',
+            tool_operation: {
+              tool_id: toolName,
+              operation_id: toolCallId,
+              version: '1.0.0',
+              args_hash: createHash('sha256').update(call.function.arguments || '').digest('hex'),
+              declared_effects: [toolName],
+              observed_effects: ['cancelled'],
+              duration_ms: toolDurationMs,
+              exit_status: 'cancelled',
+            },
+          });
           throw error;
         }
         const toolErrorPayload = error instanceof ToolArgumentsParseError
@@ -6317,6 +6434,25 @@ export async function executeGeneralAgentTask(input: {
           toolDurationMs,
           { diagnostic },
         );
+        recordOrchestratorDecisionTrace({
+          event_type: 'tool_operation',
+          actor: { type: 'tool', id: toolName },
+          phase_id: `round-${round + 1}`,
+          decision: `Ошибка инструмента ${toolName}: ${errorMessage.slice(0, 180)}`,
+          input_refs: [`tool_call:${toolCallId}`],
+          status: 'failed',
+          failure_code: error instanceof ToolArgumentsParseError ? 'TOOL_ARGS_PARSE_ERROR' : 'TOOL_EXECUTION_ERROR',
+          tool_operation: {
+            tool_id: toolName,
+            operation_id: toolCallId,
+            version: '1.0.0',
+            args_hash: createHash('sha256').update(call.function.arguments || '').digest('hex'),
+            declared_effects: [toolName],
+            observed_effects: ['error'],
+            duration_ms: toolDurationMs,
+            exit_status: 'error',
+          },
+        });
       }
     }
 
