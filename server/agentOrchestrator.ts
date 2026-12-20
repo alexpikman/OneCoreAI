@@ -5752,6 +5752,9 @@ export async function executeGeneralAgentTask(input: {
         }
       }
     } catch (error) {
+      contextInspectorSnapshot.status = 'failed';
+      contextInspectorSnapshot.response = { httpStatus: responseStatusCode ?? null };
+      input.onContextSnapshot?.(contextInspectorSnapshot);
       if (providerTimeout) clearTimeout(providerTimeout);
       const roundDurationMs = Math.max(0, Date.now() - roundStartedAt);
       totalModelDurationMs += roundDurationMs;
@@ -5819,6 +5822,9 @@ export async function executeGeneralAgentTask(input: {
       throw new Error('Запрос отменён после ответа провайдера.');
     }
     if (!response.ok || streamErrorStatus !== null) {
+      contextInspectorSnapshot.status = 'failed';
+      contextInspectorSnapshot.response = { httpStatus: !response.ok ? response.status : (streamErrorStatus ?? 500) };
+      input.onContextSnapshot?.(contextInspectorSnapshot);
       const errorText = responseErrorText;
       const effectiveStatus = !response.ok ? response.status : (streamErrorStatus ?? 500);
       failedStage = providerTrace.stageId;
