@@ -153,6 +153,7 @@ import { fetchLatestRelease } from '../utils/appUpdates';
 import { DEFAULT_NAVIGATION_VISIBILITY } from '../data/navigationVisibility';
 import { DEFAULT_SYSTEM_CONFIG, normalizeSystemConfig, type SystemConfig } from '../data/systemConfig';
 import {
+  buildChatModeInstructions,
   createDefaultChatModesConfig,
   hasAnyModeToolsEnabled,
   normalizeChatModePolicy,
@@ -3629,7 +3630,7 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
       useGeneralToolRuntime,
       compactLocal: isLocalLlamaRequest && llamaOpt.compactPromptForLocal,
       includeSkills: !isLocalLlamaRequest || llamaOpt.includeSkillsInLocalPrompt,
-      modeInstructions: modePolicy.instructions,
+      modeInstructions: buildChatModeInstructions(mode, modePolicy),
       contextBlocks: modePolicy.contextBlocks,
     });
 
@@ -5750,7 +5751,7 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
       activeSkills,
       useDirectGeneralChat: false,
       useGeneralToolRuntime: Boolean(activeProj),
-      modeInstructions: state.chatModesConfig.modes[state.agentMode].instructions,
+      modeInstructions: buildChatModeInstructions(state.agentMode, state.chatModesConfig.modes[state.agentMode]),
       contextBlocks: state.chatModesConfig.modes[state.agentMode].contextBlocks,
     });
 
