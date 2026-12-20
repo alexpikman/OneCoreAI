@@ -41,7 +41,28 @@ export interface AgentSystemContextInput {
   contextBlocks?: Partial<ChatModeContextBlocks>;
 }
 
-export function buildAgentSystemContext(input: AgentSystemContextInput): string {
+export type AgentSystemContextSectionId =
+  | 'core'
+  | 'generalInstructions'
+  | 'roles'
+  | 'agentOverride'
+  | 'modeInstructions'
+  | 'directives'
+  | 'project'
+  | 'knowledge'
+  | 'memory'
+  | 'skills';
+
+export interface AgentSystemContextSection {
+  id: AgentSystemContextSectionId;
+  title: string;
+  source: string;
+  scope: 'client' | 'server';
+  enabled: boolean;
+  content: string;
+}
+
+export function buildAgentSystemContextSections(input: AgentSystemContextInput): AgentSystemContextSection[] {
   const basePrompt = input.baseSystemPrompt.trim();
   const configuredSystemPrompt = (input.generalAgentConfig.systemPrompt || '').trim();
   const blocks: ChatModeContextBlocks = {
@@ -53,31 +74,23 @@ export function buildAgentSystemContext(input: AgentSystemContextInput): string 
     memory: input.contextBlocks?.memory ?? true,
     skills: input.contextBlocks?.skills ?? true,
   };
-  const generalAgentInstructions = blocks.generalInstructions ? [
+  const generalAgentInstructions = [
     configuredSystemPrompt && configuredSystemPrompt !== basePrompt ? '## Режим основного агента\n' + configuredSystemPrompt : '',
     input.generalAgentConfig.instructions ? '## Инструкции основного агента\n' + input.generalAgentConfig.instructions : '',
     input.generalAgentConfig.behaviorSchema ? '## Схема поведения основного агента\n' + input.generalAgentConfig.behaviorSchema : '',
-  ].filter(Boolean).join('\n\n') : '';
-
-  const agentInstructions = input.agentOverride
+  ].filter(Boolean).join('\n\n');
+  const assignedAgentInstructions = input.agentOverride
     ? [
-        basePrompt,
         `## Назначенный агент-исполнитель: ${input.agentOverride.roleName}`,
         input.agentOverride.systemPrompt ?? '',
       ].filter(Boolean).join('\n\n')
-    : [
-        basePrompt,
-        generalAgentInstructions,
-        ...(blocks.roles && input.enabledRoles.length > 0
-          ? [`## Активные инженерные роли\n${input.enabledRoles.map((role) => `### ${role.name}\n${role.systemPrompt}`).join('\n\n')}`]
-          : []),
-      ].filter(Boolean).join('\n\n');
+    : '';
 
   const maxFilesListed = input.compactLocal ? 20 : 50;
   const maxMemoryChars = input.compactLocal ? 300 : 800;
   const includeSkills = input.includeSkills !== false && blocks.skills;
 
-  const projectContext = blocks.project && input.project && !input.useDirectGeneralChat
+  const projectContext = input.project && blocks.project && !input.useDirectGeneralChat
     ? [
         ...(!input.useGeneralToolRuntime && input.projectAgentInstructions ? [input.projectAgentInstructions] : []),
         `## Активный проект: ${input.project.name}`,
@@ -92,29 +105,93 @@ export function buildAgentSystemContext(input: AgentSystemContextInput): string 
       ].join('\n')
     : '';
 
-  const directivesContext = blocks.directives
-    ? input.directives
-        .filter((directive) => directive.enabled)
-        .map((directive) => `## Правило: ${directive.title}\n${directive.instruction}`)
-        .join('\n\n')
-    : '';
-
-  const memoryContext = blocks.memory
-    ? input.memoryDocs
-        .map((doc) => `### ${doc.filename}\n${doc.content.slice(0, maxMemoryChars)}`)
-        .join('\n\n')
-    : '';
-
+  const directivesContext = input.directives
+    .filter((directive) => directive.enabled)
+    .map((directive) => `## Правило: ${directive.title}\n${directive.instruction}`)
+    .join('\n\n');
+  const memoryContext = input.memoryDocs
+    .map((doc) => `### ${doc.filename}\n${doc.content.slice(0, maxMemoryChars)}`)
+    .join('\n\n');
   const skillsContext = includeSkills && input.activeSkills.length > 0
     ? `### Активные навыки\n${input.activeSkills.map((skill) => `#### ${skill.title}\nТриггер: ${skill.triggerHint}\n${skill.contentMarkdown}`).join('\n\n')}`
     : '';
 
   return [
-    agentInstructions,
-    input.modeInstructions?.trim() ? input.modeInstructions.trim() : '',
-    directivesContext,
-    projectContext,
-    memoryContext,
-    skillsContext,
-  ].filter(Boolean).join('\n\n');
+    { id: 'core', title: 'CORE · базовая личность', source: 'GENERAL_AGENT_SYSTEM_PROMPT', scope: 'client', enabled: true, content: basePrompt },
+    {
+      id: 'generalInstructions',
+      title: 'Инструкции основного агента',
+      source: 'GeneralAgentConfig',
+      scope: 'client',
+      enabled: blocks.generalInstructions,
+      content: blocks.generalInstructions ? generalAgentInstructions : '',
+    },
+    {
+      id: input.agentOverride ? 'agentOverride' : 'roles',
+      title: input.agentOverride ? `Агент · ${input.agentOverride.roleName}` : 'Активные роли',
+      source: input.agentOverride ? 'agentOverride' : 'enabledRoles',
+      scope: 'client',
+      enabled: input.agentOverride ? true : blocks.roles,
+      content: input.agentOverride
+        ? assignedAgentInstructions
+        : blocks.roles && input.enabledRoles.length > 0
+          ? `## Активные инженерные роли\n${input.enabledRoles.map((role) => `### ${role.name}\n${role.systemPrompt}`).join('\n\n')}`
+          : '',
+    },
+    {
+      id: 'modeInstructions',
+      title: 'Инструкции выбранного режима',
+      source: 'ChatModesConfig.instructions',
+      scope: 'client',
+      enabled: Boolean(input.modeInstructions?.trim()),
+      content: input.modeInstructions?.trim() ?? '',
+    },
+    {
+      id: 'directives',
+      title: 'Системные указания',
+      source: 'ModelDirective',
+      scope: 'client',
+      enabled: blocks.directives,
+      content: blocks.directives ? directivesContext : '',
+    },
+    {
+      id: 'knowledge',
+      title: 'Каталог базы знаний',
+      source: 'server/agentOrchestrator.ts · approved knowledge catalog',
+      scope: 'server',
+      enabled: blocks.knowledge,
+      content: '',
+    },
+    {
+      id: 'project',
+      title: 'Начальный контекст проекта',
+      source: 'project context provider',
+      scope: 'client',
+      enabled: blocks.project,
+      content: projectContext,
+    },
+    {
+      id: 'memory',
+      title: 'Память',
+      source: 'AgentMemoryDoc',
+      scope: 'client',
+      enabled: blocks.memory,
+      content: blocks.memory ? memoryContext : '',
+    },
+    {
+      id: 'skills',
+      title: 'Активные навыки',
+      source: 'AgentSkill / SKILL.md',
+      scope: 'client',
+      enabled: includeSkills,
+      content: skillsContext,
+    },
+  ];
+}
+
+export function buildAgentSystemContext(input: AgentSystemContextInput): string {
+  return buildAgentSystemContextSections(input)
+    .filter((section) => section.enabled && section.content.trim())
+    .map((section) => section.content)
+    .join('\n\n');
 }
