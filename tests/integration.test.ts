@@ -71,6 +71,7 @@ import {
 import { buildExplicitDependencyContext, filterEnabledTeamTasks, getEnabledTeamSpecialistRoleKeys, isCapabilityAvailableAtAuthority, matchRoleDocumentTriggers, normalizeTeamRoleKey, orderPlannedSubtasksByDependencies, runTeamExecution, selectTeamRoleCandidate } from '../server/orchestration/teamOrchestrator';
 import { getEffectiveRoleContracts } from '../server/orchestration/roleContracts';
 import { buildTaskContextPackage, buildWorkerContextSubset } from '../server/orchestration/taskContextPackage';
+import { getLatestContextInspectorSnapshot, recordLatestContextInspectorSnapshot } from '../server/contextInspector';
 import { readAgentToolPolicy, resolveAgentToolPolicyPath, resolveToolAccessInMode } from '../server/agentToolPolicyManager';
 import { buildAgentToolsRegistry } from '../server/orchestration/toolsRegistry';
 import { runAutoScriptForSubagent } from '../server/agentScriptsManager';
@@ -17916,3 +17917,25 @@ test('GPU offload regression: modern llama.cpp telemetry, latched stream parsing
   assert.match(runtimeSrc, /normalizeGpuTelemetrySnapshot\(runtime\.gpu\)/);
 });
 
+
+test('Context Inspector retains the exact latest provider request and reports token provenance', () => {
+  const snapshot = {
+    version: 1 as const, capturedAt: new Date().toISOString(), status: 'response-received' as const,
+    operationId: 'inspector-test-operation', sessionId: 'inspector-test-session', messageId: 'inspector-test-message',
+    round: 2, providerId: 'local-llama', model: 'test-model.gguf',
+    endpoint: 'http://127.0.0.1:8080/v1/chat/completions', requestBodyBytes: 1234,
+    request: { model: 'test-model.gguf', messages: [{ role: 'system', content: 'Exact system prompt' }, { role: 'user', content: 'Hello' }], tools: [{ type: 'function', function: { name: 'read_project_file' } }] },
+    messages: [{ role: 'system', content: 'Exact system prompt', estimatedTokens: 10, contentChars: 19 }, { role: 'user', content: 'Hello', estimatedTokens: 2, contentChars: 5 }],
+    toolCount: 1,
+    counts: { messageTokensEstimate: 16, toolSchemaTokensEstimate: 12, promptTokensEstimate: 28, promptTokensExact: 31, exactTokenSource: 'llama-timings' as const },
+    chatTemplate: { status: 'provider-managed' as const, renderedPromptAvailable: false as const, note: 'Provider-managed template.' },
+    response: { httpStatus: 200, promptTokens: 31 },
+  };
+  recordLatestContextInspectorSnapshot(snapshot);
+  const stored = getLatestContextInspectorSnapshot();
+  assert.equal(stored?.operationId, 'inspector-test-operation');
+  assert.equal(stored?.round, 2);
+  assert.deepEqual(stored?.request, snapshot.request);
+  assert.equal(stored?.counts.promptTokensExact, 31);
+  assert.equal(stored?.counts.exactTokenSource, 'llama-timings');
+});

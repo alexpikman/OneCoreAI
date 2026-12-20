@@ -5513,6 +5513,8 @@ export async function executeGeneralAgentTask(input: {
         signal: providerSignal,
       });
       responseStatusCode = response.status;
+      contextInspectorSnapshot.response = { httpStatus: response.status };
+      input.onContextSnapshot?.(contextInspectorSnapshot);
       const responseContentType = response.headers.get('content-type')?.slice(0, 120) ?? 'unknown';
       const rawProviderRequestId = response.headers.get('x-request-id')
         ?? response.headers.get('request-id')
