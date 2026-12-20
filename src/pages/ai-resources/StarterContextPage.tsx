@@ -134,6 +134,7 @@ export const StarterContextPage: React.FC<{ embedded?: boolean }> = ({ embedded 
         activeSkills: skills.filter((skill) => skill.enabled),
         useDirectGeneralChat: false,
         useGeneralToolRuntime: Boolean(activeProject) && hasAnyModeToolsEnabled(selectedModePolicy),
+        includeToolSchemas: Boolean(activeProject) && hasAnyModeToolsEnabled(selectedModePolicy),
         includeProjectRuntime: Boolean(activeProject) && hasAnyModeToolsEnabled(selectedModePolicy) &&
           (selectedModePolicy.tools.listAndSearchFiles || selectedModePolicy.tools.readProjectFiles ||
             selectedModePolicy.tools.openProjectFiles || selectedModePolicy.tools.runAgentScripts),
@@ -424,7 +425,7 @@ export const StarterContextPage: React.FC<{ embedded?: boolean }> = ({ embedded 
               <div key={section.id} className="flex items-center justify-between gap-3 py-2">
                 <div className="min-w-0">
                   <div className="truncate text-xs font-medium text-zinc-800 dark:text-zinc-200">{section.title}</div>
-                  <div className="truncate text-[10px] text-zinc-500 dark:text-zinc-400">{section.source} · {section.scope === 'server' ? 'сервер' : 'клиент'}</div>
+                  <div className="truncate text-[10px] text-zinc-500 dark:text-zinc-400">{section.source} · {section.scope === 'server' ? 'сервер' : section.scope === 'provider' ? 'provider API' : 'клиент'}</div>
                 </div>
                 <div className="shrink-0 text-right font-mono text-[10px] tabular-nums text-zinc-500 dark:text-zinc-400">
                   {!section.enabled ? 'OFF' : section.scope === 'server' ? 'runtime' : `~${estimateTextTokens(section.content).toLocaleString('ru-RU')} ток.`}
