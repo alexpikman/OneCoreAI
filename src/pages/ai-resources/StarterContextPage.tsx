@@ -116,7 +116,7 @@ export const StarterContextPage: React.FC<{ embedded?: boolean }> = ({ embedded 
 
   useEffect(() => {
     void loadRuntimeSnapshot();
-  }, []);
+  }, [activeSessionId]);
 
   const [searchQuery, setSearchQuery] = useState('');
   const [groupFilter, setGroupFilter] = useState<StarterGroupFilter>('all');
