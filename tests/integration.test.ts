@@ -277,6 +277,8 @@ import { INITIAL_PERMISSIONS } from '../src/data/rolesAndRules';
 import { OCC_SCENARIOS } from '../src/features/occ/occRegistry';
 import { appendOccHistory, rollbackOccHistoryEntry } from '../server/occ/occManager';
 import { restoreOccWorkspaceFile } from '../server/occ/occScanner';
+import { getDefaultOccConfig } from '../server/occ/occManager';
+import { runOccDiagnostics } from '../server/occ/occDiagnostics';
 import { INITIAL_FREE_PROVIDERS, INITIAL_SUBAGENT_CONFIG } from '../src/data/oneCoreSeed';
 import { resolvePipelineStageProvider } from '../src/store/useOneCoreStore';
 import { buildSafeHeaders } from '../src/utils/apiFetch';
@@ -10346,6 +10348,24 @@ test('OCC history rolls back multi-file snapshots and preserves legacy single-fi
     rollbackOccHistoryEntry(legacyEntry.id, rootDir, restoreOccWorkspaceFile);
     assert.equal(fs.readFileSync(legacyAbs, 'utf-8'), 'legacy-before\\n');
   } finally {
+    fs.rmSync(rootDir, { recursive: true, force: true });
+  }
+});
+
+test('OCC reports knowledge scan failures instead of treating them as clean results', () => {
+  const rootDir = fs.mkdtempSync(path.join(os.tmpdir(), 'onecore-occ-scan-failure-'));
+  const knowledgeDir = path.join(rootDir, 'docs', 'knowledge');
+  fs.mkdirSync(knowledgeDir, { recursive: true });
+  const originalRealpathSync = fs.realpathSync;
+  try {
+    fs.realpathSync = (() => { throw new Error('simulated knowledge scan failure'); }) as typeof fs.realpathSync;
+    const findings = runOccDiagnostics({ rootDir, files: [], config: getDefaultOccConfig() });
+    const scanFailure = findings.find((item) => item.id === 'occ-knowledge-docs-scan-failed');
+    assert.ok(scanFailure, 'OCC must expose a failed knowledge scan');
+    assert.match(scanFailure.whatsWrong, /simulated knowledge scan failure/);
+    assert.equal(scanFailure.canAutoFix, false);
+  } finally {
+    fs.realpathSync = originalRealpathSync;
     fs.rmSync(rootDir, { recursive: true, force: true });
   }
 });
