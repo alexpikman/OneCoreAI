@@ -1,3 +1,4 @@
+import type { ChatModeContextBlocks } from '../../shared/contracts/chatModes';
 import type {
   AgentMemoryDoc,
   AgentSkill,
@@ -36,16 +37,26 @@ export interface AgentSystemContextInput {
   useGeneralToolRuntime?: boolean;
   compactLocal?: boolean;
   includeSkills?: boolean;
+  modeInstructions?: string;
+  contextBlocks?: Partial<ChatModeContextBlocks>;
 }
 
 export function buildAgentSystemContext(input: AgentSystemContextInput): string {
   const basePrompt = input.baseSystemPrompt.trim();
   const configuredSystemPrompt = (input.generalAgentConfig.systemPrompt || '').trim();
-  const generalAgentInstructions = [
+  const blocks: ChatModeContextBlocks = {
+    generalInstructions: input.contextBlocks?.generalInstructions ?? true,
+    roles: input.contextBlocks?.roles ?? true,
+    directives: input.contextBlocks?.directives ?? true,
+    project: input.contextBlocks?.project ?? true,
+    memory: input.contextBlocks?.memory ?? true,
+    skills: input.contextBlocks?.skills ?? true,
+  };
+  const generalAgentInstructions = blocks.generalInstructions ? [
     configuredSystemPrompt && configuredSystemPrompt !== basePrompt ? '## Режим основного агента\n' + configuredSystemPrompt : '',
     input.generalAgentConfig.instructions ? '## Инструкции основного агента\n' + input.generalAgentConfig.instructions : '',
     input.generalAgentConfig.behaviorSchema ? '## Схема поведения основного агента\n' + input.generalAgentConfig.behaviorSchema : '',
-  ].filter(Boolean).join('\n\n');
+  ].filter(Boolean).join('\n\n') : '';
 
   const agentInstructions = input.agentOverride
     ? [
@@ -56,16 +67,16 @@ export function buildAgentSystemContext(input: AgentSystemContextInput): string 
     : [
         basePrompt,
         generalAgentInstructions,
-        ...(input.enabledRoles.length > 0
+        ...(blocks.roles && input.enabledRoles.length > 0
           ? [`## Активные инженерные роли\n${input.enabledRoles.map((role) => `### ${role.name}\n${role.systemPrompt}`).join('\n\n')}`]
           : []),
       ].filter(Boolean).join('\n\n');
 
   const maxFilesListed = input.compactLocal ? 20 : 50;
   const maxMemoryChars = input.compactLocal ? 300 : 800;
-  const includeSkills = input.includeSkills !== false;
+  const includeSkills = input.includeSkills !== false && blocks.skills;
 
-  const projectContext = input.project && !input.useDirectGeneralChat
+  const projectContext = blocks.project && input.project && !input.useDirectGeneralChat
     ? [
         ...(!input.useGeneralToolRuntime && input.projectAgentInstructions ? [input.projectAgentInstructions] : []),
         `## Активный проект: ${input.project.name}`,
@@ -80,14 +91,18 @@ export function buildAgentSystemContext(input: AgentSystemContextInput): string 
       ].join('\n')
     : '';
 
-  const directivesContext = input.directives
-    .filter((directive) => directive.enabled)
-    .map((directive) => `## Правило: ${directive.title}\n${directive.instruction}`)
-    .join('\n\n');
+  const directivesContext = blocks.directives
+    ? input.directives
+        .filter((directive) => directive.enabled)
+        .map((directive) => `## Правило: ${directive.title}\n${directive.instruction}`)
+        .join('\n\n')
+    : '';
 
-  const memoryContext = input.memoryDocs
-    .map((doc) => `### ${doc.filename}\n${doc.content.slice(0, maxMemoryChars)}`)
-    .join('\n\n');
+  const memoryContext = blocks.memory
+    ? input.memoryDocs
+        .map((doc) => `### ${doc.filename}\n${doc.content.slice(0, maxMemoryChars)}`)
+        .join('\n\n')
+    : '';
 
   const skillsContext = includeSkills && input.activeSkills.length > 0
     ? `### Активные навыки\n${input.activeSkills.map((skill) => `#### ${skill.title}\nТриггер: ${skill.triggerHint}\n${skill.contentMarkdown}`).join('\n\n')}`
@@ -95,6 +110,7 @@ export function buildAgentSystemContext(input: AgentSystemContextInput): string 
 
   return [
     agentInstructions,
+    input.modeInstructions?.trim() ? input.modeInstructions.trim() : '',
     directivesContext,
     projectContext,
     memoryContext,
