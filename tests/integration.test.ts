@@ -10357,7 +10357,7 @@ test('OCC reports knowledge scan failures instead of treating them as clean resu
   fs.mkdirSync(knowledgeDir, { recursive: true });
   const originalRealpathSync = fs.realpathSync;
   try {
-    fs.realpathSync = (() => { throw new Error('simulated knowledge scan failure'); }) as typeof fs.realpathSync;
+    fs.realpathSync = (() => { throw new Error('simulated knowledge scan failure'); }) as unknown as typeof fs.realpathSync;
     const findings = runOccDiagnostics({ rootDir, files: [], config: getDefaultOccConfig() });
     const scanFailure = findings.find((item) => item.id === 'occ-knowledge-docs-scan-failed');
     assert.ok(scanFailure, 'OCC must expose a failed knowledge scan');
