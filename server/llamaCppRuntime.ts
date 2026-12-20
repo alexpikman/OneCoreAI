@@ -90,6 +90,33 @@ let runtime: LlamaCppRuntimeSnapshot = {
   output: '',
 };
 
+export function normalizeConfiguredGpuLayers(
+  value: unknown,
+  backend: 'auto' | 'cuda' | 'vulkan' | 'cpu',
+): number | null {
+  if (backend === 'cpu') return 0;
+  if (typeof value !== 'number' || !Number.isSafeInteger(value)) return null;
+  if (value === 99) return null;
+  return value;
+}
+
+function toNonNegativeSafeIntegerOrNull(value: unknown): number | null {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : null;
+}
+
+function toPositiveFiniteNumberOrNull(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : null;
+}
+
+export function normalizeGpuTelemetrySnapshot(info: LlamaCppGpuRuntimeInfo): LlamaCppGpuRuntimeInfo {
+  return {
+    ...info,
+    offloadedLayers: toNonNegativeSafeIntegerOrNull(info.offloadedLayers),
+    totalLayers: toNonNegativeSafeIntegerOrNull(info.totalLayers),
+    vramAllocatedMb: toPositiveFiniteNumberOrNull(info.vramAllocatedMb),
+  };
+}
+
 export function buildLlamaCppArgs(options: LlamaCppLaunchOptions): string[] {
   if (!Number.isInteger(options.port) || options.port < 1 || options.port > 65535) {
     throw new Error('Некорректный порт llama-server.');
@@ -217,8 +244,8 @@ function applyGpuTelemetryLine(
 
   const offloadMatch = line.match(/offloaded\s+(\d+)\s*\/\s*(\d+)\s+layers\s+to\s+GPU/i);
   if (offloadMatch) {
-    state.offloadedLayers = Number(offloadMatch[1]);
-    state.totalLayers = Number(offloadMatch[2]);
+    state.offloadedLayers = toNonNegativeSafeIntegerOrNull(Number(offloadMatch[1]));
+    state.totalLayers = toNonNegativeSafeIntegerOrNull(Number(offloadMatch[2]));
   }
 
   const vramMatch = line.match(/((?:CUDA|Vulkan|ROCm|HIP|Metal)\d*)\s+(model|KV|compute|output)\s+buffer\s+size\s*=\s*([\d.]+)\s*MiB/i);
@@ -277,7 +304,7 @@ export function parseLlamaCppGpuTelemetry(output: string): LlamaCppGpuRuntimeInf
     state.activeBackend = 'cpu';
   }
 
-  return state;
+  return normalizeGpuTelemetrySnapshot(state);
 }
 
 function resetLatchedGpuTelemetry(): void {
@@ -438,7 +465,11 @@ function resolveExecutable(binaryPath: string): string {
 }
 
 function getSnapshot(): LlamaCppRuntimeSnapshot {
-  return { ...runtime, output: outputTail };
+  return {
+    ...runtime,
+    output: outputTail,
+    ...(runtime.gpu ? { gpu: normalizeGpuTelemetrySnapshot(runtime.gpu) } : {}),
+  };
 }
 
 async function startInternal(signal: AbortSignal, autoStart = false): Promise<LlamaCppRuntimeSnapshot> {
@@ -491,11 +522,7 @@ async function startInternal(signal: AbortSignal, autoStart = false): Promise<Ll
   const inference = settings?.inferenceSettings;
   const requestedGpuBackend = inference?.gpuBackend ?? 'auto';
   validateLlamaCppBackendCompatibility(requestedGpuBackend, installation, executable);
-  const gpuLayers = requestedGpuBackend === 'cpu'
-    ? 0
-    : typeof inference?.gpuLayers === 'number' && Number.isInteger(inference.gpuLayers)
-      ? inference.gpuLayers
-      : null;
+  const gpuLayers = normalizeConfiguredGpuLayers(inference?.gpuLayers, requestedGpuBackend);
   const requestedContextSize = typeof inference?.contextSize === 'number' && Number.isInteger(inference.contextSize)
     ? inference.contextSize
     : 16384;

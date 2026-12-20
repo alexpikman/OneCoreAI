@@ -73,7 +73,14 @@ import { readAgentToolPolicy, resolveAgentToolPolicyPath, resolveToolAccessInMod
 import { buildAgentToolsRegistry } from '../server/orchestration/toolsRegistry';
 import { runAutoScriptForSubagent } from '../server/agentScriptsManager';
 import { warmOllamaModel } from '../server/ollamaRuntime';
-import { buildLlamaCppArgs, parseLlamaCppGpuTelemetry, stopLlamaCppServer, validateLlamaCppBackendCompatibility } from '../server/llamaCppRuntime';
+import {
+  buildLlamaCppArgs,
+  normalizeConfiguredGpuLayers,
+  normalizeGpuTelemetrySnapshot,
+  parseLlamaCppGpuTelemetry,
+  stopLlamaCppServer,
+  validateLlamaCppBackendCompatibility,
+} from '../server/llamaCppRuntime';
 import { detectLlamaCppBinaryCapabilities } from '../server/llamaCppInstaller';
 import { stopVoiceServer } from '../server/voiceServerRuntime';
 import { listLlamaRequestHistory, recordLlamaRequest } from '../server/llamaRequestHistory';
@@ -17816,5 +17823,55 @@ test('GPU offload regression: modern llama.cpp telemetry, latched stream parsing
   const diagSrc = fs.readFileSync(path.join(process.cwd(), 'src/components/settings/LlamaCppDiagnostics.tsx'), 'utf-8');
   assert.match(diagSrc, /const zeroLayersOffloaded =/);
   assert.match(diagSrc, /gpuInfo\.activeBackend === 'rocm'/);
+
+  // 8. Defensive normalization: legacy 99 -> null, non-integers -> null, invalid telemetry -> null
+  assert.equal(normalizeConfiguredGpuLayers(99, 'auto'), null);
+  assert.equal(normalizeConfiguredGpuLayers(99, 'cuda'), null);
+  assert.equal(normalizeConfiguredGpuLayers(99, 'cpu'), 0);
+  assert.equal(normalizeConfiguredGpuLayers(undefined, 'auto'), null);
+  assert.equal(normalizeConfiguredGpuLayers(null, 'cuda'), null);
+  assert.equal(normalizeConfiguredGpuLayers('33', 'cuda'), null);
+  assert.equal(normalizeConfiguredGpuLayers(33.5, 'cuda'), null);
+  assert.equal(normalizeConfiguredGpuLayers(33, 'cuda'), 33);
+  assert.equal(normalizeConfiguredGpuLayers(0, 'auto'), 0);
+
+  const sanitizedInvalid = normalizeGpuTelemetrySnapshot({
+    activeBackend: 'cuda',
+    deviceName: 'Test GPU',
+    offloadedLayers: Number.NaN,
+    totalLayers: -4,
+    vramAllocatedMb: 0,
+    cudaError: null,
+  });
+  assert.equal(sanitizedInvalid.offloadedLayers, null);
+  assert.equal(sanitizedInvalid.totalLayers, null);
+  assert.equal(sanitizedInvalid.vramAllocatedMb, null);
+
+  const sanitizedFloat = normalizeGpuTelemetrySnapshot({
+    activeBackend: 'cuda',
+    deviceName: 'Test GPU',
+    offloadedLayers: 12.5,
+    totalLayers: undefined as unknown as number,
+    vramAllocatedMb: Number.POSITIVE_INFINITY,
+    cudaError: null,
+  });
+  assert.equal(sanitizedFloat.offloadedLayers, null);
+  assert.equal(sanitizedFloat.totalLayers, null);
+  assert.equal(sanitizedFloat.vramAllocatedMb, null);
+
+  const sanitizedValid = normalizeGpuTelemetrySnapshot({
+    activeBackend: 'cuda',
+    deviceName: 'Test GPU',
+    offloadedLayers: 0,
+    totalLayers: 32,
+    vramAllocatedMb: 512.3,
+    cudaError: null,
+  });
+  assert.equal(sanitizedValid.offloadedLayers, 0);
+  assert.equal(sanitizedValid.totalLayers, 32);
+  assert.equal(sanitizedValid.vramAllocatedMb, 512.3);
+
+  assert.match(runtimeSrc, /normalizeConfiguredGpuLayers\(inference\?\.gpuLayers, requestedGpuBackend\)/);
+  assert.match(runtimeSrc, /normalizeGpuTelemetrySnapshot\(runtime\.gpu\)/);
 });
 
