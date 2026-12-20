@@ -64,6 +64,7 @@ import {
   buildChatModeInstructions,
   createDefaultChatModesConfig,
   hexToRgba,
+  isModeSwitchConfirmation,
   normalizeChatModesConfig,
   normalizeHexColor,
 } from '../shared/contracts/chatModes';
@@ -17235,6 +17236,9 @@ test('Chat modes configuration normalizes colors and policies, gates tools dynam
   assert.equal(defaultModes.modes.plan.contextBlocks.project, true);
   assert.equal(defaultModes.modes.act.contextBlocks.knowledge, true);
   assert.match(defaultModes.modes.chat.instructions, /ONECORE_MODE_REQUEST/);
+  assert.equal(isModeSwitchConfirmation('да'), true);
+  assert.equal(isModeSwitchConfirmation('подтверждаю!'), true);
+  assert.equal(isModeSwitchConfirmation('давай позже'), false);
   assert.equal(normalized.modes.chat.slashCommands.search, true);
   assert.equal(normalized.modes.chat.tools.listAndSearchFiles, true);
   assert.equal(normalized.modes.chat.tools.runTerminalCommands, 'confirm');
