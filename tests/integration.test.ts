@@ -61,6 +61,7 @@ import { classifyDiagnosticError, createDiagnosticError } from '../server/errorD
 import { buildTools, execSystemCommandDirect, executeGeneralAgentTask } from '../server/agentOrchestrator';
 import { restrictAgentRouteForMode } from '../src/utils/agentRouter';
 import {
+  buildChatModeInstructions,
   createDefaultChatModesConfig,
   hexToRgba,
   normalizeChatModesConfig,
@@ -7722,6 +7723,13 @@ test('Permissions Library rules and instruction conflict audit match runtime con
   };
   const withToolRuntime = buildAgentSystemContext({ ...baseCtxInput, useGeneralToolRuntime: true });
   assert.equal(withToolRuntime.includes('LEGACY_PROPOSAL_BLOCK_DO_NOT_INJECT'), false);
+  const modeScopedContext = buildAgentSystemContext({
+    ...baseCtxInput,
+    contextBlocks: { project: false, memory: false, skills: false, directives: false },
+    modeInstructions: buildChatModeInstructions('chat', defaultModes.modes.chat),
+  });
+  assert.match(modeScopedContext, /Инструкции режима CHAT/);
+  assert.equal(modeScopedContext.includes('## Активный проект:'), false);
   const withoutToolRuntime = buildAgentSystemContext({ ...baseCtxInput, useGeneralToolRuntime: false });
   assert.equal(withoutToolRuntime.includes('LEGACY_PROPOSAL_BLOCK_DO_NOT_INJECT'), true);
 });
@@ -17203,6 +17211,8 @@ test('Chat modes configuration normalizes colors and policies, gates tools dynam
       chat: {
         accentHex: '#ec4899',
         applyTintToResponse: false,
+        instructions: 'Пользовательская инструкция CHAT',
+        contextBlocks: { project: true, skills: false },
         slashCommands: { search: true },
         tools: { listAndSearchFiles: true, runTerminalCommands: 'confirm' },
       },
@@ -17215,6 +17225,14 @@ test('Chat modes configuration normalizes colors and policies, gates tools dynam
 
   assert.equal(normalized.modes.chat.accentHex, '#EC4899');
   assert.equal(normalized.modes.chat.applyTintToResponse, false);
+  assert.equal(normalized.modes.chat.instructions, 'Пользовательская инструкция CHAT');
+  assert.equal(normalized.modes.chat.contextBlocks.project, true);
+  assert.equal(normalized.modes.chat.contextBlocks.skills, false);
+  assert.match(buildChatModeInstructions('chat', normalized.modes.chat), /Инструкции режима CHAT/);
+  const defaultModes = createDefaultChatModesConfig();
+  assert.equal(defaultModes.modes.chat.contextBlocks.project, false);
+  assert.equal(defaultModes.modes.plan.contextBlocks.project, true);
+  assert.match(defaultModes.modes.chat.instructions, /ONECORE_MODE_REQUEST/);
   assert.equal(normalized.modes.chat.slashCommands.search, true);
   assert.equal(normalized.modes.chat.tools.listAndSearchFiles, true);
   assert.equal(normalized.modes.chat.tools.runTerminalCommands, 'confirm');
@@ -17255,6 +17273,8 @@ test('Chat modes configuration normalizes colors and policies, gates tools dynam
   assert.equal(reloadedRes.status, 200);
   assert.equal(reloadedRes.data.settings.chatModesConfig?.modes.chat.accentHex, '#EC4899');
   assert.equal(reloadedRes.data.settings.chatModesConfig?.modes.chat.applyTintToResponse, false);
+  assert.equal(reloadedRes.data.settings.chatModesConfig?.modes.chat.instructions, 'Пользовательская инструкция CHAT');
+  assert.equal(reloadedRes.data.settings.chatModesConfig?.modes.chat.contextBlocks.skills, false);
   assert.equal(reloadedRes.data.settings.chatModesConfig?.modes.plan.tools.writeAndEditFiles, 'confirm');
 });
 
