@@ -49,6 +49,7 @@ export type AgentSystemContextSectionId =
   | 'modeInstructions'
   | 'directives'
   | 'project'
+  | 'projectRuntime'
   | 'knowledge'
   | 'memory'
   | 'skills';
@@ -164,11 +165,19 @@ export function buildAgentSystemContextSections(input: AgentSystemContextInput):
     },
     {
       id: 'project',
-      title: 'Начальный контекст проекта',
+      title: 'Метаданные активного проекта',
       source: 'project context provider',
       scope: 'client',
       enabled: blocks.project,
       content: projectContext,
+    },
+    {
+      id: 'projectRuntime',
+      title: 'Автопрочитанный контекст проекта',
+      source: 'server/agentOrchestrator.ts · readInitialProjectContext',
+      scope: 'server',
+      enabled: blocks.project,
+      content: '',
     },
     {
       id: 'memory',
