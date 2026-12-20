@@ -61,14 +61,17 @@ import { classifyDiagnosticError, createDiagnosticError } from '../server/errorD
 import { buildTools, execSystemCommandDirect, executeGeneralAgentTask } from '../server/agentOrchestrator';
 import { restrictAgentRouteForMode } from '../src/utils/agentRouter';
 import {
+  buildChatModeInstructions,
   createDefaultChatModesConfig,
   hexToRgba,
+  isModeSwitchConfirmation,
   normalizeChatModesConfig,
   normalizeHexColor,
 } from '../shared/contracts/chatModes';
 import { buildExplicitDependencyContext, filterEnabledTeamTasks, getEnabledTeamSpecialistRoleKeys, isCapabilityAvailableAtAuthority, matchRoleDocumentTriggers, normalizeTeamRoleKey, orderPlannedSubtasksByDependencies, runTeamExecution, selectTeamRoleCandidate } from '../server/orchestration/teamOrchestrator';
 import { getEffectiveRoleContracts } from '../server/orchestration/roleContracts';
 import { buildTaskContextPackage, buildWorkerContextSubset } from '../server/orchestration/taskContextPackage';
+import { getLatestContextInspectorSnapshot, recordLatestContextInspectorSnapshot } from '../server/contextInspector';
 import { readAgentToolPolicy, resolveAgentToolPolicyPath, resolveToolAccessInMode } from '../server/agentToolPolicyManager';
 import { buildAgentToolsRegistry } from '../server/orchestration/toolsRegistry';
 import { runAutoScriptForSubagent } from '../server/agentScriptsManager';
@@ -274,7 +277,7 @@ import { OCC_SCENARIOS } from '../src/features/occ/occRegistry';
 import { INITIAL_FREE_PROVIDERS, INITIAL_SUBAGENT_CONFIG } from '../src/data/oneCoreSeed';
 import { resolvePipelineStageProvider } from '../src/store/useOneCoreStore';
 import { buildSafeHeaders } from '../src/utils/apiFetch';
-import { buildAgentSystemContext } from '../src/utils/agentSystemContext';
+import { buildAgentSystemContext, buildAgentSystemContextSections } from '../src/utils/agentSystemContext';
 import {
   DEFAULT_TOKEN_BUDGET,
   estimateChatMessagesTokens,
@@ -7722,6 +7725,28 @@ test('Permissions Library rules and instruction conflict audit match runtime con
   };
   const withToolRuntime = buildAgentSystemContext({ ...baseCtxInput, useGeneralToolRuntime: true });
   assert.equal(withToolRuntime.includes('LEGACY_PROPOSAL_BLOCK_DO_NOT_INJECT'), false);
+  const modeScopedContext = buildAgentSystemContext({
+    ...baseCtxInput,
+    contextBlocks: { project: false, memory: false, skills: false, directives: false },
+    modeInstructions: buildChatModeInstructions('chat', createDefaultChatModesConfig().modes.chat),
+  });
+  assert.match(modeScopedContext, /Инструкции режима CHAT/);
+  assert.equal(modeScopedContext.includes('## Активный проект:'), false);
+  const contextSections = buildAgentSystemContextSections({
+    ...baseCtxInput,
+    contextBlocks: { project: false, knowledge: false },
+  });
+  assert.equal(contextSections.find((section) => section.id === 'core')?.enabled, true);
+  assert.equal(contextSections.find((section) => section.id === 'project')?.enabled, false);
+  assert.equal(contextSections.find((section) => section.id === 'projectRuntime')?.scope, 'server');
+  assert.equal(contextSections.find((section) => section.id === 'projectRuntime')?.enabled, false);
+  assert.equal(contextSections.find((section) => section.id === 'knowledge')?.scope, 'server');
+  assert.equal(contextSections.find((section) => section.id === 'knowledge')?.enabled, false);
+  assert.equal(contextSections.find((section) => section.id === 'authority')?.enabled, true);
+  assert.equal(contextSections.find((section) => section.id === 'runtimeSafety')?.enabled, true);
+  assert.equal(contextSections.find((section) => section.id === 'toolSchemas')?.scope, 'provider');
+  const withToolSchemas = buildAgentSystemContextSections({ ...baseCtxInput, includeToolSchemas: true });
+  assert.equal(withToolSchemas.find((section) => section.id === 'toolSchemas')?.enabled, true);
   const withoutToolRuntime = buildAgentSystemContext({ ...baseCtxInput, useGeneralToolRuntime: false });
   assert.equal(withoutToolRuntime.includes('LEGACY_PROPOSAL_BLOCK_DO_NOT_INJECT'), true);
 });
@@ -17203,6 +17228,8 @@ test('Chat modes configuration normalizes colors and policies, gates tools dynam
       chat: {
         accentHex: '#ec4899',
         applyTintToResponse: false,
+        instructions: 'Пользовательская инструкция CHAT',
+        contextBlocks: { project: true, skills: false },
         slashCommands: { search: true },
         tools: { listAndSearchFiles: true, runTerminalCommands: 'confirm' },
       },
@@ -17215,6 +17242,19 @@ test('Chat modes configuration normalizes colors and policies, gates tools dynam
 
   assert.equal(normalized.modes.chat.accentHex, '#EC4899');
   assert.equal(normalized.modes.chat.applyTintToResponse, false);
+  assert.equal(normalized.modes.chat.instructions, 'Пользовательская инструкция CHAT');
+  assert.equal(normalized.modes.chat.contextBlocks.project, true);
+  assert.equal(normalized.modes.chat.contextBlocks.skills, false);
+  assert.match(buildChatModeInstructions('chat', normalized.modes.chat), /Инструкции режима CHAT/);
+  const defaultModes = createDefaultChatModesConfig();
+  assert.equal(defaultModes.modes.chat.contextBlocks.project, false);
+  assert.equal(defaultModes.modes.chat.contextBlocks.knowledge, false);
+  assert.equal(defaultModes.modes.plan.contextBlocks.project, true);
+  assert.equal(defaultModes.modes.act.contextBlocks.knowledge, true);
+  assert.match(defaultModes.modes.chat.instructions, /ONECORE_MODE_REQUEST/);
+  assert.equal(isModeSwitchConfirmation('да'), true);
+  assert.equal(isModeSwitchConfirmation('подтверждаю!'), true);
+  assert.equal(isModeSwitchConfirmation('давай позже'), false);
   assert.equal(normalized.modes.chat.slashCommands.search, true);
   assert.equal(normalized.modes.chat.tools.listAndSearchFiles, true);
   assert.equal(normalized.modes.chat.tools.runTerminalCommands, 'confirm');
@@ -17255,6 +17295,8 @@ test('Chat modes configuration normalizes colors and policies, gates tools dynam
   assert.equal(reloadedRes.status, 200);
   assert.equal(reloadedRes.data.settings.chatModesConfig?.modes.chat.accentHex, '#EC4899');
   assert.equal(reloadedRes.data.settings.chatModesConfig?.modes.chat.applyTintToResponse, false);
+  assert.equal(reloadedRes.data.settings.chatModesConfig?.modes.chat.instructions, 'Пользовательская инструкция CHAT');
+  assert.equal(reloadedRes.data.settings.chatModesConfig?.modes.chat.contextBlocks.skills, false);
   assert.equal(reloadedRes.data.settings.chatModesConfig?.modes.plan.tools.writeAndEditFiles, 'confirm');
 });
 
@@ -17875,3 +17917,25 @@ test('GPU offload regression: modern llama.cpp telemetry, latched stream parsing
   assert.match(runtimeSrc, /normalizeGpuTelemetrySnapshot\(runtime\.gpu\)/);
 });
 
+
+test('Context Inspector retains the exact latest provider request and reports token provenance', () => {
+  const snapshot = {
+    version: 1 as const, capturedAt: new Date().toISOString(), status: 'response-received' as const,
+    operationId: 'inspector-test-operation', sessionId: 'inspector-test-session', messageId: 'inspector-test-message',
+    round: 2, providerId: 'local-llama', model: 'test-model.gguf',
+    endpoint: 'http://127.0.0.1:8080/v1/chat/completions', requestBodyBytes: 1234,
+    request: { model: 'test-model.gguf', messages: [{ role: 'system', content: 'Exact system prompt' }, { role: 'user', content: 'Hello' }], tools: [{ type: 'function', function: { name: 'read_project_file' } }] },
+    messages: [{ role: 'system', content: 'Exact system prompt', estimatedTokens: 10, contentChars: 19 }, { role: 'user', content: 'Hello', estimatedTokens: 2, contentChars: 5 }],
+    toolCount: 1,
+    counts: { messageTokensEstimate: 16, toolSchemaTokensEstimate: 12, promptTokensEstimate: 28, promptTokensExact: 31, exactTokenSource: 'llama-timings' as const },
+    chatTemplate: { status: 'provider-managed' as const, renderedPromptAvailable: false as const, note: 'Provider-managed template.' },
+    response: { httpStatus: 200, promptTokens: 31 },
+  };
+  recordLatestContextInspectorSnapshot(snapshot);
+  const stored = getLatestContextInspectorSnapshot();
+  assert.equal(stored?.operationId, 'inspector-test-operation');
+  assert.equal(stored?.round, 2);
+  assert.deepEqual(stored?.request, snapshot.request);
+  assert.equal(stored?.counts.promptTokensExact, 31);
+  assert.equal(stored?.counts.exactTokenSource, 'llama-timings');
+});

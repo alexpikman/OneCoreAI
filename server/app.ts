@@ -103,6 +103,7 @@ import {
 import { cancelOperation, finishOperation, getOperation, getOperationSignal, listOperations, startOperation } from './operationRegistry';
 import { hubService } from './hubService';
 import { ContextSizeExceededError, executeGeneralAgentTask, ToolLoopLimitError } from './agentOrchestrator';
+import { getLatestContextInspectorSnapshot, recordLatestContextInspectorSnapshot } from './contextInspector';
 import { createDiagnosticError } from './errorDiagnostics';
 import {
   createRemediationTasksForError,
@@ -6297,6 +6298,14 @@ export function createApiApp(
     }
   });
 
+  app.get('/api/agents/context-inspector/latest', (req, res) => {
+    const sessionId = typeof req.query.sessionId === 'string' && /^[a-zA-Z0-9._:-]{1,120}$/.test(req.query.sessionId)
+      ? req.query.sessionId
+      : undefined;
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ ok: true, snapshot: getLatestContextInspectorSnapshot(sessionId) });
+  });
+
   app.post('/api/agents/chat', async (req, res) => {
     const projectId = typeof req.body?.projectId === 'string' ? req.body.projectId.trim() : '';
     const sessionIdHeader = req.header('X-OneCore-Session-Id');
@@ -6558,6 +6567,9 @@ export function createApiApp(
         },
         messages,
         signal: requestSignal,
+        onContextSnapshot: (snapshot) => {
+          recordLatestContextInspectorSnapshot(snapshot);
+        },
         onContentDelta: streamResponse ? (delta) => {
           if (llamaOptimization.persistStreamDeltasToHub) {
             persistHubEvent('content-delta', { delta });
