@@ -1193,14 +1193,14 @@ export const CenterAgentPane: React.FC<CenterAgentPaneProps> = ({ onToggleInspec
                   : 0;
             const messageModePolicy = chatModesConfig.modes[msg.mode ?? agentMode];
             const modeSwitchRequest = msg.role === 'assistant' && msg.mode === 'chat' && !msg.isStreaming
-              ? msg.content.match(/\[\[ONECORE_MODE_REQUEST:(PLAN|ACT)\]\]/i)
+              ? msg.content.match(/(?:^|\r?\n)\[\[ONECORE_MODE_REQUEST:(PLAN|ACT)\]\]\s*$/i)
               : null;
             const requestedMode = modeSwitchRequest?.[1].toLowerCase() as 'plan' | 'act' | undefined;
             const sourceUserMessage = modeSwitchRequest
               ? chatMessages.slice(0, index).reverse().find((message) => message.role === 'user')
               : undefined;
             const displayMessageContent = modeSwitchRequest
-              ? msg.content.replace(/\s*\[\[ONECORE_MODE_REQUEST:(?:PLAN|ACT)\]\]\s*/i, '\n').trim()
+              ? msg.content.replace(/(?:^|\r?\n)\[\[ONECORE_MODE_REQUEST:(?:PLAN|ACT)\]\]\s*$/i, '').trim()
               : msg.content;
             const assistantModeStyle = msg.role === 'assistant'
               ? {
