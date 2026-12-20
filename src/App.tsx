@@ -190,6 +190,7 @@ export default function App() {
         return <VoiceSettingsPage view="models" />;
       case 'llama-launch':
       case 'llama-paged-attention':
+      case 'llama-optimization':
       case 'llama-openai-api':
       case 'llama-benchmark':
       case 'engine-paths':
@@ -223,6 +224,7 @@ export default function App() {
         return <ExecutionEnvPage />;
       case 'engine-paths':
       case 'llama-launch':
+      case 'llama-optimization':
         return <LlamaServerSettingsPage />;
       case 'voice':
         return <VoiceSettingsPage view="settings" />;

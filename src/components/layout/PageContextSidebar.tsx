@@ -346,7 +346,7 @@ export const PageContextSidebar: React.FC<PageContextSidebarProps> = ({
                       ? 'Модели GGUF'
                       : activeTab === 'models' && settingsSection === 'llama-models'
                         ? 'Установленные модели'
-                        : activeTab === 'models' && ['engine-paths', 'llama-launch', 'llama-paged-attention', 'llama-openai-api', 'llama-benchmark'].includes(settingsSection)
+                        : activeTab === 'models' && ['engine-paths', 'llama-launch', 'llama-paged-attention', 'llama-optimization', 'llama-openai-api', 'llama-benchmark'].includes(settingsSection)
                           ? 'LlamaServer'
                           : CONTEXT_TITLES[activeTab] ?? 'Параметры приложения';
 
