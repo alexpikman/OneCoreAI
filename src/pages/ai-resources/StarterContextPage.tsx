@@ -428,7 +428,7 @@ export const StarterContextPage: React.FC<{ embedded?: boolean }> = ({ embedded 
                   <div className="truncate text-[10px] text-zinc-500 dark:text-zinc-400">{section.source} · {section.scope === 'server' ? 'сервер' : section.scope === 'provider' ? 'provider API' : 'клиент'}</div>
                 </div>
                 <div className="shrink-0 text-right font-mono text-[10px] tabular-nums text-zinc-500 dark:text-zinc-400">
-                  {!section.enabled ? 'OFF' : section.scope === 'server' ? 'runtime' : `~${estimateTextTokens(section.content).toLocaleString('ru-RU')} ток.`}
+                  {!section.enabled ? 'OFF' : section.content.trim() ? `~${estimateTextTokens(section.content).toLocaleString('ru-RU')} ток.` : 'runtime'}
                 </div>
               </div>
             ))}
