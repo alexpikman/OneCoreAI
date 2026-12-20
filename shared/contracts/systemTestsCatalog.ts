@@ -1158,6 +1158,21 @@ export const SYSTEM_TEST_DESCRIPTIONS: Record<string, SystemTestDescriptor> = {
     descriptionRu: 'Проверяет разбор современных строк логов CUDA/Vulkan/ROCm, сохранение телеметрии при ротации логов, раздельные буферы stdout/stderr, выбор GPU-бинарника и LD_LIBRARY_PATH/cwd, ограничение версии CUDA, принудительный перезапуск по кнопке «Сохранить и перезапустить» и предупреждения диагностики.',
     category: 'models-voice',
   },
+  'Context Inspector maps prompt fragments to source ranges and hashes': {
+    titleRu: 'Context Inspector сопоставляет фрагменты промпта с источниками',
+    descriptionRu: 'Проверяет поиск исходных секций в фактическом system prompt, диапазоны символов, статусы отсутствующих блоков и SHA-256.',
+    category: 'models-voice',
+  },
+  'Context Inspector allocates cumulative tokenizer tokens across source boundaries exactly': {
+    titleRu: 'Context Inspector распределяет токены по секциям без потерь',
+    descriptionRu: 'Проверяет последовательную токенизацию префиксов, перенос пограничных BPE-токенов к следующей секции и точное равенство суммы распределения общему числу токенов.',
+    category: 'models-voice',
+  },
+  'Context Inspector retains the exact latest provider request and reports token provenance': {
+    titleRu: 'Context Inspector сохраняет фактический запрос и источник числа токенов',
+    descriptionRu: 'Проверяет сохранение JSON payload, раунда выполнения и происхождения точного общего числа prompt tokens.',
+    category: 'models-voice',
+  },
 };
 
 export function inferSystemTestCategory(rawName: string): SystemTestCategoryId {

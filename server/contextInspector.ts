@@ -55,6 +55,7 @@ export interface ContextInspectorSnapshot {
     toolSchemaTokensEstimate: number;
     promptTokensEstimate: number;
     systemContentTokensExact?: number | null;
+    systemContentTokensUnattributed?: number | null;
     systemContentTokenSource?: 'llama.cpp' | null;
     promptTokensExact: number | null;
     exactTokenSource: 'provider-usage' | 'llama-timings' | null;

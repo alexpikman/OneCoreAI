@@ -92,7 +92,7 @@ export const StarterContextPage: React.FC<{ embedded?: boolean }> = ({ embedded 
     request: Record<string, unknown>;
     messages: Array<{ role: string; content: string | null; estimatedTokens: number; contentChars: number; tool_calls?: unknown[]; tool_call_id?: string }>;
     toolCount: number;
-    counts: { messageTokensEstimate: number; toolSchemaTokensEstimate: number; promptTokensEstimate: number; systemContentTokensExact?: number | null; systemContentTokenSource?: string | null; promptTokensExact: number | null; exactTokenSource: string | null };
+    counts: { messageTokensEstimate: number; toolSchemaTokensEstimate: number; promptTokensEstimate: number; systemContentTokensExact?: number | null; systemContentTokensUnattributed?: number | null; systemContentTokenSource?: string | null; promptTokensExact: number | null; exactTokenSource: string | null };
     sourceSegments?: Array<{ id: string; title: string; source: string; scope: string; status: string; startChar: number | null; endChar: number | null; contentChars: number; sha256: string; exactTokens: number | null; tokenSource: string | null }>;
     chatTemplate: { note: string };
   } | null>(null);
@@ -516,14 +516,14 @@ export const StarterContextPage: React.FC<{ embedded?: boolean }> = ({ embedded 
               {runtimeSnapshot.sourceSegments && runtimeSnapshot.sourceSegments.length > 0 && (
                 <details className="rounded-lg border border-zinc-200 px-2.5 py-2 dark:border-zinc-800">
                   <summary className="cursor-pointer text-[11px] font-medium">Происхождение фрагментов контекста ({runtimeSnapshot.sourceSegments.length})</summary>
-                  <p className="mt-1 text-[10px] text-zinc-500">Число токенов секции считается отдельно для её текста. Из-за склейки BPE-токенов на границах соседних секций сумма может отличаться от общего числа токенов system prompt.</p>
+                  <p className="mt-1 text-[10px] text-zinc-500">Токены распределяются последовательной токенизацией префиксов фактического system prompt. Если добавление следующей секции меняет пограничные BPE-токены, они относятся к этой секции. Разделители, промежутки и хвост без источника учитываются отдельно.</p>
                   <div className="mt-2 space-y-1">
                     {runtimeSnapshot.sourceSegments.map((segment, index) => (
                       <div key={`${segment.id}-${index}`} className="rounded-md bg-zinc-50 p-2 dark:bg-zinc-900">
                         <div className="flex flex-wrap items-center justify-between gap-2">
                           <span className="text-[11px] font-medium">{segment.title}</span>
                           <span className="text-[10px] tabular-nums text-zinc-500">
-                            {segment.exactTokens !== null ? `${segment.exactTokens.toLocaleString('ru-RU')} ток. · отдельно` : segment.status === 'matched' ? 'токены не рассчитаны' : segment.status}
+                            {segment.exactTokens !== null ? `${segment.exactTokens.toLocaleString('ru-RU')} ток. · доля общего` : segment.status === 'matched' ? 'токены не рассчитаны' : segment.status}
                           </span>
                         </div>
                         <div className="mt-0.5 break-all text-[10px] text-zinc-500">{segment.id} · {segment.source} · {segment.scope}</div>
@@ -535,6 +535,11 @@ export const StarterContextPage: React.FC<{ embedded?: boolean }> = ({ embedded 
                     ))}
                   </div>
                 </details>
+              )}
+              {runtimeSnapshot.counts.systemContentTokensUnattributed !== undefined && runtimeSnapshot.counts.systemContentTokensUnattributed !== null && (
+                <div className="rounded-lg border border-dashed border-zinc-300 p-2 text-[10px] text-zinc-500 dark:border-zinc-700">
+                  Неразмеченный текст, разделители и хвост: {runtimeSnapshot.counts.systemContentTokensUnattributed.toLocaleString('ru-RU')} ток.
+                </div>
               )}
               <div className="space-y-1">
                 {runtimeSnapshot.messages.map((message, index) => (

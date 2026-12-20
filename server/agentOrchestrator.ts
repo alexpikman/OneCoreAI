@@ -57,7 +57,7 @@ import { getProjectById } from './projectsManager';
 import { verifyFileRemoved } from './verificationGate';
 import { recordTokenUsage } from './tokenHistory';
 import { locateContextSourceSegments, type ContextInspectorSnapshot, type ContextInspectorSourceSection } from './contextInspector';
-import { tokenizeLlamaCppText } from './contextTokenizer';
+import { allocateCumulativeContextTokens, tokenizeLlamaCppTokens } from './contextTokenizer';
 import {
   readAgentToolPolicy,
   resolveToolAccessInMode,
@@ -5407,24 +5407,25 @@ export async function executeGeneralAgentTask(input: {
     ];
     let sourceSegments = locateContextSourceSegments(capturedSystemContent, sourceSectionsForSnapshot);
     let systemContentTokensExact: number | null = null;
+    let systemContentTokensUnattributed: number | null = null;
     if (isLocalLlamaProvider && capturedSystemContent) {
-      const tokenCounts = await Promise.all([
-        tokenizeLlamaCppText(baseUrl, capturedSystemContent),
-        ...sourceSegments.map((segment) => {
-          const section = sourceSectionsForSnapshot.find((item) => item.id === segment.id && item.scope === segment.scope);
-          const fragment = segment.scope === 'provider'
-            ? section?.content ?? ''
-            : segment.startChar !== null && segment.endChar !== null
-              ? capturedSystemContent.slice(segment.startChar, segment.endChar)
-              : '';
-          return fragment ? tokenizeLlamaCppText(baseUrl, fragment) : Promise.resolve(null);
-        }),
-      ]);
-      systemContentTokensExact = tokenCounts[0];
+      const boundaries = sourceSegments.flatMap((segment, segmentIndex) =>
+        segment.status === 'matched' && segment.startChar !== null && segment.endChar !== null
+          ? [{ segmentIndex, startChar: segment.startChar, endChar: segment.endChar }]
+          : [],
+      );
+      const allocation = await allocateCumulativeContextTokens(
+        capturedSystemContent,
+        sourceSegments.length,
+        boundaries,
+        (prefix) => tokenizeLlamaCppTokens(baseUrl, prefix),
+      );
+      systemContentTokensExact = allocation.totalTokens;
+      systemContentTokensUnattributed = allocation.unattributedTokens;
       sourceSegments = sourceSegments.map((segment, index) => ({
         ...segment,
-        exactTokens: tokenCounts[index + 1],
-        tokenSource: tokenCounts[index + 1] !== null ? 'llama.cpp' as const : null,
+        exactTokens: segment.status === 'matched' ? allocation.segmentTokens?.[index] ?? null : null,
+        tokenSource: segment.status === 'matched' && allocation.segmentTokens !== null ? 'llama.cpp' as const : null,
       }));
     }
     const contextInspectorSnapshot: ContextInspectorSnapshot = {
@@ -5475,6 +5476,7 @@ export async function executeGeneralAgentTask(input: {
         toolSchemaTokensEstimate: allowToolsThisRound ? estimateTextTokens(JSON.stringify(capturedTools)) : 0,
         promptTokensEstimate: preflightPromptTokens,
         systemContentTokensExact,
+        systemContentTokensUnattributed,
         systemContentTokenSource: systemContentTokensExact !== null ? 'llama.cpp' : null,
         promptTokensExact: null,
         exactTokenSource: null,

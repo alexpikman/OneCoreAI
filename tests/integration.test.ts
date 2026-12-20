@@ -72,6 +72,7 @@ import { buildExplicitDependencyContext, filterEnabledTeamTasks, getEnabledTeamS
 import { getEffectiveRoleContracts } from '../server/orchestration/roleContracts';
 import { buildTaskContextPackage, buildWorkerContextSubset } from '../server/orchestration/taskContextPackage';
 import { getLatestContextInspectorSnapshot, locateContextSourceSegments, recordLatestContextInspectorSnapshot } from '../server/contextInspector';
+import { allocateCumulativeContextTokens } from '../server/contextTokenizer';
 import { readAgentToolPolicy, resolveAgentToolPolicyPath, resolveToolAccessInMode } from '../server/agentToolPolicyManager';
 import { buildAgentToolsRegistry } from '../server/orchestration/toolsRegistry';
 import { runAutoScriptForSubagent } from '../server/agentScriptsManager';
@@ -17933,6 +17934,27 @@ test('Context Inspector maps prompt fragments to source ranges and hashes', () =
   assert.equal(segments[2].status, 'matched');
   assert.equal(segments[3].status, 'missing');
   assert.match(segments[0].sha256, /^[a-f0-9]{64}$/);
+});
+
+test('Context Inspector allocates cumulative tokenizer tokens across source boundaries exactly', async () => {
+  const text = 'ABC_X!';
+  const tokensByPrefix: Record<string, number[]> = {
+    A: [1], ABC: [2, 3], 'ABC_': [2, 3, 4], ABC_X: [2, 3, 4, 5], 'ABC_X!': [2, 3, 4, 5, 6],
+  };
+  const allocation = await allocateCumulativeContextTokens(
+    text,
+    3,
+    [
+      { segmentIndex: 0, startChar: 0, endChar: 1 },
+      { segmentIndex: 1, startChar: 1, endChar: 3 },
+      { segmentIndex: 2, startChar: 4, endChar: 5 },
+    ],
+    async (prefix) => tokensByPrefix[prefix] ?? null,
+  );
+  assert.equal(allocation.totalTokens, 5);
+  assert.deepEqual(allocation.segmentTokens, [0, 2, 1]);
+  assert.equal(allocation.unattributedTokens, 2);
+  assert.equal(allocation.segmentTokens!.reduce((sum, count) => sum + count, allocation.unattributedTokens!), allocation.totalTokens);
 });
 
 test('Context Inspector retains the exact latest provider request and reports token provenance', () => {
