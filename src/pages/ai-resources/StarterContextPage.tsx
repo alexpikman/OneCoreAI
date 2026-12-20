@@ -21,7 +21,7 @@ import {
 import { GENERAL_AGENT_SYSTEM_PROMPT } from '../../data/rolesAndRules';
 import { PROJECT_AGENT_INSTRUCTIONS } from '../../data/projectAgentInstructions';
 import { useOneCoreStore } from '../../store/useOneCoreStore';
-import { buildAgentSystemContext } from '../../utils/agentSystemContext';
+import { buildAgentSystemContextSections } from '../../utils/agentSystemContext';
 import { cn } from '../../utils/cn';
 import { estimateTextTokens } from '../../utils/tokenEstimator';
 
@@ -119,9 +119,9 @@ export const StarterContextPage: React.FC<{ embedded?: boolean }> = ({ embedded 
     setSaveStatus(null);
   };
 
-  const systemContext = useMemo(
+  const contextSections = useMemo(
     () =>
-      buildAgentSystemContext({
+      buildAgentSystemContextSections({
         baseSystemPrompt: GENERAL_AGENT_SYSTEM_PROMPT,
         generalAgentConfig,
         enabledRoles: roles.filter((role) => enabledRoleIds.includes(role.id)),
@@ -156,6 +156,10 @@ export const StarterContextPage: React.FC<{ embedded?: boolean }> = ({ embedded 
       llamaOptimization,
     ],
   );
+  const systemContext = contextSections
+    .filter((section) => section.enabled && section.content.trim())
+    .map((section) => section.content)
+    .join('\\n\\n');
   const systemContextTokens = estimateTextTokens(systemContext);
 
   const activeSession = sessions.find((session) => session.id === activeSessionId);
@@ -403,6 +407,23 @@ export const StarterContextPage: React.FC<{ embedded?: boolean }> = ({ embedded 
               <Save className="h-3.5 w-3.5" />
               Сохранить инструкции
             </button>
+          </div>
+        </div>
+        <div className="mt-4 border-t border-zinc-200 pt-3 dark:border-zinc-800">
+          <h3 className="text-xs font-semibold text-zinc-800 dark:text-zinc-200">Карта формирования контекста</h3>
+          <p className="mt-1 text-[11px] text-zinc-500 dark:text-zinc-400">Показывает источник, место сборки и размер клиентских блоков. Серверные блоки измеряются в runtime.</p>
+          <div className="mt-2 divide-y divide-zinc-100 dark:divide-zinc-800">
+            {contextSections.map((section) => (
+              <div key={section.id} className="flex items-center justify-between gap-3 py-2">
+                <div className="min-w-0">
+                  <div className="truncate text-xs font-medium text-zinc-800 dark:text-zinc-200">{section.title}</div>
+                  <div className="truncate text-[10px] text-zinc-500 dark:text-zinc-400">{section.source} · {section.scope === 'server' ? 'сервер' : 'клиент'}</div>
+                </div>
+                <div className="shrink-0 text-right font-mono text-[10px] tabular-nums text-zinc-500 dark:text-zinc-400">
+                  {!section.enabled ? 'OFF' : section.scope === 'server' ? 'runtime' : `~${estimateTextTokens(section.content).toLocaleString('ru-RU')} ток.`}
+                </div>
+              </div>
+            ))}
           </div>
         </div>
         <div className="mt-4 border-t border-zinc-200 pt-3 dark:border-zinc-800">
