@@ -1,5 +1,5 @@
 function isLoopbackHostname(hostname: string): boolean {
-  const normalized = hostname.toLowerCase().replace(/^\\[|\\]$/g, '');
+  const normalized = hostname.toLowerCase().replace('[', '').replace(']', '');
   return normalized === 'localhost' || normalized === '127.0.0.1' || normalized === '::1';
 }
 
@@ -10,7 +10,9 @@ export async function tokenizeLlamaCppText(baseUrl: string, content: string): Pr
   try {
     const parsed = new URL(baseUrl);
     if (!isLoopbackHostname(parsed.hostname)) return null;
-    const basePath = parsed.pathname.replace(/\\/v1\\/?$/i, '').replace(/\\/+$/, '');
+    let basePath = parsed.pathname;
+    while (basePath.endsWith('/')) basePath = basePath.slice(0, -1);
+    if (basePath.toLowerCase().endsWith('/v1')) basePath = basePath.slice(0, -3);
     endpoint = `${parsed.origin}${basePath}/tokenize`;
   } catch { return null; }
   const controller = new AbortController();
