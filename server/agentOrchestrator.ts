@@ -6024,6 +6024,7 @@ export async function executeGeneralAgentTask(input: {
           ? 'llama-timings'
           : null;
     contextInspectorSnapshot.response = {
+      ...contextInspectorSnapshot.response,
       promptTokens: roundPromptTokens,
     };
     input.onContextSnapshot?.(contextInspectorSnapshot);
