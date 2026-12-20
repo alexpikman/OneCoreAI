@@ -31,7 +31,18 @@ export interface ChatModeToolsPolicy {
   builtinModuleTools: ChatModeTriPolicy;
 }
 
+export interface ChatModeContextBlocks {
+  generalInstructions: boolean;
+  roles: boolean;
+  directives: boolean;
+  project: boolean;
+  memory: boolean;
+  skills: boolean;
+}
+
 export interface ChatModePolicy {
+  instructions: string;
+  contextBlocks: ChatModeContextBlocks;
   accentHex: string;
   applyTintToResponse: boolean;
   textChat: boolean;
@@ -85,10 +96,41 @@ export const CHAT_MODE_META: Record<
   },
 };
 
+export const DEFAULT_CHAT_MODE_INSTRUCTIONS: Record<ChatModeId, string> = {
+  chat: [
+    "Веди естественный диалог, отвечай на вопросы, объясняй и помогай формировать требования.",
+    "Не выполняй изменения проекта, команды или другие побочные действия в режиме CHAT.",
+    "Если для ответа достаточно разговора, анализа предоставленного текста или веб-поиска, оставайся в CHAT.",
+    "Если задача требует исследования файлов проекта, объясни это и предложи переход в PLAN. Если требуется изменить файлы, запустить команды или выполнить проектные действия, предложи ACT.",
+    "Для запроса перехода добавь в самом конце ответа отдельную строку [[ONECORE_MODE_REQUEST:PLAN]] или [[ONECORE_MODE_REQUEST:ACT]]. Это только запрос подтверждения, не переключай режим самостоятельно. Не показывай маркер в иных ситуациях.",
+  ].join("\\n"),
+  plan: [
+    "Исследуй задачу и проект, проверяй факты через доступные инструменты чтения.",
+    "Сформируй последовательный план с файлами, зависимостями, рисками и критериями проверки.",
+    "Не изменяй файлы, не запускай команды с побочными эффектами и не выдавай план за выполненную работу.",
+    "Если для анализа недостаточно данных, запроси их через разрешённые read-only инструменты.",
+  ].join("\\n"),
+  act: [
+    "Выполняй согласованную задачу, используя только инструменты и полномочия, разрешённые серверной политикой.",
+    "Перед изменениями проверь актуальное состояние файлов и создай Checkpoint, если это предусмотрено проектными правилами.",
+    "Для опасных или необратимых действий дождись серверного подтверждения; текст модели не является разрешением.",
+    "Проверяй фактическое сохранение и результаты тестов. Отделяй подтверждённые результаты от предположений.",
+  ].join("\\n"),
+};
+
 export const DEFAULT_CHAT_MODES_CONFIG: ChatModesConfig = {
   version: 1,
   modes: {
     chat: {
+      instructions: DEFAULT_CHAT_MODE_INSTRUCTIONS.chat,
+      contextBlocks: {
+        generalInstructions: true,
+        roles: true,
+        directives: true,
+        project: false,
+        memory: true,
+        skills: true,
+      },
       accentHex: '#10B981',
       applyTintToResponse: true,
       textChat: true,
@@ -124,6 +166,15 @@ export const DEFAULT_CHAT_MODES_CONFIG: ChatModesConfig = {
       },
     },
     plan: {
+      instructions: DEFAULT_CHAT_MODE_INSTRUCTIONS.plan,
+      contextBlocks: {
+        generalInstructions: true,
+        roles: true,
+        directives: true,
+        project: true,
+        memory: true,
+        skills: true,
+      },
       accentHex: '#F59E0B',
       applyTintToResponse: true,
       textChat: true,
@@ -159,6 +210,15 @@ export const DEFAULT_CHAT_MODES_CONFIG: ChatModesConfig = {
       },
     },
     act: {
+      instructions: DEFAULT_CHAT_MODE_INSTRUCTIONS.act,
+      contextBlocks: {
+        generalInstructions: true,
+        roles: true,
+        directives: true,
+        project: true,
+        memory: true,
+        skills: true,
+      },
       accentHex: '#3B82F6',
       applyTintToResponse: true,
       textChat: true,
@@ -199,6 +259,7 @@ export const DEFAULT_CHAT_MODES_CONFIG: ChatModesConfig = {
 function cloneModePolicy(policy: ChatModePolicy): ChatModePolicy {
   return {
     ...policy,
+    contextBlocks: { ...policy.contextBlocks },
     slashCommands: { ...policy.slashCommands },
     tools: { ...policy.tools },
   };
@@ -244,8 +305,22 @@ export function normalizeChatModePolicy(mode: ChatModeId, raw: unknown): ChatMod
   const tools = (src.tools && typeof src.tools === 'object'
     ? src.tools
     : {}) as Partial<ChatModeToolsPolicy>;
+  const contextBlocks = (src.contextBlocks && typeof src.contextBlocks === 'object'
+    ? src.contextBlocks
+    : {}) as Partial<ChatModeContextBlocks>;
 
   return {
+    instructions: typeof src.instructions === 'string'
+      ? src.instructions.slice(0, 20_000)
+      : base.instructions,
+    contextBlocks: {
+      generalInstructions: normalizeBoolean(contextBlocks.generalInstructions, base.contextBlocks.generalInstructions),
+      roles: normalizeBoolean(contextBlocks.roles, base.contextBlocks.roles),
+      directives: normalizeBoolean(contextBlocks.directives, base.contextBlocks.directives),
+      project: normalizeBoolean(contextBlocks.project, base.contextBlocks.project),
+      memory: normalizeBoolean(contextBlocks.memory, base.contextBlocks.memory),
+      skills: normalizeBoolean(contextBlocks.skills, base.contextBlocks.skills),
+    },
     accentHex: normalizeHexColor(src.accentHex, base.accentHex),
     applyTintToResponse: normalizeBoolean(src.applyTintToResponse, base.applyTintToResponse),
     textChat: normalizeBoolean(src.textChat, base.textChat),
@@ -283,6 +358,11 @@ export function normalizeChatModePolicy(mode: ChatModeId, raw: unknown): ChatMod
       builtinModuleTools: normalizeTriPolicy(tools.builtinModuleTools, base.tools.builtinModuleTools),
     },
   };
+}
+
+export function buildChatModeInstructions(mode: ChatModeId, policy: ChatModePolicy): string {
+  const instructions = policy.instructions.trim();
+  return instructions ? `## Инструкции режима ${mode.toUpperCase()}\\n${instructions}` : '';
 }
 
 export function normalizeChatModesConfig(raw: unknown): ChatModesConfig {
