@@ -95,7 +95,8 @@ export const StarterContextPage: React.FC<{ embedded?: boolean }> = ({ embedded 
     { key: 'generalInstructions', title: 'Инструкции основного агента', description: 'Дополнительные инструкции и схема поведения General Agent.' },
     { key: 'roles', title: 'Активные роли', description: 'Промпты включённых инженерных ролей.' },
     { key: 'directives', title: 'Системные указания', description: 'Включённые правила и директивы.' },
-    { key: 'project', title: 'Контекст проекта', description: 'Папки, разрешения, задачи и список файлов активного проекта.' },
+    { key: 'project', title: 'Начальный контекст проекта', description: 'Папки, задачи и список файлов, автоматически добавляемые перед первым ответом.' },
+    { key: 'knowledge', title: 'Каталог базы знаний', description: 'Метаданные утверждённых документов и процедур, доступных для выборочного чтения.' },
     { key: 'memory', title: 'Память', description: 'Содержимое MEMORY.md и других документов памяти.' },
     { key: 'skills', title: 'Навыки', description: 'Инструкции активных SKILL.md.' },
   ];
@@ -445,7 +446,7 @@ export const StarterContextPage: React.FC<{ embedded?: boolean }> = ({ embedded 
           </span>
         </div>
         <span className="font-mono text-xs tabular-nums text-zinc-700 dark:text-zinc-200">
-          {systemContextTokens.toLocaleString('ru-RU')} токенов ({systemContext.length.toLocaleString('ru-RU')} симв.)
+          ~{systemContextTokens.toLocaleString('ru-RU')} токенов (оценка · {systemContext.length.toLocaleString('ru-RU')} симв.)
         </span>
       </div>
 
@@ -563,10 +564,10 @@ export const StarterContextPage: React.FC<{ embedded?: boolean }> = ({ embedded 
           <div>
             <h2 className="flex items-center gap-2 text-sm font-semibold text-zinc-900 dark:text-zinc-100">
               <Layers3 className="h-4 w-4 text-blue-600 dark:text-blue-400" />
-              Предпросмотр клиентского system context
+              Предпросмотр клиентской части system context
             </h2>
             <p className="mt-1 text-xs text-zinc-600 dark:text-zinc-400">
-              Точная строка systemContext из общей функции запуска агента и актуальный баланс окна модели.
+              Клиентская часть системного контекста с выбранным режимом. Runtime отдельно добавляет динамические ограничения и доступные инструменты.
             </p>
           </div>
           <div className="shrink-0 text-right font-mono text-xs tabular-nums text-zinc-600 dark:text-zinc-300">
