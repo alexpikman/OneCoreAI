@@ -3649,6 +3649,9 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
       agentOverride: options?.agentOverride,
       useDirectGeneralChat,
       useGeneralToolRuntime,
+      includeProjectRuntime: useGeneralToolRuntime && modePolicy.contextBlocks.project &&
+        (modePolicy.tools.listAndSearchFiles || modePolicy.tools.readProjectFiles ||
+          modePolicy.tools.openProjectFiles || modePolicy.tools.runAgentScripts),
       compactLocal: isLocalLlamaRequest && llamaOpt.compactPromptForLocal,
       includeSkills: !isLocalLlamaRequest || llamaOpt.includeSkillsInLocalPrompt,
       modeInstructions: buildChatModeInstructions(mode, modePolicy),
