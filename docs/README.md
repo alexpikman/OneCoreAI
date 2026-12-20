@@ -38,7 +38,12 @@ If implementation diverges from an architecture contract, record and investigate
 | Architecture | Technical structure, lifecycle, security, implementation evidence, tests | [System Map](architecture/SYSTEM_MAP.md) |
 | Knowledge | Approved roles, procedures, protocols, schemas | [Knowledge index](knowledge/README.md) |
 | Intelligence architecture | General Agent ontology, Playbook contracts, execution model and traceability | [Intelligence Library](intelligence-architecture/README.md) |
-| Archive | Superseded snapshots; not active instructions | [Legacy archive](archive/legacy/) |
+| Documentation audit | Existing scanners, graph boundaries, quality requirements, and safe migration policy | [Documentation system audit](architecture/DOCUMENTATION_SYSTEM_AUDIT.md) |
+| Archive | Superseded snapshots; not active instructions | [Legacy archive](archive/legacy/README.md) |
+
+## Documentation quality and maps
+
+Use [Documentation system audit](architecture/DOCUMENTATION_SYSTEM_AUDIT.md) for the actual scope and limitations of OCC scanning, runtime knowledge diagnostics, and the workflow/system graph. Do not treat any single existing scanner as a complete documentation-integrity proof.
 
 ## Reading paths
 

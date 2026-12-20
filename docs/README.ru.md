@@ -36,9 +36,14 @@
 | Governance | Правила разработки с участием AI | [AI Working Rules](governance/AI_WORKING_RULES.ru.md) |
 | Project | Текущее состояние и записи проекта | [Документы проекта](project/README.md) |
 | Architecture | Техническая структура, жизненный цикл, безопасность, доказательства реализации и тесты | [Карта системы](architecture/SYSTEM_MAP.md) |
-| Knowledge | Утверждённые роли, процедуры, протоколы и схемы | [Индекс базы знаний](knowledge/README.md) |
+| Knowledge | Утверждённые роли, процедуры, протоколы и схемы | [Индекс базы знаний](knowledge/README.ru.md) |
 | Intelligence architecture | Онтология General Agent, контракты Playbook, модель исполнения и трассировка | [Intelligence Library](intelligence-architecture/README.md) |
-| Archive | Устаревшие снимки; не являются действующими инструкциями | [Архив](archive/legacy/) |
+| Аудит документации | Существующие сканеры, границы карт, требования качества и безопасная миграция | [Аудит системы документации](architecture/DOCUMENTATION_SYSTEM_AUDIT.md) |
+| Archive | Устаревшие снимки; не являются действующими инструкциями | [Архив](archive/legacy/README.md) |
+
+## Качество документации и карты
+
+В [Аудите системы документации](architecture/DOCUMENTATION_SYSTEM_AUDIT.md) описаны фактические возможности и ограничения OCC Scanner, диагностики runtime-базы знаний и workflow/system graph. Ни один существующий сканер нельзя считать полной проверкой целостности всей документации.
 
 ## Маршруты чтения
 
