@@ -3649,6 +3649,7 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
       agentOverride: options?.agentOverride,
       useDirectGeneralChat,
       useGeneralToolRuntime,
+      includeToolSchemas: useGeneralToolRuntime && hasAnyModeToolsEnabled(modePolicy),
       includeProjectRuntime: useGeneralToolRuntime && modePolicy.contextBlocks.project &&
         (modePolicy.tools.listAndSearchFiles || modePolicy.tools.readProjectFiles ||
           modePolicy.tools.openProjectFiles || modePolicy.tools.runAgentScripts),
