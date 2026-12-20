@@ -601,7 +601,7 @@ interface OneCoreStore {
   updateSystemConfig: (patch: Partial<SystemConfig>) => void;
   updateChatModePolicy: (
     mode: ChatModeId,
-    patch: Partial<Omit<ChatModePolicy, 'slashCommands' | 'tools'>> & {
+    patch: Partial<Omit<ChatModePolicy, 'slashCommands' | 'tools' | 'contextBlocks'>> & {
       slashCommands?: Partial<ChatModePolicy['slashCommands']>;
       tools?: Partial<ChatModePolicy['tools']>;
       contextBlocks?: Partial<ChatModePolicy['contextBlocks']>;
