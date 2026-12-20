@@ -397,7 +397,7 @@ export const StarterContextPage: React.FC<{ embedded?: boolean }> = ({ embedded 
         </div>
         <div className="mt-4 border-t border-zinc-200 pt-3 dark:border-zinc-800">
           <h3 className="text-xs font-semibold text-zinc-800 dark:text-zinc-200">Блоки, подключаемые в {selectedMode.toUpperCase()}</h3>
-          <p className="mt-1 text-[11px] text-zinc-500 dark:text-zinc-400">Отключение блока влияет на клиентскую сборку стартового контекста. Базовая личность и серверные ограничения безопасности остаются обязательными.</p>
+          <p className="mt-1 text-[11px] text-zinc-500 dark:text-zinc-400">Отключение блока влияет на сборку начального контекста; часть блоков подключается на сервере. Базовая личность и серверные ограничения безопасности остаются обязательными.</p>
           <div className="mt-3 grid gap-2 sm:grid-cols-2">
             {contextBlockOptions.map((option) => (
               <label key={option.key} className="flex cursor-pointer items-start gap-2 rounded-lg border border-zinc-200 p-2.5 dark:border-zinc-800">
