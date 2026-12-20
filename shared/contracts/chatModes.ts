@@ -219,6 +219,7 @@ export const DEFAULT_CHAT_MODES_CONFIG: ChatModesConfig = {
         roles: true,
         directives: true,
         project: true,
+        knowledge: true,
         memory: true,
         skills: true,
       },
