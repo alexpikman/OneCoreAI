@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import {
   GENERAL_AGENT_SYSTEM_PROMPT,
+  LEGACY_GENERAL_AGENT_DEFAULTS,
   INITIAL_DIRECTIVES,
   INITIAL_GENERAL_AGENT_CONFIG,
   INITIAL_PERMISSIONS,
@@ -2179,6 +2180,15 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
           return {
             ...INITIAL_GENERAL_AGENT_CONFIG,
             ...restCfg,
+            systemPrompt: rawCfg.systemPrompt === LEGACY_GENERAL_AGENT_DEFAULTS.systemPrompt
+              ? GENERAL_AGENT_SYSTEM_PROMPT
+              : rawCfg.systemPrompt ?? INITIAL_GENERAL_AGENT_CONFIG.systemPrompt,
+            instructions: rawCfg.instructions === LEGACY_GENERAL_AGENT_DEFAULTS.instructions
+              ? ''
+              : rawCfg.instructions ?? INITIAL_GENERAL_AGENT_CONFIG.instructions,
+            behaviorSchema: rawCfg.behaviorSchema === LEGACY_GENERAL_AGENT_DEFAULTS.behaviorSchema
+              ? ''
+              : rawCfg.behaviorSchema ?? INITIAL_GENERAL_AGENT_CONFIG.behaviorSchema,
             authorityMode: normalizedAuthorityMode,
             profiActivation: rawCfg.profiActivation ?? legacyProfiActivation ?? null,
             customSubagents: Array.isArray(rawCfg.customSubagents)
@@ -2202,9 +2212,12 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
           );
           return [...mergedDefaults, ...customSaved];
         })(),
-        directives: saved.directives?.some((directive) => directive.id === 'dir-general-agent')
-          ? saved.directives
-          : [...INITIAL_DIRECTIVES.filter((directive) => directive.id === 'dir-general-agent'), ...(saved.directives ?? [])],
+        directives: Array.isArray(saved.directives)
+          ? saved.directives.filter((directive) =>
+              directive.id !== 'dir-general-agent' ||
+              directive.instruction !== LEGACY_GENERAL_AGENT_DEFAULTS.generalDirective,
+            )
+          : INITIAL_DIRECTIVES,
         pipelineStages: saved.pipelineStages,
         pipelineProjectName: saved.pipelineProjectName,
         pipelineStack: saved.pipelineStack,

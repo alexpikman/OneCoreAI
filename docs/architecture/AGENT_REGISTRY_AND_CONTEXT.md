@@ -27,6 +27,21 @@ An agent is not the same thing as a role. A role describes *what responsibility 
 
 Knowledge role documents under `docs/knowledge/roles/` are versioned behavioral contracts. Existing configurable model-role profiles in the UI/provider settings are a separate configuration namespace. Similar labels do not make them interchangeable.
 
+## 2.1 Instruction source ownership
+
+Use one active owner for each instruction domain. These files have distinct responsibilities and must not repeat one another:
+
+| Source | Owns | Must not own |
+|---|---|---|
+| `docs/governance/AI_WORKING_RULES.md` (+ maintained Russian translation) | Canonical engineering, safety, permission, delegation, and verification rules for contributors | Runtime project/session facts or role-specific procedures |
+| `src/data/rolesAndRules.ts` | Default runtime identity and the initial General Agent instruction contract, plus distinct default engineering directives | Copies of the project workflow or the contributor handbook |
+| `src/data/projectAgentInstructions.ts` | Active-project identity, project metadata usage, project-folder boundaries, and project-specific fallback behavior | General agent workflow, mode policy, or repeated global safety rules |
+| `src/data/generalAgentModes.ts` and executable permission contracts | Mode labels, risk classifications, and enforceable permission behavior | Narrative copies of the full General Agent prompt |
+| `docs/knowledge/roles/` and `docs/knowledge/procedures/` | Approved role-specific responsibilities and reusable workflows | Global agent identity or general engineering rules |
+| `src/utils/agentSystemContext.ts` | Composition of the effective prompt from authoritative inputs | Ownership of new behavioral rules or independent hard-coded policy |
+
+`AGENTS.md` and `AGENTS.en.md` are navigation-only entry points to the governing documents. The Context Builder composes sources; it does not make duplicated text authoritative. When a rule changes, update its owner and the maintained translation or executable contract where applicable, then verify the effective prompt contains it only once.
+
 ## 3. Registry and «Справочники»
 
 The canonical reusable definitions are version-controlled documents; see [Documentation-First Knowledge Architecture](DOCUMENTATION_FIRST_KNOWLEDGE.md). The registry is a derived, validated index and relationship graph over those documents plus references to structured runtime records. The «Справочники» page manages and inspects that graph; it must not maintain duplicate copies of document content or independent status values. Live memory, agent assignments, provider availability, tasks, and operation state remain in their owning stores.
