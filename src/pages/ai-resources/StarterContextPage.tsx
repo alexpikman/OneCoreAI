@@ -1,1 +1,566 @@
-import React, { useMemo, useState } from 'react';\r\nimport {\r\n  Bot,\r\n  FileText,\r\n  Layers3,\r\n  Save,\r\n  ShieldCheck,\r\n  Sparkles,\r\n  UserCheck,\r\n  X,\r\n} from 'lucide-react';\r\nimport { AIResourcePageLayout } from '../../components/layout/AIResourcePageLayout';\r\nimport { PageContent } from '../../components/layout/PageContent';\r\nimport { PageHeader } from '../../components/layout/PageHeader';\r\nimport {\r\n  UniversalListCard,\r\n  UniversalListStateView,\r\n  UniversalListToolbar,\r\n} from '../../components/shared/UniversalList';\r\nimport { GENERAL_AGENT_SYSTEM_PROMPT } from '../../data/rolesAndRules';\r\nimport { PROJECT_AGENT_INSTRUCTIONS } from '../../data/projectAgentInstructions';\r\nimport { useOneCoreStore } from '../../store/useOneCoreStore';\r\nimport { buildAgentSystemContext } from '../../utils/agentSystemContext';\r\nimport { cn } from '../../utils/cn';\r\nimport { estimateTextTokens } from '../../utils/tokenEstimator';\r\n\r\ntype EditorState =\r\n  | { kind: 'general'; field: 'systemPrompt' | 'instructions' | 'behaviorSchema'; title: string }\r\n  | { kind: 'memory'; key: string; title: string };\r\n\r\ntype StarterGroupFilter = 'all' | 'role' | 'instructions' | 'memory' | 'directives' | 'skills';\r\ntype StarterStatusFilter = 'all' | 'active' | 'inactive';\r\n\r\ninterface StarterListEntry {\r\n  id: string;\r\n  group: Exclude<StarterGroupFilter, 'all'>;\r\n  groupLabel: string;\r\n  title: string;\r\n  description: string;\r\n  active: boolean;\r\n  metaText: string;\r\n  badgeText?: string;\r\n  onAction: () => void;\r\n  actionKind: 'radio' | 'checkbox' | 'edit';\r\n}\r\n\r\nexport const StarterContextPage: React.FC<{ embedded?: boolean }> = ({ embedded = false }) => {\r\n  const generalAgentConfig = useOneCoreStore((state) => state.generalAgentConfig);\r\n  const updateGeneralAgentConfig = useOneCoreStore((state) => state.updateGeneralAgentConfig);\r\n  const roles = useOneCoreStore((state) => state.roles);\r\n  const enabledRoleIds = useOneCoreStore((state) => state.enabledRoleIds);\r\n  const toggleAgentRole = useOneCoreStore((state) => state.toggleAgentRole);\r\n  const directives = useOneCoreStore((state) => state.directives);\r\n  const toggleDirective = useOneCoreStore((state) => state.toggleDirective);\r\n  const memoryDocs = useOneCoreStore((state) => state.memoryDocs);\r\n  const updateMemoryDoc = useOneCoreStore((state) => state.updateMemoryDoc);\r\n  const skills = useOneCoreStore((state) => state.skills);\r\n  const toggleSkill = useOneCoreStore((state) => state.toggleSkill);\r\n  const projects = useOneCoreStore((state) => state.projects);\r\n  const activeProjectId = useOneCoreStore((state) => state.activeProjectId);\r\n  const files = useOneCoreStore((state) => state.files);\r\n  const projectWorkspace = useOneCoreStore((state) => state.projectWorkspace);\r\n  const sessions = useOneCoreStore((state) => state.sessions);\r\n  const activeSessionId = useOneCoreStore((state) => state.activeSessionId);\r\n  const inferenceSettings = useOneCoreStore((state) => state.inferenceSettings);\r\n  const tokenBudget = useOneCoreStore((state) => state.tokenBudget);\r\n  const saveSettings = useOneCoreStore((state) => state.saveSettings);\r\n\r\n  const [saveStatus, setSaveStatus] = useState<string | null>(null);\r\n  const [editor, setEditor] = useState<EditorState | null>(null);\r\n  const [editorDraft, setEditorDraft] = useState('');\r\n  const [isSavingEditor, setIsSavingEditor] = useState(false);\r\n\r\n  const [searchQuery, setSearchQuery] = useState('');\r\n  const [groupFilter, setGroupFilter] = useState<StarterGroupFilter>('all');\r\n  const [statusFilter, setStatusFilter] = useState<StarterStatusFilter>('all');\r\n\r\n  const activeProject = projects.find((project) => project.id === activeProjectId);\r\n  const activeDirectives = directives.filter((directive) => directive.enabled).length;\r\n  const activeSkills = skills.filter((skill) => skill.enabled).length;\r\n  const activeRole = roles.find((role) => enabledRoleIds.includes(role.id));\r\n\r\n  const systemContext = useMemo(\r\n    () =>\r\n      buildAgentSystemContext({\r\n        baseSystemPrompt: GENERAL_AGENT_SYSTEM_PROMPT,\r\n        generalAgentConfig,\r\n        enabledRoles: roles.filter((role) => enabledRoleIds.includes(role.id)),\r\n        directives,\r\n        project: activeProject,\r\n        projectAgentInstructions: PROJECT_AGENT_INSTRUCTIONS,\r\n        projectWorkspace,\r\n        projectFiles: files,\r\n        memoryDocs,\r\n        activeSkills: skills.filter((skill) => skill.enabled),\r\n        useDirectGeneralChat: false,\r\n        useGeneralToolRuntime: Boolean(activeProject),\r\n      }),\r\n    [\r\n      generalAgentConfig,\r\n      roles,\r\n      enabledRoleIds,\r\n      directives,\r\n      activeProject,\r\n      projectWorkspace,\r\n      files,\r\n      memoryDocs,\r\n      skills,\r\n    ],\r\n  );\r\n  const systemContextTokens = estimateTextTokens(systemContext);\r\n\r\n  const activeSession = sessions.find((session) => session.id === activeSessionId);\r\n  const lastTokenUsage = [...(activeSession?.messages ?? [])]\r\n    .reverse()\r\n    .find((message) => message.tokenUsage)?.tokenUsage;\r\n  const hasProviderPromptUsage =\r\n    lastTokenUsage?.source === 'provider' && lastTokenUsage.promptTokens !== null;\r\n  const observedPromptTokens = hasProviderPromptUsage\r\n    ? (lastTokenUsage?.promptTokens ?? null)\r\n    : (lastTokenUsage?.estimatedPromptTokens ?? null);\r\n  const observedContextPercent =\r\n    observedPromptTokens === null\r\n      ? null\r\n      : Math.round((observedPromptTokens / Math.max(1, inferenceSettings.contextSize)) * 100);\r\n  const remainingAfterReserve =\r\n    observedPromptTokens === null\r\n      ? null\r\n      : Math.max(\r\n          0,\r\n          inferenceSettings.contextSize - observedPromptTokens - tokenBudget.responseReserveTokens,\r\n        );\r\n\r\n  const openGeneralEditor = (\r\n    field: 'systemPrompt' | 'instructions' | 'behaviorSchema',\r\n    title: string,\r\n  ) => {\r\n    setEditor({ kind: 'general', field, title });\r\n    setEditorDraft(generalAgentConfig[field]);\r\n  };\r\n\r\n  const openMemoryEditor = (doc: (typeof memoryDocs)[number]) => {\r\n    setEditor({ kind: 'memory', key: doc.key, title: doc.title });\r\n    setEditorDraft(doc.content);\r\n  };\r\n\r\n  const handleSaveEditor = async () => {\r\n    if (!editor) return;\r\n    setIsSavingEditor(true);\r\n    if (editor.kind === 'general') {\r\n      if (editor.field === 'systemPrompt') {\r\n        updateGeneralAgentConfig({ systemPrompt: editorDraft });\r\n      } else if (editor.field === 'instructions') {\r\n        updateGeneralAgentConfig({ instructions: editorDraft });\r\n      } else {\r\n        updateGeneralAgentConfig({ behaviorSchema: editorDraft });\r\n      }\r\n    } else {\r\n      updateMemoryDoc(editor.key as (typeof memoryDocs)[number]['key'], editorDraft);\r\n    }\r\n    const result = await saveSettings();\r\n    setIsSavingEditor(false);\r\n    setSaveStatus(\r\n      result.ok ? 'Изменения сохранены.' : result.error || 'Не удалось сохранить изменения.',\r\n    );\r\n    if (result.ok) setEditor(null);\r\n  };\r\n\r\n  const handleToggleDirective = (directiveId: string) => {\r\n    toggleDirective(directiveId);\r\n    setSaveStatus(null);\r\n    void saveSettings();\r\n  };\r\n\r\n  const handleToggleSkill = (skillId: string) => {\r\n    toggleSkill(skillId);\r\n    setSaveStatus(null);\r\n    void saveSettings();\r\n  };\r\n\r\n  const allEntries = useMemo<StarterListEntry[]>(() => {\r\n    const items: StarterListEntry[] = [\r\n      {\r\n        id: 'role-default-general',\r\n        group: 'role',\r\n        groupLabel: 'Роль запуска',\r\n        title: 'Основной агент',\r\n        description: 'Без узкой роли · свободный режим запуска General Agent',\r\n        active: enabledRoleIds.length === 0,\r\n        metaText: enabledRoleIds.length === 0 ? 'Активна' : 'Не выбрана',\r\n        badgeText: 'По умолчанию',\r\n        actionKind: 'radio',\r\n        onAction: () => {\r\n          if (enabledRoleIds.length > 0) toggleAgentRole(enabledRoleIds[0]);\r\n        },\r\n      },\r\n      ...roles.map((role) => ({\r\n        id: `role-${role.id}`,\r\n        group: 'role' as const,\r\n        groupLabel: 'Роль запуска',\r\n        title: role.name,\r\n        description: role.tagline,\r\n        active: enabledRoleIds.includes(role.id),\r\n        metaText: `${role.defaultMode.toUpperCase()} · temp ${role.recommendedTemp.toFixed(2)}`,\r\n        badgeText: enabledRoleIds.includes(role.id) ? 'Выбрана' : undefined,\r\n        actionKind: 'radio' as const,\r\n        onAction: () => toggleAgentRole(role.id),\r\n      })),\r\n      ...(\r\n        [\r\n          {\r\n            field: 'systemPrompt',\r\n            title: 'Системный промпт',\r\n            description: 'Базовая установка агента.',\r\n          },\r\n          {\r\n            field: 'instructions',\r\n            title: 'Инструкции',\r\n            description: 'Правила выполнения задач.',\r\n          },\r\n          {\r\n            field: 'behaviorSchema',\r\n            title: 'Схема поведения',\r\n            description: 'Структура и ограничения поведения.',\r\n          },\r\n        ] as const\r\n      ).map((item) => ({\r\n        id: `instr-${item.field}`,\r\n        group: 'instructions' as const,\r\n        groupLabel: 'Базовая инструкция',\r\n        title: item.title,\r\n        description: item.description,\r\n        active: true,\r\n        metaText: `${estimateTextTokens(generalAgentConfig[item.field]).toLocaleString('ru-RU')} токенов`,\r\n        badgeText: 'Редактор',\r\n        actionKind: 'edit' as const,\r\n        onAction: () => openGeneralEditor(item.field, item.title),\r\n      })),\r\n      ...memoryDocs.map((doc) => ({\r\n        id: `mem-${doc.key}`,\r\n        group: 'memory' as const,\r\n        groupLabel: 'Глобальная память',\r\n        title: `${doc.filename} · ${doc.title}`,\r\n        description: doc.content.slice(0, 140) || 'Документ глобальной памяти',\r\n        active: Boolean(doc.content.trim()),\r\n        metaText: `${estimateTextTokens(doc.content.slice(0, 800)).toLocaleString('ru-RU')} токенов`,\r\n        badgeText: 'Редактор',\r\n        actionKind: 'edit' as const,\r\n        onAction: () => openMemoryEditor(doc),\r\n      })),      ...directives.map((directive) => ({\r\n        id: `dir-${directive.id}`,\r\n        group: 'directives' as const,\r\n        groupLabel: 'Системное указание',\r\n        title: directive.title,\r\n        description: directive.instruction,\r\n        active: directive.enabled,\r\n        metaText: directive.category,\r\n        badgeText: directive.enabled ? 'Включено' : 'Отключено',\r\n        actionKind: 'checkbox' as const,\r\n        onAction: () => handleToggleDirective(directive.id),\r\n      })),\r\n      ...skills.map((skill) => ({\r\n        id: `skill-${skill.id}`,\r\n        group: 'skills' as const,\r\n        groupLabel: 'Навык',\r\n        title: skill.title,\r\n        description: skill.triggerHint,\r\n        active: skill.enabled,\r\n        metaText: `${estimateTextTokens(skill.contentMarkdown).toLocaleString('ru-RU')} токенов`,\r\n        badgeText: skill.enabled ? 'Активен' : 'Выкл.',\r\n        actionKind: 'checkbox' as const,\r\n        onAction: () => handleToggleSkill(skill.id),\r\n      })),\r\n    ];\r\n    return items;\r\n  }, [roles, enabledRoleIds, generalAgentConfig, memoryDocs, directives, skills]);\r\n\r\n  const filteredEntries = useMemo(() => {\r\n    const q = searchQuery.trim().toLowerCase();\r\n    return allEntries.filter((entry) => {\r\n      if (groupFilter !== 'all' && entry.group !== groupFilter) return false;\r\n      if (statusFilter === 'active' && !entry.active) return false;\r\n      if (statusFilter === 'inactive' && entry.active) return false;\r\n      if (!q) return true;\r\n      return `${entry.title} ${entry.description} ${entry.groupLabel} ${entry.metaText}`\r\n        .toLowerCase()\r\n        .includes(q);\r\n    });\r\n  }, [allEntries, groupFilter, statusFilter, searchQuery]);\r\n\r\n  const editorTokens = estimateTextTokens(editorDraft);\r\n\r\n  const renderGroupIcon = (group: StarterListEntry['group']) => {\r\n    switch (group) {\r\n      case 'role':\r\n        return <UserCheck className=\"h-4 w-4 text-blue-500\" />;\r\n      case 'instructions':\r\n        return <Bot className=\"h-4 w-4 text-violet-500\" />;\r\n      case 'memory':\r\n        return <FileText className=\"h-4 w-4 text-emerald-500\" />;\r\n      case 'directives':\r\n        return <ShieldCheck className=\"h-4 w-4 text-amber-500\" />;\r\n      case 'skills':\r\n        return <Sparkles className=\"h-4 w-4 text-cyan-500\" />;\r\n    }\r\n  };\r\n\r\n  const body = (\r\n    <div className=\"space-y-4 pb-6\">\r\n      <div className=\"flex flex-wrap items-center justify-between gap-2 text-xs text-zinc-500 dark:text-zinc-400\">\r\n        <div className=\"flex flex-wrap items-center gap-x-4 gap-y-1\">\r\n          <span>\r\n            Роль:{' '}\r\n            <strong className=\"font-medium text-zinc-800 dark:text-zinc-200\">\r\n              {activeRole?.name ?? 'Основной агент'}\r\n            </strong>\r\n          </span>\r\n          <span>\r\n            Указаний:{' '}\r\n            <strong className=\"font-medium tabular-nums text-zinc-800 dark:text-zinc-200\">\r\n              {activeDirectives} / {directives.length}\r\n            </strong>\r\n          </span>\r\n          <span>\r\n            Навыков:{' '}\r\n            <strong className=\"font-medium tabular-nums text-zinc-800 dark:text-zinc-200\">\r\n              {activeSkills} / {skills.length}\r\n            </strong>\r\n          </span>\r\n          <span>\r\n            Проект:{' '}\r\n            <strong className=\"font-medium text-zinc-800 dark:text-zinc-200\">\r\n              {activeProject\r\n                ? `${activeProject.name} (${files.filter((f) => f.inContext).length} файлов)`\r\n                : 'не выбран'}\r\n            </strong>\r\n          </span>\r\n        </div>\r\n        <span className=\"font-mono text-xs tabular-nums text-zinc-700 dark:text-zinc-200\">\r\n          {systemContextTokens.toLocaleString('ru-RU')} токенов ({systemContext.length.toLocaleString('ru-RU')} симв.)\r\n        </span>\r\n      </div>\r\n\r\n      {saveStatus && (\r\n        <p role=\"status\" className=\"text-xs text-zinc-500 dark:text-zinc-400\">\r\n          {saveStatus}\r\n        </p>\r\n      )}\r\n\r\n      <UniversalListToolbar\r\n        searchValue={searchQuery}\r\n        onSearchChange={setSearchQuery}\r\n        searchPlaceholder=\"Поиск по ролям, инструкциям, памяти, директивам и навыкам…\"\r\n        searchAriaLabel=\"Поиск по элементам стартового контекста\"\r\n        filters={[\r\n          {\r\n            id: 'starter-context-group-filter',\r\n            ariaLabel: 'Категория стартового контекста',\r\n            value: groupFilter,\r\n            onChange: (value) => setGroupFilter(value as StarterGroupFilter),\r\n            options: [\r\n              { value: 'all', label: `Все слои (${allEntries.length})` },\r\n              { value: 'role', label: `Роль запуска (${roles.length + 1})` },\r\n              { value: 'instructions', label: 'Инструкции ядра (3)' },\r\n              { value: 'memory', label: `Глобальная память (${memoryDocs.length})` },\r\n              { value: 'directives', label: `Указания (${directives.length})` },\r\n              { value: 'skills', label: `Навыки (${skills.length})` },\r\n            ],\r\n          },\r\n          {\r\n            id: 'starter-context-status-filter',\r\n            ariaLabel: 'Состояние элемента',\r\n            value: statusFilter,\r\n            onChange: (value) => setStatusFilter(value as StarterStatusFilter),\r\n            options: [\r\n              { value: 'all', label: 'Любое состояние' },\r\n              { value: 'active', label: 'Активные' },\r\n              { value: 'inactive', label: 'Неактивные' },\r\n            ],\r\n          },\r\n        ]}\r\n      />\r\n\r\n      <UniversalListStateView\r\n        totalCount={allEntries.length}\r\n        filteredCount={filteredEntries.length}\r\n        hasSearch={Boolean(searchQuery.trim())}\r\n        hasActiveFilters={groupFilter !== 'all' || statusFilter !== 'all'}\r\n        emptyIcon={<Layers3 className=\"h-8 w-8 text-zinc-400\" />}\r\n        emptyTitle=\"Слои стартового контекста отсутствуют\"\r\n        onResetSearch={() => setSearchQuery('')}\r\n        onResetFilters={() => {\r\n          setGroupFilter('all');\r\n          setStatusFilter('all');\r\n        }}\r\n      >\r\n        <div className=\"space-y-2\">\r\n          {filteredEntries.map((entry) => (\r\n            <UniversalListCard\r\n              key={entry.id}\r\n              icon={renderGroupIcon(entry.group)}\r\n              selected={entry.active && entry.actionKind !== 'edit'}\r\n              title={entry.title}\r\n              badges={\r\n                <>\r\n                  <span className=\"rounded bg-zinc-100 px-1.5 py-0.5 text-[10px] font-medium text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300\">\r\n                    {entry.groupLabel}\r\n                  </span>\r\n                  {entry.badgeText && (\r\n                    <span\r\n                      className={cn(\r\n                        'rounded px-1.5 py-0.5 font-mono text-[10px]',\r\n                        entry.active\r\n                          ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'\r\n                          : 'bg-zinc-100 text-zinc-500 dark:bg-zinc-800 dark:text-zinc-400',\r\n                      )}\r\n                    >\r\n                      {entry.badgeText}\r\n                    </span>\r\n                  )}\r\n                </>\r\n              }\r\n              subtitle={entry.description}\r\n              meta={<span>{entry.metaText}</span>}\r\n              onOpen={entry.onAction}\r\n              openAriaLabel={`${entry.actionKind === 'edit' ? 'Редактировать' : 'Выбрать'}: ${entry.title}`}\r\n              actions={\r\n                entry.actionKind === 'edit' ? (\r\n                  <button\r\n                    type=\"button\"\r\n                    onClick={entry.onAction}\r\n                    className=\"h-7 rounded-md border border-zinc-200 bg-white px-2.5 text-[11px] font-medium text-blue-600 hover:bg-blue-50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-blue-400 dark:hover:bg-zinc-800 whitespace-nowrap\"\r\n                  >\r\n                    Открыть редактор\r\n                  </button>\r\n                ) : (\r\n                  <input\r\n                    type={entry.actionKind}\r\n                    name={entry.actionKind === 'radio' ? 'starter-context-role' : undefined}\r\n                    checked={entry.active}\r\n                    onChange={entry.onAction}\r\n                    aria-label={entry.title}\r\n                    className=\"h-4 w-4 cursor-pointer accent-blue-600\"\r\n                  />\r\n                )\r\n              }\r\n            />\r\n          ))}\r\n        </div>\r\n      </UniversalListStateView>\r\n\r\n      {/* Live Assembled System Context & Token Budget */}\r\n      <section className=\"rounded-xl border border-zinc-200 bg-white p-4 dark:border-zinc-800 dark:bg-[#111114]\">\r\n        <div className=\"flex flex-wrap items-start justify-between gap-3\">\r\n          <div>\r\n            <h2 className=\"flex items-center gap-2 text-sm font-semibold text-zinc-900 dark:text-zinc-100\">\r\n              <Layers3 className=\"h-4 w-4 text-blue-600 dark:text-blue-400\" />\r\n              Предпросмотр клиентского system context\r\n            </h2>\r\n            <p className=\"mt-1 text-xs text-zinc-600 dark:text-zinc-400\">\r\n              Точная строка systemContext из общей функции запуска агента и актуальный баланс окна модели.\r\n            </p>\r\n          </div>\r\n          <div className=\"shrink-0 text-right font-mono text-xs tabular-nums text-zinc-600 dark:text-zinc-300\">\r\n            <div>Окно: {inferenceSettings.contextSize.toLocaleString('ru-RU')} ток.</div>\r\n            <div className=\"text-[10px] text-zinc-500\">\r\n              {observedPromptTokens === null\r\n                ? 'Последний запрос: нет данных'\r\n                : `Последний запрос: ${observedPromptTokens.toLocaleString('ru-RU')} (${observedContextPercent}%) · остаток ${remainingAfterReserve?.toLocaleString('ru-RU')}`}\r\n            </div>\r\n          </div>\r\n        </div>\r\n\r\n        <details className=\"mt-3\">\r\n          <summary className=\"cursor-pointer text-xs font-medium text-blue-600 dark:text-blue-400\">\r\n            Показать полный собранный контекст ({systemContextTokens.toLocaleString('ru-RU')} токенов)\r\n          </summary>\r\n          <pre className=\"mt-3 max-h-[520px] overflow-auto whitespace-pre-wrap break-words rounded-lg border border-zinc-200 bg-zinc-50 p-3 text-[11px] leading-relaxed text-zinc-800 dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-200\">\r\n            {systemContext || 'Стартовый контекст пуст.'}\r\n          </pre>\r\n        </details>\r\n      </section>\r\n\r\n      {editor && (\r\n        <div\r\n          className=\"fixed inset-0 z-[100] flex items-center justify-center bg-black/50 p-4\"\r\n          role=\"presentation\"\r\n          onMouseDown={(event) => {\r\n            if (event.target === event.currentTarget && !isSavingEditor) setEditor(null);\r\n          }}\r\n        >\r\n          <section\r\n            role=\"dialog\"\r\n            aria-modal=\"true\"\r\n            aria-labelledby=\"starter-context-editor-title\"\r\n            className=\"flex max-h-[85vh] w-full max-w-3xl flex-col rounded-xl border border-zinc-200 bg-white p-5 shadow-2xl dark:border-zinc-700 dark:bg-[#111114]\"\r\n          >\r\n            <div className=\"flex items-center justify-between gap-3\">\r\n              <h2\r\n                id=\"starter-context-editor-title\"\r\n                className=\"text-sm font-semibold text-zinc-900 dark:text-zinc-100\"\r\n              >\r\n                {editor.title}\r\n              </h2>\r\n              <button\r\n                type=\"button\"\r\n                onClick={() => setEditor(null)}\r\n                disabled={isSavingEditor}\r\n                aria-label=\"Закрыть редактор\"\r\n                className=\"rounded-lg p-1.5 text-zinc-500 hover:bg-zinc-100 disabled:opacity-50 dark:hover:bg-zinc-800\"\r\n              >\r\n                <X className=\"h-4 w-4\" />\r\n              </button>\r\n            </div>\r\n            <textarea\r\n              autoFocus\r\n              value={editorDraft}\r\n              onChange={(event) => setEditorDraft(event.target.value)}\r\n              className=\"mt-4 min-h-[280px] flex-1 resize-y rounded-lg border border-zinc-200 bg-zinc-50 p-3 text-xs leading-relaxed text-zinc-900 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-100\"\r\n            />\r\n            <div className=\"mt-3 flex flex-wrap items-center justify-between gap-3\">\r\n              <span className=\"font-mono text-xs tabular-nums text-zinc-500 dark:text-zinc-400\">\r\n                {editorTokens.toLocaleString('ru-RU')} токенов · оценка\r\n              </span>\r\n              <div className=\"flex items-center gap-2\">\r\n                <button\r\n                  type=\"button\"\r\n                  onClick={() => setEditor(null)}\r\n                  disabled={isSavingEditor}\r\n                  className=\"h-8 rounded-lg border border-zinc-200 px-3 text-xs font-medium text-zinc-700 hover:bg-zinc-50 disabled:opacity-50 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-900\"\r\n                >\r\n                  Отмена\r\n                </button>\r\n                <button\r\n                  type=\"button\"\r\n                  onClick={() => void handleSaveEditor()}\r\n                  disabled={isSavingEditor}\r\n                  className=\"inline-flex h-8 items-center gap-1.5 rounded-lg bg-blue-600 px-3 text-xs font-medium text-white hover:bg-blue-500 disabled:opacity-60\"\r\n                >\r\n                  <Save className=\"h-3.5 w-3.5\" />\r\n                  {isSavingEditor ? 'Сохранение…' : 'Сохранить'}\r\n                </button>\r\n              </div>\r\n            </div>\r\n          </section>\r\n        </div>\r\n      )}\r\n    </div>\r\n  );\r\n\r\n  if (embedded) {\r\n    return body;\r\n  }\r\n\r\n  return (\r\n    <AIResourcePageLayout>\r\n      <PageHeader showSave={false}>\r\n        <div className=\"flex items-center gap-2 text-zinc-900 dark:text-zinc-100\">\r\n          <Layers3 className=\"h-5 w-5 text-blue-600 dark:text-blue-400\" />\r\n          <h1 className=\"text-xl font-semibold\">Стартовый контекст</h1>\r\n        </div>\r\n      </PageHeader>\r\n      <PageContent>{body}</PageContent>\r\n    </AIResourcePageLayout>\r\n  );\r\n};\r\n"
+import React, { useMemo, useState } from 'react';
+import {
+  Bot,
+  FileText,
+  Layers3,
+  Save,
+  ShieldCheck,
+  Sparkles,
+  UserCheck,
+  X,
+} from 'lucide-react';
+import { AIResourcePageLayout } from '../../components/layout/AIResourcePageLayout';
+import { PageContent } from '../../components/layout/PageContent';
+import { PageHeader } from '../../components/layout/PageHeader';
+import {
+  UniversalListCard,
+  UniversalListStateView,
+  UniversalListToolbar,
+} from '../../components/shared/UniversalList';
+import { GENERAL_AGENT_SYSTEM_PROMPT } from '../../data/rolesAndRules';
+import { PROJECT_AGENT_INSTRUCTIONS } from '../../data/projectAgentInstructions';
+import { useOneCoreStore } from '../../store/useOneCoreStore';
+import { buildAgentSystemContext } from '../../utils/agentSystemContext';
+import { cn } from '../../utils/cn';
+import { estimateTextTokens } from '../../utils/tokenEstimator';
+
+type EditorState =
+  | { kind: 'general'; field: 'systemPrompt' | 'instructions' | 'behaviorSchema'; title: string }
+  | { kind: 'memory'; key: string; title: string };
+
+type StarterGroupFilter = 'all' | 'role' | 'instructions' | 'memory' | 'directives' | 'skills';
+type StarterStatusFilter = 'all' | 'active' | 'inactive';
+
+interface StarterListEntry {
+  id: string;
+  group: Exclude<StarterGroupFilter, 'all'>;
+  groupLabel: string;
+  title: string;
+  description: string;
+  active: boolean;
+  metaText: string;
+  badgeText?: string;
+  onAction: () => void;
+  actionKind: 'radio' | 'checkbox' | 'edit';
+}
+
+export const StarterContextPage: React.FC<{ embedded?: boolean }> = ({ embedded = false }) => {
+  const generalAgentConfig = useOneCoreStore((state) => state.generalAgentConfig);
+  const updateGeneralAgentConfig = useOneCoreStore((state) => state.updateGeneralAgentConfig);
+  const roles = useOneCoreStore((state) => state.roles);
+  const enabledRoleIds = useOneCoreStore((state) => state.enabledRoleIds);
+  const toggleAgentRole = useOneCoreStore((state) => state.toggleAgentRole);
+  const directives = useOneCoreStore((state) => state.directives);
+  const toggleDirective = useOneCoreStore((state) => state.toggleDirective);
+  const memoryDocs = useOneCoreStore((state) => state.memoryDocs);
+  const updateMemoryDoc = useOneCoreStore((state) => state.updateMemoryDoc);
+  const skills = useOneCoreStore((state) => state.skills);
+  const toggleSkill = useOneCoreStore((state) => state.toggleSkill);
+  const projects = useOneCoreStore((state) => state.projects);
+  const activeProjectId = useOneCoreStore((state) => state.activeProjectId);
+  const files = useOneCoreStore((state) => state.files);
+  const projectWorkspace = useOneCoreStore((state) => state.projectWorkspace);
+  const sessions = useOneCoreStore((state) => state.sessions);
+  const activeSessionId = useOneCoreStore((state) => state.activeSessionId);
+  const inferenceSettings = useOneCoreStore((state) => state.inferenceSettings);
+  const tokenBudget = useOneCoreStore((state) => state.tokenBudget);
+  const saveSettings = useOneCoreStore((state) => state.saveSettings);
+
+  const [saveStatus, setSaveStatus] = useState<string | null>(null);
+  const [editor, setEditor] = useState<EditorState | null>(null);
+  const [editorDraft, setEditorDraft] = useState('');
+  const [isSavingEditor, setIsSavingEditor] = useState(false);
+
+  const [searchQuery, setSearchQuery] = useState('');
+  const [groupFilter, setGroupFilter] = useState<StarterGroupFilter>('all');
+  const [statusFilter, setStatusFilter] = useState<StarterStatusFilter>('all');
+
+  const activeProject = projects.find((project) => project.id === activeProjectId);
+  const activeDirectives = directives.filter((directive) => directive.enabled).length;
+  const activeSkills = skills.filter((skill) => skill.enabled).length;
+  const activeRole = roles.find((role) => enabledRoleIds.includes(role.id));
+
+  const systemContext = useMemo(
+    () =>
+      buildAgentSystemContext({
+        baseSystemPrompt: GENERAL_AGENT_SYSTEM_PROMPT,
+        generalAgentConfig,
+        enabledRoles: roles.filter((role) => enabledRoleIds.includes(role.id)),
+        directives,
+        project: activeProject,
+        projectAgentInstructions: PROJECT_AGENT_INSTRUCTIONS,
+        projectWorkspace,
+        projectFiles: files,
+        memoryDocs,
+        activeSkills: skills.filter((skill) => skill.enabled),
+        useDirectGeneralChat: false,
+        useGeneralToolRuntime: Boolean(activeProject),
+      }),
+    [
+      generalAgentConfig,
+      roles,
+      enabledRoleIds,
+      directives,
+      activeProject,
+      projectWorkspace,
+      files,
+      memoryDocs,
+      skills,
+    ],
+  );
+  const systemContextTokens = estimateTextTokens(systemContext);
+
+  const activeSession = sessions.find((session) => session.id === activeSessionId);
+  const lastTokenUsage = [...(activeSession?.messages ?? [])]
+    .reverse()
+    .find((message) => message.tokenUsage)?.tokenUsage;
+  const hasProviderPromptUsage =
+    lastTokenUsage?.source === 'provider' && lastTokenUsage.promptTokens !== null;
+  const observedPromptTokens = hasProviderPromptUsage
+    ? (lastTokenUsage?.promptTokens ?? null)
+    : (lastTokenUsage?.estimatedPromptTokens ?? null);
+  const observedContextPercent =
+    observedPromptTokens === null
+      ? null
+      : Math.round((observedPromptTokens / Math.max(1, inferenceSettings.contextSize)) * 100);
+  const remainingAfterReserve =
+    observedPromptTokens === null
+      ? null
+      : Math.max(
+          0,
+          inferenceSettings.contextSize - observedPromptTokens - tokenBudget.responseReserveTokens,
+        );
+
+  const openGeneralEditor = (
+    field: 'systemPrompt' | 'instructions' | 'behaviorSchema',
+    title: string,
+  ) => {
+    setEditor({ kind: 'general', field, title });
+    setEditorDraft(generalAgentConfig[field]);
+  };
+
+  const openMemoryEditor = (doc: (typeof memoryDocs)[number]) => {
+    setEditor({ kind: 'memory', key: doc.key, title: doc.title });
+    setEditorDraft(doc.content);
+  };
+
+  const handleSaveEditor = async () => {
+    if (!editor) return;
+    setIsSavingEditor(true);
+    if (editor.kind === 'general') {
+      if (editor.field === 'systemPrompt') {
+        updateGeneralAgentConfig({ systemPrompt: editorDraft });
+      } else if (editor.field === 'instructions') {
+        updateGeneralAgentConfig({ instructions: editorDraft });
+      } else {
+        updateGeneralAgentConfig({ behaviorSchema: editorDraft });
+      }
+    } else {
+      updateMemoryDoc(editor.key as (typeof memoryDocs)[number]['key'], editorDraft);
+    }
+    const result = await saveSettings();
+    setIsSavingEditor(false);
+    setSaveStatus(
+      result.ok ? 'Изменения сохранены.' : result.error || 'Не удалось сохранить изменения.',
+    );
+    if (result.ok) setEditor(null);
+  };
+
+  const handleToggleDirective = (directiveId: string) => {
+    toggleDirective(directiveId);
+    setSaveStatus(null);
+    void saveSettings();
+  };
+
+  const handleToggleSkill = (skillId: string) => {
+    toggleSkill(skillId);
+    setSaveStatus(null);
+    void saveSettings();
+  };
+
+  const allEntries = useMemo<StarterListEntry[]>(() => {
+    const items: StarterListEntry[] = [
+      {
+        id: 'role-default-general',
+        group: 'role',
+        groupLabel: 'Роль запуска',
+        title: 'Основной агент',
+        description: 'Без узкой роли · свободный режим запуска General Agent',
+        active: enabledRoleIds.length === 0,
+        metaText: enabledRoleIds.length === 0 ? 'Активна' : 'Не выбрана',
+        badgeText: 'По умолчанию',
+        actionKind: 'radio',
+        onAction: () => {
+          if (enabledRoleIds.length > 0) toggleAgentRole(enabledRoleIds[0]);
+        },
+      },
+      ...roles.map((role) => ({
+        id: `role-${role.id}`,
+        group: 'role' as const,
+        groupLabel: 'Роль запуска',
+        title: role.name,
+        description: role.tagline,
+        active: enabledRoleIds.includes(role.id),
+        metaText: `${role.defaultMode.toUpperCase()} · temp ${role.recommendedTemp.toFixed(2)}`,
+        badgeText: enabledRoleIds.includes(role.id) ? 'Выбрана' : undefined,
+        actionKind: 'radio' as const,
+        onAction: () => toggleAgentRole(role.id),
+      })),
+      ...(
+        [
+          {
+            field: 'systemPrompt',
+            title: 'Системный промпт',
+            description: 'Базовая установка агента.',
+          },
+          {
+            field: 'instructions',
+            title: 'Инструкции',
+            description: 'Правила выполнения задач.',
+          },
+          {
+            field: 'behaviorSchema',
+            title: 'Схема поведения',
+            description: 'Структура и ограничения поведения.',
+          },
+        ] as const
+      ).map((item) => ({
+        id: `instr-${item.field}`,
+        group: 'instructions' as const,
+        groupLabel: 'Базовая инструкция',
+        title: item.title,
+        description: item.description,
+        active: true,
+        metaText: `${estimateTextTokens(generalAgentConfig[item.field]).toLocaleString('ru-RU')} токенов`,
+        badgeText: 'Редактор',
+        actionKind: 'edit' as const,
+        onAction: () => openGeneralEditor(item.field, item.title),
+      })),
+      ...memoryDocs.map((doc) => ({
+        id: `mem-${doc.key}`,
+        group: 'memory' as const,
+        groupLabel: 'Глобальная память',
+        title: `${doc.filename} · ${doc.title}`,
+        description: doc.content.slice(0, 140) || 'Документ глобальной памяти',
+        active: Boolean(doc.content.trim()),
+        metaText: `${estimateTextTokens(doc.content.slice(0, 800)).toLocaleString('ru-RU')} токенов`,
+        badgeText: 'Редактор',
+        actionKind: 'edit' as const,
+        onAction: () => openMemoryEditor(doc),
+      })),      ...directives.map((directive) => ({
+        id: `dir-${directive.id}`,
+        group: 'directives' as const,
+        groupLabel: 'Системное указание',
+        title: directive.title,
+        description: directive.instruction,
+        active: directive.enabled,
+        metaText: directive.category,
+        badgeText: directive.enabled ? 'Включено' : 'Отключено',
+        actionKind: 'checkbox' as const,
+        onAction: () => handleToggleDirective(directive.id),
+      })),
+      ...skills.map((skill) => ({
+        id: `skill-${skill.id}`,
+        group: 'skills' as const,
+        groupLabel: 'Навык',
+        title: skill.title,
+        description: skill.triggerHint,
+        active: skill.enabled,
+        metaText: `${estimateTextTokens(skill.contentMarkdown).toLocaleString('ru-RU')} токенов`,
+        badgeText: skill.enabled ? 'Активен' : 'Выкл.',
+        actionKind: 'checkbox' as const,
+        onAction: () => handleToggleSkill(skill.id),
+      })),
+    ];
+    return items;
+  }, [roles, enabledRoleIds, generalAgentConfig, memoryDocs, directives, skills]);
+
+  const filteredEntries = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return allEntries.filter((entry) => {
+      if (groupFilter !== 'all' && entry.group !== groupFilter) return false;
+      if (statusFilter === 'active' && !entry.active) return false;
+      if (statusFilter === 'inactive' && entry.active) return false;
+      if (!q) return true;
+      return `${entry.title} ${entry.description} ${entry.groupLabel} ${entry.metaText}`
+        .toLowerCase()
+        .includes(q);
+    });
+  }, [allEntries, groupFilter, statusFilter, searchQuery]);
+
+  const editorTokens = estimateTextTokens(editorDraft);
+
+  const renderGroupIcon = (group: StarterListEntry['group']) => {
+    switch (group) {
+      case 'role':
+        return <UserCheck className="h-4 w-4 text-blue-500" />;
+      case 'instructions':
+        return <Bot className="h-4 w-4 text-violet-500" />;
+      case 'memory':
+        return <FileText className="h-4 w-4 text-emerald-500" />;
+      case 'directives':
+        return <ShieldCheck className="h-4 w-4 text-amber-500" />;
+      case 'skills':
+        return <Sparkles className="h-4 w-4 text-cyan-500" />;
+    }
+  };
+
+  const body = (
+    <div className="space-y-4 pb-6">
+      <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-zinc-500 dark:text-zinc-400">
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+          <span>
+            Роль:{' '}
+            <strong className="font-medium text-zinc-800 dark:text-zinc-200">
+              {activeRole?.name ?? 'Основной агент'}
+            </strong>
+          </span>
+          <span>
+            Указаний:{' '}
+            <strong className="font-medium tabular-nums text-zinc-800 dark:text-zinc-200">
+              {activeDirectives} / {directives.length}
+            </strong>
+          </span>
+          <span>
+            Навыков:{' '}
+            <strong className="font-medium tabular-nums text-zinc-800 dark:text-zinc-200">
+              {activeSkills} / {skills.length}
+            </strong>
+          </span>
+          <span>
+            Проект:{' '}
+            <strong className="font-medium text-zinc-800 dark:text-zinc-200">
+              {activeProject
+                ? `${activeProject.name} (${files.filter((f) => f.inContext).length} файлов)`
+                : 'не выбран'}
+            </strong>
+          </span>
+        </div>
+        <span className="font-mono text-xs tabular-nums text-zinc-700 dark:text-zinc-200">
+          {systemContextTokens.toLocaleString('ru-RU')} токенов ({systemContext.length.toLocaleString('ru-RU')} симв.)
+        </span>
+      </div>
+
+      {saveStatus && (
+        <p role="status" className="text-xs text-zinc-500 dark:text-zinc-400">
+          {saveStatus}
+        </p>
+      )}
+
+      <UniversalListToolbar
+        searchValue={searchQuery}
+        onSearchChange={setSearchQuery}
+        searchPlaceholder="Поиск по ролям, инструкциям, памяти, директивам и навыкам…"
+        searchAriaLabel="Поиск по элементам стартового контекста"
+        filters={[
+          {
+            id: 'starter-context-group-filter',
+            ariaLabel: 'Категория стартового контекста',
+            value: groupFilter,
+            onChange: (value) => setGroupFilter(value as StarterGroupFilter),
+            options: [
+              { value: 'all', label: `Все слои (${allEntries.length})` },
+              { value: 'role', label: `Роль запуска (${roles.length + 1})` },
+              { value: 'instructions', label: 'Инструкции ядра (3)' },
+              { value: 'memory', label: `Глобальная память (${memoryDocs.length})` },
+              { value: 'directives', label: `Указания (${directives.length})` },
+              { value: 'skills', label: `Навыки (${skills.length})` },
+            ],
+          },
+          {
+            id: 'starter-context-status-filter',
+            ariaLabel: 'Состояние элемента',
+            value: statusFilter,
+            onChange: (value) => setStatusFilter(value as StarterStatusFilter),
+            options: [
+              { value: 'all', label: 'Любое состояние' },
+              { value: 'active', label: 'Активные' },
+              { value: 'inactive', label: 'Неактивные' },
+            ],
+          },
+        ]}
+      />
+
+      <UniversalListStateView
+        totalCount={allEntries.length}
+        filteredCount={filteredEntries.length}
+        hasSearch={Boolean(searchQuery.trim())}
+        hasActiveFilters={groupFilter !== 'all' || statusFilter !== 'all'}
+        emptyIcon={<Layers3 className="h-8 w-8 text-zinc-400" />}
+        emptyTitle="Слои стартового контекста отсутствуют"
+        onResetSearch={() => setSearchQuery('')}
+        onResetFilters={() => {
+          setGroupFilter('all');
+          setStatusFilter('all');
+        }}
+      >
+        <div className="space-y-2">
+          {filteredEntries.map((entry) => (
+            <UniversalListCard
+              key={entry.id}
+              icon={renderGroupIcon(entry.group)}
+              selected={entry.active && entry.actionKind !== 'edit'}
+              title={entry.title}
+              badges={
+                <>
+                  <span className="rounded bg-zinc-100 px-1.5 py-0.5 text-[10px] font-medium text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300">
+                    {entry.groupLabel}
+                  </span>
+                  {entry.badgeText && (
+                    <span
+                      className={cn(
+                        'rounded px-1.5 py-0.5 font-mono text-[10px]',
+                        entry.active
+                          ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                          : 'bg-zinc-100 text-zinc-500 dark:bg-zinc-800 dark:text-zinc-400',
+                      )}
+                    >
+                      {entry.badgeText}
+                    </span>
+                  )}
+                </>
+              }
+              subtitle={entry.description}
+              meta={<span>{entry.metaText}</span>}
+              onOpen={entry.onAction}
+              openAriaLabel={`${entry.actionKind === 'edit' ? 'Редактировать' : 'Выбрать'}: ${entry.title}`}
+              actions={
+                entry.actionKind === 'edit' ? (
+                  <button
+                    type="button"
+                    onClick={entry.onAction}
+                    className="h-7 rounded-md border border-zinc-200 bg-white px-2.5 text-[11px] font-medium text-blue-600 hover:bg-blue-50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-blue-400 dark:hover:bg-zinc-800 whitespace-nowrap"
+                  >
+                    Открыть редактор
+                  </button>
+                ) : (
+                  <input
+                    type={entry.actionKind}
+                    name={entry.actionKind === 'radio' ? 'starter-context-role' : undefined}
+                    checked={entry.active}
+                    onChange={entry.onAction}
+                    aria-label={entry.title}
+                    className="h-4 w-4 cursor-pointer accent-blue-600"
+                  />
+                )
+              }
+            />
+          ))}
+        </div>
+      </UniversalListStateView>
+
+      {/* Live Assembled System Context & Token Budget */}
+      <section className="rounded-xl border border-zinc-200 bg-white p-4 dark:border-zinc-800 dark:bg-[#111114]">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <h2 className="flex items-center gap-2 text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+              <Layers3 className="h-4 w-4 text-blue-600 dark:text-blue-400" />
+              Предпросмотр клиентского system context
+            </h2>
+            <p className="mt-1 text-xs text-zinc-600 dark:text-zinc-400">
+              Точная строка systemContext из общей функции запуска агента и актуальный баланс окна модели.
+            </p>
+          </div>
+          <div className="shrink-0 text-right font-mono text-xs tabular-nums text-zinc-600 dark:text-zinc-300">
+            <div>Окно: {inferenceSettings.contextSize.toLocaleString('ru-RU')} ток.</div>
+            <div className="text-[10px] text-zinc-500">
+              {observedPromptTokens === null
+                ? 'Последний запрос: нет данных'
+                : `Последний запрос: ${observedPromptTokens.toLocaleString('ru-RU')} (${observedContextPercent}%) · остаток ${remainingAfterReserve?.toLocaleString('ru-RU')}`}
+            </div>
+          </div>
+        </div>
+
+        <details className="mt-3">
+          <summary className="cursor-pointer text-xs font-medium text-blue-600 dark:text-blue-400">
+            Показать полный собранный контекст ({systemContextTokens.toLocaleString('ru-RU')} токенов)
+          </summary>
+          <pre className="mt-3 max-h-[520px] overflow-auto whitespace-pre-wrap break-words rounded-lg border border-zinc-200 bg-zinc-50 p-3 text-[11px] leading-relaxed text-zinc-800 dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-200">
+            {systemContext || 'Стартовый контекст пуст.'}
+          </pre>
+        </details>
+      </section>
+
+      {editor && (
+        <div
+          className="fixed inset-0 z-[100] flex items-center justify-center bg-black/50 p-4"
+          role="presentation"
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget && !isSavingEditor) setEditor(null);
+          }}
+        >
+          <section
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="starter-context-editor-title"
+            className="flex max-h-[85vh] w-full max-w-3xl flex-col rounded-xl border border-zinc-200 bg-white p-5 shadow-2xl dark:border-zinc-700 dark:bg-[#111114]"
+          >
+            <div className="flex items-center justify-between gap-3">
+              <h2
+                id="starter-context-editor-title"
+                className="text-sm font-semibold text-zinc-900 dark:text-zinc-100"
+              >
+                {editor.title}
+              </h2>
+              <button
+                type="button"
+                onClick={() => setEditor(null)}
+                disabled={isSavingEditor}
+                aria-label="Закрыть редактор"
+                className="rounded-lg p-1.5 text-zinc-500 hover:bg-zinc-100 disabled:opacity-50 dark:hover:bg-zinc-800"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <textarea
+              autoFocus
+              value={editorDraft}
+              onChange={(event) => setEditorDraft(event.target.value)}
+              className="mt-4 min-h-[280px] flex-1 resize-y rounded-lg border border-zinc-200 bg-zinc-50 p-3 text-xs leading-relaxed text-zinc-900 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-100"
+            />
+            <div className="mt-3 flex flex-wrap items-center justify-between gap-3">
+              <span className="font-mono text-xs tabular-nums text-zinc-500 dark:text-zinc-400">
+                {editorTokens.toLocaleString('ru-RU')} токенов · оценка
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setEditor(null)}
+                  disabled={isSavingEditor}
+                  className="h-8 rounded-lg border border-zinc-200 px-3 text-xs font-medium text-zinc-700 hover:bg-zinc-50 disabled:opacity-50 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-900"
+                >
+                  Отмена
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleSaveEditor()}
+                  disabled={isSavingEditor}
+                  className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-blue-600 px-3 text-xs font-medium text-white hover:bg-blue-500 disabled:opacity-60"
+                >
+                  <Save className="h-3.5 w-3.5" />
+                  {isSavingEditor ? 'Сохранение…' : 'Сохранить'}
+                </button>
+              </div>
+            </div>
+          </section>
+        </div>
+      )}
+    </div>
+  );
+
+  if (embedded) {
+    return body;
+  }
+
+  return (
+    <AIResourcePageLayout>
+      <PageHeader showSave={false}>
+        <div className="flex items-center gap-2 text-zinc-900 dark:text-zinc-100">
+          <Layers3 className="h-5 w-5 text-blue-600 dark:text-blue-400" />
+          <h1 className="text-xl font-semibold">Стартовый контекст</h1>
+        </div>
+      </PageHeader>
+      <PageContent>{body}</PageContent>
+    </AIResourcePageLayout>
+  );
+};
