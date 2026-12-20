@@ -275,9 +275,8 @@ import {
 import { GENERAL_AGENT_AUTHORITY_META, PROFI_CONTROL_PHRASE } from '../src/data/generalAgentModes';
 import { INITIAL_PERMISSIONS } from '../src/data/rolesAndRules';
 import { OCC_SCENARIOS } from '../src/features/occ/occRegistry';
-import { appendOccHistory, rollbackOccHistoryEntry } from '../server/occ/occManager';
+import { appendOccHistory, getDefaultOccConfig, rollbackOccHistoryEntry } from '../server/occ/occManager';
 import { restoreOccWorkspaceFile } from '../server/occ/occScanner';
-import { getDefaultOccConfig } from '../server/occ/occManager';
 import { runOccDiagnostics } from '../server/occ/occDiagnostics';
 import { INITIAL_FREE_PROVIDERS, INITIAL_SUBAGENT_CONFIG } from '../src/data/oneCoreSeed';
 import { resolvePipelineStageProvider } from '../src/store/useOneCoreStore';
