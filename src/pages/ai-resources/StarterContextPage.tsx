@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { buildChatModeInstructions, CHAT_MODE_IDS, CHAT_MODE_META, type ChatModeContextBlocks, type ChatModeId } from '../../../shared/contracts/chatModes';
+import { buildChatModeInstructions, CHAT_MODE_IDS, CHAT_MODE_META, hasAnyModeToolsEnabled, type ChatModeContextBlocks, type ChatModeId } from '../../../shared/contracts/chatModes';
 import {
   Bot,
   FileText,
@@ -133,7 +133,7 @@ export const StarterContextPage: React.FC<{ embedded?: boolean }> = ({ embedded 
         memoryDocs,
         activeSkills: skills.filter((skill) => skill.enabled),
         useDirectGeneralChat: false,
-        useGeneralToolRuntime: Boolean(activeProject),
+        useGeneralToolRuntime: Boolean(activeProject) && hasAnyModeToolsEnabled(selectedModePolicy),
         compactLocal: isLocalLlamaRequest && llamaOptimization.compactPromptForLocal,
         includeSkills: !isLocalLlamaRequest || llamaOptimization.includeSkillsInLocalPrompt,
         modeInstructions: buildChatModeInstructions(selectedMode, selectedModePolicy),
