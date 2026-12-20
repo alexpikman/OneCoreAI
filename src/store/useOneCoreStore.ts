@@ -3026,6 +3026,23 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
         .reverse()
         .find((message) => message.role === 'user');
       if (originalRequest?.content.trim() && !originalRequest.attachments?.length) {
+        set((current) => ({
+          sessions: current.sessions.map((session) => session.id === sessionId
+            ? {
+                ...session,
+                messages: [
+                  ...session.messages,
+                  {
+                    id: `msg-u-${Date.now()}`,
+                    role: 'user' as const,
+                    mode: 'chat' as const,
+                    timestamp: nowTime(),
+                    content: trimmed,
+                  },
+                ],
+              }
+            : session),
+        }));
         get().setAgentMode(requestedMode);
         await get().sendPrompt(originalRequest.content, {
           sessionId,
