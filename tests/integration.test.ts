@@ -7741,6 +7741,11 @@ test('Permissions Library rules and instruction conflict audit match runtime con
   assert.equal(contextSections.find((section) => section.id === 'projectRuntime')?.enabled, false);
   assert.equal(contextSections.find((section) => section.id === 'knowledge')?.scope, 'server');
   assert.equal(contextSections.find((section) => section.id === 'knowledge')?.enabled, false);
+  assert.equal(contextSections.find((section) => section.id === 'authority')?.enabled, true);
+  assert.equal(contextSections.find((section) => section.id === 'runtimeSafety')?.enabled, true);
+  assert.equal(contextSections.find((section) => section.id === 'toolSchemas')?.scope, 'provider');
+  const withToolSchemas = buildAgentSystemContextSections({ ...baseCtxInput, includeToolSchemas: true });
+  assert.equal(withToolSchemas.find((section) => section.id === 'toolSchemas')?.enabled, true);
   const withoutToolRuntime = buildAgentSystemContext({ ...baseCtxInput, useGeneralToolRuntime: false });
   assert.equal(withoutToolRuntime.includes('LEGACY_PROPOSAL_BLOCK_DO_NOT_INJECT'), true);
 });
