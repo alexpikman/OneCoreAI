@@ -35,6 +35,7 @@ export interface AgentSystemContextInput {
   projectFiles?: Array<{ path: string }>;
   useDirectGeneralChat?: boolean;
   useGeneralToolRuntime?: boolean;
+  includeProjectRuntime?: boolean;
   compactLocal?: boolean;
   includeSkills?: boolean;
   modeInstructions?: string;
@@ -176,7 +177,7 @@ export function buildAgentSystemContextSections(input: AgentSystemContextInput):
       title: 'Автопрочитанный контекст проекта',
       source: 'server/agentOrchestrator.ts · readInitialProjectContext',
       scope: 'server',
-      enabled: blocks.project,
+      enabled: blocks.project && input.includeProjectRuntime !== false,
       content: '',
     },
     {
