@@ -56,6 +56,7 @@ import {
 import { getProjectById } from './projectsManager';
 import { verifyFileRemoved } from './verificationGate';
 import { recordTokenUsage } from './tokenHistory';
+import type { ContextInspectorSnapshot } from './contextInspector';
 import {
   readAgentToolPolicy,
   resolveToolAccessInMode,
@@ -4379,6 +4380,7 @@ export async function executeGeneralAgentTask(input: {
     durationMs?: number,
     meta?: { diagnostic?: DiagnosticError },
   ) => void;
+  onContextSnapshot?: (snapshot: ContextInspectorSnapshot) => void;
   onContentDelta?: (delta: string) => void;
   onContentReset?: (reason: 'next-round' | 'retry') => void;
   runTeamExecution?: (objective: string) => Promise<TeamExecutionResult>;
@@ -5365,7 +5367,7 @@ export async function executeGeneralAgentTask(input: {
       'X-Title': 'ONE CORE AI',
     };
     if (activeApiKey.trim()) headers.Authorization = `Bearer ${activeApiKey.trim()}`;
-    const requestBody = JSON.stringify({
+    const requestPayload = {
       model,
       temperature: input.provider.temperature ?? 0.2,
       max_tokens: roundMaxTokens,
@@ -5375,8 +5377,65 @@ export async function executeGeneralAgentTask(input: {
       ...(isLocalLlamaProvider && llamaOptimization.disableThinking ? { chat_template_kwargs: { enable_thinking: false } } : {}),
       ...(isLocalLlamaProvider ? buildLlamaSamplingBody(llamaOptimization) : {}),
       stream: Boolean(input.onContentDelta),
-    });
+    };
+    const requestBody = JSON.stringify(requestPayload);
     const requestBodyBytes = Buffer.byteLength(requestBody, 'utf8');
+    const capturedRequest = JSON.parse(requestBody) as Record<string, unknown>;
+    const capturedMessages = Array.isArray(capturedRequest.messages)
+      ? capturedRequest.messages as Array<Record<string, unknown>>
+      : [];
+    const capturedTools = Array.isArray(capturedRequest.tools) ? capturedRequest.tools : [];
+    const contextInspectorSnapshot: ContextInspectorSnapshot = {
+      version: 1,
+      capturedAt: new Date().toISOString(),
+      status: 'submitted',
+      operationId: input.operationId ?? null,
+      sessionId: input.sessionId ?? null,
+      messageId: input.messageId ?? null,
+      round: round + 1,
+      providerId: activeProviderId ?? null,
+      model,
+      endpoint: (() => {
+        try {
+          const endpoint = new URL(`${baseUrl}/chat/completions`);
+          endpoint.username = '';
+          endpoint.password = '';
+          endpoint.search = '';
+          endpoint.hash = '';
+          return endpoint.toString();
+        } catch {
+          return '/chat/completions';
+        }
+      })(),
+      requestBodyBytes,
+      request: capturedRequest,
+      messages: capturedMessages.map((message) => {
+        const content = typeof message.content === 'string' ? message.content : null;
+        const toolCalls = Array.isArray(message.tool_calls) ? message.tool_calls as ContextInspectorSnapshot['messages'][number]['tool_calls'] : undefined;
+        return {
+          role: typeof message.role === 'string' ? message.role : 'unknown',
+          content,
+          ...(toolCalls ? { tool_calls: toolCalls } : {}),
+          ...(typeof message.tool_call_id === 'string' ? { tool_call_id: message.tool_call_id } : {}),
+          estimatedTokens: estimateTextTokens(content),
+          contentChars: content?.length ?? 0,
+        };
+      }),
+      toolCount: capturedTools.length,
+      counts: {
+        messageTokensEstimate: estimateChatMessagesTokens(messages, 0),
+        toolSchemaTokensEstimate: allowToolsThisRound ? estimateTextTokens(JSON.stringify(capturedTools)) : 0,
+        promptTokensEstimate: preflightPromptTokens,
+        promptTokensExact: null,
+        exactTokenSource: null,
+      },
+      chatTemplate: {
+        status: 'provider-managed',
+        renderedPromptAvailable: false,
+        note: 'Фактический JSON payload сохранён. Преобразованный внутренний prompt/chat template провайдера не возвращается этим API.',
+      },
+    };
+    input.onContextSnapshot?.(contextInspectorSnapshot);
     const authorizationHeaderAttached = Boolean(headers.Authorization);
 
     const requestOrdinal = [
@@ -5948,6 +6007,18 @@ export async function executeGeneralAgentTask(input: {
       totalPromptTokens += roundPromptTokens;
       hasPromptTokenUsage = true;
     }
+    contextInspectorSnapshot.status = 'response-received';
+    contextInspectorSnapshot.counts.promptTokensExact = roundPromptTokens;
+    contextInspectorSnapshot.counts.exactTokenSource =
+      typeof payload.usage?.prompt_tokens === 'number' && Number.isFinite(payload.usage.prompt_tokens)
+        ? 'provider-usage'
+        : typeof payload.timings?.prompt_n === 'number' && Number.isFinite(payload.timings.prompt_n)
+          ? 'llama-timings'
+          : null;
+    contextInspectorSnapshot.response = {
+      promptTokens: roundPromptTokens,
+    };
+    input.onContextSnapshot?.(contextInspectorSnapshot);
     if (typeof payload.usage?.completion_tokens === 'number' && Number.isFinite(payload.usage.completion_tokens)) {
       totalCompletionTokens += payload.usage.completion_tokens;
       roundCompletionTokens = payload.usage.completion_tokens;

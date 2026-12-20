@@ -78,6 +78,44 @@ export const StarterContextPage: React.FC<{ embedded?: boolean }> = ({ embedded 
   const [isSavingEditor, setIsSavingEditor] = useState(false);
   const [selectedMode, setSelectedMode] = useState<ChatModeId>('chat');
   const [modeInstructionsDraft, setModeInstructionsDraft] = useState(chatModesConfig.modes.chat.instructions);
+  const [runtimeSnapshot, setRuntimeSnapshot] = useState<{
+    capturedAt: string;
+    status: string;
+    operationId: string | null;
+    sessionId: string | null;
+    messageId: string | null;
+    round: number;
+    providerId: string | null;
+    model: string;
+    endpoint: string;
+    requestBodyBytes: number;
+    request: Record<string, unknown>;
+    messages: Array<{ role: string; content: string | null; estimatedTokens: number; contentChars: number; tool_calls?: unknown[]; tool_call_id?: string }>;
+    toolCount: number;
+    counts: { messageTokensEstimate: number; toolSchemaTokensEstimate: number; promptTokensEstimate: number; promptTokensExact: number | null; exactTokenSource: string | null };
+    chatTemplate: { note: string };
+  } | null>(null);
+  const [runtimeSnapshotLoading, setRuntimeSnapshotLoading] = useState(false);
+  const [runtimeSnapshotError, setRuntimeSnapshotError] = useState<string | null>(null);
+
+  const loadRuntimeSnapshot = async () => {
+    setRuntimeSnapshotLoading(true);
+    setRuntimeSnapshotError(null);
+    try {
+      const response = await fetch('/api/agents/context-inspector/latest', { cache: 'no-store' });
+      const payload = await response.json() as { ok?: boolean; snapshot?: typeof runtimeSnapshot; error?: string };
+      if (!response.ok || !payload.ok) throw new Error(payload.error || `HTTP ${response.status}`);
+      setRuntimeSnapshot(payload.snapshot ?? null);
+    } catch (error) {
+      setRuntimeSnapshotError(error instanceof Error ? error.message : 'Не удалось получить runtime-снимок.');
+    } finally {
+      setRuntimeSnapshotLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    void loadRuntimeSnapshot();
+  }, []);
 
   const [searchQuery, setSearchQuery] = useState('');
   const [groupFilter, setGroupFilter] = useState<StarterGroupFilter>('all');
@@ -434,6 +472,52 @@ export const StarterContextPage: React.FC<{ embedded?: boolean }> = ({ embedded 
             ))}
           </div>
         </div>
+        <div className="mt-4 border-t border-zinc-200 pt-3 dark:border-zinc-800">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="text-xs font-semibold text-zinc-800 dark:text-zinc-200">Фактический запрос к модели</h3>
+              <p className="mt-1 text-[11px] text-zinc-500 dark:text-zinc-400">Снимок снимается на сервере непосредственно перед отправкой JSON в endpoint модели.</p>
+            </div>
+            <button type="button" onClick={() => void loadRuntimeSnapshot()} disabled={runtimeSnapshotLoading} className="rounded-lg border border-zinc-200 px-2.5 py-1.5 text-[11px] font-medium text-zinc-700 disabled:opacity-50 dark:border-zinc-700 dark:text-zinc-200">
+              {runtimeSnapshotLoading ? 'Загрузка…' : 'Обновить снимок'}
+            </button>
+          </div>
+          {runtimeSnapshotError && <p role="alert" className="mt-2 text-[11px] text-red-600">{runtimeSnapshotError}</p>}
+          {!runtimeSnapshot && !runtimeSnapshotLoading && !runtimeSnapshotError && (
+            <p className="mt-2 text-[11px] text-zinc-500 dark:text-zinc-400">Пока нет сохранённого запроса General Agent. Отправьте сообщение и обновите снимок.</p>
+          )}
+          {runtimeSnapshot && (
+            <div className="mt-3 space-y-2">
+              <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
+                <div className="rounded-lg bg-zinc-50 p-2 dark:bg-zinc-900"><div className="text-[10px] text-zinc-500">Модель</div><div className="break-all text-xs font-medium">{runtimeSnapshot.model}</div></div>
+                <div className="rounded-lg bg-zinc-50 p-2 dark:bg-zinc-900"><div className="text-[10px] text-zinc-500">Раунд / статус</div><div className="text-xs font-medium">{runtimeSnapshot.round} · {runtimeSnapshot.status}</div></div>
+                <div className="rounded-lg bg-zinc-50 p-2 dark:bg-zinc-900"><div className="text-[10px] text-zinc-500">Prompt tokens</div><div className="text-xs font-medium tabular-nums">{runtimeSnapshot.counts.promptTokensExact !== null ? `${runtimeSnapshot.counts.promptTokensExact.toLocaleString('ru-RU')} · точно по ответу runtime` : `~${runtimeSnapshot.counts.promptTokensEstimate.toLocaleString('ru-RU')} · оценка`}</div></div>
+                <div className="rounded-lg bg-zinc-50 p-2 dark:bg-zinc-900"><div className="text-[10px] text-zinc-500">Сообщения / инструменты</div><div className="text-xs font-medium tabular-nums">{runtimeSnapshot.messages.length} / {runtimeSnapshot.toolCount}</div></div>
+              </div>
+              <div className="text-[10px] text-zinc-500">Provider: {runtimeSnapshot.providerId ?? 'unknown'} · {runtimeSnapshot.endpoint} · {runtimeSnapshot.requestBodyBytes.toLocaleString('ru-RU')} байт · {new Date(runtimeSnapshot.capturedAt).toLocaleString('ru-RU')}</div>
+              <div className="grid gap-2 sm:grid-cols-3">
+                <div className="rounded-lg border border-zinc-200 p-2 dark:border-zinc-800"><div className="text-[10px] text-zinc-500">Текст сообщений</div><div className="text-xs font-medium">~{runtimeSnapshot.counts.messageTokensEstimate.toLocaleString('ru-RU')} ток.</div></div>
+                <div className="rounded-lg border border-zinc-200 p-2 dark:border-zinc-800"><div className="text-[10px] text-zinc-500">Схемы инструментов</div><div className="text-xs font-medium">~{runtimeSnapshot.counts.toolSchemaTokensEstimate.toLocaleString('ru-RU')} ток.</div></div>
+                <div className="rounded-lg border border-zinc-200 p-2 dark:border-zinc-800"><div className="text-[10px] text-zinc-500">Итого по оценщику</div><div className="text-xs font-medium">~{runtimeSnapshot.counts.promptTokensEstimate.toLocaleString('ru-RU')} ток.</div></div>
+              </div>
+              <div className="space-y-1">
+                {runtimeSnapshot.messages.map((message, index) => (
+                  <details key={`${index}-${message.role}`} className="rounded-lg border border-zinc-200 px-2.5 py-2 dark:border-zinc-800">
+                    <summary className="cursor-pointer text-[11px] font-medium">{index + 1}. {message.role} · ~{message.estimatedTokens.toLocaleString('ru-RU')} ток. · {message.contentChars.toLocaleString('ru-RU')} симв.{message.tool_calls?.length ? ` · ${message.tool_calls.length} tool calls` : ''}</summary>
+                    {message.content !== null && <pre className="mt-2 max-h-72 overflow-auto whitespace-pre-wrap break-words rounded bg-zinc-50 p-2 text-[10px] dark:bg-zinc-950">{message.content}</pre>}
+                    {message.tool_calls && <pre className="mt-2 max-h-72 overflow-auto whitespace-pre-wrap break-words rounded bg-zinc-50 p-2 text-[10px] dark:bg-zinc-950">{JSON.stringify(message.tool_calls, null, 2)}</pre>}
+                  </details>
+                ))}
+              </div>
+              <details className="rounded-lg border border-zinc-200 px-2.5 py-2 dark:border-zinc-800">
+                <summary className="cursor-pointer text-[11px] font-medium">Полный фактический JSON payload</summary>
+                <pre className="mt-2 max-h-[32rem] overflow-auto whitespace-pre-wrap break-words rounded bg-zinc-50 p-2 text-[10px] dark:bg-zinc-950">{JSON.stringify(runtimeSnapshot.request, null, 2)}</pre>
+              </details>
+              <p className="text-[10px] text-zinc-500">Chat template: {runtimeSnapshot.chatTemplate.note}</p>
+            </div>
+          )}
+        </div>
+
         <div className="mt-4 border-t border-zinc-200 pt-3 dark:border-zinc-800">
           <h3 className="text-xs font-semibold text-zinc-800 dark:text-zinc-200">Блоки, подключаемые в {selectedMode.toUpperCase()}</h3>
           <p className="mt-1 text-[11px] text-zinc-500 dark:text-zinc-400">Отключение блока влияет на сборку начального контекста; часть блоков подключается на сервере. Базовая личность и серверные ограничения безопасности остаются обязательными.</p>

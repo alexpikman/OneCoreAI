@@ -103,6 +103,7 @@ import {
 import { cancelOperation, finishOperation, getOperation, getOperationSignal, listOperations, startOperation } from './operationRegistry';
 import { hubService } from './hubService';
 import { ContextSizeExceededError, executeGeneralAgentTask, ToolLoopLimitError } from './agentOrchestrator';
+import { getLatestContextInspectorSnapshot, recordLatestContextInspectorSnapshot } from './contextInspector';
 import { createDiagnosticError } from './errorDiagnostics';
 import {
   createRemediationTasksForError,
@@ -6297,6 +6298,11 @@ export function createApiApp(
     }
   });
 
+  app.get('/api/agents/context-inspector/latest', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ ok: true, snapshot: getLatestContextInspectorSnapshot() });
+  });
+
   app.post('/api/agents/chat', async (req, res) => {
     const projectId = typeof req.body?.projectId === 'string' ? req.body.projectId.trim() : '';
     const sessionIdHeader = req.header('X-OneCore-Session-Id');
@@ -6558,6 +6564,9 @@ export function createApiApp(
         },
         messages,
         signal: requestSignal,
+        onContextSnapshot: (snapshot) => {
+          recordLatestContextInspectorSnapshot(snapshot);
+        },
         onContentDelta: streamResponse ? (delta) => {
           if (llamaOptimization.persistStreamDeltasToHub) {
             persistHubEvent('content-delta', { delta });
