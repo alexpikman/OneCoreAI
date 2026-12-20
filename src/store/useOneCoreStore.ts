@@ -156,6 +156,7 @@ import {
   buildChatModeInstructions,
   createDefaultChatModesConfig,
   hasAnyModeToolsEnabled,
+  isModeSwitchConfirmation,
   normalizeChatModePolicy,
   normalizeChatModesConfig,
   type ChatModeId,
@@ -3018,13 +3019,13 @@ export const useOneCoreStore = create<OneCoreStore>((set, get) => ({
     const modeRequest = latestSessionMessage?.role === 'assistant' && latestSessionMessage.mode === 'chat'
       ? latestSessionMessage.content.match(/(?:^|\r?\n)\[\[ONECORE_MODE_REQUEST:(PLAN|ACT)\]\]\s*$/i)
       : null;
-    const affirmativeModeReply = /^(?:да|подтверждаю|переключай|переключить|согласен|согласна|ок|okay|yes|go ahead)[.! \s]*$/iu.test(rawTrimmed);
+    const affirmativeModeReply = isModeSwitchConfirmation(rawTrimmed);
     if (state.agentMode === 'chat' && modeRequest && affirmativeModeReply && attachments.length === 0) {
       const requestedMode = modeRequest[1].toLowerCase() as AgentMode;
       const originalRequest = sessionForModeEscalation?.messages
         .slice(0, -1)
         .reverse()
-        .find((message) => message.role === 'user');
+        .find((message) => message.role === 'user' && !isModeSwitchConfirmation(message.content));
       if (originalRequest?.content.trim() && !originalRequest.attachments?.length) {
         set((current) => ({
           sessions: current.sessions.map((session) => session.id === sessionId
