@@ -5753,7 +5753,7 @@ export async function executeGeneralAgentTask(input: {
       }
     } catch (error) {
       contextInspectorSnapshot.status = 'failed';
-      contextInspectorSnapshot.response = { httpStatus: responseStatusCode ?? null };
+      contextInspectorSnapshot.response = responseStatusCode !== undefined ? { httpStatus: responseStatusCode } : {};
       input.onContextSnapshot?.(contextInspectorSnapshot);
       if (providerTimeout) clearTimeout(providerTimeout);
       const roundDurationMs = Math.max(0, Date.now() - roundStartedAt);
