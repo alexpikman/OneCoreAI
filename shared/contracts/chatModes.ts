@@ -36,6 +36,7 @@ export interface ChatModeContextBlocks {
   roles: boolean;
   directives: boolean;
   project: boolean;
+  knowledge: boolean;
   memory: boolean;
   skills: boolean;
 }
@@ -128,6 +129,7 @@ export const DEFAULT_CHAT_MODES_CONFIG: ChatModesConfig = {
         roles: true,
         directives: true,
         project: false,
+        knowledge: false,
         memory: true,
         skills: true,
       },
@@ -172,6 +174,7 @@ export const DEFAULT_CHAT_MODES_CONFIG: ChatModesConfig = {
         roles: true,
         directives: true,
         project: true,
+        knowledge: true,
         memory: true,
         skills: true,
       },
@@ -318,6 +321,7 @@ export function normalizeChatModePolicy(mode: ChatModeId, raw: unknown): ChatMod
       roles: normalizeBoolean(contextBlocks.roles, base.contextBlocks.roles),
       directives: normalizeBoolean(contextBlocks.directives, base.contextBlocks.directives),
       project: normalizeBoolean(contextBlocks.project, base.contextBlocks.project),
+      knowledge: normalizeBoolean(contextBlocks.knowledge, base.contextBlocks.knowledge),
       memory: normalizeBoolean(contextBlocks.memory, base.contextBlocks.memory),
       skills: normalizeBoolean(contextBlocks.skills, base.contextBlocks.skills),
     },
