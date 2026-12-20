@@ -7737,6 +7737,8 @@ test('Permissions Library rules and instruction conflict audit match runtime con
   });
   assert.equal(contextSections.find((section) => section.id === 'core')?.enabled, true);
   assert.equal(contextSections.find((section) => section.id === 'project')?.enabled, false);
+  assert.equal(contextSections.find((section) => section.id === 'projectRuntime')?.scope, 'server');
+  assert.equal(contextSections.find((section) => section.id === 'projectRuntime')?.enabled, false);
   assert.equal(contextSections.find((section) => section.id === 'knowledge')?.scope, 'server');
   assert.equal(contextSections.find((section) => section.id === 'knowledge')?.enabled, false);
   const withoutToolRuntime = buildAgentSystemContext({ ...baseCtxInput, useGeneralToolRuntime: false });
