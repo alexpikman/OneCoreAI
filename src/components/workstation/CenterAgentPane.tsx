@@ -287,6 +287,7 @@ export const CenterAgentPane: React.FC<CenterAgentPaneProps> = ({ onToggleInspec
     centerPaneMode,
     setCenterPaneMode,
     agentMode,
+    setAgentMode,
     chatModesConfig,
     generalAgentConfig,
     confirmCriticalAction,
@@ -1191,6 +1192,16 @@ export const CenterAgentPane: React.FC<CenterAgentPaneProps> = ({ onToggleInspec
                   ? Math.max(0, (isMessageActive ? Date.now() : activityFinishedAt) - activityStartedAt)
                   : 0;
             const messageModePolicy = chatModesConfig.modes[msg.mode ?? agentMode];
+            const modeSwitchRequest = msg.role === 'assistant' && msg.mode === 'chat' && !msg.isStreaming
+              ? msg.content.match(/\[\[ONECORE_MODE_REQUEST:(PLAN|ACT)\]\]/i)
+              : null;
+            const requestedMode = modeSwitchRequest?.[1].toLowerCase() as 'plan' | 'act' | undefined;
+            const sourceUserMessage = modeSwitchRequest
+              ? chatMessages.slice(0, index).reverse().find((message) => message.role === 'user')
+              : undefined;
+            const displayMessageContent = modeSwitchRequest
+              ? msg.content.replace(/\s*\[\[ONECORE_MODE_REQUEST:(?:PLAN|ACT)\]\]\s*/i, '\n').trim()
+              : msg.content;
             const assistantModeStyle = msg.role === 'assistant'
               ? {
                   borderLeftColor: messageModePolicy.accentHex,
@@ -1448,7 +1459,35 @@ export const CenterAgentPane: React.FC<CenterAgentPaneProps> = ({ onToggleInspec
                   </div>
                 )}
 
-                <MarkdownLite content={msg.content} />
+                <MarkdownLite content={displayMessageContent} />
+
+                {requestedMode && sourceUserMessage && (
+                  <div className="mt-3 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-blue-200 bg-blue-50/70 p-3 dark:border-blue-900/50 dark:bg-blue-950/20">
+                    <div className="min-w-0 text-xs text-zinc-700 dark:text-zinc-300">
+                      <div className="font-semibold">Предложен переход в режим {requestedMode.toUpperCase()}</div>
+                      <p className="mt-0.5 text-zinc-500 dark:text-zinc-400">Исходная задача будет продолжена с новым набором инструкций и разрешений.</p>
+                      {sourceUserMessage.attachments?.length ? (
+                        <p className="mt-1 text-amber-700 dark:text-amber-300">В исходном сообщении есть вложения. Переключите режим вручную и прикрепите их повторно.</p>
+                      ) : null}
+                    </div>
+                    <button
+                      type="button"
+                      disabled={serverStatus === 'generating' || Boolean(sourceUserMessage.attachments?.length)}
+                      onClick={() => {
+                        setAgentMode(requestedMode);
+                        void sendPrompt(sourceUserMessage.content, {
+                          sessionId: activeSessionId,
+                          mode: requestedMode,
+                          skipUserMessage: true,
+                          forceGeneralAgent: true,
+                        });
+                      }}
+                      className="inline-flex h-8 shrink-0 items-center rounded-lg bg-blue-600 px-3 text-xs font-semibold text-white hover:bg-blue-500 disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      Переключить и продолжить
+                    </button>
+                  </div>
+                )}
 
                 {msg.diagnostic && (
                   <div className="mt-3 rounded-lg border border-rose-200/80 bg-rose-50/60 p-3 text-xs dark:border-rose-900/60 dark:bg-rose-950/20">
