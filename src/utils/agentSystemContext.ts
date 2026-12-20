@@ -36,6 +36,7 @@ export interface AgentSystemContextInput {
   useDirectGeneralChat?: boolean;
   useGeneralToolRuntime?: boolean;
   includeProjectRuntime?: boolean;
+  includeToolSchemas?: boolean;
   compactLocal?: boolean;
   includeSkills?: boolean;
   modeInstructions?: string;
@@ -49,9 +50,13 @@ export type AgentSystemContextSectionId =
   | 'agentOverride'
   | 'modeInstructions'
   | 'directives'
+  | 'toolRuntimeInstruction'
   | 'project'
   | 'projectRuntime'
   | 'knowledge'
+  | 'authority'
+  | 'runtimeSafety'
+  | 'toolSchemas'
   | 'memory'
   | 'skills';
 
@@ -59,7 +64,7 @@ export interface AgentSystemContextSection {
   id: AgentSystemContextSectionId;
   title: string;
   source: string;
-  scope: 'client' | 'server';
+  scope: 'client' | 'server' | 'provider';
   enabled: boolean;
   content: string;
 }
@@ -157,6 +162,14 @@ export function buildAgentSystemContextSections(input: AgentSystemContextInput):
       content: blocks.directives ? directivesContext : '',
     },
     {
+      id: 'toolRuntimeInstruction',
+      title: 'Инструкции инструментального runtime',
+      source: 'useOneCoreStore.ts · toolRuntimeInstruction',
+      scope: 'client',
+      enabled: Boolean(input.useGeneralToolRuntime),
+      content: '',
+    },
+    {
       id: 'knowledge',
       title: 'Каталог базы знаний',
       source: 'server/agentOrchestrator.ts · approved knowledge catalog',
@@ -178,6 +191,30 @@ export function buildAgentSystemContextSections(input: AgentSystemContextInput):
       source: 'server/agentOrchestrator.ts · readInitialProjectContext',
       scope: 'server',
       enabled: blocks.project && input.includeProjectRuntime !== false,
+      content: '',
+    },
+    {
+      id: 'authority',
+      title: 'Полномочия и разрешения',
+      source: 'agentOrchestrator · Permission Manager · Runtime Guard',
+      scope: 'server',
+      enabled: true,
+      content: '',
+    },
+    {
+      id: 'runtimeSafety',
+      title: 'Безопасность и достоверность выполнения',
+      source: 'agentOrchestrator · lifecycle and truthfulness guidance',
+      scope: 'server',
+      enabled: true,
+      content: '',
+    },
+    {
+      id: 'toolSchemas',
+      title: 'Схемы инструментов',
+      source: 'buildTools() · provider tool definitions',
+      scope: 'provider',
+      enabled: input.includeToolSchemas === true,
       content: '',
     },
     {
