@@ -276,7 +276,7 @@ import { OCC_SCENARIOS } from '../src/features/occ/occRegistry';
 import { INITIAL_FREE_PROVIDERS, INITIAL_SUBAGENT_CONFIG } from '../src/data/oneCoreSeed';
 import { resolvePipelineStageProvider } from '../src/store/useOneCoreStore';
 import { buildSafeHeaders } from '../src/utils/apiFetch';
-import { buildAgentSystemContext } from '../src/utils/agentSystemContext';
+import { buildAgentSystemContext, buildAgentSystemContextSections } from '../src/utils/agentSystemContext';
 import {
   DEFAULT_TOKEN_BUDGET,
   estimateChatMessagesTokens,
@@ -7731,6 +7731,14 @@ test('Permissions Library rules and instruction conflict audit match runtime con
   });
   assert.match(modeScopedContext, /Инструкции режима CHAT/);
   assert.equal(modeScopedContext.includes('## Активный проект:'), false);
+  const contextSections = buildAgentSystemContextSections({
+    ...baseCtxInput,
+    contextBlocks: { project: false, knowledge: false },
+  });
+  assert.equal(contextSections.find((section) => section.id === 'core')?.enabled, true);
+  assert.equal(contextSections.find((section) => section.id === 'project')?.enabled, false);
+  assert.equal(contextSections.find((section) => section.id === 'knowledge')?.scope, 'server');
+  assert.equal(contextSections.find((section) => section.id === 'knowledge')?.enabled, false);
   const withoutToolRuntime = buildAgentSystemContext({ ...baseCtxInput, useGeneralToolRuntime: false });
   assert.equal(withoutToolRuntime.includes('LEGACY_PROPOSAL_BLOCK_DO_NOT_INJECT'), true);
 });
