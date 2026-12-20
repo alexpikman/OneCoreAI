@@ -123,8 +123,8 @@ export function buildAgentSystemContextSections(input: AgentSystemContextInput):
       title: 'Инструкции основного агента',
       source: 'GeneralAgentConfig',
       scope: 'client',
-      enabled: blocks.generalInstructions,
-      content: blocks.generalInstructions ? generalAgentInstructions : '',
+      enabled: !input.agentOverride && blocks.generalInstructions,
+      content: !input.agentOverride && blocks.generalInstructions ? generalAgentInstructions : '',
     },
     {
       id: input.agentOverride ? 'agentOverride' : 'roles',
