@@ -49,6 +49,7 @@ export function buildAgentSystemContext(input: AgentSystemContextInput): string 
     roles: input.contextBlocks?.roles ?? true,
     directives: input.contextBlocks?.directives ?? true,
     project: input.contextBlocks?.project ?? true,
+    knowledge: input.contextBlocks?.knowledge ?? true,
     memory: input.contextBlocks?.memory ?? true,
     skills: input.contextBlocks?.skills ?? true,
   };
