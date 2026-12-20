@@ -6,7 +6,7 @@ import { listKnowledgeDocuments, readApprovedKnowledgeDocument, type KnowledgeDo
 import { GENERAL_AGENT_SYSTEM_PROMPT, INITIAL_GENERAL_AGENT_CONFIG } from '../../src/data/rolesAndRules';
 import { buildAgentSystemContext } from '../../src/utils/agentSystemContext';
 import { estimateTextTokens } from '../../src/utils/tokenEstimator';
-import { getProviderConnection, readAppSettings, readCurrentSystemConfig } from '../settingsManager';
+import { getProviderConnection, readCurrentSettingsSnapshot, readCurrentSystemConfig } from '../settingsManager';
 import { executeGeneralAgentTask } from '../agentOrchestrator';
 import { runAutoScriptForSubagent } from '../agentScriptsManager';
 import { recordAgentEvent } from '../agentJournal';
@@ -310,7 +310,7 @@ async function resolveRoleProvider(roleKey: string): Promise<{
   model: string;
   temperature: number;
 } | null> {
-  const manifest = await readAppSettings();
+  const manifest = readCurrentSettingsSnapshot();
   if (!manifest) return null;
   const settings = manifest.settings;
   const contract = resolveRoleContract(roleKey);
@@ -433,7 +433,7 @@ export async function runTeamExecution(input: {
   const primaryApproverRole = graphApprovers.find((c) => c.roleKey === 'manager') ?? graphApprovers[0];
   const primaryDecomposerRole = taskDecomposers.find((c) => c.roleKey === 'dispatcher') ?? taskDecomposers[0];
 
-  const settingsManifest = await readAppSettings();
+  const settingsManifest = readCurrentSettingsSnapshot();
   const sharedStarterContext = buildAgentSystemContext({
     baseSystemPrompt: GENERAL_AGENT_SYSTEM_PROMPT,
     generalAgentConfig: settingsManifest?.settings.generalAgentConfig ?? INITIAL_GENERAL_AGENT_CONFIG,

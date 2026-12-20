@@ -164,17 +164,29 @@ export const ProvidersContextSidebarPanel: React.FC<ProvidersContextSidebarPanel
     void pollServerHealth();
     void refreshLlamaCppStatus();
     const pollTimer = setInterval(() => {
-      void pollServerHealth();
+      if (!document.hidden) void pollServerHealth();
     }, 10_000);
-    return () => clearInterval(pollTimer);
+    const handleVisibilityChange = () => {
+      if (!document.hidden) void pollServerHealth();
+    };
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    return () => {
+      clearInterval(pollTimer);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    };
   }, [pollServerHealth, refreshLlamaCppStatus]);
 
+  const hasLiveUptime =
+    (hubHealth.status === 'online' && Boolean(hubHealth.startedAt)) ||
+    (centralHealth.status === 'online' && Boolean(centralHealth.startedAt));
+
   useEffect(() => {
+    if (!hasLiveUptime) return;
     const tickTimer = setInterval(() => {
-      setNowMs(Date.now());
+      if (!document.hidden) setNowMs(Date.now());
     }, 1000);
     return () => clearInterval(tickTimer);
-  }, []);
+  }, [hasLiveUptime]);
 
   const handleStopLlamaServer = async () => {
     if (llamaStopping || serverStatus === 'stopped') return;

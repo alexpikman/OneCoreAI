@@ -111,11 +111,23 @@ export const LlamaServerTelemetryView: React.FC<{ embedded?: boolean }> = ({ emb
   useEffect(() => {
     void refresh();
     void refreshHistory();
-    const telemetryTimer = window.setInterval(() => void refresh(), 3000);
-    const historyTimer = window.setInterval(() => void refreshHistory(), 15000);
+    const telemetryTimer = window.setInterval(() => {
+      if (!document.hidden) void refresh();
+    }, 3000);
+    const historyTimer = window.setInterval(() => {
+      if (!document.hidden) void refreshHistory();
+    }, 15000);
+    const handleVisibilityChange = () => {
+      if (!document.hidden) {
+        void refresh();
+        void refreshHistory();
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibilityChange);
     return () => {
       window.clearInterval(telemetryTimer);
       window.clearInterval(historyTimer);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
     };
   }, [refresh, refreshHistory]);
 

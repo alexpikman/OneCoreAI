@@ -111,11 +111,20 @@ export const LlamaServerWorkspace: React.FC<LlamaServerWorkspaceProps> = ({
 
   useEffect(() => {
     void refreshRuntime(true);
-    const runtimeTimer = window.setInterval(() => void refreshRuntime(false), 3000);
-    const modelsTimer = window.setInterval(() => void refreshRuntime(true), 15000);
+    const runtimeTimer = window.setInterval(() => {
+      if (!document.hidden) void refreshRuntime(false);
+    }, 3000);
+    const modelsTimer = window.setInterval(() => {
+      if (!document.hidden) void refreshRuntime(true);
+    }, 15000);
+    const handleVisibilityChange = () => {
+      if (!document.hidden) void refreshRuntime(false);
+    };
+    document.addEventListener('visibilitychange', handleVisibilityChange);
     return () => {
       window.clearInterval(runtimeTimer);
       window.clearInterval(modelsTimer);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
     };
   }, [refreshRuntime]);
 

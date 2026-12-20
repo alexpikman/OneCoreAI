@@ -133,9 +133,16 @@ export const SystemTestsView: React.FC = () => {
   useEffect(() => {
     if (!isRunning) return;
     const timer = window.setInterval(() => {
-      void loadSnapshot(true);
-    }, 500);
-    return () => window.clearInterval(timer);
+      if (!document.hidden) void loadSnapshot(true);
+    }, 1000);
+    const handleVisibilityChange = () => {
+      if (!document.hidden) void loadSnapshot(true);
+    };
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    };
   }, [isRunning, loadSnapshot]);
 
   const categoryLabelMap = useMemo(() => {

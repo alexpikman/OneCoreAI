@@ -1,4 +1,4 @@
-import { readAppSettings } from '../settingsManager';
+import { readCurrentHooksConfig } from '../settingsManager';
 import { execProjectCommand } from '../projectAgent';
 import { isProjectToolAllowed } from '../permissionManager';
 import { recordAgentEvent } from '../agentJournal';
@@ -20,8 +20,7 @@ export async function runLifecycleHooks(input: {
   projectId: string;
   signal?: AbortSignal;
 }): Promise<HookExecutionOutcome[]> {
-  const manifest = await readAppSettings();
-  const configuredHooks: AppHookConfig[] = Array.isArray(manifest?.settings.hooks) ? manifest!.settings.hooks : [];
+  const configuredHooks: AppHookConfig[] = readCurrentHooksConfig();
   const matching = configuredHooks.filter((hook) => hook.enabled && hook.event === input.event && hook.command.trim());
   if (matching.length === 0) return [];
 

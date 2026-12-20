@@ -60,6 +60,7 @@ import {
   type ProviderConnectionResolutionEvent,
   readAppSettings,
   readCurrentChatModesConfig,
+  readCurrentSettingsSnapshot,
   readCurrentSystemConfig,
   readVoiceSettingsSnapshot,
   saveAppSettings,
@@ -5109,7 +5110,7 @@ export function createApiApp(
     try {
       assertProjectToolAllowed(req.params.id, 'run_command');
       const command = typeof req.body?.command === 'string' ? req.body.command : '';
-      const systemConfig = normalizeSystemConfig((await readAppSettings())?.settings.systemConfig);
+      const systemConfig = readCurrentSystemConfig();
       const timeoutMs = typeof req.body?.timeoutMs === 'number'
         ? req.body.timeoutMs
         : systemConfig.unlimited.toolExecutionTimeoutMs ? null : systemConfig.toolExecutionTimeoutMs;
@@ -5139,7 +5140,7 @@ export function createApiApp(
       if (['commit', 'fetch', 'push', 'init'].includes(action) && !requireSideEffectApproval(req, res, 'project.git.mutate', req.params.id)) return;
       assertProjectToolAllowed(req.params.id, 'git');
       const commitMessage = typeof req.body?.message === 'string' ? req.body.message : undefined;
-      const systemConfig = normalizeSystemConfig((await readAppSettings())?.settings.systemConfig);
+      const systemConfig = readCurrentSystemConfig();
       const signal = res.locals.operationSignal as AbortSignal | undefined;
       const result = await runProjectGit(
         req.params.id,
@@ -5235,7 +5236,7 @@ export function createApiApp(
         ? await getProviderConnection(provider.providerId, provider.credentialScope === 'subagent' ? 'subagent' : 'primary', typeof provider.roleId === 'string' ? provider.roleId : undefined)
         : null;
       if ((mode === 'plan' || (mode === 'chat' && modePolicy.tools.writeAndEditFiles === 'deny')) && provider && providerConnection && typeof provider.model === 'string') {
-        const systemConfig = normalizeSystemConfig((await readAppSettings())?.settings.systemConfig);
+        const systemConfig = readCurrentSystemConfig();
         const controller = new AbortController();
         const operationSignal = res.locals.operationSignal as AbortSignal | undefined;
         const requestSignal = operationSignal ? AbortSignal.any([controller.signal, operationSignal]) : controller.signal;
@@ -5374,7 +5375,7 @@ export function createApiApp(
         return;
       }
 
-      const systemConfig = normalizeSystemConfig((await readAppSettings())?.settings.systemConfig);
+      const systemConfig = readCurrentSystemConfig();
       const controller = new AbortController();
       const operationSignal = res.locals.operationSignal as AbortSignal | undefined;
       const requestSignal = operationSignal ? AbortSignal.any([controller.signal, operationSignal]) : controller.signal;
@@ -5906,7 +5907,7 @@ export function createApiApp(
     const headers: Record<string, string> = { Accept: 'application/json', 'User-Agent': 'ONECOREAI/1.0' };
     if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
 
-    const systemConfig = normalizeSystemConfig((await readAppSettings())?.settings.systemConfig);
+    const systemConfig = readCurrentSystemConfig();
     const controller = new AbortController();
     let timedOut = false;
     const timeout = systemConfig.unlimited.providerRequestTimeoutMs
@@ -6047,7 +6048,7 @@ export function createApiApp(
       vision: { available: false, reason: 'Визуальный ввод не проверяется этим endpoint' },
     };
 
-    const systemConfig = normalizeSystemConfig((await readAppSettings())?.settings.systemConfig);
+    const systemConfig = readCurrentSystemConfig();
     const controller = new AbortController();
     let timedOut = false;
     const timeout = systemConfig.unlimited.providerRequestTimeoutMs
@@ -6673,7 +6674,7 @@ export function createApiApp(
       return;
     }
 
-    const systemConfig = normalizeSystemConfig((await readAppSettings())?.settings.systemConfig);
+    const systemConfig = readCurrentSystemConfig();
     const operationStartedAt = Date.now();
     const controller = new AbortController();
     const operationSignal = res.locals.operationSignal as AbortSignal | undefined;
@@ -8833,7 +8834,7 @@ export function createApiApp(
   });
 
   const buildOccStatePayload = async () => {
-    const manifest = await readAppSettings();
+    const manifest = readCurrentSettingsSnapshot();
     const settings = manifest?.settings ?? null;
     const config = readOccConfig();
     const files = scanOccWorkspace(rootDir);
@@ -8988,7 +8989,7 @@ export function createApiApp(
     const recId = String(req.params.id || '').trim();
     if (!requireSideEffectApproval(req, res, 'occ.config.write', `occ-rec:${recId || 'unknown'}`)) return;
     try {
-      const manifest = await readAppSettings();
+      const manifest = readCurrentSettingsSnapshot();
       const settings = manifest?.settings ?? null;
       const fsWriteDenied = settings?.permissions?.find((rule) => rule.id === 'perm-fs-write')?.policy === 'deny';
       const files = scanOccWorkspace(rootDir);

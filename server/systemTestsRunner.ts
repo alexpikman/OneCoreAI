@@ -45,9 +45,34 @@ let activeProcess: ChildProcess | null = null;
 let cancelRequested = false;
 let currentSnapshot: SystemTestRunSnapshot = createEmptyRunSnapshot();
 
+interface CatalogCacheEntry {
+  filePath: string;
+  mtimeMs: number;
+  size: number;
+  entries: SystemTestCatalogEntry[];
+}
+
+let catalogCache: CatalogCacheEntry | null = null;
+
 export function getSystemTestsCatalog(appRoot: string): SystemTestCatalogEntry[] {
   const testFilePath = path.resolve(appRoot, 'tests', 'integration.test.ts');
-  if (!fs.existsSync(testFilePath)) return [];
+  let stat: fs.Stats;
+  try {
+    stat = fs.statSync(testFilePath);
+  } catch {
+    catalogCache = null;
+    return [];
+  }
+
+  if (
+    catalogCache &&
+    catalogCache.filePath === testFilePath &&
+    catalogCache.mtimeMs === stat.mtimeMs &&
+    catalogCache.size === stat.size
+  ) {
+    return catalogCache.entries.map((entry) => ({ ...entry }));
+  }
+
   const source = fs.readFileSync(testFilePath, 'utf-8');
   const lines = source.split(/\r?\n/);
   const entries: SystemTestCatalogEntry[] = [];
@@ -70,7 +95,14 @@ export function getSystemTestsCatalog(appRoot: string): SystemTestCatalogEntry[]
     });
   }
 
-  return entries;
+  catalogCache = {
+    filePath: testFilePath,
+    mtimeMs: stat.mtimeMs,
+    size: stat.size,
+    entries,
+  };
+
+  return entries.map((entry) => ({ ...entry }));
 }
 
 export function getSystemTestsSnapshot(): SystemTestRunSnapshot {

@@ -498,9 +498,9 @@ export async function executeConfirmedCriticalAction(input: {
     if (projectId === '__global__') {
       throw new Error('Для командного выполнения требуется подключённый проект.');
     }
-    const { readAppSettings } = await import('../settingsManager');
+    const { readCurrentSettingsSnapshot } = await import('../settingsManager');
     const { runTeamExecution } = await import('./teamOrchestrator');
-    const settingsManifest = await readAppSettings();
+    const settingsManifest = readCurrentSettingsSnapshot();
     const authorityMode = executionContext?.authorityMode
       ?? resolveVerifiedAuthorityMode(settingsManifest?.settings?.generalAgentConfig?.authorityMode, settingsManifest?.settings);
     const result = await runTeamExecution({

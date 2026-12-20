@@ -425,11 +425,16 @@ export const RightInspectorPane: React.FC<RightInspectorPaneProps> = ({
     void fetchLiveResources(controller.signal);
     const intervalMs = serverStatus === 'generating' || serverStatus === 'loading' ? 2000 : 4000;
     const timer = window.setInterval(() => {
-      void fetchLiveResources(controller.signal);
+      if (!document.hidden) void fetchLiveResources(controller.signal);
     }, intervalMs);
+    const handleVisibilityChange = () => {
+      if (!document.hidden) void fetchLiveResources(controller.signal);
+    };
+    document.addEventListener('visibilitychange', handleVisibilityChange);
     return () => {
       controller.abort();
       window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
     };
   }, [shouldPollHardware, serverStatus, fetchLiveResources]);
 
@@ -543,7 +548,9 @@ export const RightInspectorPane: React.FC<RightInspectorPaneProps> = ({
 
   useEffect(() => {
     if (!hasActiveRun) return;
-    const timer = window.setInterval(() => setNowTick(Date.now()), 500);
+    const timer = window.setInterval(() => {
+      if (!document.hidden) setNowTick(Date.now());
+    }, 1000);
     return () => window.clearInterval(timer);
   }, [hasActiveRun]);
 

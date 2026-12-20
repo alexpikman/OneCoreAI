@@ -333,6 +333,83 @@ export function readProviderQuotaAlertSettings() {
   }
 }
 
+export function readCurrentSettingsSnapshot(): SettingsManifest | null {
+  try {
+    const manifest = readSettingsManifest();
+    if (!manifest) return null;
+    const settings = manifest.settings;
+    return {
+      ...manifest,
+      settings: {
+        ...settings,
+        appSettings: { ...settings.appSettings, cloudFallbackKey: '' },
+        githubAccess: { ...settings.githubAccess, tokenInput: '' },
+        ...(settings.voiceConfig
+          ? {
+              voiceConfig: normalizeStoredVoiceConfig({
+                ...settings.voiceConfig,
+                sttApiKey: '',
+                ttsApiKey: '',
+              }),
+            }
+          : {}),
+        freeProviders: settings.freeProviders.map((provider) => ({
+          ...provider,
+          apiKey: '',
+        })),
+        subagentConfig: settings.subagentConfig
+          ? {
+              ...settings.subagentConfig,
+              providers: (settings.subagentConfig.providers ?? []).map((provider) => ({
+                ...provider,
+                apiKey: '',
+              })),
+              providerProfilesByRole: Object.fromEntries(
+                Object.entries(settings.subagentConfig.providerProfilesByRole ?? {}).map(([roleId, profile]) => [
+                  roleId,
+                  {
+                    ...profile,
+                    providers: profile.providers.map((provider) => ({
+                      ...provider,
+                      apiKey: '',
+                    })),
+                  },
+                ]),
+              ),
+            }
+          : settings.subagentConfig,
+        gateways: settings.gateways.map((gateway) => ({
+          ...gateway,
+          botToken: '',
+        })),
+      },
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function readCurrentHooksConfig(): NonNullable<PersistedAppSettings['hooks']> {
+  try {
+    const manifest = readSettingsManifest();
+    return Array.isArray(manifest?.settings.hooks) ? manifest.settings.hooks : [];
+  } catch {
+    return [];
+  }
+}
+
+export function readCurrentCustomSubagents(): NonNullable<
+  NonNullable<PersistedAppSettings['generalAgentConfig']>['customSubagents']
+> {
+  try {
+    const manifest = readSettingsManifest();
+    const list = manifest?.settings.generalAgentConfig?.customSubagents;
+    return Array.isArray(list) ? list : [];
+  } catch {
+    return [];
+  }
+}
+
 export async function getVoiceRuntimeSecrets(): Promise<{ sttApiKey: string | null; ttsApiKey: string | null }> {
   const [sttApiKey, ttsApiKey] = await Promise.all([
     getSecret(VOICE_STT_KEY),

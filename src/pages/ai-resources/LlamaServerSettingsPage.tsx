@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Archive, Cpu, Download, FileJson, Gauge, Keyboard, Play, RefreshCw, Server, Shield, Sliders } from 'lucide-react';
+import { Archive, Cpu, Download, FileJson, Gauge, Keyboard, Play, RefreshCw, Server, Sliders } from 'lucide-react';
 import { AIResourcePageLayout } from '../../components/layout/AIResourcePageLayout';
 import { PageContent } from '../../components/layout/PageContent';
 import { PageHeader } from '../../components/layout/PageHeader';
@@ -170,30 +170,55 @@ export const LlamaServerSettingsPage: React.FC = () => {
 
   useEffect(() => {
     let mounted = true;
+    let timer: number | undefined;
+    let lastActive = false;
+
+    const scheduleNext = (active: boolean) => {
+      if (!mounted) return;
+      if (timer !== undefined) window.clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        void poll();
+      }, active ? 800 : 4000);
+    };
+
     const poll = async () => {
+      if (!mounted) return;
+      if (document.hidden) {
+        scheduleNext(lastActive);
+        return;
+      }
       try {
         const response = await fetch('/api/models/llama-cpp/operation', {
           headers: { Accept: 'application/json' },
           cache: 'no-store',
         });
-        if (!response.ok) return;
-        const data = (await response.json()) as {
-          operation?: typeof llamaOperation;
-          history?: typeof llamaOperationHistory;
-        };
-        if (mounted && data.operation) setLlamaOperation(data.operation);
-        if (mounted && data.history) setLlamaOperationHistory(data.history);
+        if (response.ok) {
+          const data = (await response.json()) as {
+            operation?: typeof llamaOperation;
+            history?: typeof llamaOperationHistory;
+          };
+          if (mounted && data.operation) {
+            lastActive = Boolean(data.operation.active);
+            setLlamaOperation(data.operation);
+          }
+          if (mounted && data.history) setLlamaOperationHistory(data.history);
+        }
       } catch {
         // Polling is best-effort.
       }
+      scheduleNext(lastActive);
     };
+
+    const handleVisibilityChange = () => {
+      if (!document.hidden) void poll();
+    };
+
     void poll();
-    const timer = window.setInterval(() => {
-      void poll();
-    }, 400);
+    document.addEventListener('visibilitychange', handleVisibilityChange);
     return () => {
       mounted = false;
-      window.clearInterval(timer);
+      if (timer !== undefined) window.clearTimeout(timer);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
     };
   }, []);
 
@@ -1042,46 +1067,6 @@ export const LlamaServerSettingsPage: React.FC = () => {
             )}
           </section>
 
-
-          <div className="pt-4 border-t border-zinc-200 dark:border-zinc-800 space-y-3 opacity-75">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="text-xs font-semibold text-zinc-900 dark:text-zinc-100 flex items-center gap-1.5">
-                <Shield className="w-3.5 h-3.5 text-zinc-500" />
-                Облачный fallback (не подключён)
-              </div>
-              <span className="rounded bg-zinc-200/80 px-2 py-0.5 text-[10px] font-medium text-zinc-700 dark:bg-zinc-800 dark:text-zinc-300">
-                Не подключено к маршрутизации/инференсу
-              </span>
-            </div>
-            <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
-              Автоматическое переключение чата или агента на резервного облачного провайдера при сбое локального сервера сейчас не подключено к runtime. Настройте облачных провайдеров напрямую в разделе «Провайдеры».
-            </p>
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-              <select
-                disabled
-                value="none"
-                onChange={() => undefined}
-                aria-label="Облачный fallback не подключён"
-                className={cn(
-                  'h-9 px-2.5 border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-950 text-xs text-zinc-900 dark:text-zinc-100 disabled:cursor-not-allowed disabled:opacity-60',
-                  tokens.inputRadius,
-                )}
-              >
-                <option value="none">Не подключён (только локально)</option>
-              </select>
-              <input
-                type="password"
-                disabled
-                value=""
-                readOnly
-                placeholder="Не используется в текущем runtime-контуре"
-                className={cn(
-                  'sm:col-span-2 h-9 px-3 border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-950 font-mono text-xs text-zinc-900 dark:text-zinc-100 disabled:cursor-not-allowed disabled:opacity-50',
-                  tokens.inputRadius,
-                )}
-              />
-            </div>
-          </div>
 
           <div className="pt-4 border-t border-zinc-200 dark:border-zinc-800">
             <div className="text-xs font-semibold text-zinc-900 dark:text-zinc-100 flex items-center gap-1.5 mb-2.5">

@@ -13,6 +13,9 @@ import {
 } from './occManager';
 import { writeOccWorkspaceFile } from './occScanner';
 import { ROLE_CONTRACTS, getEffectiveRoleContracts } from '../orchestration/roleContracts';
+import { diagnoseAgentDocumentation } from '../agentDocumentationDiagnostics';
+
+const FIXABLE_DOC_ISSUE_CODES = new Set(['utf8-bom', 'line-endings', 'missing-final-newline']);
 
 export interface OccDiagnosticsContext {
   rootDir: string;
@@ -280,6 +283,57 @@ export function runOccDiagnostics(ctx: OccDiagnosticsContext): OccRecommendation
     });
   }
 
+  // 10. Knowledge library diagnostics (formatting auto-repair + structural issues)
+  const knowledgeDir = path.join(ctx.rootDir, 'docs', 'knowledge');
+  if (fs.existsSync(knowledgeDir)) {
+    try {
+      const docReport = diagnoseAgentDocumentation(ctx.rootDir);
+      const fixableIssues = docReport.issues.filter((issue) => FIXABLE_DOC_ISSUE_CODES.has(issue.code));
+      const structuralIssues = docReport.issues.filter((issue) => !FIXABLE_DOC_ISSUE_CODES.has(issue.code));
+
+      if (fixableIssues.length > 0) {
+        const affectedPaths = Array.from(new Set(fixableIssues.map((issue) => issue.path)));
+        const previewLines = fixableIssues
+          .slice(0, 20)
+          .map((issue) => `~ ${issue.path} [${issue.code}]: ${issue.detail}`);
+        recommendations.push({
+          id: 'occ-knowledge-docs-formatting',
+          severity: 'medium',
+          category: 'documentation',
+          title: `Нарушения форматирования в базе знаний (${fixableIssues.length})`,
+          whatsWrong: `В файлах docs/knowledge обнаружены безопасные для автоисправления проблемы (UTF-8 BOM, CRLF или отсутствие завершающего перевода строки): ${affectedPaths.slice(0, 5).join(', ')}${affectedPaths.length > 5 ? '…' : ''}.`,
+          whyItMatters: 'Единый формат UTF-8/LF снижает риск сбоев парсера frontmatter и лишних diff при обновлении регламентов агентов.',
+          howToFix: 'Выполнить безопасную нормализацию форматирования через встроенный модуль diagnoseAgentDocumentation (метаданные, frontmatter и повреждённые файлы не изменяются).',
+          affectedFiles: affectedPaths.slice(0, 15),
+          canAutoFix: true,
+          autoFixKind: 'file',
+          autoFixLabel: 'Исправить форматирование (BOM/LF/EOF)',
+          autoFixPreview: previewLines.join('\n'),
+        });
+      }
+
+      if (structuralIssues.length > 0) {
+        const affectedPaths = Array.from(new Set(structuralIssues.map((issue) => issue.path)));
+        recommendations.push({
+          id: 'occ-knowledge-docs-structural',
+          severity: 'high',
+          category: 'documentation',
+          title: `Структурные ошибки в документах базы знаний (${structuralIssues.length})`,
+          whatsWrong: structuralIssues
+            .slice(0, 5)
+            .map((issue) => `${issue.path} [${issue.code}]: ${issue.detail}`)
+            .join('; '),
+          whyItMatters: 'Некорректный UTF-8, дублирующиеся ID, невалидный frontmatter или превышение лимита 64 КБ мешают надёжной загрузке знаний в оркестратор.',
+          howToFix: 'Исправьте указанные документы вручную во вкладке редактора OCC — автоматическая перезапись для этих типов проблем отключена.',
+          affectedFiles: affectedPaths.slice(0, 15),
+          canAutoFix: false,
+        });
+      }
+    } catch {
+      // Ignore unexpected filesystem errors during optional knowledge scan
+    }
+  }
+
   return recommendations;
 }
 
@@ -375,6 +429,53 @@ export function applyOccRecommendation(
         previousContent: writeRes.previousContent,
         afterContent: patch.nextContent,
       },
+    });
+    return { ok: true, recommendationId, historyEntry };
+  }
+
+  if (recommendationId === 'occ-knowledge-docs-formatting') {
+    const knowledgeDir = path.join(ctx.rootDir, 'docs', 'knowledge');
+    if (!fs.existsSync(knowledgeDir)) {
+      throw new Error('Каталог docs/knowledge не найден.');
+    }
+    const beforeReport = diagnoseAgentDocumentation(ctx.rootDir);
+    const fixablePaths = Array.from(
+      new Set(
+        beforeReport.issues
+          .filter((issue) => FIXABLE_DOC_ISSUE_CODES.has(issue.code))
+          .map((issue) => issue.path),
+      ),
+    );
+    if (fixablePaths.length === 0) {
+      throw new Error('Нарушений форматирования для автоисправления в docs/knowledge не обнаружено.');
+    }
+    const singleBefore =
+      fixablePaths.length === 1 && fs.existsSync(path.join(ctx.rootDir, fixablePaths[0]))
+        ? fs.readFileSync(path.join(ctx.rootDir, fixablePaths[0]), 'utf-8')
+        : null;
+    const repaired = diagnoseAgentDocumentation(ctx.rootDir, { fixMinorFormatting: true });
+    if (repaired.fixedFiles.length === 0) {
+      throw new Error('Не удалось выполнить безопасное исправление форматирования.');
+    }
+    const singleAfter =
+      singleBefore !== null && repaired.fixedFiles.length === 1
+        ? fs.readFileSync(path.join(ctx.rootDir, repaired.fixedFiles[0]), 'utf-8')
+        : null;
+    const historyEntry = appendOccHistory({
+      kind: 'file',
+      title: `Нормализация форматирования docs/knowledge (${repaired.fixedFiles.length})`,
+      target: repaired.fixedFiles.length === 1 ? repaired.fixedFiles[0] : 'docs/knowledge',
+      summary: `Исправлено форматирование (BOM/LF/EOF) в файлах: ${repaired.fixedFiles.join(', ')}`,
+      ...(singleBefore !== null && singleAfter !== null
+        ? {
+            fileBackup: {
+              path: repaired.fixedFiles[0],
+              existedBefore: true,
+              previousContent: singleBefore,
+              afterContent: singleAfter,
+            },
+          }
+        : {}),
     });
     return { ok: true, recommendationId, historyEntry };
   }

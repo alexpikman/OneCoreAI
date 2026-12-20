@@ -4,7 +4,7 @@ import { readAgentJournal, type AgentJournalEvent } from '../agentJournal';
 import { listKnowledgeDocuments } from '../knowledgeManager';
 import { listOperations } from '../operationRegistry';
 import { listProjects } from '../projectsManager';
-import { readAppSettings } from '../settingsManager';
+import { readCurrentSettingsSnapshot } from '../settingsManager';
 import { ROLE_CONTRACTS } from './roleContracts';
 import { buildAgentToolsRegistry } from './toolsRegistry';
 
@@ -503,7 +503,7 @@ export async function scanSystemWorkflowGraph(rootDir: string): Promise<SystemWo
   const operations = listOperations(500);
   const journalEvents = readAgentJournal(1000);
   const projects = listProjects().projects;
-  const settingsManifest = await readAppSettings();
+  const settingsManifest = readCurrentSettingsSnapshot();
 
   const configuredProviders = settingsManifest?.settings.freeProviders?.filter((p) => p.enabled !== false) ?? [];
   const activeProviderId = settingsManifest?.settings.activeProviderId ?? null;

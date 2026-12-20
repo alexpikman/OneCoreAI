@@ -134,11 +134,20 @@ export const LlamaCppDiagnostics: React.FC = () => {
 
   useEffect(() => {
     void refresh();
-    const runtimeTimer = window.setInterval(() => void refresh(false), 3_000);
-    const modelsTimer = window.setInterval(() => void refresh(true), 15_000);
+    const runtimeTimer = window.setInterval(() => {
+      if (!document.hidden) void refresh(false);
+    }, 3_000);
+    const modelsTimer = window.setInterval(() => {
+      if (!document.hidden) void refresh(true);
+    }, 15_000);
+    const handleVisibilityChange = () => {
+      if (!document.hidden) void refresh(false);
+    };
+    document.addEventListener('visibilitychange', handleVisibilityChange);
     return () => {
       window.clearInterval(runtimeTimer);
       window.clearInterval(modelsTimer);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
     };
   }, [refresh]);
 

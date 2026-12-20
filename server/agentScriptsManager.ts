@@ -4,7 +4,7 @@ import { ensureOneCoreDirs } from './paths';
 import { getProjectById, listProjects } from './projectsManager';
 import { listProjectFiles, readProjectFile, searchProjectCode } from './projectAgent';
 import { getEffectiveRoleContracts } from './orchestration/roleContracts';
-import { readAppSettings } from './settingsManager';
+import { readCurrentCustomSubagents } from './settingsManager';
 import type {
   AgentScriptCategory,
   AgentScriptDefinition,
@@ -251,12 +251,42 @@ function normalizeScript(raw: Partial<AgentScriptDefinition>, fallback?: AgentSc
   };
 }
 
+interface ScriptsCacheEntry {
+  storePath: string;
+  mtimeMs: number;
+  size: number;
+  state: AgentScriptsStoreState;
+}
+
+let scriptsStateCache: ScriptsCacheEntry | null = null;
+
+function setScriptsStateCache(storePath: string, state: AgentScriptsStoreState): void {
+  try {
+    const stat = fs.statSync(storePath);
+    scriptsStateCache = {
+      storePath,
+      mtimeMs: stat.mtimeMs,
+      size: stat.size,
+      state: structuredClone(state),
+    };
+  } catch {
+    scriptsStateCache = null;
+  }
+}
+
 export function readAgentScriptsState(): AgentScriptsStoreState {
   const storePath = getAgentScriptsStorePath();
   const defaults = createDefaultAgentScripts();
   const defaultSettings = createDefaultAgentScriptsSettings();
 
-  if (!fs.existsSync(storePath)) {
+  let stat: fs.Stats | null = null;
+  try {
+    stat = fs.statSync(storePath);
+  } catch {
+    scriptsStateCache = null;
+  }
+
+  if (!stat) {
     const initial: AgentScriptsStoreState = {
       version: 1,
       settings: defaultSettings,
@@ -264,7 +294,17 @@ export function readAgentScriptsState(): AgentScriptsStoreState {
       updatedAt: nowIso(),
     };
     writeAtomicJson(storePath, initial);
+    setScriptsStateCache(storePath, initial);
     return initial;
+  }
+
+  if (
+    scriptsStateCache &&
+    scriptsStateCache.storePath === storePath &&
+    scriptsStateCache.mtimeMs === stat.mtimeMs &&
+    scriptsStateCache.size === stat.size
+  ) {
+    return structuredClone(scriptsStateCache.state);
   }
 
   try {
@@ -309,12 +349,19 @@ export function readAgentScriptsState(): AgentScriptsStoreState {
           : defaultSettings.maxOutputChars,
     };
 
-    return {
+    const resolved: AgentScriptsStoreState = {
       version: 1,
       settings,
       scripts: Array.from(normalizedMap.values()),
       updatedAt: typeof parsed.updatedAt === 'string' ? parsed.updatedAt : nowIso(),
     };
+    scriptsStateCache = {
+      storePath,
+      mtimeMs: stat.mtimeMs,
+      size: stat.size,
+      state: structuredClone(resolved),
+    };
+    return resolved;
   } catch {
     const fallbackState: AgentScriptsStoreState = {
       version: 1,
@@ -323,18 +370,21 @@ export function readAgentScriptsState(): AgentScriptsStoreState {
       updatedAt: nowIso(),
     };
     writeAtomicJson(storePath, fallbackState);
+    setScriptsStateCache(storePath, fallbackState);
     return fallbackState;
   }
 }
 
 export function saveAgentScriptsState(state: AgentScriptsStoreState): AgentScriptsStoreState {
+  const storePath = getAgentScriptsStorePath();
   const next: AgentScriptsStoreState = {
     version: 1,
     settings: state.settings,
     scripts: state.scripts,
     updatedAt: nowIso(),
   };
-  writeAtomicJson(getAgentScriptsStorePath(), next);
+  writeAtomicJson(storePath, next);
+  setScriptsStateCache(storePath, next);
   return next;
 }
 
@@ -348,8 +398,7 @@ export async function listAvailableScriptAgents(): Promise<AgentScriptTargetOpti
   }));
 
   try {
-    const appSettings = await readAppSettings();
-    const customSubagents = appSettings?.settings?.generalAgentConfig?.customSubagents ?? [];
+    const customSubagents = readCurrentCustomSubagents();
     for (const sub of customSubagents) {
       if (!sub || typeof sub.id !== 'string' || typeof sub.name !== 'string') continue;
       if (options.some((item) => item.id === sub.id)) continue;
@@ -507,12 +556,21 @@ export function executeAgentScript(input: {
       throw new Error('Активный проект не выбран или папка проекта недоступна на диске.');
     }
 
-    const allFiles = listProjectFiles(project.id);
-    const filteredFiles = allFiles.filter((file) => !shouldExcludePath(file.path, script.excludeGlobs));
     const effectiveQuery = (input.query?.trim() || script.patternOrQuery.trim());
+    const needsFileList = script.mode !== 'symbol-search';
+    const allFiles = needsFileList ? listProjectFiles(project.id) : [];
+    const filteredFiles = needsFileList
+      ? allFiles.filter((file) => !shouldExcludePath(file.path, script.excludeGlobs))
+      : [];
     let outputLines: string[] = [];
     let matchedFiles: string[] = [];
     let summary = '';
+
+    const stripJsonc = (raw: string): string =>
+      raw
+        .replace(/\/\*[\s\S]*?\*\//g, '')
+        .replace(/^\s*\/\/.*$/gm, '')
+        .replace(/,\s*([}\]])/g, '$1');
 
     if (script.mode === 'project-inventory') {
       const domainCounts: Record<string, number> = {};
@@ -556,7 +614,9 @@ export function executeAgentScript(input: {
       const searchTerms = tokens.length > 0 ? tokens.slice(0, 4) : ['export '];
       const matches: Array<{ path: string; line: number; text: string }> = [];
       for (const term of searchTerms) {
+        if (input.signal?.aborted) break;
         for (const hit of searchProjectCode(project.id, term, input.signal)) {
+          if (input.signal?.aborted) break;
           if (shouldExcludePath(hit.path, script.excludeGlobs)) continue;
           matches.push(hit);
           if (matches.length >= script.maxItems) break;
@@ -578,6 +638,7 @@ export function executeAgentScript(input: {
       matchedFiles = importantPaths.map((f) => f.path);
       const excerpts: string[] = [];
       for (const file of importantPaths.slice(0, 4)) {
+        if (input.signal?.aborted) break;
         try {
           const read = readProjectFile(project.id, file.path, input.signal);
           excerpts.push(`### ${read.path}\n${read.content.slice(0, 800)}`);
@@ -598,20 +659,116 @@ export function executeAgentScript(input: {
         .filter((f) => f.path.startsWith('config/') || f.path.endsWith('.json') || f.path.includes('tsconfig'))
         .slice(0, script.maxItems);
       matchedFiles = configFiles.map((f) => f.path);
-      summary = `Проверено ${configFiles.length} конфигурационных файлов проекта.`;
+      const findings: string[] = [];
+      let jsonChecked = 0;
+      let issuesCount = 0;
+
+      for (const file of configFiles) {
+        if (input.signal?.aborted) break;
+        const lower = file.path.toLowerCase();
+        if (!lower.endsWith('.json')) {
+          findings.push(`- [file] ${file.path} (${file.sizeBytes} B)`);
+          continue;
+        }
+        if (file.sizeBytes === 0) {
+          issuesCount += 1;
+          findings.push(`- [ERROR] ${file.path}: пустой JSON-файл`);
+          continue;
+        }
+        if (file.sizeBytes > 256 * 1024) {
+          findings.push(`- [skip] ${file.path}: размер ${file.sizeBytes} B превышает лимит быстрой проверки`);
+          continue;
+        }
+        try {
+          const read = readProjectFile(project.id, file.path, input.signal);
+          jsonChecked += 1;
+          const isTsConfig = path.posix.basename(lower).startsWith('tsconfig');
+          const parsed = JSON.parse(isTsConfig ? stripJsonc(read.content) : read.content) as Record<string, unknown>;
+          const missingKeys: string[] = [];
+          if (lower === 'package.json') {
+            if (!parsed.name) missingKeys.push('name');
+            if (!parsed.scripts || typeof parsed.scripts !== 'object') missingKeys.push('scripts');
+          } else if (isTsConfig && !parsed.compilerOptions && !parsed.references) {
+            missingKeys.push('compilerOptions/references');
+          }
+          if (missingKeys.length > 0) {
+            issuesCount += 1;
+            findings.push(`- [WARN] ${file.path}: отсутствуют ключи ${missingKeys.join(', ')}`);
+          } else {
+            findings.push(`- [OK] ${file.path} (${file.sizeBytes} B)`);
+          }
+        } catch (parseErr) {
+          issuesCount += 1;
+          const reason = parseErr instanceof Error ? parseErr.message : String(parseErr);
+          findings.push(`- [ERROR] ${file.path}: ошибка JSON — ${reason.slice(0, 120)}`);
+        }
+      }
+
+      summary = issuesCount > 0
+        ? `Проверено ${configFiles.length} конфигов (JSON: ${jsonChecked}), найдено проблем: ${issuesCount}.`
+        : `Проверено ${configFiles.length} конфигов (JSON: ${jsonChecked}), синтаксических и структурных проблем не обнаружено.`;
       outputLines = [
-        `Аудит конфигураций проекта «${project.name}»:`,
-        ...configFiles.map((f) => `- ${f.path} (${f.sizeBytes} B)`),
+        `Аудит конфигураций проекта «${project.name}» (JSON проверено: ${jsonChecked}, проблем: ${issuesCount}):`,
+        ...findings,
       ];
     } else {
-      const testAndServerFiles = filteredFiles
-        .filter((f) => f.path.startsWith('tests/') || f.path.startsWith('server/') || f.path.includes('Error'))
+      const checks: string[] = [];
+      let issuesCount = 0;
+      const fileSet = new Set(filteredFiles.map((f) => f.path));
+      const hasPackageJson = fileSet.has('package.json');
+      const hasTsConfig = fileSet.has('tsconfig.json');
+      const hasLockfile = fileSet.has('package-lock.json') || fileSet.has('pnpm-lock.yaml') || fileSet.has('yarn.lock');
+      const serverFiles = filteredFiles.filter((f) => f.path.startsWith('server/'));
+      const testFiles = filteredFiles.filter((f) => f.path.startsWith('tests/') || /\.(test|spec)\.[cm]?[jt]sx?$/.test(f.path));
+
+      if (hasPackageJson && !input.signal?.aborted) {
+        try {
+          const pkgRead = readProjectFile(project.id, 'package.json', input.signal);
+          const pkg = JSON.parse(pkgRead.content) as { name?: string; scripts?: Record<string, string> };
+          const scripts = pkg.scripts && typeof pkg.scripts === 'object' ? pkg.scripts : {};
+          const expectedScripts = ['dev', 'build', 'lint', 'test'].filter((name) => Boolean(scripts[name]));
+          const missingScripts = ['build', 'lint', 'test'].filter((name) => !scripts[name]);
+          checks.push(`- [OK] package.json (${pkg.name || 'без имени'}), скрипты: ${expectedScripts.join(', ') || 'нет'}`);
+          if (missingScripts.length > 0) {
+            issuesCount += 1;
+            checks.push(`- [WARN] В package.json отсутствуют скрипты: ${missingScripts.join(', ')}`);
+          }
+        } catch (err) {
+          issuesCount += 1;
+          checks.push(`- [ERROR] Не удалось разобрать package.json: ${err instanceof Error ? err.message : String(err)}`);
+        }
+      } else if (!hasPackageJson) {
+        checks.push('- [INFO] package.json в корне проекта не найден');
+      }
+
+      checks.push(hasTsConfig ? '- [OK] tsconfig.json присутствует' : '- [WARN] tsconfig.json отсутствует');
+      if (!hasTsConfig) issuesCount += 1;
+      checks.push(hasLockfile ? '- [OK] lockfile зависимостей найден' : '- [WARN] lockfile зависимостей не найден');
+      if (!hasLockfile) issuesCount += 1;
+      checks.push(`- [INFO] Серверных модулей: ${serverFiles.length}, тестовых файлов: ${testFiles.length}`);
+      if (testFiles.length === 0) {
+        issuesCount += 1;
+        checks.push('- [WARN] Тестовые файлы не обнаружены');
+      }
+
+      const highlightedFiles = [...testFiles, ...serverFiles]
+        .filter((f) => f.path.includes('Error') || f.path.includes('diagnostic') || f.path.includes('test'))
         .slice(0, script.maxItems);
-      matchedFiles = testAndServerFiles.map((f) => f.path);
-      summary = `Снимок runtime/тестов: обнаружено ${testAndServerFiles.length} файлов диагностики и серверных модулей.`;
+      matchedFiles = [
+        ...(hasPackageJson ? ['package.json'] : []),
+        ...(hasTsConfig ? ['tsconfig.json'] : []),
+        ...highlightedFiles.map((f) => f.path),
+      ].slice(0, script.maxItems);
+
+      summary = issuesCount > 0
+        ? `Диагностика проекта: серверных модулей ${serverFiles.length}, тестов ${testFiles.length}, замечаний: ${issuesCount}.`
+        : `Диагностика проекта: серверных модулей ${serverFiles.length}, тестов ${testFiles.length}, базовые проверки пройдены.`;
       outputLines = [
         `Диагностический срез проекта «${project.name}»:`,
-        ...testAndServerFiles.map((f) => `- ${f.path}`),
+        ...checks,
+        ...(highlightedFiles.length > 0
+          ? ['', 'Ключевые файлы диагностики и тестов:', ...highlightedFiles.map((f) => `- ${f.path}`)]
+          : []),
       ];
     }
 
@@ -691,7 +848,7 @@ export function runAutoScriptForSubagent(input: {
   signal?: AbortSignal;
 }): AgentScriptRunResult | null {
   const state = readAgentScriptsState();
-  if (!state.settings.autoInjectIntoSubagent || !state.settings.autoDelegateDiscoveryToResearcher) {
+  if (!state.settings.autoInjectIntoSubagent) {
     return null;
   }
   if (!input.projectId) return null;
@@ -712,7 +869,13 @@ export function runAutoScriptForSubagent(input: {
     if (!script.enabled || !script.autoDelegate) return false;
     const assigned = script.assignedAgentId.toLowerCase();
     if (assigned === normalizedAgent || tokens.has(assigned)) return true;
-    if (isResearcherMatch && assigned === state.settings.defaultResearcherAgentId.toLowerCase()) return true;
+    if (
+      state.settings.autoDelegateDiscoveryToResearcher &&
+      isResearcherMatch &&
+      assigned === state.settings.defaultResearcherAgentId.toLowerCase()
+    ) {
+      return true;
+    }
     return false;
   });
 
