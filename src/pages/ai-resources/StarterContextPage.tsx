@@ -101,7 +101,7 @@ export const StarterContextPage: React.FC<{ embedded?: boolean }> = ({ embedded 
     { key: 'roles', title: 'Активные роли', description: 'Промпты включённых инженерных ролей.' },
     { key: 'directives', title: 'Системные указания', description: 'Включённые правила и директивы.' },
     { key: 'project', title: 'Начальный контекст проекта', description: 'Папки, задачи и список файлов, автоматически добавляемые перед первым ответом.' },
-    { key: 'knowledge', title: 'Каталог базы знаний', description: 'Метаданные утверждённых документов и процедур, доступных для выборочного чтения.' },
+    { key: 'knowledge', title: 'Каталог базы знаний', description: 'Метаданные утверждённых документов и процедур; для локальной модели также учитывается настройка оптимизации Knowledge.' },
     { key: 'memory', title: 'Память', description: 'Содержимое MEMORY.md и других документов памяти.' },
     { key: 'skills', title: 'Навыки', description: 'Инструкции активных SKILL.md.' },
   ];
