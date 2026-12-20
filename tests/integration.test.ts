@@ -17231,7 +17231,9 @@ test('Chat modes configuration normalizes colors and policies, gates tools dynam
   assert.match(buildChatModeInstructions('chat', normalized.modes.chat), /Инструкции режима CHAT/);
   const defaultModes = createDefaultChatModesConfig();
   assert.equal(defaultModes.modes.chat.contextBlocks.project, false);
+  assert.equal(defaultModes.modes.chat.contextBlocks.knowledge, false);
   assert.equal(defaultModes.modes.plan.contextBlocks.project, true);
+  assert.equal(defaultModes.modes.act.contextBlocks.knowledge, true);
   assert.match(defaultModes.modes.chat.instructions, /ONECORE_MODE_REQUEST/);
   assert.equal(normalized.modes.chat.slashCommands.search, true);
   assert.equal(normalized.modes.chat.tools.listAndSearchFiles, true);
