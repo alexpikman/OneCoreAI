@@ -67,6 +67,9 @@ export const StarterContextPage: React.FC<{ embedded?: boolean }> = ({ embedded 
   const activeSessionId = useOneCoreStore((state) => state.activeSessionId);
   const inferenceSettings = useOneCoreStore((state) => state.inferenceSettings);
   const tokenBudget = useOneCoreStore((state) => state.tokenBudget);
+  const freeProviders = useOneCoreStore((state) => state.freeProviders);
+  const activeProviderId = useOneCoreStore((state) => state.activeProviderId);
+  const llamaOptimization = useOneCoreStore((state) => state.llamaOptimization);
   const saveSettings = useOneCoreStore((state) => state.saveSettings);
 
   const [saveStatus, setSaveStatus] = useState<string | null>(null);
@@ -86,6 +89,8 @@ export const StarterContextPage: React.FC<{ embedded?: boolean }> = ({ embedded 
   const activeRole = roles.find((role) => enabledRoleIds.includes(role.id));
   const selectedModePolicy = chatModesConfig.modes[selectedMode];
   const selectedModeInstructions = selectedModePolicy.instructions;
+  const activeProvider = freeProviders.find((provider) => provider.id === activeProviderId) ?? freeProviders[0];
+  const isLocalLlamaRequest = activeProvider?.kind === 'llama-cpp';
 
   useEffect(() => {
     setModeInstructionsDraft(selectedModeInstructions);
@@ -129,6 +134,8 @@ export const StarterContextPage: React.FC<{ embedded?: boolean }> = ({ embedded 
         activeSkills: skills.filter((skill) => skill.enabled),
         useDirectGeneralChat: false,
         useGeneralToolRuntime: Boolean(activeProject),
+        compactLocal: isLocalLlamaRequest && llamaOptimization.compactPromptForLocal,
+        includeSkills: !isLocalLlamaRequest || llamaOptimization.includeSkillsInLocalPrompt,
         modeInstructions: buildChatModeInstructions(selectedMode, selectedModePolicy),
         contextBlocks: selectedModePolicy.contextBlocks,
       }),
@@ -144,6 +151,9 @@ export const StarterContextPage: React.FC<{ embedded?: boolean }> = ({ embedded 
       skills,
       chatModesConfig,
       selectedMode,
+      activeProvider,
+      isLocalLlamaRequest,
+      llamaOptimization,
     ],
   );
   const systemContextTokens = estimateTextTokens(systemContext);
