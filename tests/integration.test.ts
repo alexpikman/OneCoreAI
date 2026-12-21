@@ -7333,7 +7333,7 @@ test('General Agent rejects file-completion claims without matching verified wri
                 type: 'function',
                 function: {
                   name: 'write_project_file',
-                  arguments: JSON.stringify({ path: 'report.md', content: '# Created after recovery\\n' }),
+                  arguments: JSON.stringify({ path: 'report.md', content: '# Created after recovery\n' }),
                 },
               }],
             },
@@ -7398,7 +7398,7 @@ test('General Agent rejects file-completion claims without matching verified wri
     assert.equal(recoveredWrite.status, 200);
     assert.equal(recoveredWrite.data.ok, true);
     assert.deepEqual(recoveredWrite.data.writtenFiles, ['report.md']);
-    assert.equal(fs.readFileSync(path.join(projectDir, 'report.md'), 'utf-8'), '# Created after recovery\\n');
+    assert.equal(fs.readFileSync(path.join(projectDir, 'report.md'), 'utf-8'), '# Created after recovery\n');
 
     scenario = 'failed-write';
     failedWriteRound = 0;
