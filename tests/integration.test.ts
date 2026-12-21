@@ -7375,14 +7375,14 @@ test('General Agent rejects file-completion claims without matching verified wri
 
   try {
     await configureTestProvider('write-gate-test', `http://127.0.0.1:${address.port}/v1`);
-    const requestAgent = () => jsonReq<{ ok: boolean; error?: string; content?: string; writtenFiles?: string[] }>('/api/agents/chat', {
+    const requestAgent = (prompt = 'Создай файл «report.md».') => jsonReq<{ ok: boolean; error?: string; content?: string; writtenFiles?: string[] }>('/api/agents/chat', {
       method: 'POST',
       body: JSON.stringify({
         projectId,
         mode: 'act',
         authorityMode: 'standard',
         provider: { providerId: 'write-gate-test', model: 'mock-write-gate-model' },
-        messages: [{ role: 'user', content: 'Создай файл «report.md».' }],
+        messages: [{ role: 'user', content: prompt }],
       }),
     });
 
@@ -7391,6 +7391,11 @@ test('General Agent rejects file-completion claims without matching verified wri
     assert.equal(claimWithoutTool.data.ok, false);
     assert.match(claimWithoutTool.data.error ?? '', /Verification Gate/);
     assert.equal(fs.existsSync(path.join(projectDir, 'report.md')), false);
+
+    const frameworkMention = await requestAgent('Создай приложение на Next.js.');
+    assert.equal(frameworkMention.status, 502);
+    assert.match(frameworkMention.data.error ?? '', /Verification Gate/);
+    assert.doesNotMatch(frameworkMention.data.error ?? '', /Next\\.js/);
 
     scenario = 'retry-success';
     recoveryRound = 0;
