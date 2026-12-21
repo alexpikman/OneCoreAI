@@ -703,6 +703,33 @@ export const OperationsLogPage: FC<{ initialView?: OperationsLogViewId }> = ({ i
     }
   };
 
+  const copyTechnicalJournal = async () => {
+    try {
+      const response = await apiFetch('/api/agent-journal?full=1');
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      const data = (await response.json()) as { ok?: boolean; events?: AgentJournalEvent[] };
+      if (!data.ok || !Array.isArray(data.events)) {
+        throw new Error('Сервер не вернул технический журнал.');
+      }
+      await navigator.clipboard.writeText(
+        JSON.stringify(
+          {
+            exportedAt: new Date().toISOString(),
+            eventCount: data.events.length,
+            events: data.events,
+          },
+          null,
+          2,
+        ),
+      );
+      setCopiedId('technical-journal');
+      setCopyErrorId(null);
+    } catch {
+      setCopiedId(null);
+      setCopyErrorId('technical-journal');
+    }
+  };
+
   const openGeneralAgentPermissions = () => {
     setActiveTab('models');
     setSettingsSection('roles-pipeline');
@@ -730,9 +757,34 @@ export const OperationsLogPage: FC<{ initialView?: OperationsLogViewId }> = ({ i
   return (
     <PageLayout>
       <PageHeader showSave={false}>
-        <div className="flex items-center gap-2 text-zinc-900 dark:text-zinc-100">
-          <Activity className="h-5 w-5 text-blue-500" />
-          <h1 className="text-xl font-semibold">Журнал операций</h1>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2 text-zinc-900 dark:text-zinc-100">
+            <Activity className="h-5 w-5 text-blue-500" />
+            <h1 className="text-xl font-semibold">Журнал операций</h1>
+          </div>
+          <button
+            type="button"
+            onClick={() => void copyTechnicalJournal()}
+            aria-label="Скопировать технический журнал"
+            title={
+              copyErrorId === 'technical-journal'
+                ? 'Не удалось скопировать технический журнал'
+                : copiedId === 'technical-journal'
+                  ? 'Технический журнал скопирован'
+                  : 'Скопировать полный технический журнал'
+            }
+            className={cn(
+              'h-9 px-3 inline-flex items-center gap-1.5 border border-zinc-200 dark:border-zinc-800 text-xs font-medium text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800',
+              tokens.inputRadius,
+            )}
+          >
+            {copiedId === 'technical-journal' ? (
+              <Check className="h-3.5 w-3.5 text-emerald-500" />
+            ) : (
+              <Copy className="h-3.5 w-3.5" />
+            )}
+            Копировать техжурнал
+          </button>
         </div>
       </PageHeader>
 
