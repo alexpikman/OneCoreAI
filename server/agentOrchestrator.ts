@@ -159,6 +159,25 @@ export function shouldRejectFileMutationCompletion(input: {
     (input.writeFailureCount > 0 && !input.hasExplicitRequestedPaths);
 }
 
+export function buildFileMutationVerificationError(input: {
+  requestedPaths: string[];
+  unfulfilledRequestedPaths: string[];
+  writeAttempted: boolean;
+  failureDetails?: string;
+}): Error {
+  const missingPaths = input.unfulfilledRequestedPaths.length > 0
+    ? input.unfulfilledRequestedPaths
+    : input.requestedPaths;
+  const reason = input.failureDetails?.trim()
+    || (input.writeAttempted
+      ? 'Инструмент записи был вызван, но запрошенное изменение не подтверждено фактической записью.'
+      : 'Агент не вызвал write_project_file или edit_project_file; фактическая запись не выполнялась.');
+
+  return new Error(
+    `Verification Gate: запрошенные изменения не подтверждены фактической записью файлов${missingPaths.length ? ` (${missingPaths.join(', ')})` : ''}. ${reason}`,
+  );
+}
+
 export class ToolLoopLimitError extends Error {
   readonly maxToolRounds: number;
   readonly maxToolCalls: number;
@@ -4891,11 +4910,12 @@ export async function executeGeneralAgentTask(input: {
       hasExplicitRequestedPaths: requestedFilePaths.length > 0,
       writeFailureCount: unresolvedFailures.length,
     })) {
-      const missing = unfulfilledPaths.length > 0 ? unfulfilledPaths : requestedFilePaths;
-      throw new Error(
-        `Verification Gate: запрошенные изменения не подтверждены фактической записью файлов${missing.length ? ` (${missing.join(', ')})` : ''}. ` +
-        (failureDetails || 'Инструмент записи не завершил проверенную операцию.'),
-      );
+      throw buildFileMutationVerificationError({
+        requestedPaths: requestedFilePaths,
+        unfulfilledRequestedPaths: unfulfilledPaths,
+        writeAttempted: written.length > 0 || fileWriteFailures.length > 0,
+        failureDetails,
+      });
     }
 
     if (pendingWritePaths.length > 0) {
@@ -4907,11 +4927,12 @@ export async function executeGeneralAgentTask(input: {
     }
 
     if (written.length === 0) {
-      const missing = requestedFilePaths;
-      throw new Error(
-        `Verification Gate: запрошенные изменения не подтверждены фактической записью файлов${missing.length ? ` (${missing.join(', ')})` : ''}. ` +
-        (failureDetails || 'Инструмент записи не завершил проверенную операцию.'),
-      );
+      throw buildFileMutationVerificationError({
+        requestedPaths: requestedFilePaths,
+        unfulfilledRequestedPaths: unfulfilledPaths,
+        writeAttempted: fileWriteFailures.length > 0,
+        failureDetails,
+      });
     }
 
     const missingOnDisk = written.filter((filePath) => getProjectFileSha256(projectId, filePath) === null);
