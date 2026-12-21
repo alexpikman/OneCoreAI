@@ -2598,7 +2598,8 @@ export function createApiApp(
   });
 
   app.get('/api/agent-journal', (_req, res) => {
-    const events = readAgentJournal(5000);
+    const fullExport = _req.query.full === '1';
+    const events = readAgentJournal(fullExport ? Number.MAX_SAFE_INTEGER : 5000);
     const knownProjectLogIds = new Set(
       events.map((event) => event.details?.projectLogId).filter((id): id is string => typeof id === 'string'),
     );
@@ -2641,7 +2642,9 @@ export function createApiApp(
     );
     res.json({
       ok: true,
-      events: [...events, ...legacyEvents].sort((a, b) => b.timestamp.localeCompare(a.timestamp)).slice(0, 500),
+      events: fullExport
+        ? [...events, ...legacyEvents].sort((a, b) => b.timestamp.localeCompare(a.timestamp))
+        : [...events, ...legacyEvents].sort((a, b) => b.timestamp.localeCompare(a.timestamp)).slice(0, 500),
     });
   });
 
