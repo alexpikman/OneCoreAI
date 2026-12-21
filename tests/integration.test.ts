@@ -4294,6 +4294,34 @@ test('file mutation verification permits recovery after a failed write when requ
   );
 });
 
+test('Verification Gate distinguishes missing write attempts from failed writes', async () => {
+  const { buildFileMutationVerificationError } = await import('../server/agentOrchestrator');
+
+  const noAttempt = buildFileMutationVerificationError({
+    requestedPaths: ['src/result.ts'],
+    unfulfilledRequestedPaths: ['src/result.ts'],
+    writeAttempted: false,
+  });
+  assert.match(noAttempt.message, /не вызвал write_project_file или edit_project_file/);
+  assert.match(noAttempt.message, /src\/result\.ts/);
+
+  const failedAttempt = buildFileMutationVerificationError({
+    requestedPaths: ['src/result.ts'],
+    unfulfilledRequestedPaths: ['src/result.ts'],
+    writeAttempted: true,
+    failureDetails: 'Запись отклонена проверкой пути.',
+  });
+  assert.match(failedAttempt.message, /Запись отклонена проверкой пути/);
+  assert.doesNotMatch(failedAttempt.message, /не вызвал write_project_file/);
+
+  const wrongPath = buildFileMutationVerificationError({
+    requestedPaths: ['src/result.ts'],
+    unfulfilledRequestedPaths: ['src/result.ts'],
+    writeAttempted: true,
+  });
+  assert.match(wrongPath.message, /запрошенное изменение не подтверждено фактической записью/);
+});
+
 test('Chat mode routes only to conversation or browser, while Plan and Act retain project routing', () => {
   const defaults = createDefaultChatModesConfig();
   assert.deepEqual(restrictAgentRouteForMode({ kind: 'project' }, 'chat', defaults.modes.chat), { kind: 'chat' });
