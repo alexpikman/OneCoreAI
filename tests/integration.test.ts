@@ -7395,7 +7395,7 @@ test('General Agent rejects file-completion claims without matching verified wri
     const frameworkMention = await requestAgent('Создай приложение на Next.js.');
     assert.equal(frameworkMention.status, 502);
     assert.match(frameworkMention.data.error ?? '', /Verification Gate/);
-    assert.doesNotMatch(frameworkMention.data.error ?? '', /Next\\.js/);
+    assert.doesNotMatch(frameworkMention.data.error ?? '', /Next\.js/);
 
     scenario = 'retry-success';
     recoveryRound = 0;
