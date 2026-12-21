@@ -828,6 +828,16 @@ export const SYSTEM_TEST_DESCRIPTIONS: Record<string, SystemTestDescriptor> = {
     descriptionRu: 'Проверяет вырезание секретных env-переменных и корректное завершение дочерних процессов при отмене.',
     category: 'core-security',
   },
+  'OCC history rolls back multi-file snapshots and preserves legacy single-file entries': {
+    titleRu: 'OCC откатывает пакетные снимки файлов и сохраняет поддержку старого формата',
+    descriptionRu: 'Проверяет восстановление всех файлов пакетного снимка OCC и обратную совместимость с историческими одиночными резервными копиями.',
+    category: 'playbook-occ',
+  },
+  'OCC reports knowledge scan failures instead of treating them as clean results': {
+    titleRu: 'OCC показывает ошибки сканирования базы знаний',
+    descriptionRu: 'Проверяет, что сбой чтения каталога знаний фиксируется как отдельная диагностика, а не трактуется как отсутствие проблем.',
+    category: 'playbook-occ',
+  },
   'One Core Construct (OCC): navigation migration, registry refs, path sandbox, Class C config/file/rollback, and GOD TTL': {
     titleRu: 'One Core Construct: песочница путей, изменения конфигурации, откат и TTL подтверждений',
     descriptionRu: 'Проверяет работу конструктора ядра OCC, историю откатов и ограниченный срок жизни критических подтверждений.',
