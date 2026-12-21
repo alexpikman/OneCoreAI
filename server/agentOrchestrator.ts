@@ -4831,7 +4831,7 @@ export async function executeGeneralAgentTask(input: {
   const mutationVerbInSentence =
     /(?<![\p{L}\p{N}_])(?:созда\p{L}*|напис\p{L}*|сохран\p{L}*|запис\p{L}*|измен\p{L}*|обнов\p{L}*|исправ\p{L}*|добав\p{L}*|перепис\p{L}*|переимен\p{L}*|рефактор\p{L}*|реализ\p{L}*|create|write|edit|modify|update|fix|add|rewrite|rename|refactor|implement|save)/iu;
   const mutationTargetInSentence =
-    /(?<![\p{L}\p{N}_])(?:файл\p{L}*|код\p{L}*|функц\p{L}*|метод\p{L}*|класс\p{L}*|компонент\p{L}*|модул\p{L}*|скрипт\p{L}*|эндпоинт\p{L}*|маршрут\p{L}*|роут\p{L}*|страниц\p{L}*|тест\p{L}*|конфиг\p{L}*|ошиб\p{L}*|баг\p{L}*|file|code|function|method|class|component|module|script|endpoint|route|page|test|config|bug|error|feature)(?![\p{L}\p{N}_])/iu;
+    /(?<![\p{L}\p{N}_])(?:файл\p{L}*|код\p{L}*|функц\p{L}*|метод\p{L}*|класс\p{L}*|компонент\p{L}*|модул\p{L}*|скрипт\p{L}*|эндпоинт\p{L}*|маршрут\p{L}*|роут\p{L}*|страниц\p{L}*|тест\p{L}*|конфиг\p{L}*|ошиб\p{L}*|баг\p{L}*|file|code|function|method|class|component|module|script|endpoint|route|page|test|config|bug|error|feature|приложен\p{L}*|проект\p{L}*|сайт\p{L}*|сервис\p{L}*|application|project|app|website|site|service)(?![\p{L}\p{N}_])/iu;
   const negatedMutationInSentence =
     /(?:только\s+анализ|только\s+отч[её]т|без\s+изменений|ничего\s+не\s+менять|не\s+меняй|не\s+изменяй|не\s+вноси|не\s+трогай|read[- ]only|analysis\s+only)/iu;
   const hasClauseLevelFileMutationIntent = promptForMutationCheck
