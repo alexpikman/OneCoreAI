@@ -4394,6 +4394,22 @@ test('Plan mode cannot expose or execute subagent and team delegation tools', ()
   assert.equal(actToolNames.has('create_custom_subagent'), true);
   assert.equal(actToolNames.has('delegate_subagent_task'), true);
   assert.equal(actToolNames.has('run_approved_team_execution'), true);
+
+  const reviewerTools = buildTools({
+    projectId: 'proj-test',
+    mode: 'act',
+    authorityMode: 'profi',
+    canRunTeamExecution: true,
+    roleReadOnly: true,
+    chatModesConfig: defaults,
+  });
+  const reviewerToolNames = new Set(reviewerTools.map((tool) => tool.function.name));
+  for (const forbidden of [
+    'write_project_file', 'edit_project_file', 'delete_project_file', 'write_any_file', 'delete_any_file',
+    'run_project_command', 'run_project_git', 'exec_system_command', 'create_custom_subagent',
+    'delegate_subagent_task', 'run_approved_team_execution',
+  ]) assert.equal(reviewerToolNames.has(forbidden), false, `${forbidden} must not be exposed to a read-only role`);
+  assert.equal(reviewerToolNames.has('read_project_file'), true);
 });
 
 test('Role document triggers resolve overlapping specialist assignments deterministically', () => {
@@ -7300,10 +7316,34 @@ test('General Agent rejects file-completion claims without matching verified wri
   });
   assert.equal(projectResponse.status, 201);
   const projectId = projectResponse.data.project.id;
-  let scenario: 'claim-only' | 'failed-write' | 'wrong-path-write' = 'claim-only';
+  let scenario: 'claim-only' | 'retry-success' | 'failed-write' | 'wrong-path-write' = 'claim-only';
   let failedWriteRound = 0;
+  let recoveryRound = 0;
   const providerServer = http.createServer((_req, res) => {
     res.writeHead(200, { 'Content-Type': 'application/json' });
+    if (scenario === 'retry-success') {
+      recoveryRound += 1;
+      if (recoveryRound === 2) {
+        res.end(JSON.stringify({
+          choices: [{
+            message: {
+              content: null,
+              tool_calls: [{
+                id: 'recovery-write-1',
+                type: 'function',
+                function: {
+                  name: 'write_project_file',
+                  arguments: JSON.stringify({ path: 'report.md', content: '# Created after recovery\\n' }),
+                },
+              }],
+            },
+          }],
+        }));
+        return;
+      }
+      res.end(JSON.stringify({ choices: [{ message: { content: 'Файл report.md создан и сохранён.' } }] }));
+      return;
+    }
     if (scenario !== 'claim-only' && failedWriteRound++ === 0) {
       res.end(JSON.stringify({
         choices: [{
@@ -7335,7 +7375,7 @@ test('General Agent rejects file-completion claims without matching verified wri
 
   try {
     await configureTestProvider('write-gate-test', `http://127.0.0.1:${address.port}/v1`);
-    const requestAgent = () => jsonReq<{ ok: boolean; error?: string; content?: string }>('/api/agents/chat', {
+    const requestAgent = () => jsonReq<{ ok: boolean; error?: string; content?: string; writtenFiles?: string[] }>('/api/agents/chat', {
       method: 'POST',
       body: JSON.stringify({
         projectId,
@@ -7351,6 +7391,14 @@ test('General Agent rejects file-completion claims without matching verified wri
     assert.equal(claimWithoutTool.data.ok, false);
     assert.match(claimWithoutTool.data.error ?? '', /Verification Gate/);
     assert.equal(fs.existsSync(path.join(projectDir, 'report.md')), false);
+
+    scenario = 'retry-success';
+    recoveryRound = 0;
+    const recoveredWrite = await requestAgent();
+    assert.equal(recoveredWrite.status, 200);
+    assert.equal(recoveredWrite.data.ok, true);
+    assert.deepEqual(recoveredWrite.data.writtenFiles, ['report.md']);
+    assert.equal(fs.readFileSync(path.join(projectDir, 'report.md'), 'utf-8'), '# Created after recovery\\n');
 
     scenario = 'failed-write';
     failedWriteRound = 0;
