@@ -723,6 +723,11 @@ export const SYSTEM_TEST_DESCRIPTIONS: Record<string, SystemTestDescriptor> = {
     descriptionRu: 'Проверяет ввод контрольной фразы, снятие ограничений в PROFI и восстановление барьеров после выхода.',
     category: 'core-security',
   },
+  'Verification Gate distinguishes missing write attempts from failed writes': {
+    titleRu: 'Verification Gate различает отсутствие попытки записи и неудачную запись',
+    descriptionRu: 'Проверяет, что диагностика отдельно сообщает об отсутствии вызова инструмента записи и о неуспешной или неподтверждённой записи.',
+    category: 'agent-streaming',
+  },
   'General Agent rejects file-completion claims without matching verified writes': {
     titleRu: 'Общий агент отклоняет отчёт о записи файла без подтверждённого результата',
     descriptionRu: 'Проверяет блокировку голословных ответов о создании/изменении файлов без записи на диск.',
