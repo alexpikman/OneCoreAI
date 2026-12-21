@@ -431,6 +431,7 @@ export function buildTools(options: {
   allowedCapabilities?: string[];
   enforceCapabilityScope?: boolean;
   workerContextOnly?: boolean;
+  roleReadOnly?: boolean;
   allowAgentScripts?: boolean;
 }): AgentTool[] {
   const { projectId, knowledgeRoot, mode, authorityMode, canRunTeamExecution } = options;
@@ -921,9 +922,18 @@ export function buildTools(options: {
     }
   }
 
-  if (!options.enforceCapabilityScope) return tools;
+  const roleScopedTools = options.roleReadOnly
+    ? tools.filter((tool) => {
+        const name = tool.function.name;
+        return !(
+          /^(?:write|edit|delete|remove)(?:_|$)/i.test(name) ||
+          ['run_project_command', 'run_project_git', 'exec_system_command', 'create_custom_subagent', 'delegate_subagent_task', 'run_approved_team_execution'].includes(name)
+        );
+      })
+    : tools;
+  if (!options.enforceCapabilityScope) return roleScopedTools;
   const allowedCapabilities = new Set(options.allowedCapabilities ?? []);
-  return tools.filter((tool) => {
+  return roleScopedTools.filter((tool) => {
     const requiredCapability = WORKER_TOOL_CAPABILITY[tool.function.name];
     return Boolean(requiredCapability && allowedCapabilities.has(requiredCapability));
   });
@@ -4760,6 +4770,17 @@ export async function executeGeneralAgentTask(input: {
   const subagentsPool: CustomSubagentBlueprint[] = [...(input.customSubagents ?? []).map((item) => ({ ...item }))];
 
   const prompt = [...initialMessages].reverse().find((message) => message.role === 'user')?.content ?? '';
+  let roleReadOnly = false;
+  const roleSuffix = input.roleId?.match(/^role-(.+)$/)?.[1];
+  if (roleSuffix && input.knowledgeRoot) {
+    try {
+      const roleDocument = readApprovedKnowledgeDocument(input.knowledgeRoot, 'role.' + roleSuffix);
+      const constraints = roleDocument.content.match(/(?:^|\n)##\s*Constraints\s*\n([\s\S]*?)(?=\n##\s|$)/i)?.[1] ?? '';
+      roleReadOnly = /\bread[- ]only\b|\bdo not write\b|не\s+(?:писать|создавать|изменять|удалять|записывать)/iu.test(constraints);
+    } catch {
+      roleReadOnly = false;
+    }
+  }
   const filePathPattern = /(?:^|[\s("'`«“])((?:\.{1,2}[\\/])?(?:[\w@.-]+[\\/])*[\w@.-]+\.[a-z][a-z0-9]{0,9})(?=$|[\s"'`»”),;:.!?])/gi;
   const isPlausibleFilePath = (candidate: string): boolean => {
     const normalized = candidate.trim().replace(/\\/g, '/').replace(/^\.\//, '');
@@ -4774,6 +4795,19 @@ export async function executeGeneralAgentTask(input: {
     /(?:^|[\s,])(?:в\s+файл|на\s+диск|в\s+[\w@.-]+\.[a-z][a-z0-9]{0,9}|to\s+file|to\s+disk|into\s+[\w@.-]+\.[a-z][a-z0-9]{0,9})/iu;
   const writeActionPattern = /созда|напис|сохран|запис|измен|обнов|исправ|добав|перепис|переимен|реализ|create|write|edit|modify|update|fix|add|rewrite|rename|implement/gi;
   const anyMutationPattern = /созда|напис|сохран|запис|измен|обнов|исправ|добав|перепис|переимен|реализ|удал|create|write|edit|modify|update|fix|add|rewrite|rename|implement|delete|remove/gi;
+  const isExplicitDiskPathCandidate = (source: string, match: RegExpMatchArray): boolean => {
+    const candidate = match[1];
+    if (candidate.includes('/')) return true;
+    const start = match.index ?? 0;
+    const before = source.slice(Math.max(0, start - 80), start);
+    const after = source.slice(start + match[0].length, start + match[0].length + 48);
+    if (/(?:файл|file|путь|path|filename|имя файла)\s*[^.!?\n]{0,40}$/iu.test(before)) return true;
+    const quoted = /[«“'\x60]\s*$/.test(before) && /^\s*[»”'\x60]/.test(after);
+    if (quoted) return true;
+    const directAction = /(?:созда\p{L}*|напис\p{L}*|сохран\p{L}*|запис\p{L}*|измен\p{L}*|обнов\p{L}*|исправ\p{L}*|добав\p{L}*|create|write|save|edit|modify|update|fix|add)\s+(?:(?:новый|новую|новое|a|an|the)\s+)?$/iu.test(before);
+    const validContinuation = /^\s*(?:$|[.,;!?]|и\b|and\b|в\s+(?:проект|папк|каталог)|на\s+диск|to\s+(?:the\s+)?project|in\s+the\s+project)/iu.test(after);
+    return directAction && validContinuation;
+  };
   const requestedFilePaths = [...prompt.matchAll(writeActionPattern)].flatMap((action) => {
     const segmentStart = action.index! + action[0].length;
     const boundedSlice = prompt.slice(segmentStart, segmentStart + 180);
@@ -4786,6 +4820,7 @@ export async function executeGeneralAgentTask(input: {
       return [];
     }
     return [...segment.matchAll(filePathPattern)]
+      .filter((match) => isExplicitDiskPathCandidate(segment, match))
       .map((match) => match[1].replace(/\\/g, '/').replace(/^\.\//, ''))
       .filter(isPlausibleFilePath);
   });
@@ -4807,6 +4842,7 @@ export async function executeGeneralAgentTask(input: {
       mutationTargetInSentence.test(clause),
     );
   const fileMutationRequested =
+    !roleReadOnly &&
     modePolicy.tools.writeAndEditFiles !== 'deny' &&
     (requestedFilePaths.length > 0 || hasClauseLevelFileMutationIntent);
   const normalizeEvidencePath = (filePath: string) =>
@@ -5149,6 +5185,7 @@ export async function executeGeneralAgentTask(input: {
     allowedCapabilities: input.allowedCapabilities,
     enforceCapabilityScope: input.enforceCapabilityScope,
     workerContextOnly: input.workerContextOnly,
+    roleReadOnly,
   });
   if (modeHasTools && tools.length === 0) {
     throw new Error('В настройках режима, разрешениях проекта или Библиотеке разрешений отключены доступные инструменты.');
@@ -5184,6 +5221,7 @@ export async function executeGeneralAgentTask(input: {
   let pseudoToolRecoveryUsed = false;
   let toolCallJsonRecoveryUsed = false;
   let finalSynthesisRecoveryUsed = false;
+  let fileWriteRecoveryUsed = false;
   let maxLoopIterations = maxToolRounds;
   let consecutiveDuplicateRounds = 0;
   const readOnlyToolNames = new Set([
@@ -5229,6 +5267,7 @@ export async function executeGeneralAgentTask(input: {
         pseudoToolRecoveryUsed,
         toolCallJsonRecoveryUsed,
         finalSynthesisRecoveryUsed,
+        fileWriteRecoveryUsed,
         consecutiveDuplicateRounds,
         maxLoopIterations,
         compactedAnyRound,
@@ -5283,6 +5322,7 @@ export async function executeGeneralAgentTask(input: {
     pseudoToolRecoveryUsed = state.pseudoToolRecoveryUsed === true;
     toolCallJsonRecoveryUsed = state.toolCallJsonRecoveryUsed === true;
     finalSynthesisRecoveryUsed = state.finalSynthesisRecoveryUsed === true;
+    fileWriteRecoveryUsed = state.fileWriteRecoveryUsed === true;
     consecutiveDuplicateRounds = Number(state.consecutiveDuplicateRounds) || 0;
     maxLoopIterations = Math.max(maxLoopIterations, Number(state.maxLoopIterations) || maxLoopIterations);
     compactedAnyRound = state.compactedAnyRound === true;
@@ -5300,6 +5340,51 @@ export async function executeGeneralAgentTask(input: {
       seenReadCalls.set(key, value);
     }
   }
+
+  const queueMissingFileWriteRecovery = (content: string, round: number): boolean => {
+    const hasWriteTool = tools.some((tool) => ['write_project_file', 'edit_project_file'].includes(tool.function.name));
+    const writeAttempted = writtenFiles.size > 0 || fileWriteFailures.length > 0 || unresolvedWriteFailures.size > 0;
+    const writeConfirmationPending = pendingConfirmations.some((item) => item.toolName === 'write_project_file' || item.toolName === 'edit_project_file');
+    if (
+      !fileMutationRequested ||
+      roleReadOnly ||
+      !hasWriteTool ||
+      writeAttempted ||
+      writeConfirmationPending ||
+      fileWriteRecoveryUsed ||
+      forceFinalOnly ||
+      round + 1 >= maxToolRounds
+    ) return false;
+
+    fileWriteRecoveryUsed = true;
+    retryCount += 1;
+    emitTrace(
+      {
+        stageId: 'file-write-recovery-' + retryCount,
+        stageLabel: 'Повторная попытка фактической записи файла',
+        actorType: 'verification',
+        actorId: 'verification-gate',
+        stepKind: 'retry',
+        retryCount,
+        round: round + 1,
+        providerId: activeProviderId,
+        modelId: model,
+        outputSummary: 'Запрос распознан как требующий записи, но инструменты записи не вызывались. Агенту предоставлена одна корректирующая попытка.',
+      },
+      'warning',
+      'Агенту предоставлена повторная попытка выполнить запись через файловый инструмент',
+      0,
+    );
+    messages.push(
+      { role: 'assistant', content },
+      {
+        role: 'user',
+        content: 'Проверка обнаружила, что требуемая запись на диск ещё не выполнялась: write_project_file и edit_project_file не вызывались. Не сообщай о создании или изменении файла заранее. Выполни требуемую запись сейчас через доступный файловый инструмент, затем дождись результата инструмента. Если запись запрещена или нужного инструмента нет, прямо сообщи об ограничении и не утверждай, что файл создан.',
+      },
+    );
+    maxLoopIterations = Math.max(maxLoopIterations, round + 1);
+    return true;
+  };
 
   const finalizeUsage = () => {
     const estimatedPromptTokens = estimateChatMessagesTokens(messages, toolSchemaTokens);
@@ -6344,6 +6429,7 @@ export async function executeGeneralAgentTask(input: {
         );
         continue;
       }
+      if (queueMissingFileWriteRecovery(content, round)) continue;
       const verifiedContent = verifyFileMutationCompletion(content);
       finalizeAgentTrace(
         'completed',
