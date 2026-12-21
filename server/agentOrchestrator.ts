@@ -4795,16 +4795,17 @@ export async function executeGeneralAgentTask(input: {
     /(?:^|[\s,])(?:в\s+файл|на\s+диск|в\s+[\w@.-]+\.[a-z][a-z0-9]{0,9}|to\s+file|to\s+disk|into\s+[\w@.-]+\.[a-z][a-z0-9]{0,9})/iu;
   const writeActionPattern = /созда|напис|сохран|запис|измен|обнов|исправ|добав|перепис|переимен|реализ|create|write|edit|modify|update|fix|add|rewrite|rename|implement/gi;
   const anyMutationPattern = /созда|напис|сохран|запис|измен|обнов|исправ|добав|перепис|переимен|реализ|удал|create|write|edit|modify|update|fix|add|rewrite|rename|implement|delete|remove/gi;
-  const isExplicitDiskPathCandidate = (source: string, match: RegExpMatchArray): boolean => {
+  const isExplicitDiskPathCandidate = (source: string, match: RegExpMatchArray, actionPrefix: string): boolean => {
     const candidate = match[1];
     if (candidate.includes('/')) return true;
     const start = match.index ?? 0;
     const before = source.slice(Math.max(0, start - 80), start);
     const after = source.slice(start + match[0].length, start + match[0].length + 48);
     if (/(?:файл|file|путь|path|filename|имя файла)\s*[^.!?\n]{0,40}$/iu.test(before)) return true;
-    const quoted = /[«“'\x60]\s*$/.test(before) && /^\s*[»”'\x60]/.test(after);
+    const tokenPrefix = match[0].slice(0, match[0].indexOf(candidate));
+    const quoted = /[«“'\x60]/.test(tokenPrefix) && /^\s*[»”'\x60]/.test(after);
     if (quoted) return true;
-    const directAction = /(?:созда\p{L}*|напис\p{L}*|сохран\p{L}*|запис\p{L}*|измен\p{L}*|обнов\p{L}*|исправ\p{L}*|добав\p{L}*|create|write|save|edit|modify|update|fix|add)\s+(?:(?:новый|новую|новое|a|an|the)\s+)?$/iu.test(before);
+    const directAction = /(?:созда\p{L}*|напис\p{L}*|сохран\p{L}*|запис\p{L}*|измен\p{L}*|обнов\p{L}*|исправ\p{L}*|добав\p{L}*|create|write|save|edit|modify|update|fix|add)\s+(?:(?:новый|новую|новое|a|an|the)\s+)?$/iu.test(actionPrefix + before);
     const validContinuation = /^\s*(?:$|[.,;!?]|и\b|and\b|в\s+(?:проект|папк|каталог)|на\s+диск|to\s+(?:the\s+)?project|in\s+the\s+project)/iu.test(after);
     return directAction && validContinuation;
   };
@@ -4820,7 +4821,7 @@ export async function executeGeneralAgentTask(input: {
       return [];
     }
     return [...segment.matchAll(filePathPattern)]
-      .filter((match) => isExplicitDiskPathCandidate(segment, match))
+      .filter((match) => isExplicitDiskPathCandidate(segment, match, prompt.slice(0, segmentStart)))
       .map((match) => match[1].replace(/\\/g, '/').replace(/^\.\//, ''))
       .filter(isPlausibleFilePath);
   });
