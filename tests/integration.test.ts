@@ -7388,9 +7388,9 @@ test('General Agent rejects file-completion claims without matching verified wri
 
     const claimWithoutTool = await requestAgent();
     assert.equal(claimWithoutTool.status, 502);
-    assert.equal(claimWithoutTool.data.ok, false);
+    assert.equal(claimWithoutTool.data.ok, false, 'claim-only response must be rejected');
     assert.match(claimWithoutTool.data.error ?? '', /Verification Gate/);
-    assert.equal(fs.existsSync(path.join(projectDir, 'report.md')), false);
+    assert.equal(fs.existsSync(path.join(projectDir, 'report.md')), false, 'claim-only response must not create report.md');
 
     const frameworkMention = await requestAgent('Создай приложение на Next.js.');
     assert.equal(frameworkMention.status, 502);
@@ -7401,7 +7401,7 @@ test('General Agent rejects file-completion claims without matching verified wri
     recoveryRound = 0;
     const recoveredWrite = await requestAgent();
     assert.equal(recoveredWrite.status, 200);
-    assert.equal(recoveredWrite.data.ok, true);
+    assert.equal(recoveredWrite.data.ok, true, 'the corrective round must complete after a verified write');
     assert.deepEqual(recoveredWrite.data.writtenFiles, ['report.md']);
     assert.equal(fs.readFileSync(path.join(projectDir, 'report.md'), 'utf-8'), '# Created after recovery\n');
 
@@ -7409,15 +7409,15 @@ test('General Agent rejects file-completion claims without matching verified wri
     failedWriteRound = 0;
     const claimAfterFailedTool = await requestAgent();
     assert.equal(claimAfterFailedTool.status, 502);
-    assert.equal(claimAfterFailedTool.data.ok, false);
+    assert.equal(claimAfterFailedTool.data.ok, false, 'failed write must remain rejected');
     assert.match(claimAfterFailedTool.data.error ?? '', /Verification Gate/);
-    assert.equal(fs.existsSync(path.join(projectDir, 'report.md')), false);
+    assert.equal(fs.existsSync(path.join(projectDir, 'report.md')), false, 'failed write must not create report.md');
 
     scenario = 'wrong-path-write';
     failedWriteRound = 0;
     const claimAfterWrongPathWrite = await requestAgent();
     assert.equal(claimAfterWrongPathWrite.status, 502);
-    assert.equal(claimAfterWrongPathWrite.data.ok, false);
+    assert.equal(claimAfterWrongPathWrite.data.ok, false, 'writing a different path must not satisfy the requested file');
     assert.match(claimAfterWrongPathWrite.data.error ?? '', /Verification Gate/);
     assert.equal(fs.existsSync(path.join(projectDir, 'other.md')), true);
     assert.equal(fs.existsSync(path.join(projectDir, 'report.md')), false);
