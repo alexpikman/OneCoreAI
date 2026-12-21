@@ -7404,6 +7404,7 @@ test('General Agent rejects file-completion claims without matching verified wri
     assert.equal(recoveredWrite.data.ok, true, 'the corrective round must complete after a verified write');
     assert.deepEqual(recoveredWrite.data.writtenFiles, ['report.md']);
     assert.equal(fs.readFileSync(path.join(projectDir, 'report.md'), 'utf-8'), '# Created after recovery\n');
+    fs.rmSync(path.join(projectDir, 'report.md'), { force: true });
 
     scenario = 'failed-write';
     failedWriteRound = 0;
